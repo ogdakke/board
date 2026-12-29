@@ -1,0 +1,2 @@
+# Test-only audited libpq binding; no Board runtime dependency.
+psycopg[binary]==3.2.13
