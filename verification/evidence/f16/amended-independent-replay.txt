@@ -1,0 +1,10 @@
+known-expiry-seal-at-equality expected=accepted observed=accepted
+backward-sample-after-known-seal-denial expected=accepted observed=accepted
+expiry-event-once-then-reclaim expected=accepted observed=accepted
+stale-token-at-equality-no-effect expected=accepted observed=accepted
+unauthorized-proof-at-equality-no-effect expected=accepted observed=accepted
+definite-denial-without-seal expected=rejected observed=rejected
+revival-after-known-seal expected=rejected observed=rejected
+stale-proof-seals-others-lease expected=rejected observed=rejected
+duplicate-expiry expected=rejected observed=rejected
+passed=9 total=9

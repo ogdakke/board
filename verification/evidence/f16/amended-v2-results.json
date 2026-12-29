@@ -1,0 +1,167 @@
+{
+  "frozenModelCommit": "77484e36b27c2ef8cf6ec342ad736cad0046972c",
+  "modelSha256": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
+  "sealedReplayBinarySha256": "76c5a0ee4619549068cd40741a34917f1835c92c27cc6fe0520d6fed5e768af0",
+  "legacyBinarySha256": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
+  "newExactCount": 9,
+  "newMetadataCount": 4,
+  "legacyMismatchCount": 9,
+  "results": [
+    {
+      "name": "known-expiry-seal-at-equality",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      }
+    },
+    {
+      "name": "backward-sample-after-known-seal-denial",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      }
+    },
+    {
+      "name": "expiry-event-once-then-reclaim",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      }
+    },
+    {
+      "name": "stale-token-at-equality-no-effect",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      }
+    },
+    {
+      "name": "unauthorized-proof-at-equality-no-effect",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      }
+    },
+    {
+      "name": "definite-denial-without-seal",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      }
+    },
+    {
+      "name": "revival-after-known-seal",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      }
+    },
+    {
+      "name": "stale-proof-seals-others-lease",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      }
+    },
+    {
+      "name": "duplicate-expiry",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      }
+    },
+    {
+      "name": "wrong-version",
+      "expected": "unsupported_version",
+      "observed": {
+        "verdict": "unsupported_version"
+      }
+    },
+    {
+      "name": "wrong-renew-rule",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "legacy-contract-pin",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "prior-amendment-pin",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    }
+  ],
+  "legacyResults": [
+    {
+      "name": "known-expiry-seal-at-equality",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "backward-sample-after-known-seal-denial",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "expiry-event-once-then-reclaim",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "stale-token-at-equality-no-effect",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "unauthorized-proof-at-equality-no-effect",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "definite-denial-without-seal",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "revival-after-known-seal",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "stale-proof-seals-others-lease",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "duplicate-expiry",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      }
+    }
+  ]
+}
