@@ -1,0 +1,124 @@
+namespace board.auth.trust
+
+// Narrow maintained crypto + installation preflight. Internal use only;
+// no route exposes these primitives. FFI symbols owned by A0.
+shareable extern service Native {
+    fn random_token(mut value: [u8]) -> i32 = "board_a0_random_token"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "board_a0_sha256"
+    fn token_digest(domain: i32, token: [u8], mut out: [u8]) -> i32 = "board_a0_token_digest"
+    fn same_digest(a: [u8], b: [u8], mut same: i32) -> i32 = "board_a0_same_digest"
+    fn seal_cursor(key: [u8], plain: [u8], mut out: [u8], mut written: u64) -> i32 = "board_a0_seal_cursor"
+    fn open_cursor(key: [u8], wire: [u8], mut out: [u8], mut written: u64) -> i32 = "board_a0_open_cursor"
+    fn verify_file(path: [u8], mode: i32, executable: i32) -> i32 = "board_a0_verify_file"
+    fn verify_tree(path: [u8], mode: i32) -> i32 = "board_a0_verify_tree"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidInput, Unavailable, UnsafeInstallation }
+
+pub fn error_code(e: Error) -> str {
+    match e {
+        .InvalidInput => "INVALID_INPUT",
+        .Unavailable => "AUTH_UNAVAILABLE",
+        .UnsafeInstallation => "UNSAFE_AUTH_INSTALLATION",
+    }
+}
+
+priv fn check(code: i32) fails { Error } {
+    match code {
+        0 => (),
+        1 => { fail .InvalidInput },
+        3 => { fail .UnsafeInstallation },
+        _ => { fail .Unavailable },
+    }
+}
+
+priv fn ascii(data: [u8]) -> str fails { Error } {
+    let b = std.bytes.Bytes.with_capacity(data.len())
+    b.push_bytes(data)
+    try { b.into_str()? } catch { _ => fail Error.Unavailable }
+}
+
+// For high-entropy credentials, invitation/session handles, CSRF, opaque IDs.
+// Return to a trusted caller once; never log/token query or credential URL.
+pub fn new_token() -> str needs { Native } fails { Error } {
+    let value = [0u8; 43]
+    check(Native.random_token(mut value))?
+    ascii(value)?
+}
+
+// Integrity/checksum of bounded bytes, not a password hashing API.
+pub fn sha256(data: [u8]) -> str needs { Native } fails { Error } {
+    let out = [0u8; 64]
+    check(Native.sha256(data, mut out))?
+    ascii(out)?
+}
+
+// Explicit stable encodings. Unprefixed is SHA256(canonical token ASCII),
+// matching the already-delivered A1 helper; do not silently migrate records.
+@derive(Copy, Eq, Show)
+pub enum TokenDomain { Existing, McpAccess, McpCode }
+
+pub fn namespaced_token_digest(domain: TokenDomain, token: str) -> str needs { Native } fails { Error } {
+    let code: i32 = match domain {
+        .Existing => 0,
+        .McpAccess => 1,
+        .McpCode => 2,
+    }
+    let out = [0u8; 64]
+    check(Native.token_digest(code, token, mut out))?
+    ascii(out)?
+}
+
+pub fn token_digest(token: str) -> str needs { Native } fails { Error } {
+    namespaced_token_digest(.Existing, token)?
+}
+
+// No caller treats malformed digests as a possible match.
+pub fn same_digest(a: str, b: str) -> bool needs { Native } {
+    let same = 0
+    Native.same_digest(a, b, mut same) == 0 && same == 1
+}
+
+// C8 v1 opaque confidential envelope. Caller supplies its canonical trusted
+// payload and independently verifies binding, expiry, authorization epoch,
+// scope and committed scan position AFTER opening; a cursor is never auth.
+pub fn seal_cursor(key: str, plaintext: [u8]) -> str needs { Native } fails { Error } {
+    let out = [0u8; 5500]
+    let written = 0u64
+    check(Native.seal_cursor(key, plaintext, mut out, mut written))?
+    if written == 0u64 || written > 5500u64 { fail .Unavailable }
+    ascii(out[..written])?
+}
+
+pub fn open_cursor(key: str, cursor: str) -> std.bytes.Bytes needs { Native } fails { Error } {
+    let out = [0u8; 4096]
+    let written = 0u64
+    check(Native.open_cursor(key, cursor, mut out, mut written))?
+    if written == 0u64 || written > 4096u64 { fail .Unavailable }
+    let data = std.bytes.Bytes.with_capacity(written)
+    data.push_bytes(out[..written])
+    data
+}
+
+@derive(Copy, Eq, Show)
+pub enum InstallMode { Production, LocalDevelopment }
+
+priv fn install_mode(mode: InstallMode) -> i32 {
+    if mode == .LocalDevelopment { 1 } else { 0 }
+}
+
+// Preflight the exact absolute, canonical, trusted interpreter and script
+// paths before constructing private process providers. Production must run
+// nonroot and use a root-owned bundle. No request-derived path or mode.
+pub fn verify_installation(python: str, helper: str, mode: InstallMode) needs { Native } fails { Error } {
+    check(Native.verify_file(python, install_mode(mode), 1))?
+    check(Native.verify_file(helper, install_mode(mode), 0))?
+}
+
+// Run once at startup for a dedicated installed provider bundle (including
+// dependency wheels/unpacked packages). No symlinks or special files; bounded
+// traversal. This checks topology/permissions only, not package provenance.
+pub fn verify_package_tree(root: str, mode: InstallMode) needs { Native } fails { Error } {
+    check(Native.verify_tree(root, install_mode(mode)))?
+}
