@@ -1,5 +1,7 @@
 import Spec
 import Spec.Leases.Examples
+import History
+import Challenge
 
 #print axioms Plasma.public_claim_token_independent
 #print axioms Plasma.clock_monotone
@@ -91,3 +93,44 @@ import Spec.Leases.Examples
 #print axioms Plasma.LeaseReplay.replay_sound
 #print axioms Plasma.LeaseReplay.replay_complete
 #print axioms Plasma.LeaseReplay.accepted_witness_legal
+#print axioms Plasma.Commit.checkReadback_iff
+#print axioms Plasma.Commit.initial_offlineEmpty
+#print axioms Plasma.Commit.offlineEmpty_preserved
+#print axioms Plasma.Commit.prefix_trans
+#print axioms Plasma.Leases.absent_claim_no_authority
+#print axioms Plasma.Leases.deleted_root_no_authority
+#print axioms Plasma.Leases.good_clock_eq
+#print axioms Plasma.Leases.live_not_expired
+#print axioms Plasma.Leases.good_epoch_monotone
+#print axioms Plasma.Leases.good_valid
+#print axioms Plasma.History.matchesB_sound
+#print axioms Plasma.History.readback_sound
+#print axioms Plasma.History.available_sound
+#print axioms Plasma.History.advance_sound
+#print axioms Plasma.History.traverse_sound
+#print axioms Plasma.History.accepted_history_legal
+#print axioms Plasma.Challenge.unknownCommitPersists
+#print axioms Plasma.Challenge.unknownRollbackAbsent
+#print axioms Plasma.Challenge.crashPendingAbsent
+#print axioms Plasma.Challenge.synchronousCommit
+#print axioms Plasma.Challenge.rejectMissingEvents
+#print axioms Plasma.Challenge.rejectMissingReceipts
+#print axioms Plasma.Challenge.rejectOldProjection
+#print axioms Plasma.Challenge.rejectOldDomain
+#print axioms Plasma.Challenge.rejectSkippedHead
+#print axioms Plasma.Challenge.rejectReorderedEvents
+#print axioms Plasma.Challenge.rejectWrongWorkspace
+#print axioms Plasma.Challenge.rejectGhostReceiptAfterRollback
+#print axioms Plasma.Challenge.rejectUnknownAsDefiniteSuccess
+#print axioms Plasma.Challenge.rejectUnknownAsDefiniteAbort
+#print axioms Plasma.Challenge.rejectCommitDisappearsAfterRestart
+#print axioms Plasma.Challenge.rejectRollbackAppearsAfterRestart
+#print axioms Plasma.Challenge.noReadbackAmbiguous
+#print axioms Plasma.Challenge.duplicateProposalAccepted
+#print axioms Plasma.Challenge.killsInclusive
+#print axioms Plasma.Challenge.killsGeneration
+#print axioms Plasma.Challenge.killsActorOnly
+#print axioms Plasma.Challenge.killsAuthority
+#print axioms Plasma.Challenge.killsMissingExpiry
+#print axioms Plasma.Challenge.killsPartialCommit
+#print axioms Plasma.Challenge.killsAckMutation

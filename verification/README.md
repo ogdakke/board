@@ -85,3 +85,17 @@ actual comparator mutation, not full authorization/domain/C8/live service.
 The explorer covers a fixed finite synthetic domain ([bounds](tests/f15/README.md)).
 F16 independently challenges this oracle; unknown/unsupported/missing
 evidence remains inconclusive, never silently accepted.
+
+## Independent challenge and causal history
+
+The quick gate now also checks the F11 actual overlapping D1 CAS normalized
+witness (six-invocation bound, exact decision sample, privileged readback),
+and the F16 held-out independent synthetic corpus and kernel controls.
+Neither a positive normalized witness nor a bounded exhaustive failure
+establishes complete raw capture or unbounded product correctness. See
+[History/README.md](History/README.md) and [Challenge/README.md](Challenge/README.md)
+for exact assumptions, counts and new contract mismatch controls.
+[Queued work orders](work-orders.md) cover independent starts for the
+remaining model/capture domains. The approved stronger sealed-expiry
+contract has a separate proposed pin in contracts.json; legacy witnesses and
+old oracle must remain intact, and new version is not yet asserted.

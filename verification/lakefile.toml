@@ -12,3 +12,9 @@ root = "LeaseReplayMain"
 [[lean_exe]]
 name = "lease-explore"
 root = "LeaseExploreMain"
+
+[[lean_lib]]
+name = "History"
+
+[[lean_lib]]
+name = "Challenge"

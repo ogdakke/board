@@ -1,4 +1,32 @@
-Source guard: 18 Lean source files scanned
+Source guard: 27 Lean source files scanned
+ℹ [25/28] Built Challenge.F16Commit
+info: ././././Challenge/F16Commit.lean:48:0: 'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:49:0: 'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:50:0: 'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:51:0: 'Plasma.Challenge.synchronousCommit' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:52:0: 'Plasma.Challenge.rejectMissingEvents' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:53:0: 'Plasma.Challenge.rejectMissingReceipts' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:54:0: 'Plasma.Challenge.rejectOldProjection' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:55:0: 'Plasma.Challenge.rejectOldDomain' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:56:0: 'Plasma.Challenge.rejectSkippedHead' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:57:0: 'Plasma.Challenge.rejectReorderedEvents' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:58:0: 'Plasma.Challenge.rejectWrongWorkspace' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:59:0: 'Plasma.Challenge.rejectGhostReceiptAfterRollback' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:60:0: 'Plasma.Challenge.rejectUnknownAsDefiniteSuccess' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:61:0: 'Plasma.Challenge.rejectUnknownAsDefiniteAbort' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:62:0: 'Plasma.Challenge.rejectCommitDisappearsAfterRestart' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:63:0: 'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:64:0: 'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:65:0: 'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
+ℹ [26/28] Built Challenge.F16ModelMutants
+info: ././././Challenge/F16ModelMutants.lean:87:0: 'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:88:0: 'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:89:0: 'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:90:0: 'Plasma.Challenge.killsAuthority' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:91:0: 'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:92:0: 'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
+info: ././././Challenge/F16ModelMutants.lean:93:0: 'Plasma.Challenge.killsAckMutation' does not depend on any axioms
+✔ [27/28] Built Challenge
 Build completed successfully.
 6
 16
@@ -8,6 +36,38 @@ F10 sequential witness controls: 10/10 passed
 F15 initial finite model exploration: {'transitions': 30940, 'leaves': 28561, 'firstFailure': None, 'denied': 20688, 'accepted': 10252}
 F12: 6 traces, 97 records with valid v1 envelopes
 F12 exact stored actual adapter single claim witness accepted; actual expiry-mutant witness rejected
+actual F12 concurrent CAS accepted nodes 3 pruned 2
+actual witness validation accepted nodes 0 pruned 0
+invalid reverse invalid_witness nodes 0 pruned 0
+duplicate invocation invalid_witness nodes 0 pruned 0
+two winners impossible rejected_exhaustive nodes 3 pruned 10
+contradictory causal order rejected_exhaustive nodes 1 pruned 4
+lost before winning invocation rejected_exhaustive nodes 1 pruned 4
+unknown commit must be performed accepted nodes 3 pruned 2
+unknown may be absent accepted nodes 0 pruned 0
+known cannot disappear invalid_witness nodes 0 pruned 0
+nonexact clock inconclusive nodes 0 pruned 0
+missing known response inconclusive nodes 0 pruned 0
+above six invocations inconclusive nodes 0 pruned 0
+32/32
+lost-ack-committed accepted PASS
+force-absent-invalid invalid_witness PASS
+lost-ack-absent accepted PASS
+force-performed-invalid invalid_witness PASS
+unknown-commit-recovery accepted PASS
+wrong-order-recovery invalid_witness PASS
+straddled-time-inconclusive inconclusive PASS
+overlap-legal-reorder accepted PASS
+wrong-overlap-witness invalid_witness PASS
+real-time-order-impossible rejected_exhaustive PASS
+barrier-order-impossible rejected_exhaustive PASS
+two-winners-no-linearization rejected_exhaustive PASS
+missing-event-no-linearization rejected_exhaustive PASS
+partial-response-full-readback accepted PASS
+scope-no-event-observation accepted PASS
+unknown-response-not-invented inconclusive PASS
+legacy-revival-accepted accepted PASS
+9/9 legacy mismatch, new oracle NOT_RUN
 'Plasma.public_claim_token_independent' does not depend on any axioms
 'Plasma.clock_monotone' depends on axioms: [propext]
 'Plasma.clock_sample_floor' depends on axioms: [propext]
@@ -98,5 +158,46 @@ F12 exact stored actual adapter single claim witness accepted; actual expiry-mut
 'Plasma.LeaseReplay.replay_sound' depends on axioms: [propext]
 'Plasma.LeaseReplay.replay_complete' depends on axioms: [propext]
 'Plasma.LeaseReplay.accepted_witness_legal' depends on axioms: [propext]
-Kernel axiom audit: 90 named theorem reports accepted
+'Plasma.Commit.checkReadback_iff' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.initial_offlineEmpty' depends on axioms: [propext]
+'Plasma.Commit.offlineEmpty_preserved' depends on axioms: [propext]
+'Plasma.Commit.prefix_trans' depends on axioms: [propext]
+'Plasma.Leases.absent_claim_no_authority' depends on axioms: [propext]
+'Plasma.Leases.deleted_root_no_authority' does not depend on any axioms
+'Plasma.Leases.good_clock_eq' does not depend on any axioms
+'Plasma.Leases.live_not_expired' does not depend on any axioms
+'Plasma.Leases.good_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.good_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.History.matchesB_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.readback_sound' depends on axioms: [propext]
+'Plasma.History.available_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.advance_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.traverse_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.accepted_history_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
+'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
+'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
+'Plasma.Challenge.synchronousCommit' does not depend on any axioms
+'Plasma.Challenge.rejectMissingEvents' does not depend on any axioms
+'Plasma.Challenge.rejectMissingReceipts' does not depend on any axioms
+'Plasma.Challenge.rejectOldProjection' does not depend on any axioms
+'Plasma.Challenge.rejectOldDomain' does not depend on any axioms
+'Plasma.Challenge.rejectSkippedHead' does not depend on any axioms
+'Plasma.Challenge.rejectReorderedEvents' does not depend on any axioms
+'Plasma.Challenge.rejectWrongWorkspace' does not depend on any axioms
+'Plasma.Challenge.rejectGhostReceiptAfterRollback' does not depend on any axioms
+'Plasma.Challenge.rejectUnknownAsDefiniteSuccess' does not depend on any axioms
+'Plasma.Challenge.rejectUnknownAsDefiniteAbort' does not depend on any axioms
+'Plasma.Challenge.rejectCommitDisappearsAfterRestart' does not depend on any axioms
+'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
+'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
+'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
+'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
+'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
+'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
+'Plasma.Challenge.killsAuthority' depends on axioms: [propext]
+'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
+'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
+'Plasma.Challenge.killsAckMutation' does not depend on any axioms
+Kernel axiom audit: 131 named theorem reports accepted
 Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)

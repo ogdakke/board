@@ -1,0 +1,26 @@
+{
+  "plan": "be92f53b30857519d9de415345e25e149340851f",
+  "language": "Lean 4.19.0 (6caaee842e94)",
+  "F0PublishedCommit": "cc22b62befdb22e8eeffea264a48afc8324521ef",
+  "F0PublishedTree": "b072741e98b3fb2c4cf02dc48c93a9969ce2780d",
+  "F0TestedLocalEquivalent": "633520504e6d6499d98379042c9453f4946f58f9",
+  "F1": "2c88ebd15174c29c41a8f57eda2eb01111000bed",
+  "F5": "a8a25a68ad39efdf5c443b906dd502bae76366c3",
+  "F12ActualSeparate": "f4c95a791b65db4c1c712e8e6a41313920a56402",
+  "F11Development": {
+    "status": "provisional: source changed during test; must rerun frozen revision",
+    "CheckBefore": "9a2a9cc93aec20ead2bc5bfa9417c7891c4c62ec3aa0a9ce01a3bda563336d14",
+    "CheckAfter": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
+    "Search": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
+    "Main": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c"
+  },
+  "F11Frozen": {
+    "status": "final 17/17 and 7 independent exact F10 replays",
+    "commit": "49b514fa73b22e097bf0f000b14c81aa6e15b798",
+    "tree": "ed808ff9f87d056ada48779dfbf74bfb3ca4c9e9",
+    "testedLocalEquivalent": "a10aa8e0d9e63808d61fc28b6c819e37bdef6f0c",
+    "Check": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
+    "Search": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
+    "Main": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c"
+  }
+}

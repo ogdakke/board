@@ -5,7 +5,9 @@
     "F0": "d30973cacf739a988a46752901c72ffba738fb76",
     "F1": "2c88ebd15174c29c41a8f57eda2eb01111000bed",
     "F5": "a8a25a68ad39efdf5c443b906dd502bae76366c3",
-    "F12": "f4c95a791b65db4c1c712e8e6a41313920a56402"
+    "F12": "f4c95a791b65db4c1c712e8e6a41313920a56402",
+    "F11": "49b514fa73b22e097bf0f000b14c81aa6e15b798",
+    "F16": "6e95e599c385f789e3528454acf71585653e49cd"
   },
   "toolchain": "Lean 4.19.0 (6caaee842e94)",
   "sourceSha256": {
@@ -17,14 +19,35 @@
     "Spec/LeaseExplore.lean": "fb0710e3aa1a2e383e946a135216f0e7dd7aa1fe5cd8959170b1c3f2c40b4be7",
     "LeaseReplayMain.lean": "ffdcd5e3ff84d6abf2999c8ebcf1921a071b13f162e1807563c9f1c4eb910215",
     "LeaseExploreMain.lean": "979c5cb0942c3e8b47fb57209862caae06fef6d2d3700b961dd9b64802c2a0ad",
-    "check.sh": "c8f7d194e31f57c2de07b1b3ebbb70aa3b0afafc44804adecb907635ec5ec449",
-    "proof-inventory.tsv": "18ac660d615353d5f8fd4ce0fb803d2cdef6c907ebed2eff6b4e005d0a3f164e"
+    "check.sh": "e7dfd6c316e290cf533f6fc6a4738d6ae15bb5e9c3f8a3fcd33218e1e2348ac2",
+    "proof-inventory.tsv": "e3484cdc9b7f198cf540c910bb3a68aac5969fb429740a88db1f34f19306726e",
+    "Challenge.lean": "62c2aa6227d080e8a0872a7b2f5050252c6fc4e7e5d99532983b49867a523c63",
+    "History.lean": "ebbbbde25076aa1d80206b3e6330603e2bc188f9fa98185ca3c8af3cfab0690d",
+    "Spec.lean": "6e212d0b88cc13f4ded00ea8a6e31c6eb3621664031f05fc2b2e7ee7b4e38189",
+    "F1/Audit.lean": "d601d5baabf78cb50960c8b1fa2520ed1dd9408a63a79d8ffeca866aaa788ab1",
+    "Challenge/F16ModelMutants.lean": "3020149881eeb0fe244d2c8cd02f98fda04ba28818745ec95756e08513f1bd01",
+    "Challenge/F16Commit.lean": "961a3dd883c9889b6b8333324610527b3ee31f0d10e963cbcdef0444f477ff19",
+    "Challenge/F16Inventory.lean": "d655b7b211d84124428a302a85ae9cf659ce1fb3d252a51cbab41971a2e2d1b6",
+    "Spec/Audit.lean": "86d7678f33da736b82835e52e9494a579bbf26182e33ce3ea5ba4cf629801d14",
+    "History/Search.lean": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
+    "History/Main.lean": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c",
+    "History/Check.lean": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
+    "History/Audit.lean": "253df872115ec4583c3e71655195fd14917cd7d7e5d933f4f4f68d874e3eb667",
+    "tests/f10/Fixtures.lean": "6a3c77881a643ded31f6650978a94ebcbc3baf1aaa088604eb021fcd82f7e8d2",
+    "tests/f10/Audit.lean": "057906d5a66b7184fba6fc1bfd61d5b88f877cb4e5f8d92c07ade28d1f6400ab",
+    "tests/f5/Examples.lean": "837a3f825b5a503f438960af37548aa0d3d1a0f07187147f8a83079d74ab0bbd",
+    "tests/f5/Audit.lean": "08ebf1d0968c84044c2b8c28d7a016de073d4edeb5a471a160ca8bc5ea427f94",
+    "tests/f12/validate.lean": "1fc8a6ff9a534119500ab03f268adf60609ea95b4862666665ed7bca8df187ee",
+    "tests/f0/examples.lean": "b3aae7d62ef2dcda0b3f1556223886202ffa9149c3e08891715e6a12c7f5dcc7",
+    "Spec/Leases/Examples.lean": "b2052ca5fde31e55cfc2a68eceaee7076409d1ed19b6262ff2d0c81d1d57b325",
+    "contracts.json": "ef1afb2db16bbafd1c20fa79fb44a6c42792ba3f0ffedcf1d947989843c19a1e",
+    "lakefile.toml": "2e0edc85b45abcd481d70d03e1201f1a01c4f2b2c4d03cb5a8d01e77078863f6"
   },
   "binarySha256": {
     "lease-replay": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
     "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e"
   },
-  "namedAxiomReports": 90,
+  "namedAxiomReports": 131,
   "approvedFoundationalAxioms": [
     "propext",
     "Quot.sound"
@@ -45,6 +68,21 @@
     "records": 97,
     "actualSingleClaim": "accepted",
     "nativeExpiryMutant": "rejected",
-    "scope": "stored witness replay against final F1 model; not live service, causal history search or full event/authorization contract"
+    "scope": "stored single claim and actual overlapping two-process CAS projected witness; actual native mutant rejected; no full service or authorization contract"
+  },
+  "f11": {
+    "controls": 13,
+    "actualOverlappingCas": "accepted",
+    "maxInvocations": 6,
+    "scope": "known exact times, projected native adapter history; search exhaustiveness algorithmic"
+  },
+  "f16": {
+    "heldOutLease": 32,
+    "kernelCommitControls": 18,
+    "isolatedModelMutantsKilled": 7,
+    "normalizedHistory": 17,
+    "legacyPinMismatchProspectiveSealedExpiry": 9,
+    "newOracle": "NOT_RUN",
+    "limitations": "legacy rollback denied expiry can revive proof after backward sample; actor/proof not distinct principal ownership; valid initial not genesis; F5 proposal legality assumed"
   }
 }

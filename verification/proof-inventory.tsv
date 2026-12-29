@@ -95,3 +95,50 @@ Plasma.LeaseReplay.valid_initial_sound	propext
 Plasma.LeaseReplay.replay_sound	propext
 Plasma.LeaseReplay.replay_complete	propext
 Plasma.LeaseReplay.accepted_witness_legal	propext
+
+# F16 independent full-model declaration sweep: ten previously omitted helpers
+Plasma.Commit.checkReadback_iff	propext,Quot.sound
+Plasma.Commit.initial_offlineEmpty	propext
+Plasma.Commit.offlineEmpty_preserved	propext
+Plasma.Commit.prefix_trans	propext
+Plasma.Leases.absent_claim_no_authority	propext
+Plasma.Leases.deleted_root_no_authority	-
+Plasma.Leases.good_clock_eq	-
+Plasma.Leases.live_not_expired	-
+Plasma.Leases.good_epoch_monotone	propext,Quot.sound
+Plasma.Leases.good_valid	propext,Quot.sound
+
+# F11 exact six declarations (including all three supporting lemmas)
+Plasma.History.matchesB_sound	propext,Quot.sound
+Plasma.History.readback_sound	propext
+Plasma.History.available_sound	propext,Quot.sound
+Plasma.History.advance_sound	propext,Quot.sound
+Plasma.History.traverse_sound	propext,Quot.sound
+Plasma.History.accepted_history_legal	propext,Quot.sound
+
+# F16 exact independent model challenge statements
+Plasma.Challenge.unknownCommitPersists	-
+Plasma.Challenge.unknownRollbackAbsent	-
+Plasma.Challenge.crashPendingAbsent	-
+Plasma.Challenge.synchronousCommit	-
+Plasma.Challenge.rejectMissingEvents	-
+Plasma.Challenge.rejectMissingReceipts	-
+Plasma.Challenge.rejectOldProjection	-
+Plasma.Challenge.rejectOldDomain	-
+Plasma.Challenge.rejectSkippedHead	-
+Plasma.Challenge.rejectReorderedEvents	-
+Plasma.Challenge.rejectWrongWorkspace	-
+Plasma.Challenge.rejectGhostReceiptAfterRollback	-
+Plasma.Challenge.rejectUnknownAsDefiniteSuccess	-
+Plasma.Challenge.rejectUnknownAsDefiniteAbort	-
+Plasma.Challenge.rejectCommitDisappearsAfterRestart	-
+Plasma.Challenge.rejectRollbackAppearsAfterRestart	-
+Plasma.Challenge.noReadbackAmbiguous	-
+Plasma.Challenge.duplicateProposalAccepted	-
+Plasma.Challenge.killsInclusive	propext
+Plasma.Challenge.killsGeneration	propext
+Plasma.Challenge.killsActorOnly	propext
+Plasma.Challenge.killsAuthority	propext
+Plasma.Challenge.killsMissingExpiry	propext
+Plasma.Challenge.killsPartialCommit	-
+Plasma.Challenge.killsAckMutation	-
