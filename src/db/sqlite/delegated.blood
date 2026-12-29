@@ -1,0 +1,40 @@
+namespace board.db.sqlite
+
+// A4 read ports. No schema changes and no unscoped user-facing listing. The
+// digest is server-computed from the presented opaque handle; workspace and
+// grant predicates cannot be omitted by caller.
+pub fn scoped_delegated_credential(scope:Scope,digest:str) -> Option<Credential> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<Credential>(scope,sql"SELECT credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id FROM credentials WHERE digest_or_issuer_ref=$digest AND workspace_id=$ws AND grant_id IS NOT NULL AND kind IN ('board-access','local-cli')")?
+}
+
+@derive(sql.Row)
+priv struct GrantChannelId {channel_id:str}
+pub fn delegated_channel_ids(scope:Scope,grant_id:str) -> Vec<str> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let rows=select<GrantChannelId>(scope,sql"SELECT channel_id FROM delegation_channels WHERE workspace_id=$ws AND grant_id=$grant_id ORDER BY channel_id LIMIT 501")?
+    if rows.len()>500u64 {fail Error.Corrupt}
+    let ids:Vec<str>=[]
+    for r in rows {ids.push(r.channel_id.clone())}
+    ids
+}
+
+pub fn delegated_human_actor(scope:Scope,uid:str) -> Option<Actor> needs {sql.Db} fails {sql.Error} {
+    one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE user_id=$uid AND kind='human'")?
+}
+
+// A registered actor cannot be silently rebound to another tenant or human
+// by minting a new grant. Inspect only the invariant, never expose other rows.
+// This also retains binding after expiry/revocation.
+pub fn delegated_actor_binding(scope:Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> (bool,bool) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let total=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor_id")?
+    let matching=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor_id AND workspace_id=$ws AND owner_user_id IS $owner AND service_actor_id IS $service")?
+    (total>0i64,total==matching)
+}
+
+pub fn delegated_service_single_workspace(scope:Scope,actor_id:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let n=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM service_identities WHERE actor_id=$actor_id AND workspace_id<>$ws")?
+    n==0i64
+}

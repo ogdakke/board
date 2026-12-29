@@ -1,0 +1,339 @@
+namespace board.auth.agents
+
+// Native A4 authority. Only the transport's trusted server configuration
+// supplies expected audience/transport. No caller-created AuthContext permits.
+@derive(Copy,Eq,Show)
+pub enum Error { InvalidInput, InvalidCredential, AuthRequired, ExpiredCredential, RevokedCredential, NotFound, Forbidden, AuthUnavailable, Conflict }
+
+pub struct GrantRequest {
+    pub actor_id:str,
+    pub owner_user_id:Option<str>,
+    pub scopes:Vec<str>,
+    pub channel_ids:Option<Vec<str>>,
+    pub ttl_ms:i64,
+}
+// Returned once to authorized human over a trusted transport. NEVER serialize
+// into routine audit/error/trace. Keep only the digest in persistent storage.
+pub struct IssuedCredential {
+    pub credential_id:str,
+    pub token:str,
+    pub expires_ms:i64,
+}
+
+// Private members prevent construction from arbitrary HTTP or MCP parameters.
+// Revalidate inside every actual mutation/read/replay transaction, not just at
+// transport admission. The digest is internal proof, not a public identifier.
+pub struct VerifiedAccess {
+    priv workspace_id:str,
+    priv credential_id:str,
+    priv actor_id:str,
+    priv grant_id:str,
+    priv audience:str,
+    priv transport:board.auth.policy.Transport,
+    priv digest:str,
+}
+
+@derive(std.Json)
+pub struct GrantSnapshot {
+    pub grant_id:str,
+    pub actor_id:str,
+    pub kind:str,
+    pub workspace_id:str,
+    pub on_behalf_of_user_id:Option<str>,
+    pub scopes:Vec<str>,
+    pub expires_ms:i64,
+    pub channel_ids:Option<Vec<str>>,
+}
+
+priv fn has(xs:Vec<str>,s:str) -> bool {
+    for x in xs {if x==s {return true}}
+    false
+}
+priv fn valid_id(s:str) -> bool {
+    let bs:[u8]=s
+    if bs.len()==0u64 || bs.len()>256u64 {return false}
+    for b in bs {if b==0u8 {return false}}
+    true
+}
+priv fn valid_set(xs:Vec<str>,max:u64) -> bool {
+    if xs.len()>max {return false}
+    let seen:Vec<str>=[]
+    for s in xs {
+        if !valid_id(s) || has(seen,s) {return false}
+        seen.push(s.clone())
+    }
+    true
+}
+priv fn role_rank(role:str) -> u8 {
+    match role {"owner"=>4u8,"admin"=>3u8,"member"=>2u8,"viewer"=>1u8,_=>0u8}
+}
+priv fn scope_rank(s:str) -> u8 {
+    match s {
+        "board:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read"=>1u8,
+        "message:write" | "interaction:write" | "task:work" | "attachment:write"=>2u8,
+        _=>0u8,
+    }
+}
+priv fn input_scopes(xs:Vec<str>) fails {Error} {
+    if xs.len()==0u64 || !valid_set(xs,16u64) {fail Error.InvalidInput}
+    for s in xs {if scope_rank(s)==0u8 {fail Error.InvalidInput}}
+}
+priv fn parse_scopes(raw:str) -> Vec<str> fails {Error} {
+    let s=try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail Error.AuthUnavailable}
+    if s.len()==0u64 || !valid_set(s,16u64) {fail Error.AuthUnavailable}
+    for x in s {if scope_rank(x)==0u8 {fail Error.AuthUnavailable}}
+    s
+}
+priv fn scoped_expiry(now:i64,ttl:i64,max:i64) -> i64 fails {Error} {
+    if now<0i64 || ttl<=0i64 || ttl>max || now>9223372036854775807i64-ttl {fail Error.InvalidInput}
+    now+ttl
+}
+priv fn membership(scope:board.db.sqlite.Scope,uid:str) -> board.auth.policy.Membership needs {sql.Db} fails {Error,sql.Error} {
+    if !board.db.sqlite.auth_user_active(scope,uid)? {fail Error.RevokedCredential}
+    let .Some(m)=board.db.sqlite.membership(scope,uid)? else {fail Error.RevokedCredential}
+    if !m.active || role_rank(m.role)==0u8 {fail Error.RevokedCredential}
+    board.auth.policy.Membership{id:m.membership_id.clone(),user_id:m.user_id.clone(),workspace_id:board.db.sqlite.workspace(scope),role:m.role.clone(),active:m.active}
+}
+priv fn actual_service(scope:board.db.sqlite.Scope,actor_id:str) -> board.auth.policy.ServiceIdentity needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(s)=board.db.sqlite.service_identity(scope,actor_id)? else {fail Error.RevokedCredential}
+    if !s.active || (s.role!="member" && s.role!="viewer") || !board.db.sqlite.delegated_service_single_workspace(scope,actor_id)? {fail Error.RevokedCredential}
+    board.auth.policy.ServiceIdentity{actor_id:s.actor_id.clone(),workspace_id:board.db.sqlite.workspace(scope),role:s.role.clone(),active:s.active}
+}
+priv struct Recipient {
+    kind:board.auth.policy.PrincipalKind,
+    actor:board.db.sqlite.Actor,
+    owner:Option<board.auth.policy.Membership>,
+    human_actor:Option<str>,
+    service:Option<board.auth.policy.ServiceIdentity>,
+    rank:u8,
+}
+priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> Recipient needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(a)=board.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.NotFound}
+    if !a.active || a.user_id is .Some(_) {fail Error.RevokedCredential}
+    if a.kind=="agent" {
+        let .Some(uid)=owner else {fail Error.InvalidCredential}
+        if service is .Some(_) {fail Error.InvalidCredential}
+        let m=membership(scope,uid)?
+        let .Some(h)=board.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
+        if !h.active || h.actor_id==a.actor_id {fail Error.RevokedCredential}
+        Recipient{kind:.Agent,actor:a,owner:.Some(m.clone()),human_actor:.Some(h.actor_id.clone()),service:.None,rank:role_rank(m.role)}
+    } else if a.kind=="service" {
+        if owner is .Some(_) || service!=.Some(actor_id.clone()) {fail Error.InvalidCredential}
+        let s=actual_service(scope,actor_id)?
+        Recipient{kind:.Service,actor:a,owner:.None,human_actor:.None,service:.Some(s.clone()),rank:role_rank(s.role)}
+    } else {fail Error.InvalidCredential}
+}
+priv fn policy_grant(scope:board.db.sqlite.Scope,row:board.db.sqlite.Delegation) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let ids=board.db.sqlite.delegated_channel_ids(scope,row.grant_id)?
+    if !row.restricted_channels && ids.len()>0u64 {fail Error.AuthUnavailable}
+    board.auth.policy.Grant{id:row.grant_id.clone(),actor_id:row.actor_id.clone(),workspace_id:board.db.sqlite.workspace(scope),
+        owner_user_id:row.owner_user_id.clone(),service_actor_id:row.service_actor_id.clone(),scopes:parse_scopes(row.scopes_json)?,channel_ids:if row.restricted_channels {.Some(ids)} else {.None},expires_at:row.expires_ms,revoked:row.revoked_ms is .Some(_)}
+}
+priv fn get_grant(scope:board.db.sqlite.Scope,id:str) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let .Some(g)=board.db.sqlite.auth_grant(scope,id)? else {fail Error.NotFound}
+    policy_grant(scope,g)?
+}
+priv fn live_grant(scope:board.db.sqlite.Scope,id:str) -> (board.auth.policy.Grant,Recipient) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let g=get_grant(scope,id)?
+    if g.revoked {fail Error.RevokedCredential}
+    if board.db.sqlite.clock_ms(scope)>=g.expires_at {fail Error.ExpiredCredential}
+    let r=recipient(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
+    let (_,matching)=board.db.sqlite.delegated_actor_binding(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
+    if !matching {fail Error.InvalidCredential}
+    (g,r)
+}
+// A5 current_grant: authoritative snapshot, scopes narrowed by actual current
+// role (not old grant or token), never union privileges. H2 still needs fresh
+// browser consent and A5 code/client transaction, not merely this read.
+pub fn current_grant(scope:board.db.sqlite.Scope,id:str) -> GrantSnapshot needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let (g,r)=live_grant(scope,id)?
+    let scopes:Vec<str>=[]
+    for s in g.scopes {if scope_rank(s)>0u8 && scope_rank(s)<=r.rank {scopes.push(s.clone())}}
+    if scopes.len()==0u64 {fail Error.RevokedCredential}
+    GrantSnapshot{grant_id:g.id.clone(),actor_id:g.actor_id.clone(),kind:r.actor.kind.clone(),workspace_id:g.workspace_id.clone(),on_behalf_of_user_id:g.owner_user_id.clone(),scopes,expires_ms:g.expires_at,channel_ids:g.channel_ids.clone()}
+}
+priv fn grant_channels(scope:board.db.sqlite.Scope,admin:board.auth.accounts.Principal,r:Recipient,ids:Option<Vec<str>>) -> Vec<board.auth.policy.Channel> needs {sql.Db} fails {Error,sql.Error} {
+    let out:Vec<board.auth.policy.Channel>=[]
+    if ids is .Some(list) {
+        if !valid_set(list,500u64) {fail Error.InvalidInput}
+        for id in list {
+            let .Some(ch)=board.db.sqlite.channel(scope,id)? else {fail Error.NotFound}
+            let users:Vec<str>=[]
+            let services:Vec<str>=[]
+            if ch.visibility=="restricted" {
+                // Neither admin nor recipient obtains implicit restricted access.
+                if board.db.sqlite.channel_access(scope,id,admin.actor_id)? {users.push(admin.user_id.clone())}
+                if r.owner is .Some(m) {
+                    let .Some(h)=r.human_actor else {fail Error.AuthUnavailable}
+                    if m.user_id!=admin.user_id && board.db.sqlite.channel_access(scope,id,h)? {users.push(m.user_id.clone())}
+                }
+                if r.service is .Some(s) {if board.db.sqlite.channel_access(scope,id,s.actor_id)? {services.push(s.actor_id.clone())}}
+            }
+            out.push(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:id.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+        }
+    }
+    out
+}
+priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<board.auth.policy.Channel>,expiry:i64) -> board.auth.policy.DelegationRequest {
+    board.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),channels:channels.clone(),expires_at:expiry}
+}
+// Actor registration is explicitly operator-owned outside this API. A first
+// binding requires authorized human admin; later self-delegation of that same
+// pre-registered workspace actor can be done by its active member owner.
+pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    if !valid_id(req.actor_id) {fail Error.InvalidInput}
+    input_scopes(req.scopes)?
+    let id=board.auth.trust.new_token()?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> GrantSnapshot {
+        let ctx=board.workspaces.browser_context(scope,h,rid)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        let service:Option<str>=if req.owner_user_id is .None {.Some(req.actor_id.clone())} else {.None}
+        let r=recipient(scope,req.actor_id,req.owner_user_id,service)?
+        let (bound,matching)=board.db.sqlite.delegated_actor_binding(scope,req.actor_id,req.owner_user_id,service)?
+        if !matching {fail Error.NotFound}
+        if !bound {
+            let .Some(m)=ctx.membership else {fail Error.NotFound}
+            if role_rank(m.role)<3u8 {fail Error.Forbidden}
+        }
+        let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
+        let t=board.workspaces.workspace_target(scope)?
+        t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
+        t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
+        let _=board.workspaces.consume(ctx,"grant.create",t)?
+        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids is .Some(_),expires_ms:expiry,revoked_ms:.None})?
+        if req.channel_ids is .Some(ids) {for ch in ids {if !board.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
+        current_grant(scope,id)?
+    })?
+}
+
+// Manual native credentials are local-cli only. Remote access issuance is A5
+// OAuth code/consent transaction, never a handwritten bearer bypass.
+pub fn issue_local(h:board.auth.accounts.Principal,rid:str,ws:str,id:str,audience:str,scopes:Vec<str>,ttl:i64) -> IssuedCredential needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    if audience.len()==0u64 || audience.len()>2048u64 {fail Error.InvalidInput}
+    input_scopes(scopes)?
+    let token=board.auth.trust.new_token()?
+    let cid=board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> IssuedCredential {
+        let ctx=board.workspaces.browser_context(scope,h,rid)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        let (g,r)=live_grant(scope,id)?
+        let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),ttl,3600000i64)?
+        if expiry>g.expires_at {fail Error.InvalidInput}
+        let t=board.workspaces.workspace_target(scope)?
+        t.object_id=.Some(g.id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
+        t.delegation_request=.Some(request(r,scopes,g.channel_ids,grant_channels(scope,h,r,g.channel_ids)?,expiry))
+        let _=board.workspaces.consume(ctx,"credential.issue",t)?
+        board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:cid.clone(),actor_id:g.actor_id.clone(),kind:"local-cli",audience:audience.clone(),scopes_json:std.json.encode(scopes),expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.Some(g.id.clone())},digest)?
+        IssuedCredential{credential_id:cid.clone(),token:token.clone(),expires_ms:expiry}
+    })?
+}
+
+priv fn revoke_authority(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,id:str) -> board.auth.policy.Grant needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    let ctx=board.workspaces.browser_context(scope,h,rid)?
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let g=get_grant(scope,id)?
+    let t=board.workspaces.workspace_target(scope)?
+    t.object_id=.Some(id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
+    let _=board.workspaces.consume(ctx,"grant.revoke",t)?
+    g
+}
+pub fn revoke_grant(h:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> bool {
+        let _=revoke_authority(scope,h,rid,id)?
+        board.db.sqlite.revoke_grant(scope,id)?
+    })?
+}
+pub fn revoke_credential(h:board.auth.accounts.Principal,rid:str,ws:str,grant_id:str,cid:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> bool {
+        let g=revoke_authority(scope,h,rid,grant_id)?
+        let .Some(c)=board.db.sqlite.auth_credential(scope,cid,g.actor_id)? else {fail Error.NotFound}
+        if c.grant_id!=.Some(g.id.clone()) || c.workspace_id!=.Some(ws.clone()) || (c.kind!="local-cli" && c.kind!="board-access") {fail Error.NotFound}
+        board.db.sqlite.revoke_credential(scope,cid,g.actor_id)?
+    })?
+}
+
+// Adapter-authenticated access is rechecked through digest and current grant.
+// For MCP HTTP, A5 must validate its client/code/issuer linkage FIRST and supply
+// this private proof through `verify_mcp_digest`; do not call local token API.
+priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    if board.db.sqlite.workspace(scope)!=v.workspace_id {fail Error.InvalidCredential}
+    if !valid_id(rid) {fail Error.AuthUnavailable}
+    let .Some(c)=board.db.sqlite.scoped_delegated_credential(scope,v.digest)? else {fail Error.RevokedCredential}
+    if c.credential_id!=v.credential_id || c.actor_id!=v.actor_id || c.grant_id!=.Some(v.grant_id.clone()) || c.workspace_id!=.Some(v.workspace_id.clone()) || c.audience!=v.audience {fail Error.InvalidCredential}
+    let kind:board.auth.policy.CredentialKind=match (c.kind,v.transport) {
+        ("local-cli",.Cli) | ("local-cli",.Stdio)=>.LocalCli,
+        ("board-access",.McpHttp)=>.BoardAccess,
+        _=>fail Error.InvalidCredential,
+    }
+    let (g,r)=live_grant(scope,v.grant_id)?
+    if g.actor_id!=c.actor_id || c.expires_ms>g.expires_at {fail Error.InvalidCredential}
+    let scopes=parse_scopes(c.scopes_json)?
+    for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
+    let user:Option<board.auth.policy.User>=match r.owner {.Some(m)=>.Some(board.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
+    let ctx=board.auth.policy.AuthContext{available:true,transaction_id:std.json.encode(board.db.sqlite.scope_transaction_id(scope)),request_id:rid.clone(),now:board.db.sqlite.clock_ms(scope),expected_audience:v.audience.clone(),transport:v.transport,
+        principal:.Some(board.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
+        credential:.Some(board.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),allow_workspace_create:false}
+    if board.auth.policy.revalidate(ctx) is .Some(e) {fail e}
+    ctx
+}
+
+priv fn verify_digest(scope:board.db.sqlite.Scope,digest:str,audience:str,transport:board.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    if audience.len()==0u64 || audience.len()>2048u64 {fail Error.InvalidCredential}
+    let .Some(c)=board.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
+    let .Some(gid)=c.grant_id else {fail Error.InvalidCredential}
+    let v=VerifiedAccess{workspace_id:board.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone()}
+    let _=check_context(scope,v,rid)?
+    v
+}
+
+pub fn authenticate_local(ws:str,token:str,audience:str,transport:board.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error,board.auth.trust.Error} {
+    if token=="" {fail Error.AuthRequired}
+    if transport!=board.auth.policy.Transport.Cli && transport!=board.auth.policy.Transport.Stdio {fail Error.InvalidCredential}
+    let digest=try {board.auth.trust.token_digest(token)?} catch {
+        board.auth.trust.Error.InvalidInput=>fail Error.InvalidCredential,
+        _=>fail Error.AuthUnavailable,
+    }
+    try {board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> VerifiedAccess {verify_digest(scope,digest,audience,transport,rid)?})?} catch {
+        sql.Error.NotFound | Error.NotFound=>fail Error.InvalidCredential,
+        _=>?,
+    }
+}
+// Trusted A5 adapter only: digest comes from its validated opaque access token,
+// with exact credential ID already verified by client/code/issuer linkage.
+// This is not a public bearer verifier and does not issue access tokens.
+pub fn verify_mcp_digest(scope:board.db.sqlite.Scope,digest:str,credential_id:str,audience:str,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    let v=verify_digest(scope,digest,audience,.McpHttp,rid)?
+    if v.credential_id!=credential_id {fail Error.InvalidCredential}
+    v
+}
+pub fn revalidate(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    check_context(scope,v,rid)?
+}
+
+// Resolve exact actual channel row with delegator's human actor or service
+// ACL. A3's grant allowlist and current role are checked by fresh permit.
+pub fn channel_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,channel_id:str) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(ch)=board.db.sqlite.channel(scope,channel_id)? else {fail Error.NotFound}
+    let .Some(p)=ctx.principal else {fail Error.AuthRequired}
+    let users:Vec<str>=[]
+    let services:Vec<str>=[]
+    if ch.visibility=="restricted" {
+        if p.kind==board.auth.policy.PrincipalKind.Agent {
+            let .Some(uid)=p.on_behalf_of_user_id else {fail Error.InvalidCredential}
+            let .Some(h)=board.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
+            if h.active && board.db.sqlite.channel_access(scope,channel_id,h.actor_id)? {users.push(uid.clone())}
+        } else if p.kind==board.auth.policy.PrincipalKind.Service {
+            if board.db.sqlite.channel_access(scope,channel_id,p.actor_id)? {services.push(p.actor_id.clone())}
+        } else {fail Error.InvalidCredential}
+    }
+    let t=board.workspaces.workspace_target(scope)?
+    t.channel_id=.Some(ch.channel_id.clone())
+    t.channel=.Some(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:ch.channel_id.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+    t
+}
+pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id:str,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.auth.policy.AuthError,board.workspaces.Error,sql.Error,board.db.sqlite.Error} {
+    let ctx=revalidate(scope,v,rid)?
+    let t=channel_target(scope,ctx,id)?
+    board.workspaces.consume(ctx,op,t)?
+}
