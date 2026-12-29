@@ -13,11 +13,12 @@ CURSOR=base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
 MCP_HELPER=os.environ["A5_HELPER"]
 
 class Page(HTMLParser):
-    def __init__(self):super().__init__();self.inputs={};self.options=[]
+    def __init__(self):super().__init__();self.inputs={};self.options=[];self.links={}
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
         if tag=="input" and "name" in a:self.inputs[a["name"]]=a.get("value","")
         if tag=="option":self.options.append(a.get("value"))
+        if tag=="a" and "id" in a:self.links[a["id"]]=a
 
 class HttpOAuth(unittest.TestCase):
     def open_db(self):
@@ -134,6 +135,41 @@ class HttpOAuth(unittest.TestCase):
         # Normal bad input remains a standards error, not logged as unavailability.
         self.mcp_helper=MCP_HELPER
         r=self.exchange(q,sentinel,verifier);self.assertEqual(r['status'],400);self.assertEqual(self.last_stderr,"")
+    def test_browser_continuation_exact_callback_and_denial(self):
+        # Browser Accept explicitly opts into a first-party continuation; raw
+        # protocol clients retain the conventional 303 (other tests).
+        for approved in (True,False):
+            q,verifier=self.query();f=self.review(q);f['decision']='approve' if approved else 'deny'
+            r=self.form('/oauth/authorize',f,origin=ORIGIN,extra='Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n')
+            self.assertEqual(r['status'],200);self.assertNotIn('Location:',r['headers'])
+            self.assertIn("default-src 'none'; script-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",r['headers'])
+            self.assertIn('Referrer-Policy: no-referrer',r['headers']);self.assertIn('Cache-Control: no-store',r['headers']);self.assertIn('X-Frame-Options: DENY',r['headers'])
+            p=Page();p.feed(r['body']);link=p.links['oauth-continuation'];self.assertEqual(link['rel'],'noreferrer noopener')
+            self.assertIn('/oauth/consent.js',r['body']);self.assertNotIn('https://attacker.invalid',r['body'])
+            u=urlsplit(link['href']);self.assertEqual((u.scheme,u.netloc,u.path),('http','127.0.0.1:8765','/callback'));response=parse_qs(u.query)
+            self.assertEqual(response['state'],[q['state']]);self.assertEqual(response['iss'],[ORIGIN]);self.assertEqual(self.last_stderr,'')
+            if approved:
+                self.assertEqual(set(response),{'code','state','iss'});token=self.json_response(self.exchange(q,response['code'][0],verifier))['access_token'];self.assertEqual(self.m2(token)['actor'],self.agent)
+            else:self.assertEqual(response,{'error':['access_denied'],'state':[q['state']],'iss':[ORIGIN]})
+
+    def test_browser_continuation_rejects_malformed_or_foreign_location(self):
+        helper=Path(self.temp.name)/'continuation-fixture';helper.mkdir(mode=0o700)
+        original=Path(MCP_HELPER).read_text();shutil.copyfile(Path(MCP_HELPER).with_name('authorization.py'),helper/'authorization.py')
+        self.mcp_helper=str(helper/'helper.py')
+        for replacement in (
+            "https://attacker.invalid/callback?code="+"A"*48+"&state=synthetic-secret&iss=https%3A%2F%2Fboard.example.invalid",
+            REDIRECT+"?code="+"A"*48+"&state=wrong-synthetic-state&iss=https%3A%2F%2Fboard.example.invalid",
+        ):
+            # Original provider commits real code, then synthetic helper changes
+            # only the wire Location. Native must not render a navigation link.
+            mutated=original.replace('value=dispatch(read_frame())',"request=read_frame()\n        value=plain(dispatch(request))\n        if request['operation']=='authorize': value['headers']=[[k,"+repr(replacement)+" if k.lower()=='location' else x] for k,x in value['headers']]")
+            target=Path(self.mcp_helper);target.write_text(mutated);target.chmod(0o600)
+            q,_=self.query();f=self.review(q);r=self.form('/oauth/authorize',f,origin=ORIGIN,extra='Accept: text/html\r\n')
+            self.assertEqual(self.json_response(r,503),{'error':'temporarily_unavailable'});self.assertNotIn('Location:',r['headers']);self.assertNotIn(replacement,r['body']+r['headers']+self.last_stderr)
+            self.assertEqual(self.last_stderr,'oauth route=authorize_post stage=post_transaction_response class=adapter_invalid status=503\n')
+        self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes'),[(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(0,)])
+
     def test_metadata_signed_consent_pkce_and_m2_revocation(self):
         for path in ("/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource/mcp"):
             r=self.get(path,auth=False);v=self.json_response(r);self.assertIn("no-store",r["headers"])

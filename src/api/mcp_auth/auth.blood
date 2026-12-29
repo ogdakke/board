@@ -153,7 +153,7 @@ priv fn html(status:u16,body:str,redirect_origin:str="") -> http.Response {
     let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Board authorization</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:5vh auto;padding:1.2rem;color:#20242a;background:#fafafa}main{background:white;border:1px solid #dedfe4;border-radius:12px;padding:1.5rem}h1{font-size:1.45rem}p,li{line-height:1.5}label{display:block;margin:1rem 0}select{width:100%;padding:.55rem;border:1px solid #aaa;border-radius:6px}button{padding:.65rem 1rem;margin:.5rem .3rem .5rem 0;border-radius:6px;border:1px solid #888;background:white}button[value=approve]{background:#20242a;color:white}button:disabled{opacity:.5}small{overflow-wrap:anywhere;display:block}</style></head><body><main>${body}</main></body></html>"
     reply(status,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self' ${redirect_origin}; base-uri 'none'; frame-ancestors 'none'\r\n","strict-origin")
 }
-priv const script:str="(()=>{'use strict';const f=document.querySelector('#consent'),e=document.querySelector('#status');if(!f)return;for(const b of f.querySelectorAll('button'))b.disabled=false;f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;for(const b of f.querySelectorAll('button'))b.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'});const s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';for(const b of f.querySelectorAll('button'))b.disabled=false}})})();"
+priv const script:str="(()=>{'use strict';const next=document.querySelector('#oauth-continuation');if(next instanceof HTMLAnchorElement){location.replace(next.href);return}const f=document.querySelector('#consent'),e=document.querySelector('#status');if(!f)return;for(const b of f.querySelectorAll('button'))b.disabled=false;f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;for(const b of f.querySelectorAll('button'))b.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'});const s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';for(const b of f.querySelectorAll('button'))b.disabled=false}})})();"
 
 @derive(std.Json)
 priv struct Seal {purpose:str,issuer:str,session_credential_id:str,request_digest:str,choices_digest:str,expires_ms:i64}
@@ -237,6 +237,71 @@ priv fn consent_form(req:http.Request) -> Form fails {Error} {
     if f.query.len()>16384u64||f.choice.len()>3u64||(f.decision!="approve"&&f.decision!="deny") {fail Error.InvalidRequest}
     f
 }
+// A browser may follow the registered client's callback through its own
+// redirect chain. Chromium applies the original form-action policy across
+// that entire chain and can report the INITIAL same-origin POST as blocked.
+// A first-party HTML navigation decouples the validated consent form from the
+// client's later navigation without adding external CSP sources. Ordinary
+// non-browser clients keep the existing standard 303 response.
+priv fn wants_html(req:http.Request)->bool {
+    let .Value{value}=header(req,"accept") else {return false}
+    for item in value.split(",") {
+        if std.text.trim(item).eq_ignore_ascii_case("text/html") {return true}
+    }
+    false
+}
+priv fn continuation_location(c:Config,query:str,v:std.json.Value,approved:bool)->str fails {Error} {
+    let params=try {http.parse_query_pairs(query)?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    let registered:Option<str>=.None
+    let state:Option<str>=.None
+    for (k,x) in params {
+        if k=="redirect_uri" {if registered.is_some() {fail Error.ResponseAdapterUnavailable};registered=.Some(x.clone())}
+        if k=="state" {if state.is_some() {fail Error.ResponseAdapterUnavailable};state=.Some(x.clone())}
+    }
+    let .Some(target)=registered else {fail Error.ResponseAdapterUnavailable}
+    let .Some(expected_state)=state else {fail Error.ResponseAdapterUnavailable}
+    // The operator registration forbids query/fragment/userinfo. Preserve an
+    // exact pre-existing query if present in legacy validated registrations;
+    // never accept a normalized or different callback path/origin.
+    let u=try {std.url.parse(target)?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    if u.userinfo!=""||u.fragment.is_some()||u.host=="" {fail Error.ResponseAdapterUnavailable}
+    let prefix=if u.query.is_some() {"${target}&"} else {"${target}?"}
+    let r=try {std.json.decode<OAuthReply>(v.encode())?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    let loc:Option<str>=.None
+    for h in r.headers {
+        if h.len()==2u64&&h[0].eq_ignore_ascii_case("Location") {
+            if loc.is_some() {fail Error.ResponseAdapterUnavailable};loc=.Some(h[1].clone())
+        }
+    }
+    let .Some(location)=loc else {fail Error.ResponseAdapterUnavailable}
+    if !safe_header(location)||std.text.contains(location,"#") {fail Error.ResponseAdapterUnavailable}
+    let tail=std.text.strip_prefix(location,prefix)??fail Error.ResponseAdapterUnavailable
+    let returned=try {http.parse_query_pairs(tail)?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    if returned.len()!=3u64 {fail Error.ResponseAdapterUnavailable}
+    let got_state:Option<str>=.None
+    let got_issuer:Option<str>=.None
+    let got_result=false
+    for (k,x) in returned {
+        match k {
+            "state"=>{if got_state.is_some() {fail Error.ResponseAdapterUnavailable};got_state=.Some(x.clone())},
+            "iss"=>{if got_issuer.is_some() {fail Error.ResponseAdapterUnavailable};got_issuer=.Some(x.clone())},
+            "code"=>{
+                if got_result||!approved||x.len()!=48u64 {fail Error.ResponseAdapterUnavailable}
+                let bs:[u8]=x
+                for b in bs {if !((b>=48u8&&b<=57u8)||(b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)) {fail Error.ResponseAdapterUnavailable}}
+                got_result=true
+            },
+            "error"=>{if got_result||approved||x!="access_denied" {fail Error.ResponseAdapterUnavailable};got_result=true},
+            _=>fail Error.ResponseAdapterUnavailable,
+        }
+    }
+    if !got_result||got_state!=.Some(expected_state)||got_issuer!=.Some(c.oauth.origin.clone()) {fail Error.ResponseAdapterUnavailable}
+    location
+}
+priv fn continuation_html(location:str)->http.Response {
+    let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Continue authorization</title></head><body><main><h1>Continue to your app</h1><p>Your authorization decision was recorded. If you are not redirected, use the link below.</p><a id=\"oauth-continuation\" href=\"${escaped(location)}\" rel=\"noreferrer noopener\">Continue to your app</a></main><script src=\"/oauth/consent.js\" defer></script></body></html>"
+    reply(200u16,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'\r\n","no-referrer")
+}
 priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.query().len()!=0u64 {fail Error.InvalidRequest}
     let f=consent_form(req)?
@@ -249,7 +314,9 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
     if index>=review.choices.len() {fail Error.Forbidden}
     let response=try {board.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?} catch {board.auth.mcp.Error.InvalidInput | sql.Error.Constraint=>fail Error.Forbidden,board.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
-    committed_reply(req.route_id,response)?
+    let adapted=committed_reply(req.route_id,response)?
+    if adapted.status==303u16&&wants_html(req) {return continuation_html(continuation_location(c,f.query,response,f.decision=="approve")?)}
+    adapted
 }
 priv fn committed_reply(route:u32,v:std.json.Value)->http.Response needs {std.sys.Stdio} fails {Error} {
     let response=try {provider_reply(v)?} catch {_=>fail Error.ResponseAdapterUnavailable}
