@@ -1,0 +1,79 @@
+'Plasma.Protocol.ready_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.supported_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.discovery_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.discovery_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.discovery_private_immediate' does not depend on any axioms
+'Plasma.Protocol.unauthenticated_discovery' depends on axioms: [propext]
+'Plasma.Protocol.dispatch_requires_current' depends on axioms: [propext]
+'Plasma.Protocol.dispatch_bundle' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.stale_catalog_never_grants' depends on axioms: [propext]
+'Plasma.Protocol.file_valid_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.visible_sound' depends on axioms: [propext]
+'Plasma.Protocol.visible_file_exact' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.listed_is_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.got_is_listed' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.read_exact' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.unique_nodup' depends on axioms: [propext]
+'Plasma.Protocol.flatMap_sublist' depends on axioms: [propext]
+'Plasma.Protocol.visible_sublist' depends on axioms: [propext]
+'Plasma.Protocol.matching_file_sublist' depends on axioms: [propext]
+'Plasma.Protocol.unique_key_singleton' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.complete_method' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.list_enables_read_and_get' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.visible_readable' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.entry_uri_canonical' depends on axioms: [propext]
+'Plasma.Protocol.canonical_skill_root_injective' does not depend on any axioms
+'Plasma.Protocol.listed_get_exact' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.listed_roundtrip' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.method_roundtrip' does not depend on any axioms
+'Plasma.Protocol.parsed_exact' depends on axioms: [propext]
+'Plasma.Protocol.accepted_call_current' depends on axioms: [propext]
+'Plasma.Protocol.unknown_exact_method' depends on axioms: [propext]
+'Plasma.Protocol.extension_exact' depends on axioms: [propext]
+'Plasma.Protocol.ready_exact_handler' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.revoked_uri_no_read' depends on axioms: [propext, Quot.sound]
+'Plasma.Protocol.revoked_get_no_read' depends on axioms: [propext]
+'Plasma.Protocol.Examples.full_bundle' does not depend on any axioms
+'Plasma.Protocol.Examples.full_exact_extensions' does not depend on any axioms
+'Plasma.Protocol.Examples.no_discovery_when_unauthenticated' does not depend on any axioms
+'Plasma.Protocol.Examples.no_discovery_without_handler' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_event_stream_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_event_poll_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_event_list_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_shared_read_no_skills' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_skill_get_no_skills' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_skill_list_no_skills' does not depend on any axioms
+'Plasma.Protocol.Examples.denied_stream_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.denied_binary_method_no_skills' does not depend on any axioms
+'Plasma.Protocol.Examples.duplicated_method_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.disabled_method_no_events' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_call_no_tools' does not depend on any axioms
+'Plasma.Protocol.Examples.missing_resource_template_no_resources' does not depend on any axioms
+'Plasma.Protocol.Examples.unregistered_extension_no_fallback' does not depend on any axioms
+'Plasma.Protocol.Examples.unsupported_tasks_no_fallback' does not depend on any axioms
+'Plasma.Protocol.Examples.no_legacy_initialize' does not depend on any axioms
+'Plasma.Protocol.Examples.no_method_alias' does not depend on any axioms
+'Plasma.Protocol.Examples.partial_bundle_dispatch_denied' does not depend on any axioms
+'Plasma.Protocol.Examples.stale_discovery_does_not_authorize' does not depend on any axioms
+'Plasma.Protocol.Examples.listed_exact' depends on axioms: [propext]
+'Plasma.Protocol.Examples.get_matches_list' depends on axioms: [propext]
+'Plasma.Protocol.Examples.exact_binary' depends on axioms: [propext]
+'Plasma.Protocol.Examples.exact_root' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_unknown_resource' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_unknown_skill' depends on axioms: [propext]
+'Plasma.Protocol.Examples.whole_entry_filtered_after_revocation' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_escape' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_traversal' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_segment_alias' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_uri_alias' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_wrong_digest' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_uppercase_digest' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_wrong_size' depends on axioms: [propext]
+'Plasma.Protocol.Examples.digest_alone_not_enough' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_duplicate_file' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_duplicate_entry' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_missing_root' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_wrong_frontmatter' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_empty_description' depends on axioms: [propext]
+'Plasma.Protocol.Examples.no_dynamic_unknown_package' depends on axioms: [propext]
+'Plasma.Protocol.Examples.exact_manifest_roundtrip' depends on axioms: [propext, Quot.sound]

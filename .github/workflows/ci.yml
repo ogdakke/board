@@ -79,6 +79,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/s3-test"
           "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
           "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$RUNNER_TEMP/board" --revision "$(git rev-parse HEAD)" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native "$D2_PG_NATIVE" --weed "$RUNNER_TEMP/seaweed/weed" --scratch "$RUNNER_TEMP/service-smoke"
+      - name: Actual native authorized B5 search on both databases
+        run: |
+          "$RUNNER_TEMP/s3-test/bin/python" tests/b5/live.py --binary "$RUNNER_TEMP/board" --revision "$(git rev-parse HEAD)" --auth-venv "$RUNNER_TEMP/service-auth" --pg-native "$D2_PG_NATIVE" --scratch "$RUNNER_TEMP/service-smoke"
       - name: Required actual native C2 HTTP cases
         run: python3 tests/c2/live_native.py "$RUNNER_TEMP/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Design acceptance contract

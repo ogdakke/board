@@ -42,6 +42,29 @@ assert data==b'deliberate fixture negative'
 print(json.dumps({'id':a.case,'inputSha256':hashlib.sha256(data).hexdigest(),'verdict':'rejected','reason':'expected-defect'}))
 """
 
+def oci_archive(path,defect=None):
+    """Complete content-addressed synthetic OCI fixture; never a product image."""
+    def desc(media,raw):
+        return {"mediaType":media,"size":len(raw),"digest":"sha256:"+hashlib.sha256(raw).hexdigest()}
+    layer=b"synthetic layer bytes"
+    ld=desc("application/vnd.oci.image.layer.v1.tar",layer)
+    config=json.dumps({"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[ld["digest"]]}}).encode()
+    cd=desc("application/vnd.oci.image.config.v1+json",config)
+    m={"schemaVersion":2,"config":cd,"layers":[ld]}
+    if defect=="manifest-missing-config":del m["config"]
+    if defect=="manifest-missing-layers":del m["layers"]
+    if defect=="layer-size":m["layers"]=[dict(ld,size=ld["size"]+1)]
+    manifest=json.dumps(m).encode();md=desc("application/vnd.oci.image.manifest.v1+json",manifest)
+    index=json.dumps({"schemaVersion":2,"manifests":[md]}).encode()
+    nodes=[("index.json",index),("blobs/sha256/"+md["digest"][7:],manifest)]
+    if defect!="missing-config":nodes.append(("blobs/sha256/"+cd["digest"][7:],config))
+    if defect!="missing-layer":nodes.append(("blobs/sha256/"+ld["digest"][7:],(b"x"+layer[1:]) if defect=="tampered-layer" else layer))
+    if defect=="duplicate-member":nodes.append(("./blobs/sha256/"+cd["digest"][7:],config))
+    with tarfile.open(path,"w") as t:
+        for n,b in nodes:
+            ti=tarfile.TarInfo(n);ti.size=len(b);t.addfile(ti,io.BytesIO(b))
+    return md["digest"][7:]
+
 class Fixture:
     def __init__(self, base):
         self.checkout=base/"checkout"; self.root=base/"artifacts"
@@ -78,11 +101,7 @@ class Fixture:
         for ident,kind in self.policy["requiredBuildProducts"].items():
             f=self.root/"build"/ident
             if kind=="container-oci":
-                blob=b'{"schemaVersion":2}'; image=hashlib.sha256(blob).hexdigest()
-                index=json.dumps({"manifests":[{"digest":"sha256:"+image}]}).encode()
-                with tarfile.open(f,"w") as t:
-                    for n,b in [("index.json",index),("blobs/sha256/"+image,blob)]:
-                        ti=tarfile.TarInfo(n);ti.size=len(b);t.addfile(ti,io.BytesIO(b))
+                image=oci_archive(f)
                 products[ident]={"kind":kind,"path":ident,"sha256":g.digest(f),"imageDigest":image}
             else:
                 f.write_bytes(("synthetic "+ident).encode());products[ident]={"kind":kind,"path":ident,"sha256":g.digest(f)}
@@ -110,8 +129,8 @@ class Fixture:
                     "toolchain":"synthetic pinned compiler"}
             base_record={"header":header,"caller":None,"operation":"synthetic","args":{},"observation":{},"knowledge":None,"decisionTime":None,"happensAfter":[]}
             raw=[dict(base_record,sequence=1,kind="invocation",opId="op",caller={"principal":1,"actor":2,"authEpoch":3}),
-                 dict(base_record,sequence=2,kind="response",opId="op",knowledge="success"),
-                 dict(base_record,sequence=3,kind="durableReadback",opId="readback",happensAfter=["op"])]
+                 dict(base_record,sequence=2,kind="response",opId="op",caller={"principal":1,"actor":2,"authEpoch":3},knowledge="success",observation={"acknowledged":True}),
+                 dict(base_record,sequence=3,kind="durableReadback",opId="readback",happensAfter=["op"],observation={"scope":"synthetic durable readback","rows":[]})]
             p=self.root/slot/"trace.jsonl";p.write_text("".join(json.dumps(r)+"\n" for r in raw))
             c={k:req[k] for k in ("scenario","adapter","adapterVersion","backend","storage","client","layer","artifact")}
             c.update(id=ident,artifactSha256=products["native-release"]["sha256"],traceRunId=header["runId"],
@@ -231,6 +250,43 @@ class GateTests(unittest.TestCase):
         self.f.mutate_trace(lambda rows: rows[1].update(decisionTime={"lower":5,"upper":4}));self.blocked("invalid time")
     def test_predecessor_unknown(self):
         self.f.mutate_trace(lambda rows: rows[2].update(happensAfter=["missing"]));self.blocked("predecessor missing")
+    def test_response_operation_substitution(self):
+        self.f.mutate_trace(lambda rows: rows[1].update(operation="wrong"));self.blocked("response operation/caller mismatch")
+    def test_response_caller_substitution(self):
+        self.f.mutate_trace(lambda rows: rows[1].update(caller={"principal":10,"actor":10,"authEpoch":3}));self.blocked("response operation/caller mismatch")
+    def test_caller_malformed(self):
+        for caller in ("not-a-caller",{"principal":1,"actor":True,"authEpoch":3},{"principal":1,"actor":2,"authEpoch":-1}):
+            with self.subTest(caller=caller),tempfile.TemporaryDirectory() as t:
+                f=Fixture(pathlib.Path(t));f.mutate_trace(lambda rows: rows[0].update(caller=caller))
+                r=f.evaluate();self.assertEqual(r["verificationVerdict"],"blocked")
+                self.assertTrue(any("symbolic caller" in x["reason"] for x in r["blockers"]))
+    def test_future_causal_cycle(self):
+        self.f.mutate_trace(lambda rows: rows[0].update(happensAfter=["readback"]));self.blocked("predecessor missing")
+    def test_duplicate_nonoperation_id(self):
+        self.f.mutate_trace(lambda rows: rows[2].update(opId="op",happensAfter=[]));self.blocked("duplicate nonoperation ID")
+    def test_empty_readback(self):
+        self.f.mutate_trace(lambda rows: rows[2].update(observation={}));self.blocked("missing durable readback")
+    def test_empty_response(self):
+        self.f.mutate_trace(lambda rows: rows[1].update(observation={}));self.blocked("missing response observation")
+    def test_barrier_on_active_operation_not_completion(self):
+        case=self.f.manifests["f12"]["cases"][0]
+        p=self.f.root/"f12/trace.jsonl";rows=[json.loads(line) for line in p.read_text().splitlines()]
+        mark=dict(rows[0],kind="barrier",operation="synthetic marker",caller=None,observation={"scope":"test"})
+        rows.insert(1,mark)
+        for i,row in enumerate(rows,1):row["sequence"]=i
+        p.write_text("".join(json.dumps(r)+"\n" for r in rows));case["recordCount"]=len(rows)
+        counts=g.trace_headers(p,case,self.f.trust,self.f.contracts);self.assertEqual(counts["barrier"],1)
+        # A marker sharing the invocation ID cannot establish completion.
+        second=dict(rows[0],opId="second",happensAfter=["op"])
+        rows.insert(2,second)
+        for i,row in enumerate(rows,1):row["sequence"]=i
+        p.write_text("".join(json.dumps(r)+"\n" for r in rows));case["recordCount"]=len(rows)
+        with self.assertRaisesRegex(g.GateError,"predecessor missing"):g.trace_headers(p,case,self.f.trust,self.f.contracts)
+    def test_oci_all_referenced_content_verified(self):
+        for defect in ("manifest-missing-config","manifest-missing-layers","missing-config","missing-layer","layer-size","tampered-layer","duplicate-member"):
+            with self.subTest(defect=defect),tempfile.TemporaryDirectory() as t:
+                p=pathlib.Path(t)/"image.tar";d=oci_archive(p,defect)
+                with self.assertRaises(g.GateError):g.verify_oci(p,d)
     def test_duplicate_raw_key(self):
         p=self.f.root/"f12/trace.jsonl";p.write_text(p.read_text().replace('"version": 1','"version": 999, "version": 1',1))
         self.f.manifests["f12"]["cases"][0]["traceSha256"]=g.digest(p);self.f.seal("f12");self.blocked("duplicate JSON key")

@@ -1,0 +1,45 @@
+{
+  "scope": "F8 model and actual pinned C6 illustrative fixture only; native refinement not run",
+  "parentVerification": "d8b129c858d4fe53c1f23257aa6d9717f3825e44",
+  "lean": "4.19.0 / 6caaee842e94",
+  "status": "pass",
+  "namedProofs": 79,
+  "filesSha256": {
+    "Spec/Protocol.lean": "ff60f125435e22294250d236d031ae3c839e2c54cc76f8724d54e7192fa6b616",
+    "Spec/Protocol/Examples.lean": "d0a7a0a8bb56a0f7814aed35d12fc963e7f195ce35f5bd1630508875fbabd054",
+    "tests/f8/Explore.lean": "77e695b02e82f15433413ef7fba7f2a066fe6bfe9d3e55b38b8a2208517aa9c5",
+    "tests/f8/Audit.lean": "c3d935d4dc69b069eda5f900f520b8286a01bf8f066223c821c5b1867875a4f1",
+    "tests/f8/check.py": "4d2abcb8b42f265e7e95ea40f8a5edf39c79c3619e89f18c763d9f549fe826b2",
+    "tests/f8/check.sh": "b3c576c5fd8c3d59cb29ecaf65dc2110f104f0e06f8f5d0c26f0a5130744e02c",
+    "tests/f8/proof-inventory.tsv": "25749a1d1aad5e075184637002991479824203537249810bf0069292c97f189f",
+    "evidence/f8/audit.txt": "4c719b8caf2ecc56edbeea5d2a4d72e493f504391b1446b8acf46cb59a60ba6a",
+    "evidence/f8/explore.json": "52746793cab6359581526f201a9f0dbb81bf6b22aca4f73eb04793da3fa427c1",
+    "evidence/f8/corpus-sha256.txt": "49448947c9723c6c17e53a63209a96b2352a72e85604f70f81949e15608e86fa"
+  },
+  "contractC6Sha256": "28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc",
+  "upstreamPins": {
+    "core": {
+      "repository": "modelcontextprotocol/modelcontextprotocol",
+      "revision": "b01915d4bbce59b39f65a36a89282f40e72921a4",
+      "path": "schema/2026-07-28/schema.json",
+      "sha256": "5f1f428cc8902fd3c3ecacf35dba3c1befe968a37767cc5e25d035764981f039"
+    },
+    "events": {
+      "repository": "modelcontextprotocol/ext-events",
+      "revision": "537c03d0815f422ce2b347651185164d53abbd32",
+      "path": "schema/beta/schema.json",
+      "sha256": "9ddab07ffa16820170ba750fb535de99404aba9798959c7ae70bb43a4f017a68"
+    },
+    "skills": {
+      "repository": "modelcontextprotocol/ext-skills",
+      "revision": "1556add740cef9fb4322ee084f6ecaa4574fdece",
+      "path": "schema/beta/schema.json",
+      "sha256": "75895cdbf0044e8286212326122b0daf731b99904b99972e449836777b7dbc57"
+    }
+  },
+  "illustrativeFixtureSha256": {
+    "tests/c6/wire.json": "6f9bec9801bff60553e9259c972b91953e3e8c1d7e6f142705b012e471ee2076",
+    "tests/c6/skill-fixture/SKILL.md": "635f17d35f6cdf43e737aae67df260512471771ee5049ab12d0e92997eee63d4",
+    "tests/c6/skill-fixture/example.bin": "b634adf2bb430fa427788fbdbb33365dc2d57c8d2e45cb8d934c2e535c6c19c8"
+  }
+}

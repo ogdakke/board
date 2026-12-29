@@ -207,12 +207,46 @@ priv fn invoke_in_transaction(g:board.db.sqlite.GlobalScope,installation: Instal
 // nor HTTP endpoint. The active actor and immutable registered redirect/scope
 // binding belong to the authoritative database. Authlib validates syntax on
 // use; an invalid operator registration can never authorize.
+priv fn operator_client_id(id:str) -> bool {
+    let bytes:[u8]=id
+    if bytes.len()==0u64||bytes.len()>128u64 {return false}
+    for b in bytes {
+        if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8) {return false}
+    }
+    true
+}
+// Deliberately narrower than OAuth preview: exact, canonical ASCII HTTPS
+// callback (or literal IPv4 loopback HTTP+explicit port); no userinfo, query,
+// fragment, percent escapes, or encoded separators. No redirect normalization.
+priv fn operator_redirect(r:str) -> bool fails {Error} {
+    let bs:[u8]=r
+    if bs.len()==0u64||bs.len()>2048u64 {return false}
+    for b in bs {if b<33u8||b>126u8||b==37u8||b==92u8||b==35u8||b==63u8||b==64u8 {return false}}
+    let u=try {std.url.parse(r)?} catch {_=>fail Error.InvalidInput}
+    if u.host==""||u.userinfo!=""||u.fragment.is_some()||u.query.is_some()||!u.path.starts_with("/") {return false}
+    if u.port==.Some(0u16) {return false}
+    let authority=if u.port is .Some(port) {"${u.host}:${port}"} else {u.host.clone()}
+    if r!="${u.scheme}://${authority}${u.path}" {return false}
+    if u.scheme=="http" {return u.host=="127.0.0.1"&&u.port.is_some()&&r.starts_with("http://127.0.0.1:")}
+    if u.scheme!="https"||!r.starts_with("https://") {return false}
+    let host:[u8]=u.host
+    if host.len()>253u64 {return false}
+    for b in host {if !((b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==46u8) {return false}}
+    true
+}
+priv fn validate_registration(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) fails {Error} {
+    if !operator_client_id(id)||actor.len()==0u64||actor.len()>128u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
+    let bytes:[u8]=name
+    for b in bytes {if b<32u8||b==127u8 {fail Error.InvalidInput}}
+    let seen:Vec<str>=[]
+    for r in redirects {if !operator_redirect(r)?||has_scope(seen,r) {fail Error.InvalidInput};seen.push(r.clone())}
+}
+priv fn register_client_tx(g:board.db.sqlite.GlobalScope,id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    validate_registration(id,actor,name,redirects,scopes)?
+    board.db.sqlite.oauth_register_client(g,board.db.sqlite.OAuthClient{client_id:id.clone(),actor_id:actor.clone(),display_name:name.clone(),redirect_uris_json:std.json.encode(redirects),scopes_json:std.json.encode(scopes),active:true})?
+}
 pub fn register_client(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    if id.len()==0u64||id.len()>128u64||actor.len()==0u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
-    for r in redirects {if r.len()==0u64||r.len()>2048u64 {fail Error.InvalidInput}}
-    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
-        board.db.sqlite.oauth_register_client(g,board.db.sqlite.OAuthClient{client_id:id.clone(),actor_id:actor.clone(),display_name:name.clone(),redirect_uris_json:std.json.encode(redirects),scopes_json:std.json.encode(scopes),active:true})?
-    })?
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {register_client_tx(g,id,actor,name,redirects,scopes)?})?
 }
 pub fn disable_client(id:str) -> bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> bool {board.db.sqlite.oauth_disable_client(g,id)?})?

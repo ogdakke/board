@@ -3,7 +3,7 @@ namespace board.messages
 // Browser-human slice only. A2 must authenticate unsafe requests (including
 // origin + CSRF) before this service; B1 revalidates the principal in D1.
 @derive(Copy, Eq, Show)
-pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge }
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound }
 
 pub enum PostTarget {
     Channel(str),
@@ -31,6 +31,9 @@ pub struct AuthorView {
 pub struct ReactionView {pub emoji:str,pub actor_id:str}
 
 @derive(std.Json)
+pub struct AttachmentView {pub id:str,pub name:str,@std.Json(rename:"type") pub media_type:str,pub size:u64}
+
+@derive(std.Json)
 pub struct MessageView {
     pub id:str,
     pub channel:str,
@@ -42,6 +45,7 @@ pub struct MessageView {
     pub author:AuthorView,
     pub reactions:Vec<ReactionView>,
     pub task:Option<board.tasks.TaskView>,
+    pub attachments:Vec<AttachmentView>,
     pub text:str,
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
@@ -72,7 +76,7 @@ priv fn valid_id(s:str) -> bool {
     true
 }
 
-priv fn valid_text(s:str) fails {Error} {
+priv fn valid_text_inner(s:str,allow_empty:bool) fails {Error} {
     let bs:[u8]=s
     let units=0u64
     let content=false
@@ -93,7 +97,26 @@ priv fn valid_text(s:str) fails {Error} {
             if !white { content=true }
         }
     }
-    if !content { fail Error.InvalidRequest }
+    if !content && !allow_empty { fail Error.InvalidRequest }
+}
+
+priv fn valid_text(s:str) fails {Error} {valid_text_inner(s,false)?}
+priv fn validate_attachments(ids:Vec<str>) fails {Error} {
+    if ids.len()>10u64 {fail Error.InvalidRequest}
+    let seen:Vec<str>=[]
+    for id in ids {if !valid_id(id) {fail Error.InvalidRequest};for old in seen {if old==id {fail Error.InvalidRequest}};seen.push(id.clone())}
+}
+priv fn attachment_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message)->Vec<AttachmentView> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if m.deleted {return []}
+    let rows=board.db.sqlite.attached_to(scope,m.message_id,11i64)?
+    if rows.len()>10u64 {fail Error.Corrupt}
+    let out:Vec<AttachmentView>=[]
+    for a in rows {
+        let size=a.size ?? fail Error.Corrupt
+        if size<0i64 || size>67108864i64 || a.channel_id!=m.channel_id || a.message_id!=.Some(m.message_id.clone()) || a.checksum.is_none() {fail Error.Corrupt}
+        out.push(AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})
+    }
+    out
 }
 
 // Portable literal-token encoding: ASCII word characters case-folded;
@@ -161,6 +184,20 @@ priv struct PostBinding {
     actor:board.auth.policy.ActorAttribution,
 }
 
+priv fn attach_all(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if ids.len()==0u64 {return}
+    let ctx=board.workspaces.browser_context(scope,p,rid)?
+    let ch=board.db.sqlite.channel(scope,b.channel_id)? ?? fail Error.AttachmentNotFound
+    for id in ids {
+        let row=board.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
+        if row.owner_actor_id!=b.actor.actor_id || row.channel_id!=b.channel_id || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=board.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
+        let t=board.workspaces.channel_target(scope,ctx,ch)?
+        t.object_id=.Some(id.clone());t.owner_actor_id=.Some(row.owner_actor_id.clone())
+        let actor=board.workspaces.consume(ctx,"attachment.upload",t)?
+        if actor.actor_id!=b.actor.actor_id || !board.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)? {fail Error.AttachmentNotFound}
+    }
+}
+
 // Resolve actual root and exact parent in the current write Scope. A3 binds
 // both references, not just a user-supplied parent or channel string.
 priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
@@ -184,17 +221,23 @@ priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,re
 
 // Digest normalized semantic fields via fixed positional JSON. No raw request
 // JSON formatting, transport headers or client-provided actor identity.
-priv fn digest(target:PostTarget,text:str) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn digest(target:PostTarget,text:str,ids:Vec<str>) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
     let fields:Vec<str>=match target {
         .Channel(path)=>["post.create","channel",path.clone(),text.clone()],
         .Reply{parent_id,after}=>["post.create","reply",parent_id.clone(),(after??"").clone(),text.clone()],
     }
+    if ids.len()>0u64 {fields.push("attachments/v1");for id in ids {fields.push(id.clone())}}
     board.auth.trust.sha256(std.json.encode(fields))?
 }
 
 // E1 owns the transaction, replay record and event, including rollback.
 pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostTarget,text:str,key:Option<str>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    valid_text(text)?
+    create_with_attachments(p,request_id,ws,target,text,key,[])?
+}
+
+pub fn create_with_attachments(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostTarget,text:str,key:Option<str>,ids:Vec<str>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    validate_attachments(ids)?
+    valid_text_inner(text,ids.len()>0u64)?
     if target is .Reply{parent_id,after} {
         if !valid_id(parent_id) {fail Error.InvalidRequest}
         if after is .Some(a) {if !valid_id(a) {fail Error.InvalidAfter}}
@@ -203,7 +246,7 @@ pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostT
     let thread_id=board.auth.trust.new_token()?
     let event_id=board.auth.trust.new_token()?
     let idem:Option<board.events.log.IdempotencyKey>=match key {
-        .Some(k)=>.Some(board.events.log.IdempotencyKey {key:k.clone(),digest:digest(target,text)?}),
+        .Some(k)=>.Some(board.events.log.IdempotencyKey {key:k.clone(),digest:digest(target,text,ids)?}),
         .None=>.None,
     }
     let prepared=board.interactions.prepare_mentions(text)?
@@ -231,12 +274,13 @@ pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostT
                     }
                 }
                 let resolved=board.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
-                valid_text(resolved.text)?
+                valid_text_inner(resolved.text,ids.len()>0u64)?
                 let terms=literal_terms(resolved.text)?
                 board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {
                     message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
                     actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone(),
                 })?
+                attach_all(scope,p,request_id,b,id,ids)?
                 board.db.sqlite.put_search(scope,id,terms)?
                 let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
                 let result=board.events.log.finish_message(scope,plan,true,event_id)?
@@ -347,7 +391,7 @@ priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
     let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -504,5 +548,50 @@ pub fn task_summaries(p:board.auth.accounts.Principal,rid:str,ws:str,filter:boar
             summaries.push(ThreadSummary{message:first,replies:board.db.sqlite.task_reply_count(scope,task.id)?,last:final})
         }
         TaskSummaryPage{tasks:summaries,next_after:task_page.next_after}
+    })?
+}
+
+// B5 exact current-authorized literal thread search.
+pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:Option<str>,text:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 || text.len==0u64 || text.len>4096u64 {fail Error.InvalidRequest}
+    let raw:[u8]=text
+    for b in raw {if b==0u8 {fail Error.InvalidRequest}}
+    let terms=literal_terms(text)?
+    if terms=="" {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
+        let _=board.workspaces.authorize_workspace(scope,p,request_id,"search")?
+        let channel=if path is .Some(ch) {board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?.channel.channel_id.clone()} else {""}
+        let key=match before {
+            .Some(k)=>{
+                if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
+                board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()}
+            },
+            .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
+        }
+        let rows=board.db.sqlite.search_human_threads(scope,p.user_id,p.actor_id,channel,terms,key,limit)?
+        let summaries:Vec<ThreadSummary>=[]
+        let next:Option<ThreadCursor>=.None
+        let remaining=reaction_budget()
+        for row in rows {
+            let root=find_message(scope,row.root_id)?
+            let last=find_message(scope,row.last_id)?
+            if last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) || (channel!="" && root.channel_id!=channel) || row.replies<0 {fail Error.Corrupt}
+            let _=authorize_message(scope,p,request_id,root,"thread.read")?
+            let _=authorize_message(scope,p,request_id,last,"message.read")?
+            let first=view(scope,p,request_id,root,remaining)?
+            remaining-=used_reaction_budget(first)
+            let final=view(scope,p,request_id,last,remaining)?
+            remaining-=used_reaction_budget(final)
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
+        }
+        // The authorized exact-channel activity page is not a forward tail.
+        // Return an older cursor only if another row exists under the same
+        // read snapshot. The single-row lookahead respects D1's 500 limit.
+        if rows.len()<limit.to_u64() {next=.None}
+        else if next is .Some(k) {
+            if board.db.sqlite.search_human_threads(scope,p.user_id,p.actor_id,channel,terms,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
+        }
+        ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?
 }

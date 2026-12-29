@@ -1,0 +1,101 @@
+{
+  "gateCommit": "d8b129c858d4fe53c1f23257aa6d9717f3825e44",
+  "syntheticOnly": true,
+  "gatePolicyRequiredCaptures": 52,
+  "registeredCaptureHandlers": 0,
+  "registeredChallengeHandlers": 0,
+  "results": [
+    {
+      "id": "baseline",
+      "expected": "accept",
+      "observed": "accept",
+      "match": true,
+      "detail": {
+        "invocation": 2,
+        "response": 2,
+        "durableReadback": 1
+      },
+      "inputSha256": "77228a9939db360c073e7eaf686096f14a20398475b3b11ae8da4b5671ee67e4"
+    },
+    {
+      "id": "response-before-invocation",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "invalid/missing/inconclusive response pairing",
+      "inputSha256": "064e598516c6f91be2cd6de77fd53c3891f6c80090442bc960abd2c03aed8f51"
+    },
+    {
+      "id": "response-operation-mismatch",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "response operation/caller mismatch",
+      "inputSha256": "ba82937b5b6b43c0cae12973457c20d7a1edf928a662c60bc65fc6f3b5a5a7f4"
+    },
+    {
+      "id": "caller-identity-substitution",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "response operation/caller mismatch",
+      "inputSha256": "ed03c2627923a507fd0415bcc2dfd14c0f0f4000fc7d38dab1b9ada6f3547c2d"
+    },
+    {
+      "id": "malformed-caller-value",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "symbolic caller: expected object",
+      "inputSha256": "2d098df612ab2067581ea9c022c907216f62780fb34e9114be7fe3754e635139"
+    },
+    {
+      "id": "future-causal-cycle",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "trace predecessor missing or not earlier completed",
+      "inputSha256": "5b791c7a6866f2c888b7f672cc4d79c802bc259dd2cf458b745ba961f5148403"
+    },
+    {
+      "id": "causal-cycle-through-readback",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "trace predecessor missing or not earlier completed",
+      "inputSha256": "17f0399616d2286d5a431c426e46a2bf69ad86a76999bdac93effe5a5f36a82c"
+    },
+    {
+      "id": "duplicate-nonoperation-id",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "duplicate nonoperation ID",
+      "inputSha256": "3e229ddd74f3d87e44949a3a8dfb45a025cf2f305f6dd2642a1a4d7b9a3d9047"
+    },
+    {
+      "id": "empty-durable-readback",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "missing durable readback or nonoperation observation",
+      "inputSha256": "7be1294b34d712d23fdaacf8ee0f972ad41757d110b2050caa59b2f11bc37509"
+    },
+    {
+      "id": "invented-predecessor",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "trace predecessor missing or not earlier completed",
+      "inputSha256": "d48003af12eaf0a07f104510439deee3b431eca9a48b912d0ebdcb44bc95451c"
+    },
+    {
+      "id": "oci-missing-config-and-layers",
+      "expected": "reject",
+      "observed": "reject",
+      "match": true,
+      "detail": "invalid OCI index schema",
+      "inputSha256": "4b3f1055c69e3f89ec713019c73ada3063865227a5ab041a93be987f4dca931f"
+    }
+  ]
+}

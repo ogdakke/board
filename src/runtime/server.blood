@@ -17,10 +17,35 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runt
             client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
             public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
         },
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","attachment","uploadAttachment"],
     }
 }
 
+// Only explicit operator opt-in, immutable provider package, own-origin
+// issuer/resource and reviewed native A5/M4 worker adapters.
+priv fn mcp_config(admin:board.api.admin.Config,s:board.runtime.config.ServerConfig,g:board.runtime.config.GoogleConfig)
+    -> Option<board.mcp.http.WorkerConfig> needs {board.auth.trust.Native,std.sys.Process}
+    fails {board.auth.trust.Error,board.mcp.http.InvalidSettings,board.auth.mcp.Error} {
+    if !g.mcp_enabled {return .None}
+    let root="${g.provider_root}/mcp"
+    let mode=if admin.google.local_development {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
+    let python="${root}/venv/bin/python"
+    let helper="${root}/helper.py"
+    board.auth.trust.verify_package_tree(root,mode)?
+    board.auth.trust.verify_installation(python,helper,mode)?
+    let oauth=board.auth.mcp.Config {origin:s.public_url.clone(),local_development:admin.google.local_development,token_ttl:3600u64}
+    let installation=board.auth.mcp.Installation {python,helper}
+    let metadata=provide {board.auth.mcp.Store.Unavailable} {
+        board.auth.mcp.invoke(installation,oauth,.AuthorizationMetadata,std.json.object().finish())?
+    }
+    let .Some(issuer)=(try metadata.get("issuer")).ok() else {fail board.auth.mcp.Error.AuthUnavailable}
+    if !metadata.is_object() || issuer.as_str()!=.Some(s.public_url.clone()) {fail board.auth.mcp.Error.AuthUnavailable}
+    let key=std.Redacted.expose(g.cursor_key).to_owned()
+    let auth=board.api.mcp_auth.Config {admin:admin.clone(),installation,oauth,review_key:key.clone()}
+    let body=if s.max_request_bytes<262144u64 {s.max_request_bytes} else {262144u64}
+    let transport=board.mcp.http.Config.new(board.mcp.http.Settings {public_origin:s.public_url.clone(),allow_loopback_http:admin.google.local_development,request_ms:s.request_timeout_seconds*1000u64,max_body_bytes:body})?
+    .Some(board.mcp.http.WorkerConfig.new(board.mcp.http.WorkerConfig {transport,auth,cursor_key:key})?)
+}
 priv fn authority(origin:str) -> str {
     if std.text.starts_with(origin,"https://") {
         std.text.strip_prefix(origin,"https://") ?? ""
@@ -60,11 +85,19 @@ priv fn valid_host(req:http.Request,expected:str) -> bool {
     count==1u64
 }
 
-pub layer Routes: http.Exchange {
+pub layer Routes(mcp_enabled:bool): http.Exchange {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.board.routes(mut b)?
         board.runtime.web.routes(mut b)?
+        board.attachments.http.routes(mut b)?
+        if mcp_enabled {
+            board.api.mcp_auth.routes(mut b)?
+            b.add_with_plan(.Post,"/mcp",board.mcp.http.POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(262144u64)})?
+            b.add_with_plan(.Options,"/mcp",board.mcp.http.OPTIONS_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+            b.add_with_plan(.Get,"/mcp",board.mcp.http.BAD_METHOD_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+            b.add_with_plan(.Delete,"/mcp",board.mcp.http.BAD_METHOD_ROUTE+1u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+        }
     }
     fn handle(_meta:http.RequestMeta, mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(res) {return .Reply(move res)}
@@ -99,16 +132,41 @@ priv linear enum BlobOwner {
     Local(board.storage.local.Store),
     Remote {store:board.storage.s3.Store,probe:str},
 }
+// Shared mutex-owned store, safe portable handle, scoped borrow only.
+// Serialize initial bounded attachment paths; other workers stay concurrent.
+priv struct SharedBlob {inner:std.sync.Shared<std.sync.Mutex<BlobOwner>>}
+priv fn SharedBlob.new(move owner:BlobOwner)->SharedBlob {SharedBlob {inner:std.sync.Shared.new_mutex(move owner)}}
+priv fn SharedBlob.close(move store:SharedBlob) needs {board.storage.local.Native} {
+    let SharedBlob {inner}=move store
+    std.sync.Shared.release_with(move inner,|move mutex:std.sync.Mutex<BlobOwner>| {let owner=std.sync.Mutex.into_inner(move mutex);close_blob(move owner)})
+}
 priv enum BlobAccess {
     Local(board.storage.local.StoreAccess),
     Remote {store:board.storage.s3.StoreAccess,probe:str},
 }
-priv fn route_db(config:board.api.board.Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
-    if req.route_id>=21001u32 && req.route_id<=21007u32 {board.api.admin.handle(config.admin,req)}
-    else if req.route_id>=22001u32 && req.route_id<=22026u32 {board.api.board.handle(config,req)}
-    else {http.Response.status(404u16)}
+priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
+    needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+    if req.route_id>=21001u32 && req.route_id<=21009u32 {return .Reply(board.api.admin.handle(config.admin,req))}
+    if req.route_id>=22001u32 && req.route_id<=22026u32 {return .Reply(board.api.board.handle(config,req))}
+    if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
+        let now=std.sys.Clock.now()
+        let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
+        if meta.cancelled || now>=deadline {return .Reply(http.Response.status(408u16))}
+        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {
+            let access=match blob_access(owner) {.Local(local)=>board.attachments.BlobAccess.Local(local),.Remote {store,probe:_}=>board.attachments.BlobAccess.Remote(store)}
+            .Reply(board.attachments.http.handle(config.admin,access,req,upload_limit,deadline,{=>meta.cancelled}))
+        })
+    }
+    if mcp is .Some(mc) {
+        if board.api.mcp_auth.owns(req.route_id) {return .Reply(board.api.mcp_auth.handle(mc.auth,req))}
+        if req.route_id>=board.mcp.http.POST_ROUTE && req.route_id<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {
+            return board.mcp.http.handle_worker(mc,state,meta,req)
+        }
+    }
+    .Reply(http.Response.status(404u16))
 }
-priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native} {
+priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64):http.WorkerHandler
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
         if req.route_id>=board.runtime.web.FIRST && req.route_id<=board.runtime.web.LAST {return .Reply(board.runtime.web.handle(web_root,req))}
@@ -116,16 +174,18 @@ priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<s
             match db {
                 .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                     board.db.sqlite.configure()?
-                    route_db(config,req)
+                    route_db(config,mcp,state,blob,upload_limit,timeout,meta,req)
                 },
                 .Pg {config:pg,flag}=>{
                     if flag.get()!=1u64 {return .Reply(http.Response.status(503u16))}
-                    provide {board.db.postgres.Open(pg)} {route_db(config,req)}
+                    provide {board.db.postgres.Open(pg)} {route_db(config,mcp,state,blob,upload_limit,timeout,meta,req)}
                 },
             }
         }
-        let response=ans.ok() ?? http.Response.error_json(503u16,"unavailable","Dependency unavailable").with_header("Cache-Control","no-store")
-        .Reply(move response)
+        match move ans {
+            .Ok(outcome)=>move outcome,
+            .Err(_)=>.Reply(http.Response.error_json(503u16,"unavailable","Dependency unavailable").with_header("Cache-Control","no-store")),
+        }
     }
 }
 priv fn nap(ms:u64) {
@@ -241,9 +301,9 @@ priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:BlobAccess)
     let auth_ok=(try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
     auth_ok && match db {.Pg {config:_,flag}=>flag.get()==1u64,_=>true}
 }
-priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:BlobAccess) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
+priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
     while c.snapshot().phase==.Starting || c.snapshot().phase==.Serving {
-        c.report(check_dependencies(config,db,store))
+        c.report(std.sync.Shared.with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(config,db,blob_access(owner))}))
         let ticks=0u64
         while ticks<100u64 && (c.snapshot().phase==.Starting || c.snapshot().phase==.Serving) {
             if db is .Pg {config:_,flag} {if flag.get()!=1u64 {c.report(false)}}
@@ -253,10 +313,10 @@ priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db
     }
 }
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
-    config:board.api.board.Config,db:Db,host:str,store:BlobAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>)
+    config:board.api.board.Config,db:Db,host:str,store:SharedBlob,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,upload_limit:u64)
     -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
     let timeout=limits.request_ms*1000000u64
-    provide {Worker(config,db,host,web_root),board.runtime.http.WorkerGate(c,handle,timeout)} {
+    provide {Worker(config,db,host,web_root,mcp,state,store,upload_limit,timeout),board.runtime.http.WorkerGate(c,handle,timeout)} {
         scope {
             let checker=fork {monitor(c,config.admin,db,store)}
             let t_pool=fork {pool.run()}
@@ -272,18 +332,21 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
         }
     }
 }
-priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,move db:Db,move db_owner:DbOwner)
+priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,mcp:Option<board.mcp.http.WorkerConfig>,move db:Db,move db_owner:DbOwner)
     -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
     errdefer drop_db(move db)
     errdefer {let _=close_db(move db_owner)}
     if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.storage.local.Error.Unavailable}
-    let store=open_blob(config,api.admin.google.local_development)?
-    errdefer close_blob(move store)
+    let store=SharedBlob.new(open_blob(config,api.admin.google.local_development)?)
+    errdefer SharedBlob.close(move store)
     if !check_database(db) {let _=(try std.sys.Stdio.write_err_bytes("serve: DATABASE_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
-    if !check_dependencies(api.admin,db,blob_access(store)) {let _=(try std.sys.Stdio.write_err_bytes("serve: PROVIDER_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
+    if !std.sync.Shared.with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(api.admin,db,blob_access(owner))}) {let _=(try std.sys.Stdio.write_err_bytes("serve: PROVIDER_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
     let pool=http.WorkerPool.new(http.WorkerConfig {workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)}})?
     defer pool.release()
+    let state=board.mcp.http.TransportState.new()
+    defer board.mcp.http.TransportState.release(move state)
+    let upload_limit=(config.uploads ?? fail board.storage.local.Error.Unsupported).max_bytes
     let (server,handle)=http.BoundServer.bind(limits.native()?)?
     defer handle.release()
     c.report(true)
@@ -298,9 +361,9 @@ priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api
                 }
             }
         }
-        let clean=run_workers(move server,handle,c,api,db,authority(api.admin.google.public_origin),blob_access(store),limits,pool,config.web_root)
+        let clean=run_workers(move server,handle,c,api,db,authority(api.admin.google.public_origin),store,limits,pool,config.web_root,mcp,state,upload_limit)
         if !handle.is_stopping() {c.request_stop(handle)}
-        close_blob(move store)
+        SharedBlob.close(move store)
         drop_db(move db)
         let db_closed=close_db(move db_owner)
         let code=c.finish_shutdown(clean && db_closed && handle.is_stopping() && handle.is_done(),pool.in_flight())
@@ -308,7 +371,7 @@ priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api
         code
     }
 }
-priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits)
+priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,mcp:Option<board.mcp.http.WorkerConfig>)
     -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {board.runtime.pg_config.Error,board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
     let auto=config.migrations==.Auto
@@ -321,7 +384,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
                 true
             }
             if !(migrated ?? false) {board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.Unavailable}
-            with_resources(config,api,c,limits,.Sqlite {path:db_path},.Sqlite(move lock))?
+            with_resources(config,api,c,limits,mcp,.Sqlite {path:db_path},.Sqlite(move lock))?
         },
         .Postgres {dsn}=>{
             let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),limits.request_ms)?
@@ -338,7 +401,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
                     guard.join_ok()
                     return 70u8
                 }
-                let code:Option<u8>=try {with_resources(config,api,c,limits,.Pg {config:pg,flag:flag.share()},.Pg(flag.share()))?}
+                let code:Option<u8>=try {with_resources(config,api,c,limits,mcp,.Pg {config:pg,flag:flag.share()},.Pg(flag.share()))?}
                 flag.set(3u64)
                 guard.join_ok()
                 code ?? 70u8
@@ -354,11 +417,12 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
     let admin=try {admin_config(s,google)?} catch {
         _=>{std.sys.Stdio.write_err_bytes("serve: PROVIDER_INSTALLATION_UNAVAILABLE\n")?;return 70u8}
     }
+    let mcp=try {mcp_config(admin,s,google)?} catch {_=>{std.sys.Stdio.write_err_bytes("serve: MCP_PROVIDER_UNAVAILABLE\n")?;return 70u8}}
     let api=board.api.board.Config {admin,cursor_key:std.Redacted.expose(google.cursor_key).to_owned()}
     let result:Option<u8>=try {
         let c=board.runtime.http.Control.new(limits)?
         defer c.release()
-        with_providers(config,api,c,limits)?
+        with_providers(config,api,c,limits,mcp)?
     }
     let code=result ?? 70u8
     if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STARTUP_OR_RUNTIME_UNAVAILABLE\n")?}
@@ -392,4 +456,40 @@ pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.s
     }
     std.sys.Stdio.write_out("${proof.token}\n")?
     0u8
+}
+
+// Shell operator only; provision requires explicit MCP enablement and the
+// exact immutable provider installation. Disable remains available offline.
+// A verified existing schema/guard is required, never auto-migrate here.
+pub fn mcp_operator(config:board.runtime.config.ValidatedConfig,provision:bool) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
+    let s=config.server ?? return 78u8
+    let google=config.google ?? return 78u8
+    if provision && !google.mcp_enabled {std.sys.Stdio.write_err_bytes("mcp-client: MCP_DISABLED\n")?;return 78u8}
+    let code=try {
+        if provision {
+            let admin=admin_config(s,google)?
+            let _=mcp_config(admin,s,google)?
+        }
+        match config.database {
+            .Sqlite {path}=>{
+                let lock=board.db.migrate.acquire_sqlite(path,false)?
+                defer board.db.migrate.release_sqlite(move lock)
+                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
+                    let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                    board.auth.mcp.operator_command(provision)?
+                }
+            },
+            .Postgres {dsn}=>{
+                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
+                provide {board.db.postgres.Open(pg)} {
+                    let (guard,_)=board.db.migrate.acquire_postgres(.Check)?
+                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                    board.auth.mcp.operator_command(provision)?
+                }
+            },
+        }
+    } catch {
+        _=>{std.sys.Stdio.write_err_bytes("mcp-client: UNAVAILABLE_OR_COMMIT_UNKNOWN; verify before retry\n")?;return 70u8}
+    }
+    code
 }

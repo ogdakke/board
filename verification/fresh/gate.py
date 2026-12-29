@@ -214,21 +214,70 @@ def check_common(m,trust,contracts,pins,toolchain):
 
 def verify_oci(path,image_digest):
     require(is_sha(image_digest),"OCI image digest missing")
-    # Inspect the archive in place. Never extract paths or trust a declared digest alone.
+    # Inspect the archive in place. Bind the selected actual image manifest,
+    # its complete config and all its layer descriptors to present bytes.
+    # This is content-address integrity, not a runtime/OS compatibility test.
     try:
         with tarfile.open(path,"r:*") as t:
-            members=t.getmembers()
-            require(len(members)<=100_000,"OCI archive member bound")
+            members={}
+            for n,m in enumerate(t,1):
+                require(n<=100_000,"OCI archive member bound")
+                name=m.name.removeprefix("./")
+                if name in ("",".") and m.isdir():continue
+                require(name not in members,"duplicate OCI archive member")
+                members[name]=m
             def member_bytes(name,max_bytes):
-                xs=[m for m in members if m.name==name or m.name=="./"+name]
-                require(len(xs)==1 and xs[0].isfile() and xs[0].size<=max_bytes,"invalid OCI index/manifest member")
-                return t.extractfile(xs[0]).read()
+                m=members.get(name)
+                require(m is not None and m.isfile() and m.size<=max_bytes,"invalid OCI index/manifest member")
+                with t.extractfile(m) as f:return f.read()
+            def descriptor(d,expected_types=None):
+                obj(d,"OCI descriptor")
+                require(type(d.get("digest")) is str and d["digest"].startswith("sha256:") and
+                        is_sha(d["digest"][7:]) and is_nat(d.get("size")) and
+                        text(d.get("mediaType")),"invalid OCI descriptor")
+                if expected_types is not None:require(d["mediaType"] in expected_types,"unexpected OCI descriptor media type")
+                return d["digest"][7:],d["size"]
+            def checked_blob(d,expected_types=None,decode=False):
+                h,size=descriptor(d,expected_types);m=members.get("blobs/sha256/"+h)
+                require(m is not None and m.isfile() and m.size==size,"OCI referenced blob missing or size mismatch")
+                if decode:
+                    require(size<=MAX_MANIFEST,"oversized OCI JSON blob")
+                    with t.extractfile(m) as f:raw=f.read()
+                    require(hashlib.sha256(raw).hexdigest()==h,"OCI referenced blob digest mismatch")
+                    return obj(strict_json(raw),"OCI JSON blob")
+                dig=hashlib.sha256()
+                with t.extractfile(m) as f:
+                    for part in iter(lambda:f.read(1024*1024),b""):dig.update(part)
+                require(dig.hexdigest()==h,"OCI referenced blob digest mismatch")
+            image_types={"application/vnd.oci.image.manifest.v1+json","application/vnd.docker.distribution.manifest.v2+json"}
+            config_types={"application/vnd.oci.image.config.v1+json","application/vnd.docker.container.image.v1+json"}
+            layer_types={"application/vnd.oci.image.layer.v1.tar","application/vnd.oci.image.layer.v1.tar+gzip",
+                         "application/vnd.oci.image.layer.v1.tar+zstd","application/vnd.oci.image.layer.nondistributable.v1.tar",
+                         "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip","application/vnd.oci.image.layer.nondistributable.v1.tar+zstd",
+                         "application/vnd.docker.image.rootfs.diff.tar","application/vnd.docker.image.rootfs.diff.tar.gzip",
+                         "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip"}
             index=obj(strict_json(member_bytes("index.json",MAX_MANIFEST)),"OCI index")
+            require(type(index.get("schemaVersion")) is int and index["schemaVersion"]==2,"invalid OCI index schema")
             desc=arr(index.get("manifests"),"OCI manifests")
-            require(any(isinstance(x,dict) and x.get("digest")=="sha256:"+image_digest for x in desc),
-                    "OCI digest not in index")
-            require(hashlib.sha256(member_bytes("blobs/sha256/"+image_digest,MAX_MANIFEST)).hexdigest()==image_digest,
-                    "OCI manifest bytes digest mismatch")
+            selected=[x for x in desc if isinstance(x,dict) and x.get("digest")=="sha256:"+image_digest]
+            require(len(selected)==1,"OCI digest not in index or ambiguous")
+            manifest=checked_blob(selected[0],image_types,decode=True)
+            require(type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"]==2,"invalid OCI manifest schema")
+            config=checked_blob(manifest.get("config"),config_types,decode=True)
+            layers=arr(manifest.get("layers"),"OCI layers")
+            require(len(layers)<=100_000,"OCI layer bound")
+            rootfs=obj(config.get("rootfs"),"OCI image rootfs")
+            diffids=arr(rootfs.get("diff_ids"),"OCI image diff IDs")
+            require(text(config.get("os")) and text(config.get("architecture")) and rootfs.get("type")=="layers" and
+                    len(diffids)==len(layers) and all(type(x) is str and x.startswith("sha256:") and is_sha(x[7:]) for x in diffids),
+                    "invalid OCI config/rootfs")
+            # A blob can be shared by multiple layer descriptors. Verify each
+            # unique digest only once, while still checking every descriptor.
+            checked={}
+            for d in layers:
+                h,size=descriptor(d,layer_types)
+                if h in checked:require(checked[h]==size,"conflicting repeated OCI layer descriptor")
+                else:checked_blob(d,layer_types);checked[h]=size
     except (tarfile.TarError,AttributeError): raise GateError("invalid OCI archive") from None
 
 def product_index(build,policy):
@@ -271,7 +320,7 @@ def by_id(m):
 
 def trace_headers(trace,case,trust,contracts):
     require(0<trace.stat().st_size<=MAX_TRACE,"empty/oversized trace")
-    seen=set();responses=set();allids=set();preds=[];counts={};seq=0
+    invocations={};responses=set();completed=set();ancillary=set();counts={};seq=0
     with trace.open("rb") as f:
         while True:
             line=f.readline(MAX_LINE+1)
@@ -297,25 +346,47 @@ def trace_headers(trace,case,trust,contracts):
                     all(contracts.get(k)==v for k,v in hm.items()),"trace contract pins mismatch")
             require(type(r["sequence"]) is int and r["sequence"]==seq and text(r["operation"]) and text(r["opId"]),
                     "trace sequence/operation invalid")
-            kind=r["kind"]; op=r["opId"]; allids.add(op)
+            kind=r["kind"];op=r["opId"]
             require(kind in {"invocation","response","durableReadback","emittedFrame","barrier"},"unsupported raw kind")
             counts[kind]=counts.get(kind,0)+1
+            caller=r["caller"]
+            if caller is not None:
+                fields(caller,{"principal","actor","authEpoch"},"symbolic caller")
+                require(all(is_nat(caller[k]) for k in ("principal","actor","authEpoch")),"invalid symbolic caller")
+            # Every predecessor must already be an observed completed operation
+            # or independent earlier marker. Merely having a future ID in the
+            # same file does not establish real-time precedence. A marker on
+            # an active operation is an annotation, never its completion.
+            pre=arr(r["happensAfter"],"trace predecessors")
+            require(all(text(x) for x in pre) and len(pre)==len(set(pre)) and op not in pre,"invalid predecessor list")
+            require(set(pre)<=completed,"trace predecessor missing or not earlier completed")
+            require(type(r["args"]) is dict and type(r["observation"]) is dict,"trace argument/observation shape")
             if kind=="invocation":
-                require(op not in seen and r["caller"] is not None and r["knowledge"] is None,"invalid invocation")
-                seen.add(op)
-            if kind=="response":
-                require(op in seen and op not in responses and r["knowledge"] in {"success","denial","unknownCommit"},
+                require(op not in invocations and op not in ancillary and caller is not None and r["knowledge"] is None,"invalid invocation")
+                invocations[op]=(r["operation"],caller)
+            elif kind=="response":
+                require(op in invocations and op not in responses and r["knowledge"] in {"success","denial","unknownCommit"},
                         "invalid/missing/inconclusive response pairing")
-                responses.add(op)
+                require(invocations[op]==(r["operation"],caller),"response operation/caller mismatch")
+                require(bool(r["observation"]),"missing response observation")
+                responses.add(op);completed.add(op)
+            else:
+                require(r["knowledge"] is None,"unexpected nonresponse knowledge")
+                require(bool(r["observation"]),"missing durable readback or nonoperation observation")
+                if kind=="barrier" and op in invocations and op not in responses:
+                    # Historical and current capture protocols may attach an
+                    # in-flight marker to an operation ID. It does not become
+                    # a causal predecessor until that operation's response.
+                    pass
+                else:
+                    require(op not in invocations and op not in ancillary,"duplicate nonoperation ID")
+                    ancillary.add(op);completed.add(op)
             dt=r["decisionTime"]
             if dt is not None:
                 fields(dt,{"lower","upper"},"decision interval")
                 require(is_nat(dt["lower"]) and is_nat(dt["upper"]) and dt["lower"]<=dt["upper"],"invalid time interval")
-            pre=arr(r["happensAfter"],"trace predecessors")
-            require(all(text(x) for x in pre) and len(pre)==len(set(pre)) and op not in pre,"invalid predecessor list")
-            preds.extend(pre)
-    require(seq==case["recordCount"] and seen==responses and seen and counts.get("durableReadback",0)>0 and
-            set(preds)<=allids,"trace count/pairing/readback/predecessor missing")
+    require(seq==case["recordCount"] and set(invocations)==responses and invocations and
+            counts.get("durableReadback",0)>0,"trace count/pairing/readback/predecessor missing")
     return counts
 
 CAP_FIELDS={"id","scenario","adapter","adapterVersion","backend","storage","client","layer",

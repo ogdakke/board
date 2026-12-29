@@ -217,6 +217,10 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let g=board.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,board.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64})?
             let o=empty();o.grant_id=.Some(g.grant_id.clone());o.actor=.Some(g.actor_id.clone());o.scopes=g.scopes.clone();o
         },
+        "mcp_provision"=>{
+            let result=board.auth.mcp.provision_client(board.auth.mcp.ProvisionInput{client_id:need(input.client)?,display_name:"Fixture client",redirect_uris:[need(input.redirect)?],scopes:input.scopes.clone()??[]})?
+            let o=empty();o.actor=.Some(result.actor_id.clone());o
+        },
         "mcp_register"=>{
             board.auth.mcp.register_client(need(input.client)?,need(input.agent)?,"Fixture client",[need(input.redirect)?],input.scopes.clone()??[])?
             empty()
@@ -316,6 +320,17 @@ priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Out
 pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migrate.Error} {
     provide {std.sys.Host,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} {
         let args=std.os.args()
+        if args.len()==4u64 {
+            let provision=args[3]=="operator-provision"
+            if !provision&&args[3]!="operator-disable" {return 64u8}
+            let lock=board.db.migrate.acquire_sqlite(args[0],false)?
+            defer board.db.migrate.release_sqlite(move lock)
+            return provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:5000u64)} {
+                let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                board.db.sqlite.configure()?
+                board.auth.mcp.operator_command(provision)?
+            }
+        }
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
         let inst=board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()}

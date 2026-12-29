@@ -1,0 +1,26 @@
+{
+  "scope": "historical model regression and prior adapter replay only; not fresh product release evidence",
+  "parentLocal": "d8b129c858d4fe53c1f23257aa6d9717f3825e44",
+  "parentRemoteEquivalent": "22766c296c7b695745865d7f3742dbbf802b3ebd",
+  "lean": "4.19.0 / 6caaee842e94 / pinned official SHA-256 verified",
+  "run": "bash verification/check.sh",
+  "status": "pass",
+  "namedAuditReports": 584,
+  "f8AuditReports": 79,
+  "f8FiniteCases": 3200,
+  "sourceSha256": {
+    "Spec.lean": "cdc46e9c752c8f356a0a2ce942db80123b54e368be357cb99eb52e3e77790d08",
+    "Spec/Audit.lean": "8117281a539aca56adb398800fc9d737d5d845304f6051a8cea62a7070c462e9",
+    "check.sh": "2b2192ba0fae1b15e12d9105f0f8083bbd5bd5e6c06124788bdfd0ba9064a6af",
+    "proof-inventory.tsv": "a2780f8c79ab616b76aa808e099091ea8c74de7032ba7a71c0d9b07af51b2516",
+    "Spec/Protocol.lean": "ff60f125435e22294250d236d031ae3c839e2c54cc76f8724d54e7192fa6b616",
+    "Spec/Protocol/Examples.lean": "d0a7a0a8bb56a0f7814aed35d12fc963e7f195ce35f5bd1630508875fbabd054",
+    "tests/f8/Audit.lean": "c3d935d4dc69b069eda5f900f520b8286a01bf8f066223c821c5b1867875a4f1",
+    "tests/f8/Explore.lean": "77e695b02e82f15433413ef7fba7f2a066fe6bfe9d3e55b38b8a2208517aa9c5",
+    "tests/f8/check.py": "4d2abcb8b42f265e7e95ea40f8a5edf39c79c3619e89f18c763d9f549fe826b2",
+    "tests/f8/check.sh": "b3c576c5fd8c3d59cb29ecaf65dc2110f104f0e06f8f5d0c26f0a5130744e02c",
+    "tests/f8/proof-inventory.tsv": "25749a1d1aad5e075184637002991479824203537249810bf0069292c97f189f",
+    "evidence/f8/manifest.json": "6e4ba6d772ec4a2e891a13968eebd2843a3ad5d3730fb484a1467fc335ae03d4",
+    "evidence/f0/f8-integration-check.txt": "ced8a40dd54e3b3e4dc810aba4eb1e8188eb63d6bbc56823c9b27709513aec99"
+  }
+}

@@ -358,7 +358,7 @@ pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.
             return try {successful(execute(v,rid,cursor_key,c,s,args)?,s)} catch {
                 Error.InvalidArgs | board.messages.Error.InvalidRequest | board.tasks.Error.InvalidRequest | board.events.log.Error.InvalidInput | board.auth.trust.Error.InvalidInput=>tool_error("invalid_request"),
                 board.messages.Error.TextTooLong=>tool_error("text_too_long"),
-                Error.NotFound | board.messages.Error.MessageNotFound | board.tasks.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | board.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
+                Error.NotFound | board.messages.Error.MessageNotFound | board.messages.Error.AttachmentNotFound | board.tasks.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | board.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
                 Error.Denied | board.auth.policy.AuthError.Forbidden | board.auth.agents.Error.Forbidden | board.events.log.Error.PermissionDenied=>tool_error("forbidden"),
                 board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.InvalidCredential=>tool_error("unauthorized"),
                 board.events.log.Error.DuplicateId=>tool_error("duplicate_id"),

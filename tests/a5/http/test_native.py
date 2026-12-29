@@ -36,10 +36,11 @@ class HttpOAuth(unittest.TestCase):
         me=self.json_response(self.get("/api/session",origin=ORIGIN));self.assertEqual(me["state"],"signedIn")
         self.csrf=me["csrf"];self.ws=me["workspaces"][0]["id"]
         self.uid=self.sql("SELECT user_id FROM users")[0][0]
-        self.sql("INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)")
-        self.grant=self.ok(self.admin("grant",agent="agent-a",owner=self.uid,scopes=["board:read","message:write"]))["grant_id"]
+        self.agent=self.ok(self.call("mcp_provision",client="registered",redirect=REDIRECT,scopes=["board:read","message:write"]))["actor"]
+        self.assertEqual(self.sql("SELECT count(*) FROM delegations"),[(0,)])
+        self.grant_input=dict(workspaceId=self.ws,actorId=self.agent,scopes=["board:read","message:write"],ttlMs=3600000)
+        self.grant=self.json_response(self.post_json("/api/grants/create",self.grant_input),201)["grantId"]
         self.channel=self.ok(self.admin("create_channel",path="general"))["channel_id"]
-        self.ok(self.call("mcp_register",client="registered",agent="agent-a",redirect=REDIRECT,scopes=["board:read","message:write"]))
     def sql(self,s,params=()):
         with sqlite3.connect(self.db) as c:return c.execute(s,params).fetchall()
     def call(self,action="http",**kw):
@@ -121,11 +122,46 @@ class HttpOAuth(unittest.TestCase):
         token_response=self.exchange(q,code,verifier);tok=self.json_response(token_response)["access_token"]
         self.assertIn("Cache-Control: no-store",token_response["headers"]);self.assertNotIn("Set-Cookie",token_response["headers"])
         self.assertEqual(self.sql("SELECT digest_or_issuer_ref FROM credentials WHERE kind='board-access'"),[(hashlib.sha256(b"board-mcp:access\0"+tok.encode()).hexdigest(),)])
-        access=self.m2(tok);self.assertEqual(access["actor"],"agent-a");self.assertEqual(access["on_behalf"],self.uid);self.assertEqual(access["grant_id"],self.grant)
+        access=self.m2(tok);self.assertEqual(access["actor"],self.agent);self.assertEqual(access["on_behalf"],self.uid);self.assertEqual(access["grant_id"],self.grant)
         self.assertIsNone(self.m2(tok,"https://other.invalid/mcp")["actor"])
         self.assertIsNone(self.m2(self.cookies["__Host-board-session"])["actor"])
         r=self.form("/oauth/revoke",dict(client_id="registered",token=tok,token_type_hint="access_token"),auth=False)
         self.assertEqual(r["status"],200);self.assertIsNone(self.m2(tok)["actor"])
+    def test_bounded_operator_stdio(self):
+        if self.extra_config():self.skipTest("operator CLI wrapper SQLite fixture; PG tests actual shared durable writes")
+        def cli(mode,raw):
+            r=subprocess.run([BIN,str(self.db),PYTHON,HELPER,"operator-"+mode],input=raw,text=True,capture_output=True,timeout=30)
+            return r
+        good=dict(clientId="stdio-client",displayName="Stdio client",redirectUris=[REDIRECT],scopes=["board:read"])
+        for invalid in [json.dumps(dict(good,actorId="forged")),json.dumps(good)[:-1]+',"clientId":"duplicate"}',"x"*33000,json.dumps(good)+" "*33000]:
+            self.assertEqual(cli("provision",invalid).returncode,64)
+        r=cli("provision",json.dumps(good));self.assertEqual(r.returncode,0,r.stderr);issued=json.loads(r.stdout)
+        self.assertEqual(issued["clientId"],good["clientId"]);self.assertEqual(set(issued),{"clientId","actorId"})
+        self.assertEqual(self.sql("SELECT count(*) FROM delegations WHERE actor_id=?",(issued["actorId"],)),[(0,)])
+        self.assertEqual(cli("disable",'{"clientId":"stdio-client"}').returncode,0)
+        self.assertEqual(cli("disable",'{"clientId":"stdio-client"}').returncode,66)
+    def test_operator_atomicity_and_browser_grant_revocation(self):
+        actors=self.sql("SELECT count(*) FROM actors")
+        for client,redirect,scopes in [("registered",REDIRECT,["board:read"]),("bad/client",REDIRECT,["board:read"]),("bad-uri","https://user@other.invalid/callback",["board:read"]),("bad-query","https://other.invalid/callback?state=bad",["board:read"]),("bad-scope",REDIRECT,["workspace:owner"])]:
+            self.assertIsNotNone(self.call("mcp_provision",client=client,redirect=redirect,scopes=scopes)["error"])
+            self.assertEqual(self.sql("SELECT count(*) FROM actors"),actors)
+        self.assertEqual(self.request("/api/grants/create",method="POST",body=json.dumps(self.grant_input),origin=ORIGIN,ctype="application/json",auth=False,extra=f"X-Board-CSRF: {self.csrf}\r\n")["status"],401)
+        self.assertEqual(self.request("/api/grants/create",method="POST",body=json.dumps(self.grant_input),origin="https://attacker.invalid",ctype="application/json",extra=f"X-Board-CSRF: {self.csrf}\r\n")["status"],403)
+        self.assertEqual(self.request("/api/grants/create",method="POST",body=json.dumps(self.grant_input),origin=ORIGIN,ctype="application/json",extra="X-Board-CSRF: invalid\r\n")["status"],403)
+        self.assertEqual(self.post_json("/api/grants/create",dict(self.grant_input,ownerUserId="other-user"))["status"],400)
+        self.assertEqual(self.post_json("/api/grants/create",dict(self.grant_input,workspaceId="other-workspace"))["status"],404)
+        q,verifier=self.query();code=self.code(self.authorize(q),q)["code"][0];tok=self.json_response(self.exchange(q,code,verifier))["access_token"]
+        self.assertEqual(self.m2(tok)["actor"],self.agent)
+        self.assertEqual(self.post_json("/api/grants/revoke",dict(workspaceId=self.ws,grantId=self.grant))["status"],204)
+        self.assertIsNone(self.m2(tok)["actor"])
+    def test_client_disable_revokes_live_token(self):
+        q,verifier=self.query();code=self.code(self.authorize(q),q)["code"][0];tok=self.json_response(self.exchange(q,code,verifier))["access_token"]
+        self.assertEqual(self.m2(tok)["actor"],self.agent)
+        self.assertTrue(self.ok(self.call("mcp_disable",client="registered"))["changed"])
+        self.assertFalse(self.ok(self.call("mcp_disable",client="registered"))["changed"])
+        self.assertIsNone(self.m2(tok)["actor"])
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access' AND revoked_ms IS NOT NULL"),[(1,)])
+        self.assertNotEqual(self.get("/oauth/authorize?"+urlencode(q))["status"],200)
     def test_review_binding_denial_and_strict_form(self):
         q,verifier=self.query();f=self.review(q)
         mutated=dict(f,query=urlencode(dict(q,state="changed")))

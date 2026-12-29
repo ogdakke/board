@@ -1,13 +1,3 @@
 [
-  "board.mcp.http.Config.new",
-  "board.mcp.http.Config.protected_metadata",
-  "board.mcp.http.Config.resource",
-  "board.mcp.http.decode_name",
-  "board.mcp.protocol.complete",
-  "board.mcp.protocol.decode",
-  "board.mcp.protocol.handler_failure",
-  "board.mcp.protocol.header_mismatch",
-  "board.mcp.protocol.registry",
-  "board.mcp.protocol.route",
   "board.mcp.protocol.stream_notification"
 ]

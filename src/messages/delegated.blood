@@ -72,7 +72,7 @@ pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,target:PostTa
     let thread_id=board.auth.trust.new_token()?
     let event_id=board.auth.trust.new_token()?
     let idem:Option<board.events.log.IdempotencyKey>=match key {
-        .Some(k)=>.Some(board.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text)?}),
+        .Some(k)=>.Some(board.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text,[])?}),
         .None=>.None,
     }
     board.db.sqlite.write_authorized(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),|scope:board.db.sqlite.Scope| -> DelegatedPost {

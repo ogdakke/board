@@ -189,3 +189,9 @@ not live capture evidence. The API trust boundary, release artifact build,
 fresh adapters and workflow registration remain separate gates. No blanket
 formal verification claim. Additional nonmandatory capture cases are listed
 separately as ineligible for release rather than silently counted.
+
+### Independent F16 structural checks
+
+Fresh trace invocation and response records require the exact symbolic caller object (principal, actor, authEpoch) and matching operation/caller across each pair. Explicit predecessor IDs must refer to an earlier completed invocation or unique earlier independent marker; future references and cycles cannot establish real-time order. An in-flight operation-scoped barrier may use the operation ID as an annotation, but does not establish its completion. Independent readback/frames/barriers use distinct IDs, and responses plus readback must contain nonempty actual observation objects. Registered adapter handlers still verify scenario-specific semantics, decision-time adequacy, and completeness: structural acceptance is not a replay verdict. Historical captures are not reclassified as current release evidence.
+
+For the selected OCI image manifest, validate index/descriptor type, size and digest, verify the referenced actual manifest/config bytes and every referenced layer's content digest and size, check config/rootfs shape and reject duplicate archive members. This checks content-address completeness, not runtime compatibility, uncompressed filesystem semantics or clean installation; required Docker QA remains separate. Current policy handlers remain unsupported until independently registered.

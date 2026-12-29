@@ -15,6 +15,8 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/auth/google/link",21005u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
     b.add_with_plan(.Post,"/api/invitations/issue",21006u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/invitations/revoke",21007u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/grants/create",21008u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/grants/revoke",21009u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
 }
 
 priv enum SingleHeader { Missing, Invalid, Value { value:str } }
@@ -245,6 +247,72 @@ priv fn callback(c:Config,req:http.Request) -> http.Response needs {std.sys.Proc
     if !opaque(s.session_handle) || !opaque(s.csrf_token) {fail board.auth.accounts.Error.AuthUnavailable}
     redirect(c,true,cat(cookie_line(c,"session",s.session_handle,86400u64),cookie_line(c,"csrf",s.csrf_token,86400u64)))
 }
+@derive(std.Json)
+priv struct GrantCreate {
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    @std.Json(rename:"actorId") actor_id:str,
+    scopes:Vec<str>,
+    @std.Json(rename:"channelIds") channel_ids:Option<Vec<str>>,
+    @std.Json(rename:"ttlMs") ttl_ms:i64,
+}
+@derive(std.Json)
+priv struct GrantRevoke {@std.Json(rename:"workspaceId") workspace_id:str,@std.Json(rename:"grantId") grant_id:str}
+@derive(std.Json)
+priv struct GrantResult {
+    @std.Json(rename:"grantId") grant_id:str,
+    @std.Json(rename:"actorId") actor_id:str,
+    kind:str,
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    @std.Json(rename:"onBehalfOfUserId") owner:Option<str>,
+    scopes:Vec<str>,
+    @std.Json(rename:"expiresMs") expires_ms:i64,
+    @std.Json(rename:"channelIds") channel_ids:Option<Vec<str>>,
+}
+priv fn grant_json<T:std.Json>(req:http.Request,allowed:Vec<str>)->T fails {board.auth.accounts.Error} {
+    let decoded=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail board.auth.accounts.Error.InvalidInput}
+    if decoded is .Object{keys,..} {
+        let seen:Vec<str>=[]
+        for k in keys.view_of() {
+            let known=false
+            for a in allowed {if k==a {known=true}}
+            if !known {fail board.auth.accounts.Error.InvalidInput}
+            for old in seen {if old==k {fail board.auth.accounts.Error.InvalidInput}}
+            seen.push(k.clone())
+        }
+    } else {fail board.auth.accounts.Error.InvalidInput}
+    json<T>(req)?
+}
+// Signed cookie + exact origin and CSRF first. The self-grant identity is
+// always derived from trusted A2; clients cannot designate another owner.
+// A4 revalidates the principal, target role and historical binding inside the
+// actual write transaction; no separate preflight grants authority.
+priv fn grant_action(c:Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let p=authenticate(c,req,true)?
+    let rid=try {board.auth.trust.new_token()?} catch {_=>fail board.auth.accounts.Error.AuthUnavailable}
+    try {
+        if req.route_id==21008u32 {
+            let i=grant_json<GrantCreate>(req,["workspaceId","actorId","scopes","channelIds","ttlMs"])?
+            let result=board.auth.agents.create_grant(p,rid,i.workspace_id,board.auth.agents.GrantRequest{actor_id:i.actor_id,owner_user_id:.Some(p.user_id.clone()),scopes:i.scopes,channel_ids:i.channel_ids,ttl_ms:i.ttl_ms})?
+            reply(201u16,std.json.encode(GrantResult{grant_id:result.grant_id.clone(),actor_id:result.actor_id.clone(),kind:result.kind.clone(),workspace_id:result.workspace_id.clone(),owner:result.on_behalf_of_user_id.clone(),scopes:result.scopes.clone(),expires_ms:result.expires_ms,channel_ids:result.channel_ids.clone()}))
+        } else {
+            let i=grant_json<GrantRevoke>(req,["workspaceId","grantId"])?
+            if !board.auth.agents.revoke_grant(p,rid,i.workspace_id,i.grant_id)? {fail board.auth.accounts.Error.NotFound}
+            reply(204u16)
+        }
+    } catch {
+        board.auth.accounts.Error.InvalidInput=>fail board.auth.accounts.Error.InvalidInput,
+        board.auth.accounts.Error.NotFound=>fail board.auth.accounts.Error.NotFound,
+        board.auth.accounts.Error.Forbidden=>fail board.auth.accounts.Error.Forbidden,
+        board.auth.accounts.Error.InvalidCredential=>fail board.auth.accounts.Error.InvalidCredential,
+        board.auth.accounts.Error.RevokedCredential=>fail board.auth.accounts.Error.RevokedCredential,
+        board.auth.accounts.Error.ExpiredCredential=>fail board.auth.accounts.Error.ExpiredCredential,
+        board.auth.agents.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput=>fail board.auth.accounts.Error.InvalidInput,
+        board.auth.agents.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound=>fail board.auth.accounts.Error.NotFound,
+        board.auth.agents.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.workspaces.Error.Forbidden=>fail board.auth.accounts.Error.Forbidden,
+        board.auth.agents.Error.Conflict | board.auth.policy.AuthError.Conflict | board.db.sqlite.Error.Conflict=>fail board.auth.accounts.Error.Conflict,
+        _=>fail board.auth.accounts.Error.AuthUnavailable,
+    }
+}
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
     if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 {
@@ -281,6 +349,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             board.auth.accounts.revoke_invitation(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?,i.workspace_id,i.invitation_id)?
             reply(204u16)
         },
+        21008u32 | 21009u32=>grant_action(c,req)?,
         _=>reply(404u16),
     }
 }

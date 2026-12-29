@@ -1,0 +1,416 @@
+namespace board
+
+@derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
+priv struct Input {
+    pg:Option<PgInput>,
+    action:str,
+    rpc:Option<str>,
+    event_filter:Option<board.events.delivery.Filter>,
+    event_cursor:Option<str>,event_start:Option<str>,
+    event_limit:Option<i64>,scan_limit:Option<i64>,
+    byte_limit:Option<u64>,per_event_limit:Option<u64>,namespace_id:Option<str>,cursor_ttl:Option<i64>,previous_key:Option<str>,
+    through:Option<i64>,message_id:Option<str>,text:Option<str>,access_remove:Option<str>,
+    cursor_key:Option<str>,
+    client:Option<str>,redirect:Option<str>,oauth_input:Option<str>,approved:Option<bool>,mcp_origin:Option<str>,mcp_helper:Option<str>,
+    config:board.auth.google.Config,
+    enrollment:Option<str>,
+    proof:Option<str>,
+    workspace:Option<str>,
+    session:Option<str>,
+    csrf:Option<str>,
+    origin:Option<str>,
+    state:Option<str>,
+    binding:Option<str>,
+    code:Option<str>,
+    email:Option<str>,
+    issuer:Option<str>,
+    subject:Option<str>,
+    role:Option<str>,
+    invite_id:Option<str>,
+    path:Option<str>,
+    new_path:Option<str>,
+    prefix:Option<str>,
+    after:Option<str>,
+    limit:Option<i64>,
+    agent:Option<str>,
+    owner:Option<str>,
+    grant:Option<str>,
+    scopes:Option<Vec<str>>,
+    channels:Option<Vec<str>>,
+    ttl:Option<i64>,
+    audience:Option<str>,
+    access:Option<str>,
+    operation:Option<str>,
+    credential_id:Option<str>,
+    channel:Option<str>,
+    transport:Option<str>,
+}
+
+@derive(std.Json)
+priv struct Output {
+    error:Option<str>,
+    oauth:Option<std.json.Value>,
+    token:Option<str>,
+    url:Option<str>,
+    binding:Option<str>,
+    csrf:Option<str>,
+    user:Option<str>,
+    actor:Option<str>,
+    credential:Option<str>,
+    invite_id:Option<str>,
+    channel_id:Option<str>,
+    paths:Vec<str>,
+    workspace_ids:Vec<str>,
+    next_path:Option<str>,
+    role:Option<str>,
+    member_users:Vec<str>,
+    grant_id:Option<str>,
+    on_behalf:Option<str>,
+    scopes:Vec<str>,
+    message_id:Option<str>,
+    changed:bool,
+}
+
+priv fn empty() -> Output {
+    Output {error:.None,oauth:.None,token:.None,url:.None,binding:.None,csrf:.None,user:.None,actor:.None,credential:.None,invite_id:.None,channel_id:.None,paths:[],workspace_ids:[],next_path:.None,role:.None,member_users:[],grant_id:.None,on_behalf:.None,scopes:[],message_id:.None,changed:false}
+}
+
+priv fn show_principal(p:board.auth.accounts.Principal) -> Output {
+    let o=empty()
+    o.user=.Some(p.user_id.clone())
+    o.actor=.Some(p.actor_id.clone())
+    o.credential=.Some(p.credential_id.clone())
+    o
+}
+
+priv fn show_issue(s:board.auth.accounts.IssuedSession) -> Output {
+    let o=show_principal(s.principal)
+    o.token=.Some(s.session_handle.clone())
+    o.csrf=.Some(s.csrf_token.clone())
+    o
+}
+
+priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
+    let .Some(s)=a else {fail board.auth.accounts.Error.InvalidInput}
+    s.clone()
+}
+
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,sql.Error,board.db.sqlite.Error} {
+    let c=input.config
+    let mcp=board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
+    let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
+    match input.action {
+        "fixture_browser_post"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let rid=board.auth.trust.new_token()?
+            let result=try {board.messages.create(h,rid,need(input.workspace)?,.Channel(need(input.path)?),need(input.text)?,.None)?} catch {_=>return error_output("MESSAGE_CREATE")}
+            let o=empty();o.message_id=.Some(result.result_ref.clone());o
+        },
+        "fixture_browser_delete"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let rid=board.auth.trust.new_token()?
+            let result=try {board.messages.delete(h,rid,need(input.workspace)?,need(input.message_id)?,.None)?} catch {_=>return error_output("MESSAGE_DELETE")}
+            let o=empty();o.message_id=.Some(result.result_ref.clone());o
+        },
+        "fixture_prune"=>{
+            let _=board.db.sqlite.write_maintenance(need(input.workspace)?,|scope:board.db.sqlite.Scope|{
+                board.db.sqlite.retain_through(scope,input.through??0i64)?
+            })?
+            empty()
+        },
+        "e2_catalog"|"e2_replay"|"e2_prepare_remove"=>{
+            let rid=board.auth.trust.new_token()?
+            let ws=need(input.workspace)?
+            let access:board.events.delivery.Access=if input.access is .Some(_) {
+                let a=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],rid)?
+                let .Some(v)=a.verified else {return error_output("PERMISSION_DENIED")}
+                .Delegated(v)
+            } else {
+                .Browser(board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?)
+            }
+            let cfg=try {board.events.delivery.Config.new(board.events.delivery.Settings{
+                namespace_id:(input.namespace_id??"fixture-v1").clone(),cursor_key:need(input.cursor_key)?,previous_key:input.previous_key.clone(),
+                cursor_ttl_ms:input.cursor_ttl??604800000i64,scan_limit:input.scan_limit??256i64,event_limit:input.event_limit??64i64,
+                byte_limit:input.byte_limit??524288u64,per_event_limit:input.per_event_limit??8192u64
+            })?} catch {board.events.delivery.Error.InvalidFilter=>return error_output("INVALID_FILTER"),_=>return error_output("UNAVAILABLE")}
+            let f=input.event_filter??board.events.delivery.Filter{kinds:.None,channel_id:.None,subject_type:.None,subject_id:.None}
+            let start:board.events.delivery.Start=if input.event_cursor is .Some(wire) {.Cursor(wire.clone())} else if input.event_start==.Some("retained") {.Retained} else {.Checkpoint}
+            let o=empty()
+            if input.action=="e2_catalog" {
+                let kinds=try {board.events.delivery.catalog(access,rid,ws)?} catch {_=>return error_output("PERMISSION_DENIED")}
+                o.oauth=try {.Some(std.json.Value.parse(std.json.encode(kinds))?)} catch {_=>return error_output("UNAVAILABLE")}
+            } else if input.action=="e2_prepare_remove" {
+                let p=try {board.events.delivery.prepare(cfg,access,rid,ws,f,start)?} catch {_=>return error_output("PREPARE_FAILED")}
+                let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+                let changed=board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(h),|s:board.db.sqlite.Scope|->bool{
+                    let ctx=board.workspaces.browser_context(s,h,rid)?
+                    let .Some(ch)=board.db.sqlite.channel(s,need(input.channel)?)? else {fail board.workspaces.Error.ChannelNotFound}
+                    let _=board.workspaces.consume(ctx,"channel.access.update",board.workspaces.channel_target(s,ctx,ch)?)?
+                    board.db.sqlite.remove_channel_access(s,ch.channel_id,need(input.access_remove)?)?
+                })?
+                if !changed {return error_output("REMOVE_FAILED")}
+                let page=try {board.events.delivery.deliver(cfg,access,rid,ws,p)?} catch {
+                    board.events.delivery.Error.CursorScopeChanged=>return error_output("CURSOR_SCOPE_CHANGED"),
+                    _=>return error_output("DELIVERY_FAILED"),
+                }
+                o.oauth=.Some(board.events.delivery.public_page(page))
+            } else {
+                let page=try {board.events.delivery.replay(cfg,access,rid,ws,f,start)?} catch {
+                    board.events.delivery.Error.InvalidFilter=>return error_output("INVALID_FILTER"),
+                    board.events.delivery.Error.CursorInvalid=>return error_output("CURSOR_INVALID"),
+                    board.events.delivery.Error.CursorExpired=>return error_output("CURSOR_EXPIRED"),
+                    board.events.delivery.Error.CursorScopeChanged=>return error_output("CURSOR_SCOPE_CHANGED"),
+                    board.events.delivery.Error.PermissionDenied=>return error_output("PERMISSION_DENIED"),
+                    board.events.delivery.Error.Integrity=>return error_output("INTEGRITY"),
+                    _=>return error_output("UNAVAILABLE"),
+                }
+                o.oauth=.Some(board.events.delivery.public_page(page))
+            }
+            o
+        },
+        "init" => empty(),
+        "seed" => {
+            let proof=board.auth.accounts.seed_bootstrap(installation,c)?
+            let o=empty();o.token=.Some(proof.token.clone());o
+        },
+        "start" => {
+            let e:board.auth.accounts.Enrollment=match input.enrollment {
+                .Some("bootstrap")=>.Bootstrap {token:need(input.proof)?},
+                .Some("invite")=>.Invite {workspace_id:need(input.workspace)?,token:need(input.proof)?},
+                .None=>.ExistingOnly,
+                _=>fail board.auth.accounts.Error.InvalidInput,
+            }
+            let b=board.auth.accounts.start_sign_in(installation,c,e)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "finish" => show_issue(board.auth.accounts.finish_login(installation,c,need(input.state)?,need(input.binding)?,need(input.code)?,input.session)?),
+        "link" => {
+            let b=board.auth.accounts.start_link(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "auth" => show_principal(board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?),
+        "unsafe" => show_principal(board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?),
+        "logout" => {board.auth.accounts.revoke_session(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?;empty()},
+        "invite" => {
+            let inv=board.auth.accounts.issue_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.role)?,board.db.sqlite.InvitationTarget {issuer:input.issuer.clone(),subject:input.subject.clone(),verified_email:input.email.clone()})?
+            let o=empty();o.token=.Some(inv.token.clone());o.invite_id=.Some(inv.invitation_id.clone());o
+        },
+        "revoke_invite" => {board.auth.accounts.revoke_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.invite_id)?)?;empty()},
+        "workspaces" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let o=empty()
+            for row in board.workspaces.list_workspaces(p,input.after ?? "",input.limit ?? 100i64)? { o.workspace_ids.push(row.workspace_id.clone()) }
+            o
+        },
+        "workspace" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let ws=need(input.workspace)?
+            let row=board.workspaces.read_workspace(p,"fixture-request",ws)?
+            let m=board.workspaces.membership(p,"fixture-request",ws)?
+            let o=empty();o.workspace_ids.push(row.workspace_id.clone());o.role=.Some(m.role.clone());o
+        },
+        "memberships" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let o=empty()
+            for row in board.workspaces.list_memberships(p,"fixture-request",need(input.workspace)?,input.after ?? "",input.limit ?? 100i64)? { o.member_users.push(row.user_id.clone()) }
+            o
+        },
+        "channels" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let page=board.workspaces.list_channels(p,"fixture-request",need(input.workspace)?,input.prefix ?? "",input.after ?? "",input.limit ?? 100i64)?
+            let o=empty()
+            for row in page.channels { o.paths.push(row.path.clone()) }
+            o.next_path=page.next_path
+            o
+        },
+        "read_channel" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let row=board.workspaces.read_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "create_channel" => {
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let id=board.auth.google.new_browser_binding(installation,c)?
+            let row=board.workspaces.create_channel(p,id,need(input.workspace)?,id,need(input.path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "rename_channel" => {
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let row=board.workspaces.rename_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?,need(input.new_path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "grant"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let g=board.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,board.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64})?
+            let o=empty();o.grant_id=.Some(g.grant_id.clone());o.actor=.Some(g.actor_id.clone());o.scopes=g.scopes.clone();o
+        },
+        "mcp_register"=>{
+            board.auth.mcp.register_client(need(input.client)?,need(input.agent)?,"Fixture client",[need(input.redirect)?],input.scopes.clone()??[])?
+            empty()
+        },
+        "mcp_disable"=>{let o=empty();o.changed=board.auth.mcp.disable_client(need(input.client)?)?;o},
+        "mcp_preview"=>{
+            let o=empty();o.oauth=.Some(board.auth.mcp.preview_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "mcp_authorize"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.oauth=.Some(board.auth.mcp.authorize_durable(mcp,mc,h,need(input.oauth_input)?,need(input.workspace)?,need(input.grant)?,input.approved??false,"fixture-request")?);o
+        },
+        "mcp_token"=>{
+            let o=empty();o.oauth=.Some(board.auth.mcp.token_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "mcp_revoke"=>{
+            let o=empty();o.oauth=.Some(board.auth.mcp.revoke_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "m4_rpc"=>{
+            let o=empty()
+            let rid=board.auth.trust.new_token()?
+            let a=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],rid)?
+            let .Some(v)=a.verified else {o.oauth=a.response.clone();return o}
+            let .Some(access)=board.mcp.tools.access(v,rid) else {return error_output("AUTH_UNAVAILABLE")}
+            let reg=try {board.mcp.protocol.registry(board.mcp.tools.methods())?} catch {_=>return error_output("REGISTRY")}
+            let decoded=board.mcp.protocol.decode(need(input.rpc)?)
+            let decision=board.mcp.protocol.route(decoded,reg,access,[])
+            let final=match decision {
+                .Invoke{request,method}=>{
+                    match board.mcp.tools.invoke(v,rid,need(input.cursor_key)?,request) {
+                        .Result{value}=>board.mcp.protocol.complete(request,method,value),
+                        .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
+                        .Internal=>board.mcp.protocol.handler_failure(request,.Internal),
+                    }
+                },
+                _=>decision.clone(),
+            }
+            if final is .Reply{body,http_status:_} {
+                o.oauth=try {.Some(std.json.Value.parse(body)?)} catch {_=>return error_output("RPC_PARSE")}
+            }
+            o
+        },
+        "fixture_create_task"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let rid=board.auth.trust.new_token()?
+            let ws=need(input.workspace)?
+            let path=need(input.path)?
+            let actor=input.agent.clone()
+            let t=try {board.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
+            let o=empty();o.message_id=.Some(t.task.id.clone());o
+        },
+        "mcp_auth"=>{
+            let result=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),input.scopes.clone()??[],"fixture-request")?
+            let o=empty()
+            if result.verified is .Some(v) {
+                let t=board.db.sqlite.write_authorized(need(input.workspace)?,board.auth.agents.auth_locks(v),|scope:board.db.sqlite.Scope| -> board.auth.policy.ActorAttribution {
+                    board.auth.agents.authorize_channel(scope,v,"fixture-request",need(input.channel)?,input.operation??"channel.read")?
+                })?
+                o.actor=.Some(t.actor_id.clone());o.credential=.Some(t.credential_id.clone());o.grant_id=t.grant_id.clone();o.on_behalf=t.on_behalf_of_user_id.clone()
+            } else {o.oauth=result.response.clone()}
+            o
+        },
+        "revoke_credential"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.changed=board.auth.agents.revoke_credential(h,"fixture-request",need(input.workspace)?,need(input.grant)?,need(input.credential_id)?)?;o
+        },
+        "revoke_grant"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.changed=board.auth.agents.revoke_grant(h,"fixture-request",need(input.workspace)?,need(input.grant)?)?;o
+        },
+        _=>fail board.auth.accounts.Error.InvalidInput,
+    }
+}
+priv fn error_output(code:str) -> Output {
+    let o=empty();o.error=.Some(code.clone());o
+}
+
+priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+            try {run(input,installation)?}
+            catch {
+                board.auth.mcp.Error.InvalidInput=>error_output("INVALID_INPUT"),
+                board.auth.mcp.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
+                board.auth.agents.Error.InvalidInput=>error_output("INVALID_INPUT"),
+                board.auth.agents.Error.AuthRequired=>error_output("AUTH_REQUIRED"),
+                board.auth.agents.Error.InvalidCredential=>error_output("INVALID_CREDENTIAL"),
+                board.auth.agents.Error.ExpiredCredential=>error_output("EXPIRED_CREDENTIAL"),
+                board.auth.agents.Error.RevokedCredential=>error_output("REVOKED_CREDENTIAL"),
+                board.auth.agents.Error.NotFound=>error_output("NOT_FOUND"),
+                board.auth.agents.Error.Forbidden=>error_output("FORBIDDEN"),
+                board.auth.agents.Error.Conflict=>error_output("CONFLICT"),
+                board.auth.agents.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
+                board.auth.accounts.Error.AuthRequired => error_output("AUTH_REQUIRED"),
+                board.auth.accounts.Error.InvalidCredential => error_output("INVALID_CREDENTIAL"),
+                board.auth.accounts.Error.ExpiredCredential => error_output("EXPIRED_CREDENTIAL"),
+                board.auth.accounts.Error.RevokedCredential => error_output("REVOKED_CREDENTIAL"),
+                board.auth.accounts.Error.LoginReplay => error_output("LOGIN_REPLAY"),
+                board.auth.accounts.Error.NotFound => error_output("NOT_FOUND"),
+                board.auth.accounts.Error.Forbidden => error_output("FORBIDDEN"),
+                board.auth.accounts.Error.Conflict => error_output("CONFLICT"),
+                board.auth.accounts.Error.InvalidInput => error_output("INVALID_INPUT"),
+                board.auth.accounts.Error.AuthUnavailable => error_output("AUTH_UNAVAILABLE"),
+                board.auth.policy.AuthError.NotFound => error_output("NOT_FOUND"),
+                board.auth.policy.AuthError.Forbidden => error_output("FORBIDDEN"),
+                board.auth.policy.AuthError.RevokedCredential => error_output("REVOKED_CREDENTIAL"),
+                board.auth.policy.AuthError.InvalidCredential => error_output("INVALID_CREDENTIAL"),
+                board.auth.policy.AuthError.ExpiredCredential => error_output("EXPIRED_CREDENTIAL"),
+                board.auth.policy.AuthError.AuthRequired => error_output("AUTH_REQUIRED"),
+                board.workspaces.Error.ChannelNotFound => error_output("NOT_FOUND"),
+                board.workspaces.Error.WorkspaceNotFound => error_output("NOT_FOUND"),
+                board.workspaces.Error.ChannelExists => error_output("CHANNEL_EXISTS"),
+                board.workspaces.Error.InvalidPath => error_output("INVALID_PATH"),
+                board.workspaces.Error.InvalidPage => error_output("INVALID_PAGE"),
+                sql.Error.NotFound => error_output("NOT_FOUND"),
+                sql.Error.Syntax { at } => error_output("TEST_SQL_SYNTAX_${at}"),
+                sql.Error.Internal => error_output("TEST_SQL_INTERNAL"),
+                sql.Error.Usage => error_output("TEST_SQL_USAGE"),
+                sql.Error.Decode => error_output("TEST_SQL_DECODE"),
+                sql.Error.Constraint => error_output("TEST_SQL_CONSTRAINT"),
+                sql.Error.Transaction => error_output("TEST_SQL_TRANSACTION"),
+                sql.Error.Connection => error_output("TEST_SQL_CONNECTION"),
+                sql.Error.Busy => error_output("TEST_SQL_BUSY"),
+                sql.Error.Timeout => error_output("TEST_SQL_TIMEOUT"),
+                board.workspaces.Error.AuthUnavailable => error_output("TEST_B1_AUTH_UNAVAILABLE"),
+                board.auth.policy.AuthError.AuthUnavailable => error_output("TEST_A3_AUTH_UNAVAILABLE"),
+                board.db.sqlite.Error.Corrupt => error_output("TEST_D1_CORRUPT"),
+                board.db.sqlite.Error.InvalidInput => error_output("TEST_D1_INVALID_INPUT"),
+                _=>error_output("AUTH_UNAVAILABLE"),
+            }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migrate.Error} {
+    provide {std.sys.Host,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let inst=board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()}
+        let out:Output=match input.pg {
+            .Some(pg)=>{
+                let c=board.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {board.db.postgres.Open(c)} {
+                    let (guard,_)=board.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                    board.db.migrate.verify_postgres_guard(guard)?
+                    if input.action=="init" {empty()} else {dispatch(input,inst)}
+                }
+            },
+            .None=>{
+                if input.action=="init" {
+                    let lock=board.db.migrate.acquire_sqlite(args[0],true)?
+                    defer board.db.migrate.release_sqlite(move lock)
+                    provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:5000u64)} {
+                        let _=board.db.migrate.apply_sqlite(lock,.Auto)?
+                    }
+                    empty()
+                } else {
+                    provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                        board.db.sqlite.configure()?
+                        dispatch(input,inst)
+                    }
+                }
+            },
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}

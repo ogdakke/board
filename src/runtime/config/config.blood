@@ -2,7 +2,7 @@ namespace board.runtime.config
 
 // R1 ownership: parse and validate only. Never open providers or create data paths.
 @derive(std.Eq, std.Show, Copy)
-pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner }
+pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner, McpClientProvision, McpClientDisable }
 
 @derive(std.Show, Copy, std.Eq)
 pub enum Mode { Single, Shared }
@@ -44,6 +44,7 @@ pub struct GoogleConfig {
     pub session_key: std.Redacted<str>,
     pub cursor_key: std.Redacted<str>,
     pub provider_root: str,
+    pub mcp_enabled: bool,
 }
 @derive(Copy)
 pub struct UploadConfig {
@@ -94,7 +95,7 @@ pub enum LoadResult {
 priv struct Field {
     key: str, env: str, low: u64, high: u64,
 }
-priv const FIELDS: [Field; 29] = [
+priv const FIELDS: [Field; 30] = [
     Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
@@ -123,6 +124,7 @@ priv const FIELDS: [Field; 29] = [
     Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
     Field { key: "auth.provider", env: "BOARD_AUTH_PROVIDER", low: 0, high: 0 },
     Field { key: "auth.provider_root", env: "BOARD_AUTH_PROVIDER_ROOT", low: 0, high: 0 },
+    Field { key: "auth.mcp_enabled", env: "BOARD_MCP_ENABLED", low: 0, high: 0 },
     Field { key: "runtime.web_root", env: "BOARD_WEB_ROOT", low: 0, high: 0 },
 ]
 
@@ -459,7 +461,8 @@ priv fn google_config(m: Map<str,str>, e: Map<str,str>, cwd: str) -> GoogleConfi
     if session_key == cursor_key { fail err("CONFIG_CONFLICT","auth.cursor_key") }
     let provider_root = value(m,"auth.provider_root","/opt/board/providers")
     if !std.path.is_abs(provider_root) || std.path.normalize(provider_root)!=provider_root || provider_root=="/" { fail err("CONFIG_INVALID","auth.provider_root") }
-    GoogleConfig { client_id, client_secret: std.Redacted.new(client_secret), session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key), provider_root }
+    let mcp_enabled=enum_value(m,"auth.mcp_enabled","false",["false","true"])?=="true"
+    GoogleConfig { mcp_enabled,client_id, client_secret: std.Redacted.new(client_secret), session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key), provider_root }
 }
 priv struct ParsedArgs { command: Command, path: Option<str> }
 priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
@@ -483,6 +486,8 @@ priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
                 "check-config" => Command.CheckConfig,
                 "migrate" => Command.Migrate,
                 "bootstrap-owner" => Command.BootstrapOwner,
+                "mcp-client-provision" => Command.McpClientProvision,
+                "mcp-client-disable" => Command.McpClientDisable,
                 _ => fail err("CLI_USAGE","command"),
             }
         }
@@ -512,6 +517,7 @@ priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str)
     let storage = storage_config(m,env,cwd,dir,mode,database)?
     let uploads = upload_config(m,s.max_request_bytes)?
     let google = google_config(m,env,cwd)?
+    if google.mcp_enabled && s.request_timeout_seconds<25u64 {fail err("CONFIG_CONFLICT","server.request_timeout_seconds")}
     let web_root:Option<str>=if m.lookup_str("runtime.web_root") is .Some(path) {
         if !std.path.is_abs(path) || std.path.normalize(path)!=path || path=="/" { fail err("CONFIG_INVALID","runtime.web_root") }
         .Some(path.clone())
@@ -550,7 +556,7 @@ pub fn redacted_summary(c: ValidatedConfig) -> str {
     if c.storage is .Some(s) {
         if s is StorageConfig.Local { .. } { result.push("storage=local\n") } else { result.push("storage=s3\n") }
     }
-    if c.google.is_some() { result.push("auth=google; secrets=<REDACTED>\n") }
+    if c.google is .Some(g) { result.push("auth=google; secrets=<REDACTED>\n");if g.mcp_enabled {result.push("mcp=enabled\n")} }
     if c.server is .Some(s) {
         result.push("port=")
         std.text.push_u64(mut result,s.port.to_u64())

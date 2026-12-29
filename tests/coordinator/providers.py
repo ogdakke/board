@@ -2,7 +2,7 @@
 """Actual root listener startup, signed fixture, tasks and persistence on all four providers.
 All credentials disposable and loopback; never actual AWS/Google.
 """
-import argparse,contextlib,json,os,pathlib,secrets,shutil,sys,tempfile
+import argparse,contextlib,json,os,pathlib,secrets,shutil,subprocess,sys,tempfile
 from types import SimpleNamespace
 from urllib.parse import quote,urlencode
 repo=pathlib.Path(__file__).parents[2].resolve()
@@ -59,6 +59,12 @@ def main():
         source=a.s3_venv.resolve()
         shutil.copytree(source,s3_path/"venv",symlinks=False,ignore=lambda path,names:["lib64"] if pathlib.Path(path)==source and "lib64" in names else [])
         shutil.copyfile(repo/"src/storage/s3/helper.py",s3_path/"helper.py")
+        mcp_path=providers/"mcp";mcp_path.mkdir()
+        oauth_venv=a.google_venv.resolve()
+        shutil.copytree(oauth_venv,mcp_path/"venv",symlinks=False,ignore=lambda path,names:["lib64"] if pathlib.Path(path)==oauth_venv and "lib64" in names else [])
+        shutil.copyfile(repo/"src/auth/mcp/helper.py",mcp_path/"helper.py")
+        shutil.copyfile(repo/"src/auth/mcp/authorization.py",mcp_path/"authorization.py")
+
         for pg in (False,True):
             for s3 in (False,True):
                 name=("pg" if pg else "sqlite")+"-"+("s3" if s3 else "local")
@@ -68,17 +74,51 @@ def main():
                     env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"HOME":str(root),
                         "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH",""),
                         "BOARD_DATA_DIR":str(root/"data"),"BOARD_BIND":"127.0.0.1","BOARD_PORT":str(port),"BOARD_PUBLIC_URL":browser.origin,
-                        "BOARD_AUTH_PROVIDER_ROOT":str(providers),"BOARD_GOOGLE_CLIENT_ID":"perf-fixture.apps.googleusercontent.com",
+                        "BOARD_AUTH_PROVIDER_ROOT":str(providers),"BOARD_MCP_ENABLED":"true","BOARD_GOOGLE_CLIENT_ID":"perf-fixture.apps.googleusercontent.com",
                         "BOARD_GOOGLE_CLIENT_SECRET":secrets.token_urlsafe(32),"BOARD_AUTH_SESSION_KEY":secrets.token_urlsafe(32),
                         "BOARD_AUTH_CURSOR_KEY":secrets.token_urlsafe(32),"BOARD_MIGRATIONS":"auto","BOARD_REQUEST_TIMEOUT_SECONDS":"30","BLOOD_WORKERS":"8",
                         **db,**blob}
                     env["BOARD_MODE"]="shared" if pg and s3 else "single"
                     bench.operator(a.binary,"migrate",root,env,60)
                     proof=bench.operator(a.binary,"bootstrap-owner",root,env,60).decode().strip()
+                    def op(command, payload, expected, override=None):
+                        result=subprocess.run([a.binary,command],cwd=root,env={**env,**(override or {})},input=json.dumps(payload).encode(),capture_output=True,timeout=60)
+                        assert result.returncode==expected,(command,result.returncode)
+                        return result.stdout
+                    fixture_client={"clientId":"fixture-connector","displayName":"Fixture connector","redirectUris":["http://127.0.0.1:38080/callback"],"scopes":["board:read"]}
+                    op("mcp-client-provision",fixture_client,78,{"BOARD_MCP_ENABLED":"false"})
+                    actor=json.loads(op("mcp-client-provision",fixture_client,0))
+                    assert set(actor)=={"clientId","actorId"} and actor["clientId"]==fixture_client["clientId"]
+                    op("mcp-client-provision",fixture_client,70)
+                    op("mcp-client-disable",{"clientId":fixture_client["clientId"]},0,{"BOARD_MCP_ENABLED":"false"})
+                    op("mcp-client-disable",{"clientId":fixture_client["clientId"]},66,{"BOARD_MCP_ENABLED":"false"})
                     with bench.process([a.binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
                         base,_=browser.login(proof,60)
+                        meta=browser.json_call("/.well-known/oauth-authorization-server")
+                        assert meta["issuer"]==browser.origin
+                        resource=browser.json_call("/.well-known/oauth-protected-resource/mcp")
+                        assert resource["resource"]==browser.origin+"/mcp"
+                        status,_,_=bench.request(port,"/mcp","POST",b'{"jsonrpc":"2.0","id":1,"method":"ping"}',{"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28","Mcp-Method":"ping"},30)
+                        assert status==401, f"unauthenticated MCP returned {status}"
+
                         ch=browser.json_call(base+"/channels","POST",{"path":"integration"})
                         assert ch["channel"]["path"]=="integration"
+                        payload=bytes(range(256))*257
+                        headers=browser.headers(True)
+                        headers.update({"Content-Type":"application/octet-stream","X-Board-Channel":"integration","X-Board-Filename":"probe.bin"})
+                        status,raw,_=bench.request(port,base+"/attachments","POST",payload,headers,30)
+                        assert status==200, f"upload status {status}"
+                        attachment=json.loads(raw)
+                        assert set(attachment)=={"id","name","type","size"} and attachment["size"]==len(payload)
+                        attachment_url=base+"/attachments/"+quote(attachment["id"],safe="")
+                        status,data,_=bench.request(port,attachment_url,headers=browser.headers(),timeout=30)
+                        assert status==200 and data==payload
+                        assert bench.request(port,attachment_url,timeout=30)[0]==401
+                        status,data,_=bench.request(port,attachment_url,headers={**browser.headers(),"Range":"bytes=3-9"},timeout=30)
+                        assert status==206 and data==payload[3:10]
+                        linked=browser.json_call(base+"/messages","POST",{"channel":"integration","text":"actual linked binary","id":"provider-attachment","attachments":[attachment["id"]]})["message"]
+                        assert linked["attachments"]==[attachment]
+
                         m=browser.json_call(base+"/messages","POST",{"channel":"integration","text":"actual persisted thread","id":"provider-root"})["message"]
                         root_id=m["id"]
                         browser.json_call(base+"/messages","POST",{"re":root_id,"text":"actual reply","id":"provider-reply"})
@@ -97,7 +137,10 @@ def main():
                         assert thread["message"]["text"]=="actual persisted thread" and thread["replies"][0]["text"]=="actual reply"
                         assert browser.json_call(base+"/messages/"+task_id)["message"]["task"]["state"]=="completed"
                         assert browser.json_call(base+"/messages/"+second_id)["message"]["task"]["state"]=="ready"
+                        assert browser.json_call(base+"/messages/"+linked["id"])["message"]["attachments"]==[attachment]
+                        status,data,_=bench.request(port,attachment_url,headers=browser.headers(),timeout=30)
+                        assert status==200 and data==payload
                     assert proc.returncode==0
                     if pg:assert not (root/"data"/"board.sqlite3").exists(), "DB fallback"
-                    print(name,"actual startup/login/channel/post/reply/task dependencies/claim/complete/restart PASS; attachment Q3 not covered",flush=True)
+                    print(name,"actual startup/login/channel/post/reply/task/attachment bytes/range/restart and MCP public metadata + unauthenticated denial PASS; actual bearer tool calls separate M2 fixture",flush=True)
 if __name__=="__main__":main()

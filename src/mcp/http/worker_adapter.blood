@@ -1,0 +1,82 @@
+namespace board.mcp.http
+
+// Production one-shot MCP worker adapter. Do not select the streaming
+// ExchangeLayer with a blocking database/provider. Route body plans offload
+// to the bounded runtime WorkerPool; if no pool exists the root Exchange
+// MUST fail closed instead of calling the backend on the reactor.
+pub struct WorkerConfig {
+    pub transport:Config,
+    pub auth:board.api.mcp_auth.Config,
+    pub cursor_key:str,
+}
+pub fn WorkerConfig.new(c:WorkerConfig)->WorkerConfig fails {InvalidSettings} {
+    if c.transport.resource()!="${c.auth.oauth.origin}/mcp" || c.transport.settings.allow_loopback_http!=c.auth.oauth.local_development || c.cursor_key.len()!=43u64 {fail InvalidSettings{}}
+    c.clone()
+}
+pub fn worker_routes(c:WorkerConfig,mut b:http.RouterBuilder) fails {http.RouteConflict} {
+    b.add_with_plan(.Post,"/mcp",POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(c.transport.settings.max_body_bytes)})?
+    b.add_with_plan(.Options,"/mcp",OPTIONS_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/mcp",BAD_METHOD_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Delete,"/mcp",BAD_METHOD_ROUTE+1u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+}
+// Pure optional early head check, safe at the reactor. No provider/DB calls.
+pub fn worker_head(c:WorkerConfig,meta:http.RequestMeta,req:http.Request)->http.ExchangeHeadVerdict {
+    if req.path()!=b"/mcp" {return .Proceed}
+    let origin=allowed_origin(c.transport,req)??return .Reply(plain_status(403u16,""))
+    if req.method()==.Options {return .Reply(preflight(req,origin))}
+    if denied(c.transport,req,origin) is .Some(res) {return .Reply(res.clone())}
+    if meta.cancelled {return .Reply(plain_status(408u16,origin))}
+    .Proceed
+}
+
+// A5 authenticates the real opaque bearer and projects a server-only
+// credential reference + actor/workspace hash. Every revalidation and
+// invocation rehydrates the actual durable client/code/resource/grant link;
+// no raw bearer is stored, no global authorization cache, no caller reference.
+priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock} {
+    fn registry()->Option<board.mcp.protocol.Registry> {
+        (try board.mcp.protocol.registry(board.mcp.tools.methods())).ok()
+    }
+    fn authenticate(bearer:str,audience:str,deadline_ns:u64)->Auth {
+        let now=std.sys.Clock.now()
+        if now>=deadline_ns {return .Unavailable}
+        // A5 maintained helper has bounded 20s hard process timeout.
+        // Leave that budget before admission; root R2 default is 30s.
+        if deadline_ns-now<20_000_000_000u64 {return .Unavailable}
+        board.api.mcp_auth.authenticate_mcp(c.auth,bearer,audience,board.mcp.tools.methods(),deadline_ns)
+    }
+    fn revalidate(principal:Verified,audience:str,deadline_ns:u64)->Auth {
+        board.api.mcp_auth.revalidate_mcp(c.auth,principal,audience,board.mcp.tools.methods(),deadline_ns)
+    }
+    fn invoke(principal:Verified,request:board.mcp.protocol.Request,method:board.mcp.protocol.Method,deadline_ns:u64)->Invocation {
+        if std.sys.Clock.now()>=deadline_ns || request.method!=method.name {return .Failure{reason:.Internal}}
+        if (method.handler_key!="m4/list" && method.handler_key!="m4/call") || !permitted(principal,request.method) {return .Failure{reason:.Internal}}
+        let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return .Failure{reason:.Internal}}
+        let .Some(s)=board.api.mcp_auth.invocation_proof(c.auth,principal,method,rid) else {return .Failure{reason:.Internal}}
+        if std.sys.Clock.now()>=deadline_ns {return .Failure{reason:.Internal}}
+        match board.mcp.tools.invoke(s.proof,rid,c.cursor_key,request) {
+            .Result{value}=>.Result{value},
+            .InvalidParams=>.Failure{reason:.InvalidParams},
+            .Internal=>.Failure{reason:.Internal},
+        }
+    }
+    fn next(_p:Verified,_ref:str,_r:board.mcp.protocol.Request,_deadline:u64)->StreamItem {.Abort}
+    fn close(_ref:str) {}
+}
+
+// Root opens real provider connection on its worker task, supplies shared
+// TransportState (rate limits), and invokes the exact M2 framing/dispatcher.
+// The A5 server reference exists only in this one synchronous offloaded
+// request; revalidation reads authoritative durable records, never cache.
+pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock} {
+    if req.path()!=b"/mcp" {return .Reply(plain_status(404u16,""))}
+    let origin=allowed_origin(c.transport,req)??return .Reply(plain_status(403u16,""))
+    if req.method()==.Options {return .Reply(preflight(req,origin))}
+    if denied(c.transport,req,origin) is .Some(res) {return .Reply(res.clone())}
+    provide {NativeWorkerBackend(c)} {
+        let response=handle_post(c.transport,s,meta,req,origin)
+        // M4 has no stream capability; worker route cannot leave a local
+        // capability referenced by any pull after request cleanup.
+        match response {.Reply(r)=>.Reply(move r),_=>.Reply(plain_status(503u16,origin))}
+    }
+}

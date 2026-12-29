@@ -57,7 +57,9 @@ pub fn finalize_upload(scope:Scope,id:str,actor:str,key:str,size:i64,checksum:st
     if !valid_digest(checksum) || size<0 { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"UPDATE attachments SET size=$size,checksum=$checksum,status='staged' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending' AND expires_ms>$now AND (expected_size IS NULL OR expected_size=$size) AND (expected_checksum IS NULL OR expected_checksum=$checksum)")? == 1
+    let expected_size=size
+    let expected_checksum=checksum.clone()
+    execute(scope,sql"UPDATE attachments SET size=$size,checksum=$checksum,status='staged' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending' AND expires_ms>$now AND (expected_size IS NULL OR expected_size=$expected_size) AND (expected_checksum IS NULL OR expected_checksum=$expected_checksum)")? == 1
 }
 
 pub fn link_attachment(scope:Scope,id:str,actor:str,message_id:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -107,4 +109,12 @@ pub fn orphan_uploads(scope:Scope,after_id:str,limit:i64) -> Vec<Attachment> nee
 pub fn mark_deleted_object(scope:Scope,id:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     execute(scope,sql"UPDATE attachments SET status='deleted' WHERE workspace_id=$ws AND attachment_id=$id AND object_key=$key AND status='orphan' AND message_id IS NULL")?==1
+}
+
+
+// Only when provider proved no owned commit. Preserve immutable key reservation:
+// a conditional-create collision may contain someone else's bytes, never delete.
+pub fn abandon_unwritten_upload(scope:Scope,id:str,actor:str,key:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE attachments SET status='deleted' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending' AND message_id IS NULL")?==1i64
 }

@@ -114,6 +114,14 @@ priv fn optional(v:std.json.Value,k:str) -> Option<str> fails {Error} {
     let .Some(s)=x.as_str() else {fail Error.InvalidRequest}
     .Some(s.clone())
 }
+priv fn attachment_ids(v:std.json.Value)->Vec<str> fails {Error} {
+    let x=(try v.get("attachments")).ok() ?? return []
+    let .List{items}=x else {fail Error.InvalidRequest}
+    if items.len()>10u64 {fail Error.InvalidRequest}
+    let ids:Vec<str>=[]
+    for it in items.view_of() {let id=it.as_str() ?? fail Error.InvalidRequest;ids.push(id.clone())}
+    ids
+}
 priv fn required(v:std.json.Value,k:str) -> str fails {Error} {
     optional(v,k)? ?? fail Error.InvalidRequest
 }
@@ -340,7 +348,8 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     if m.task is .Some(t) {w.field_str("board.task",t.state)}
     w.end_object();w.key("undelivered");w.begin_object();w.end_object()
     if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
-    for key in ["attachments","links","blocks"] {w.key(key);w.begin_array();w.end_array()}
+    w.field("attachments",m.attachments)
+    for key in ["links","blocks"] {w.key(key);w.begin_array();w.end_array()}
     w.field_bool("noSync",true)
     w.field_null("origin")
     w.field_null("from")
@@ -398,13 +407,13 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         22005u32=>{
-            let v=body(req,["channel","text","re","after","id"],["labels","attachments","noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","after","id","attachments"],["labels","noSync","blocks","schema"],131072u64)?
             let target:board.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
                 (.Some(path),.None,.None)=>.Channel(path.clone()),
                 (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
                 _=>fail Error.InvalidRequest,
             }
-            let r=board.messages.create(p,rid,ws,target,required(v,"text")?,idem(req,v)?)?
+            let r=board.messages.create_with_attachments(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,attachment_ids(v)?)?
             single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         22006u32=>{
@@ -439,10 +448,13 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_message(m)?
         },
         22010u32=>{
-            let qs=query(req,["channel","limit","before"],["text","label","by","mentions","from","re","after"])?
-            let path=q(qs,"channel") ?? fail Error.Unsupported
-            let b=binding(p,ws,"threads",path)?
-            let data=board.messages.list_channel_threads(p,rid,ws,path,before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
+            let qs=query(req,["channel","limit","before","text"],["label","by","mentions","from","re","after"])?
+            let path=q(qs,"channel")
+            let text=q(qs,"text")
+            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {binding(p,ws,"threads",path ?? fail Error.Unsupported)?}
+            let cursor=before_cursor(c,b,q(qs,"before"))?
+            let limit=page_limit(qs,50i64)?
+            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_channel_threads(p,rid,ws,path ?? fail Error.Unsupported,cursor,limit)?}
             w.begin_object();w.key("threads");w.begin_array()
             for t in data.threads {
                 w.begin_object();w.key("message");message(mut w,t.message)?;w.field_i64("replies",t.replies);w.key("last");message(mut w,t.last)?;w.end_object()
@@ -598,6 +610,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
         board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
         board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        board.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
         board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
         board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
