@@ -21,7 +21,7 @@ outside production checkout; no writes to the user database or bucket.
 
 The reviewed policy.json specifies eight lease scenarios on each SQLite/PG
 release service, actual client paths on both engines, Q1–Q6 and all mandatory
-provider/install/security/client matrices, and negative controls. Only the selected SQLite HTTP message-roundtrip v2 handler is registered;
+provider/install/security/client matrices, and negative controls. Only the selected SQLite and PostgreSQL HTTP message-roundtrip v2 handlers are registered;
 all other live capture normalizers remain unsupported. Three exact
 current-C2 v3 independent invalid-witness controls are registered; native
 implementation-mutant capture remains unsupported. The gate must be RED until those
@@ -166,7 +166,7 @@ causal/decision evidence, not merely replay an unconnected synthetic witness.
 It returns JSON {id,traceSha256,witnessSha256,verdict,reason}, and join
 requires identical result. Missing handler is unsupported/blocked. Handler
 runs with a reduced environment (no CI token), fixed timeout, no shell or
-manifest-provided command. The selected serial message-roundtrip v2 handler is registered; other
+manifest-provided command. The selected serial SQLite and PostgreSQL message-roundtrip v2 handlers are registered; other
 unsupported mappings remain blocked.
 
 ### Independent challenge

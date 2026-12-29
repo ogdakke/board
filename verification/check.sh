@@ -65,6 +65,7 @@ cmp "$work/f9/verdicts.json" evidence/f9/verdicts.json
 bash tests/f7/check.sh
 bash tests/f8/check.sh
 python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
+python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f16-fresh/check.py
 audit="$work/axioms.txt"
 lake env lean -DwarningAsError=true Spec/Audit.lean | tee "$audit"

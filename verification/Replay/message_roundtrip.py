@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One selected F14 SQLite HTTP message-roundtrip raw→exact Lean witness.
+"""Selected F14 SQLite and PostgreSQL HTTP message-roundtrip raw→exact Lean witness.
 No unknown commits or fabricated observations. Outer fresh join separately
 validates trusted same-run release artifact provenance. Local model verdict
 is not an implementation-wide or release acceptance claim.
@@ -8,7 +8,11 @@ from __future__ import annotations
 import argparse,hashlib,json,pathlib,re,subprocess
 P=pathlib.Path
 CASE='f14.sqlite.http.message-roundtrip'
+PG_CASE='f14.postgres.http.message-roundtrip'
 REASON='selected_current_owner_serial_message_roundtrip_exact_db_readback_v2'
+PG_REASON='selected_current_owner_serial_message_roundtrip_exact_pg_readback_v2'
+BACKENDS={CASE:'sqlite',PG_CASE:'postgres'}
+PG_READBACK={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
 C2='3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a'
 C8='e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'
 TRACE_PINS={'C2':C2,'C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':C8}
@@ -61,16 +65,20 @@ def message(m,channel,sql=False):
  else:require(m['channel']==channel['path'],'HTTP channel mismatch')
  out={k:m[k] for k in MSG_FIELDS};out['channel']=channel['id'];return out
 
-def snapshot(s,channel,epoch,receipts_by_key,prior=None):
- fields(s,SNAP_FIELDS,'durable snapshot fields mismatch')
- require(s['scope']=='privileged independent query-only SQLite transaction, not public event delivery','readback origin marker missing')
+def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite'):
+ require(backend in ('sqlite','postgres'),'unsupported database backend')
+ pg=backend=='postgres'
+ fields(s,SNAP_FIELDS|({'pgReadback'} if pg else set()),'durable snapshot fields mismatch')
+ scope='privileged independent read-only repeatable-read PostgreSQL transaction, not public event delivery' if pg else 'privileged independent query-only SQLite transaction, not public event delivery'
+ require(s['scope']==scope,'readback origin marker missing')
+ if pg:require(same(s['pgReadback'],PG_READBACK),'PostgreSQL TLS/SCRAM/independent readback provenance mismatch')
  require(same(s['owner'],OWNER) and same(s['authEpoch'],epoch),'authority snapshot mismatch')
  require(same(s['channels'],[] if channel is None else [channel]),'durable channel catalog mismatch')
  require(nat(s['lastWall']) and same(s['floor'],0) and nat(s['head']),'retention/clock invalid')
  for k in ('messages','tasks','eventLog','receipts','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['tasks']==[] and s['head']==len(s['eventLog']),'unexpected task/head effect')
  require(channel is not None or not any(s[k] for k in ('messages','eventLog','receipts','searchProjection')),'nonempty bootstrap state')
- require(bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]=='sqlite' and hexsha(m[2]) for m in s['migrations']),'invalid migration observations')
+ require(bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==backend and hexsha(m[2]) for m in s['migrations']),'invalid migration observations')
  if prior is not None:
   require(s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']),'clock floor or migration reversal')
   require(len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'event prefix changed')
@@ -133,12 +141,14 @@ def observe(inv,res,channel,seen_keys):
   return {'read':{'id':args['id']}},{'thread':{'root':root,'replies':replies}}
  raise Rejected('unsupported operation')
 
-def load_trace(path):
+def load_trace(path,case=CASE):
+ require(case in BACKENDS,'unsupported case');backend=BACKENDS[case]
  data=path.read_bytes();require(0<len(data)<=1024*1024,'selected trace bound')
  lines=data.splitlines();require(len(lines)==31 and all(0<len(l)<=128*1024 for l in lines),'mandatory per-operation capture count missing')
  records=[strict(l) for l in lines];header=fields(records[0].get('header'),HEADER_FIELDS,'trace header')
- require(same(header['version'],1) and header['backend']=='sqlite' and header['layer']=='clientCapture' and hexsha(header['productSha'],40) and hexsha(header['verificationSha'],40) and hexsha(header['binarySha256']) and isinstance(header['runId'],str) and header['runId'].startswith('f14-http-message-roundtrip-'),'trace header invalid')
+ require(same(header['version'],1) and header['backend']==backend and header['layer']=='clientCapture' and hexsha(header['productSha'],40) and hexsha(header['verificationSha'],40) and hexsha(header['binarySha256']) and isinstance(header['runId'],str) and header['runId'].startswith('f14-postgres-http-message-roundtrip-' if backend=='postgres' else 'f14-http-message-roundtrip-'),'trace header invalid')
  require(isinstance(header['toolchain'],str) and 'actual Python signed HTTP client (not browser)' in header['toolchain'] and 'message-roundtrip v2 per-operation independent DB readback' in header['toolchain'],'unsupported capture adapter')
+ if backend=='postgres':require('PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' in header['toolchain'],'PostgreSQL capture marker missing')
  pins=header['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(p) is list and len(p)==2 and p[0] in TRACE_PINS and hexsha(p[1]) for p in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();opids=set();waiting=None
  for i,r in enumerate(records,1):
@@ -154,15 +164,15 @@ def load_trace(path):
    require(waiting is None and oid not in complete and oid not in opids and r['caller'] is None and r['knowledge'] is None and r['args']=={} and bool(r['observation']),'invalid independent readback/barrier');complete.add(oid)
  require(waiting is None,'unpaired invocation');return records
 
-def build_witness(trace):
- rows=load_trace(trace);initial=rows[0];require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==[],'missing initial readback')
- epoch=initial['observation'].get('authEpoch');require(pos(epoch),'invalid initial epoch');empty=snapshot(initial['observation'],None,epoch,{})
+def build_witness(trace,case=CASE):
+ require(case in BACKENDS,'unsupported case');backend=BACKENDS[case];rows=load_trace(trace,case);initial=rows[0];require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==[],'missing initial readback')
+ epoch=initial['observation'].get('authEpoch');require(pos(epoch),'invalid initial epoch');empty=snapshot(initial['observation'],None,epoch,{},backend=backend)
  prior=initial['observation'];seen_keys={};records=[];completed=['snapshot-initial'];idx=1;channel=None;before_state=None;raw_ops=[]
  for i,op in enumerate(OPS):
   if i==8:
    before=rows[idx];barrier=rows[idx+1];idx+=2
    require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(completed),'missing before-restart readback or causal chain')
-   before_state=snapshot(before['observation'],channel,epoch,seen_keys,prior);require(same(before_state,records[-1]['readback']),'state changed before restart');prior=before['observation'];completed.append(before['opId'])
+   before_state=snapshot(before['observation'],channel,epoch,seen_keys,prior,backend);require(same(before_state,records[-1]['readback']),'state changed before restart');prior=before['observation'];completed.append(before['opId'])
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(completed) and same(barrier['observation'],{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0}),'actual graceful restart barrier missing');completed.append('restart')
   inv,res,rb=rows[idx:idx+3];idx+=3;oid=f'op{i+1}'
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==op and same(inv['caller'],{'principal':1,'actor':11,'authEpoch':epoch}) and set(inv['happensAfter'])==set(completed),'mandatory ordered operation missing')
@@ -171,9 +181,9 @@ def build_witness(trace):
    args=fields(inv['args'],{'workspace','method','resource','channel'},'channel bootstrap args');o=fields(res['observation'],{'scope','status','channel','privilegedAuthEpochAfter'},'channel bootstrap response')
    require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and isinstance(args['channel'],str) and bool(re.fullmatch('[a-z0-9][a-z0-9_-]*',args['channel'])) and same(o['status'],200) and res['knowledge']=='success' and o['scope']=='actual signed HTTP response','invalid bootstrap')
    ch=fields(o['channel'],{'id','path'},'bootstrap channel identity');require(pos(ch['id']) and ch['path']==args['channel'] and same(o['privilegedAuthEpochAfter'],epoch+1),'bootstrap epoch/channel mismatch')
-   channel={'id':ch['id'],'path':ch['path'],'visibility':'workspace'};epoch+=1;require(same(snapshot(rb['observation'],channel,epoch,seen_keys,prior),empty),'bootstrap introduced message effects')
+   channel={'id':ch['id'],'path':ch['path'],'visibility':'workspace'};epoch+=1;require(same(snapshot(rb['observation'],channel,epoch,seen_keys,prior,backend),empty),'bootstrap introduced message effects')
   else:
-   cmd,obs=observe(inv,res,channel,seen_keys);snap=snapshot(rb['observation'],channel,epoch,seen_keys,prior)
+   cmd,obs=observe(inv,res,channel,seen_keys);snap=snapshot(rb['observation'],channel,epoch,seen_keys,prior,backend)
    records.append({'command':cmd,'observed':obs,'readback':snap});raw_ops.append((cmd,obs))
   prior=rb['observation'];completed.extend([oid,rb['opId']])
  # All required scenario operations must actually occur; an arbitrary legal
@@ -183,7 +193,7 @@ def build_witness(trace):
  pc,pd,pe=c[0]['post'],d[0]['post'],e[0]['post'];require(pos(pc['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text'] and pc['text']!=pe['text'] and pd['allocated'] is None and pe['allocated'] is None and isinstance(c[1],dict) and same(c[1],d[1]) and e[1]=='duplicateId','keyed retry/conflict scenario absent')
  ef,eg=f[0]['edit'],g[0]['edit'];require(ef['id']==eg['id']==a[0]['post']['allocated']==h[0]['read']['id'] and ef['revision']==eg['revision'] and ef['text']!=eg['text'] and ef['text']!=a[0]['post']['text'] and isinstance(f[1],dict) and g[1]=='revisionConflict' and isinstance(h[1],dict),'revision conflict/restart scenario absent')
  last=rows[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(completed),'final independent restart readback missing')
- final=snapshot(last['observation'],channel,epoch,seen_keys,prior);require(same(final,records[-1]['readback']) and same(final,before_state),'restart state differs')
+ final=snapshot(last['observation'],channel,epoch,seen_keys,prior,backend);require(same(final,records[-1]['readback']) and same(final,before_state),'restart state differs')
  require(idx+1==len(rows),'unconsumed raw records');return {'version':1,'contractC2Sha256':C2,'contractC8Sha256':C8,'actor':11,'channel':channel['id'],'initialReadback':empty,'records':records,'restartReadback':final}
 
 def run_oracle(oracle,witness):
@@ -195,11 +205,11 @@ def run_oracle(oracle,witness):
 def main():
  p=argparse.ArgumentParser();p.add_argument('--trace',type=P,required=True);p.add_argument('--witness',type=P,required=True);p.add_argument('--oracle',type=P,required=True);p.add_argument('--case',required=True);p.add_argument('--prepare',action='store_true');a=p.parse_args()
  try:
-  require(a.case==CASE,'unsupported case');w=build_witness(a.trace);run_oracle(a.oracle,w)
+  require(a.case in BACKENDS,'unsupported case');w=build_witness(a.trace,a.case);run_oracle(a.oracle,w)
   if a.prepare:require(not a.witness.exists(),'witness already exists');a.witness.write_text(canonical(w)+'\n')
   else:
    require(a.witness.is_file() and a.witness.stat().st_size<=1024*1024,'witness missing/oversized');require(same(w,strict(a.witness.read_bytes())),'supplied witness not exact reconstruction of raw observations')
-  print(canonical({'id':CASE,'traceSha256':sha(a.trace),'witnessSha256':sha(a.witness),'verdict':'accepted','reason':REASON}));return 0
+  print(canonical({'id':a.case,'traceSha256':sha(a.trace),'witnessSha256':sha(a.witness),'verdict':'accepted','reason':PG_REASON if a.case==PG_CASE else REASON}));return 0
  except (Rejected,ValueError,TypeError,KeyError,AttributeError,IndexError,UnicodeError,OSError,subprocess.SubprocessError) as e:
-  print(canonical({'id':CASE,'verdict':'rejected','reason':str(e)[:160] if isinstance(e,Rejected) else type(e).__name__}));return 1
+  print(canonical({'id':a.case,'verdict':'rejected','reason':str(e)[:160] if isinstance(e,Rejected) else type(e).__name__}));return 1
 if __name__=='__main__':raise SystemExit(main())

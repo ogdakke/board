@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""F14 actual Chromium HTTP + independent SQLite readback capture. No product instrumentation.
+"""F14 actual Chromium/HTTP + independent SQLite or selected PostgreSQL readback capture. No product instrumentation.
 Local diagnostic mode never issues a release manifest. Release mode binds supplied
 native and browser bytes to build-job manifest; F0 join independently authenticates
 same CI run/artifact provenance. No credentials in outputs or persisted map.
@@ -75,7 +75,7 @@ class BrowserProtocol:
    except subprocess.TimeoutExpired:os.killpg(self.process.pid,signal.SIGKILL);self.process.wait(timeout=5)
   self.log.close()
 
-def observer(dbfile,mark,message_v2=False):
+def observer(dbfile,mark,message_v2=False,pg_reader=None):
  maps={k:dict(v) for k,v in mark['identityMap'].items()}
  # Map actual run-local synthetic opaque identifiers using the recorder's
  # private map; never emit concrete actor/workspace/message IDs or key/digest.
@@ -85,8 +85,9 @@ def observer(dbfile,mark,message_v2=False):
   if raw not in d:d[raw]=len(d)+(11 if kind=='actor' else 1)
   return d[raw]
  ws=mark['workspace'];actor=mark['actorId'];assert maps['actor'][actor]==11 and maps['workspace'][ws]==1
- with sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True) as db:
-  db.execute('PRAGMA query_only=ON');db.execute('BEGIN')
+ with (pg_reader() if pg_reader else sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+  if not pg_reader:db.execute('PRAGMA query_only=ON');db.execute('BEGIN')
+  provenance=db.provenance if pg_reader else None
   h=db.execute('SELECT last_seq,retention_floor,last_wall_ms,auth_epoch FROM stream_heads WHERE workspace_id=?',(ws,)).fetchone();assert h
   member=db.execute('SELECT a.kind,a.user_id,a.active,m.role,m.active FROM actors a JOIN memberships m ON m.user_id=a.user_id AND m.workspace_id=? WHERE a.actor_id=?',(ws,actor)).fetchall();assert len(member)==1 and member[0][0]=='human' and member[0][2:]==(1,'owner',1)
   rows=db.execute('SELECT message_id,channel_id,root_id,reply_to_id,actor_id,text,revision,version,deleted FROM messages WHERE workspace_id=? ORDER BY created_ms,message_id',(ws,)).fetchall()
@@ -135,12 +136,12 @@ def observer(dbfile,mark,message_v2=False):
     assert len(terms)<=4096 and re.fullmatch(r'(?:t[0-9a-f]+(?: t[0-9a-f]+)*)?',terms)
     sr['channel']=sym('channel',cid);sr['syntheticLiteralTerms']=terms
   migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
- return {'scope':'privileged independent query-only SQLite transaction, not public event delivery','head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'channels':channels} if message_v2 else {})}
+ return {'scope':('privileged independent read-only repeatable-read PostgreSQL transaction, not public event delivery' if pg_reader else 'privileged independent query-only SQLite transaction, not public event delivery'),'head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'channels':channels} if message_v2 else {}),**({'pgReadback':provenance} if pg_reader else {})}
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
- p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';message_v2=not browser and a.scenario=='message-roundtrip';assert not (browser and task),'browser task capture not implemented';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
+ a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';message_v2=not browser and a.scenario=='message-roundtrip';assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL HTTP message-roundtrip supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -162,10 +163,10 @@ def main():
  if browser:
   for f in ('package.json','package-lock.json'):assert sha(runtime/f)==sha(repo/'web'/f),'browser dependency pin mismatch'
  sys.path.insert(0,str(repo/'tests/perf'));import bench
- trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; SQLite/local; no production clock override';trace_toolchain+=('; message-roundtrip v2 per-operation independent DB readback' if message_v2 else '')
+ trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; '+('PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if a.backend=='postgres' else 'SQLite/local')+'; no production clock override';trace_toolchain+=('; message-roundtrip v2 per-operation independent DB readback' if message_v2 else '')
  verification_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
- runid=f'f14-{a.client}-{a.scenario}-{uuid.uuid4().hex}'
- header={'version':1,'runId':runid,'layer':'clientCapture','backend':'sqlite','productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verification_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':trace_toolchain}
+ runid=f'f14-{"postgres-" if a.backend=="postgres" else ""}{a.client}-{a.scenario}-{uuid.uuid4().hex}'
+ header={'version':1,'runId':runid,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verification_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':trace_toolchain}
  records=[]
  def append(r):
   q={**r,'header':header,'sequence':len(records)+1};records.append(q)
@@ -176,31 +177,36 @@ def main():
    r['caller']={'principal':1,'actor':11,'authEpoch':r.pop('callerEpoch',epoch)} if r['kind']!='durableReadback' else None;r.pop('callerEpoch',None);append(r)
   return len(br.records)
  os.umask(0o077)
- with tempfile.TemporaryDirectory(dir=scratch,prefix='f14-provider-') as pr, tempfile.TemporaryDirectory(dir=scratch,prefix='f14-data-') as dr:
+ if a.backend=='postgres':
+  from postgres_readback import fixture
+  database=fixture(repo,a.pg_native.resolve())
+ else:database=contextlib.nullcontext(({'BOARD_DB_DRIVER':'sqlite'},None,()))
+ with database as (db_env,pg_reader,db_secrets), tempfile.TemporaryDirectory(dir=scratch,prefix='f14-provider-') as pr, tempfile.TemporaryDirectory(dir=scratch,prefix='f14-data-') as dr:
   provider=P(pr);root=P(dr);web=root/'web';web.mkdir()
   if browser:
    if release:web=static_archive(webarchive,web)
    else:shutil.copytree(a.web_directory.resolve(),web,dirs_exist_ok=True,symlinks=False)
   prov=bench.create_fixture_provider(SimpleNamespace(fixture_repo=repo,fixture_venv=a.fixture_venv.resolve(),revision=a.revision),provider)
-  port=bench.free_port();origin=f'http://127.0.0.1:{port}';env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),'BOARD_DB_DRIVER':'sqlite','BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_WEB_ROOT':str(web),'BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
+  port=bench.free_port();origin=f'http://127.0.0.1:{port}';env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),**db_env,'BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_WEB_ROOT':str(web),'BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
   if not browser:env.pop('BOARD_WEB_ROOT')
   bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip();assert re.fullmatch('[A-Za-z0-9_-]{43}',proof)
-  dbfile=root/'data'/'board.sqlite3';assert dbfile.is_file()
+  dbfile=root/'data'/'board.sqlite3';assert dbfile.is_file() if not pg_reader else not dbfile.exists()
+  def snapshot(mark):return observer(dbfile,mark,message_v2,pg_reader)
   def read_epoch(ws):
-   with sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True) as db:return db.execute('SELECT auth_epoch FROM stream_heads WHERE workspace_id=?',(ws,)).fetchone()[0]
+   with (pg_reader() if pg_reader else sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True)) as db:return db.execute('SELECT auth_epoch FROM stream_heads WHERE workspace_id=?',(ws,)).fetchone()[0]
   br=None
   try:
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser:
      br=BrowserProtocol(a.node,str(P(__file__).with_name('browser.mjs').resolve()),str(repo),origin,proof,root,a.timeout)
-     boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and re.fullmatch(r'[0-9.]+',boot['playwrightVersion']);trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=observer(dbfile,boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.send('GO')
+     boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and re.fullmatch(r'[0-9.]+',boot['playwrightVersion']);trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=snapshot(boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.send('GO')
      pre=br.control('restart')
     else:
      from http_recorder import HttpProtocol
-     br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,lambda mark:observer(dbfile,mark,message_v2),message_v2=message_v2);boot=br.mark();initial=observer(dbfile,boot,message_v2);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch']
+     br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,snapshot,message_v2=message_v2);boot=br.mark();initial=snapshot(boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch']
      if message_v2:br.done.append('snapshot-initial')
      (br.run_task if task else br.run)();pre=br.mark()
-    before=observer(dbfile,pre,message_v2);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
+    before=snapshot(pre);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
     if task:assert len(before['tasks'])==1 and before['tasks'][0]['state']=='completed'
     else:
      assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP'),'F14 keyed message'])
@@ -213,7 +219,7 @@ def main():
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser:br.send('RESUME');final=br.control('complete')
     else:(br.resume_task if task else br.resume)();final=br.mark()
-    after=observer(dbfile,final,message_v2);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
+    after=snapshot(final);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
     # Auth/session wall clock is allowed to advance; persisted domain/event/
     # projection/receipt identity remains exact after restart/read.
     for key in ('messages','tasks','eventLog','searchProjection','receipts','head','floor','migrations','owner'):assert after[key]==before[key],key
@@ -222,16 +228,17 @@ def main():
   finally:
    if br and browser:br.close()
   assert br and (not browser or br.process.returncode==0)
+  if pg_reader:assert not dbfile.exists(),'unexpected SQLite fallback'
   raw=''.join(json.dumps(r,separators=(',',':'),sort_keys=True)+'\n' for r in records)
-  assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY']))
+  assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY'],*db_secrets))
   if not browser:assert all(token not in raw for token in br.maps['token'])
   assert all(r['knowledge']!='inconclusive' for r in records),'inconclusive actual response cannot pass capture'
   trace=out/(a.client+'.jsonl');trace.write_text(raw)
   assert sha(binary)==binary_sha,'binary changed during test'
   if release:
    if browser:exact(webarchive,webmeta['sha256'])
-   policy=strict((repo/'verification/fresh/policy.json').read_bytes());caseId='f14.sqlite.'+a.client+'.'+a.scenario;rule=policy['requiredCaptures'][caseId]
-   case={'id':caseId,'scenario':a.scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':'sqlite','storage':'local','client':a.client,'layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':[{'artifact':'browser-static','sha256':webmeta['sha256']}] if browser else [],'traceRunId':runid,'traceToolchain':trace_toolchain,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(records),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
+   policy=strict((repo/'verification/fresh/policy.json').read_bytes());caseId='f14.'+a.backend+'.'+a.client+'.'+a.scenario;rule=policy['requiredCaptures'][caseId]
+   case={'id':caseId,'scenario':a.scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':a.client,'layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':[{'artifact':'browser-static','sha256':webmeta['sha256']}] if browser else [],'traceRunId':runid,'traceToolchain':trace_toolchain,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(records),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
    manifest={'schemaVersion':1,'kind':'f14','productSha':a.revision,'verificationSha':a.revision,'checkoutSha':a.revision,'runId':runId,'runAttempt':runAttempt,'repository':'ogdakke/plasma','jobName':'fresh-f14','contracts':contracts,'pins':pins,'toolchain':toolchain,'status':'pass','cases':[case]}
    (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   else:

@@ -512,13 +512,26 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "postgres-http-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "http",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/MessageReplayMain.lean",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/http_recorder.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py"
+        ],
+        "oracleArtifact": "message-replay"
+      }
     },
     "f14.postgres.http.task-lifecycle": {
       "captureJob": "f14",
