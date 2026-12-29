@@ -17,6 +17,7 @@ pub struct ActorView {
     pub handle:str,
     pub name:str,
     pub avatar:Option<str>,
+    pub verified:bool,
 }
 
 @derive(std.Json)
@@ -334,7 +335,9 @@ priv fn reaction_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,bud
 priv fn view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone()}}
+    // This profile is derived from the exact server-persisted attributed actor,
+    // after authorization of the message. It is not proof of current membership.
+    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
     MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
@@ -458,6 +461,13 @@ pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             remaining-=used_reaction_budget(final)
             summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
             next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
+        }
+        // The authorized exact-channel activity page is not a forward tail.
+        // Return an older cursor only if another row exists under the same
+        // read snapshot. The single-row lookahead respects D1's 500 limit.
+        if rows.len()<limit.to_u64() {next=.None}
+        else if next is .Some(k) {
+            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?

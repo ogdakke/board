@@ -1,0 +1,48 @@
+[
+  {
+    "legacyCounterfactualRetag": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"rejected\"}",
+      "stderr": ""
+    },
+    "scenario": "sealed-expiry",
+    "records": 36,
+    "knownModelSteps": 3,
+    "v2Oracle": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"accepted\"}",
+      "stderr": ""
+    },
+    "legacyUnchangedV2": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"unsupported_version\"}",
+      "stderr": ""
+    }
+  },
+  {
+    "legacyCounterfactualRetag": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"rejected\"}",
+      "stderr": ""
+    },
+    "scenario": "cas-crossing",
+    "records": 16,
+    "knownModelSteps": 3,
+    "v2Oracle": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"accepted\"}",
+      "stderr": ""
+    },
+    "legacyUnchangedV2": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"unsupported_version\"}",
+      "stderr": ""
+    }
+  },
+  {
+    "scenario": "real-race-and-loss",
+    "records": 28,
+    "knownModelSteps": 0,
+    "scope": "actual concurrent PG/serialization failure explicit retry/committed response loss and recovery; no synthetic sequential witness"
+  }
+]

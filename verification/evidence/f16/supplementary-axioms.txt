@@ -1,0 +1,10 @@
+'Plasma.Commit.checkReadback_iff' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.initial_offlineEmpty' depends on axioms: [propext]
+'Plasma.Commit.offlineEmpty_preserved' depends on axioms: [propext]
+'Plasma.Commit.prefix_trans' depends on axioms: [propext]
+'Plasma.Leases.absent_claim_no_authority' depends on axioms: [propext]
+'Plasma.Leases.deleted_root_no_authority' does not depend on any axioms
+'Plasma.Leases.good_clock_eq' does not depend on any axioms
+'Plasma.Leases.good_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.good_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.live_not_expired' does not depend on any axioms

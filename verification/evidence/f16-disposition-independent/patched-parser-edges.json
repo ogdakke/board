@@ -1,0 +1,79 @@
+{
+  "binary_sha256": "a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29",
+  "passed": 12,
+  "total": 12,
+  "cases": [
+    {
+      "name": "empty-valid-records",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "128digit-natural",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "129digit-natural",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "enormous-exponent",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "small-exponent",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "fraction",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "negative-zero",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "leading-zero",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "nesting-127",
+      "expected": "unsupported_or_invalid_schema",
+      "observed": "unsupported_or_invalid_schema",
+      "pass_": true
+    },
+    {
+      "name": "nesting-129",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "escaped-spellings-same-object",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "separate-objects-identical-key",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    }
+  ]
+}

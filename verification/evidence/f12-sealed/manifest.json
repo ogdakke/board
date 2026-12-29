@@ -1,0 +1,43 @@
+{
+  "product": "ac639dc41926e93a6ca7295c808ec12e7a449365",
+  "verification": "5ede90ca57ab8f488dd1631cf827be91f7dce2df",
+  "sealedReplayRevision": "d9c62937df7aaf9a6d37502515794d2c8743d1c2",
+  "contracts": [
+    [
+      "C2",
+      "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232"
+    ],
+    [
+      "C3",
+      "d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e"
+    ],
+    [
+      "C4",
+      "4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb"
+    ],
+    [
+      "C6",
+      "28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc"
+    ],
+    [
+      "C8",
+      "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26"
+    ]
+  ],
+  "binary": "e07f8e3e281071bab8deac66bf99a707d3903523a772daf0d8b67693ec8b19cc",
+  "fixtureSources": {
+    "tests/b4/main.blood": "289991f448b40f08ab0dddcba07fa153b91ac80c725cb793c7101f731ac38fee",
+    "tests/b4/inject_clock_fixture.py": "a37bd3b86769a5d298a2a93526c463d8c6973ee2802735389664ade419d46b43",
+    "tests/b4/package.lock": "d82bda80715a2e1cd9d59e3e69e9e89ce2ae7604ea770654b5d38ec98d4a01b6",
+    "tests/a2/helper_fixture.py": "a57f2ea208df99a3a75578e228a21aa1f12438426629ab103de88888d4668144"
+  },
+  "modelFiles": {
+    "Spec/Trace.lean": "0bff9716e1434e3df7bd09157b1cc827fa5e23cad87b8e13d9fa08c2b1b5c36d",
+    "Spec/Leases.lean": "f87161332832e15f38307a2e1a4efec928e5a80a474b7cc9d58af1f5447cf260",
+    "Spec/LeaseReplay.lean": "1e948c4d07836159eeead17c74de067db59c99bda18c1f56181e5471b9dfce23",
+    "Spec/Leases/SealedExpiry.lean": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
+    "Spec/SealedLeaseReplay.lean": "4b53053033d8314a50c2d3f39545b5d84ccf878e4e16e3d38be2f11620a32c3e"
+  },
+  "oracleBinary": "76c5a0ee4619549068cd40741a34917f1835c92c27cc6fe0520d6fed5e768af0",
+  "legacyBinary": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1"
+}

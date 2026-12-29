@@ -20,7 +20,7 @@ try {
  const p=await c.newPage(); const errors=[];const outside=[];
  p.on("pageerror",e=>errors.push(e.message));p.on("request",r=>{if(!r.url().startsWith(fixture.origin)&&!r.url().startsWith("data:"))outside.push(r.url())});
  await go(p,base);await p.getByText("Release notes · Winter build",{exact:true}).waitFor();
- await p.getByLabel("Appearance").first().selectOption("dark");await p.waitForTimeout(100);check("Theme toggle sets dark",await p.evaluate(()=>document.documentElement.classList.contains("dark")));await p.getByLabel("Appearance").first().selectOption("light");await p.waitForTimeout(100);check("Theme toggle sets light",await p.evaluate(()=>!document.documentElement.classList.contains("dark")));
+ await p.getByRole("button",{name:/Account menu/}).first().click();await p.getByLabel("Appearance").first().selectOption("dark");await p.waitForTimeout(100);check("Theme toggle sets dark",await p.evaluate(()=>document.documentElement.classList.contains("dark")));await p.getByLabel("Appearance").first().selectOption("light");await p.keyboard.press("Escape");await p.waitForTimeout(100);check("Theme toggle sets light",await p.evaluate(()=>!document.documentElement.classList.contains("dark")));
  await p.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"general",exact:true}).focus();
  await p.keyboard.press("Enter");await p.waitForTimeout(100);
  check("Route keyboard navigation focus main",await p.evaluate(()=>document.activeElement?.id==="main-content"),await p.evaluate(()=>document.activeElement?.outerHTML.slice(0,200)));

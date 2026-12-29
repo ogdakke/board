@@ -1,0 +1,25 @@
+{
+  "evidenceLayer": "syntheticModel",
+  "sourceContractCommit": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+  "C8Sha256": "3bb275222fac36a08f69fa1261c219969bab6a42554b056a3cc5efe16d66d963",
+  "sealedExpiryC8Sha256": "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26",
+  "sharedVerificationBase": "094341470b850aff28c9abd038c37ee835afc828",
+  "toolchain": "Lean 4.19.0 (6caaee842e94)",
+  "generalTheorems": 49,
+  "reachableControls": 35,
+  "namedAxiomReports": 84,
+  "approvedFoundationalAxioms": [
+    "propext",
+    "Quot.sound"
+  ],
+  "sourceSha256": {
+    "Spec/Delivery.lean": "8e288465b6ec20630e26eefe81b09b5d1b9dbdc440d2d3256038711d0293ab44",
+    "Spec/Delivery/Examples.lean": "7018fd7ba59f22d09f7c18c7b5f120f708c82d91867429759e1cadf8d23c63bc",
+    "tests/f6/Audit.lean": "9bae2f155b87a08e8ec65f2d8594348df16461af1d39fe0fde35da117a58c023",
+    "tests/f6/proof-inventory.tsv": "aa7a16bbb1bebee8d1eddda4a8fbab45d4d59c2f8b0435bdc74043199330ffba",
+    "evidence/f6/axioms.txt": "9f9c5f3a801e8fbca26a7bbbd23fea9ac59c393d7ae072c1750694c24a3bc3bd",
+    "tests/f6/README.md": "1bf45dc7393d68b51f56bc4686a794be816a559a94eaed682558d2dc8d0c8b0a"
+  },
+  "scope": "fixed authoritative ordered log snapshot, bounded scan and queue, exact current policy/opaque token/transport acceptance trusted, no native event delivery or crypto/traffic noninterference proof",
+  "actualDeliveryCapture": "NOT_RUN"
+}

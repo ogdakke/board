@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 lean --version | grep -q 'version 4\.19\.0, .*commit 6caaee842e94, Release'
 lake --version | grep -q 'Lake version 5\.0\.0-6caaee8 (Lean version 4\.19\.0)'
 python3 check-source.py
-lake --wfail build Spec Spec.Leases.Examples lease-replay lease-explore
+lake --wfail build Spec Spec.Leases.Examples Spec.Leases.SealedExpiryExamples Spec.Delivery.Examples History Challenge F2 F3Fixtures lease-replay lease-explore sealed-lease-replay disposition-replay
 lake env lean -DwarningAsError=true tests/f0/examples.lean
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -15,6 +15,50 @@ python3 tests/f10/check.py .lake/build/bin/lease-replay "$work/witnesses.jsonl"
 python3 tests/f15/check.py .lake/build/bin/lease-explore
 lake env lean -DwarningAsError=true --run tests/f12/validate.lean evidence/f12/*.jsonl
 python3 tests/f12/replay.py .lake/build/bin/lease-replay evidence/f12
+lake env lean -DwarningAsError=true --run tests/f12/validate.lean evidence/f12-sealed/*.jsonl
+python3 tests/f12/replay-sealed.py .lake/build/bin/sealed-lease-replay .lake/build/bin/lease-replay evidence/f12-sealed
+python3 tests/f11/run.py evidence/f12/claim-race.jsonl
+export PYTHONDONTWRITEBYTECODE=1
+python3 tests/f16/run.py .lake/build/bin/lease-replay "$work/f16"
+python3 tests/f16/history.py "$PWD" .lake/build/bin/lease-replay "$work/f16" cc22b62befdb22e8eeffea264a48afc8324521ef
+python3 tests/f16/amendment.py .lake/build/bin/lease-replay "$work/f16"
+cmp "$work/f16/lease-corpus.jsonl" evidence/f16/lease-corpus.jsonl
+cmp "$work/f16/history-corpus.jsonl" evidence/f16/history-corpus.jsonl
+cmp "$work/f16/expiry-amendment-corpus.jsonl" evidence/f16/expiry-amendment-corpus.jsonl
+python3 tests/f10/sealed.py .lake/build/bin/sealed-lease-replay evidence/f16/expiry-amendment-corpus.jsonl
+lake env lean -DwarningAsError=true --run Challenge/F16AmendedReplay.lean evidence/f16/expiry-amendment-corpus.jsonl
+python3 tests/f16/amendment_frozen.py .lake/build/bin/sealed-lease-replay .lake/build/bin/lease-replay "$work/f16"
+lake env lean -DwarningAsError=true --run tests/disposition/Fixtures.lean > "$work/disposition.jsonl"
+cmp "$work/disposition.jsonl" tests/disposition/witnesses.jsonl
+python3 tests/disposition/check.py .lake/build/bin/disposition-replay "$work/disposition.jsonl"
+mkdir "$work/sealed-capture"
+cp evidence/f12-sealed/sealed-expiry.jsonl evidence/f12-sealed/sealed-expiry.witness.json "$work/sealed-capture/"
+python3 Capture/B4SQLite/disposition.py "$work/sealed-capture" "$PWD/.lake/build/bin/disposition-replay"
+cmp "$work/sealed-capture/sealed-expiry.disposition.witness.json" evidence/f12-sealed/sealed-expiry.disposition.witness.json
+echo "F12 actual sealed disposition capture: five-step candidate accepted"
+lake env lean -DwarningAsError=true --run tests/f12/validate.lean evidence/f13/*.jsonl
+python3 tests/f13-replay.py .lake/build/bin/sealed-lease-replay .lake/build/bin/lease-replay evidence/f13
+mkdir "$work/pg-sealed-capture"
+cp evidence/f13/sealed-expiry.jsonl evidence/f13/sealed-expiry.witness.json "$work/pg-sealed-capture/"
+python3 Capture/Postgres/disposition.py "$work/pg-sealed-capture" "$PWD/.lake/build/bin/disposition-replay"
+cmp "$work/pg-sealed-capture/sealed-expiry.disposition.witness.json" evidence/f13/sealed-expiry.disposition.witness.json
+echo "F13 actual PG sealed disposition capture: five-step candidate accepted"
+python3 tests/disposition/strict-json.py .lake/build/bin/lease-replay .lake/build/bin/sealed-lease-replay .lake/build/bin/disposition-replay
+python3 tests/f16-disposition-independent/challenge.py .lake/build/bin/disposition-replay > "$work/independent-disposition.json"
+python3 tests/f16-disposition-independent/parser_edges.py .lake/build/bin/disposition-replay > "$work/independent-parser.json"
+python3 tests/f16-disposition-independent/shared_parser.py . > "$work/independent-shared.json"
+python3 - "$work" <<'PYGATE'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+a, b = [json.loads((p / f).read_text()) for f in ["independent-disposition.json", "independent-parser.json"]]
+c = json.loads((p / "independent-shared.json").read_text())
+assert a["passed"] == a["total"] == 55 and b["passed"] == b["total"] == 12
+assert len(c) == 3 and all(x["pass_"] and len(x["observed"]) == 4 for x in c)
+print("F16 independent disposition/strict decoder: 79/79 passed")
+PYGATE
+LEAN=lean F3_CAPTURE_RESULTS="$work/f3" sh tests/f3/check.sh
+cmp "$work/f3/corpus-sha256.txt" evidence/f3/corpus-sha256.txt
+cmp "$work/f3/verdicts.json" evidence/f3/verdicts.json
 audit="$work/axioms.txt"
 lake env lean -DwarningAsError=true Spec/Audit.lean | tee "$audit"
 python3 check-axioms.py "$audit"

@@ -2,7 +2,7 @@
 
 The communication layer for humans and agents. Written in Blood.
 
-**Development status:** implementation in progress. This repository does not yet expose a working Board service. The native CLI supports **check-config** with strict, redacted configuration validation; serve and migrate explicitly fail closed until the real runtime is integrated.
+**Development status:** the native Plasma listener, migration CLI and React/ProseMirror web client are implemented; [main 505a5ec](https://github.com/ogdakke/plasma/commit/505a5ec10e7b107bdec6e32f15860e8551de3fb8) passed the signed-fixture bootstrap/login, channel/message/reply/reaction/restart and actual Chromium gate ([CI](https://github.com/ogdakke/plasma/actions/runs/52524305937)). New PostgreSQL/S3, tasks, private attachments and opt-in MCP/OAuth integration are landing as tested increments. See [integration ledger](docs/integration.md) for precise current producer vs listener evidence and [verification ledger](verification/ledger.md) for proof scope. Real Google, container deployment and the full joined release gate remain separate; this is not a release claim.
 
 See [swarm.md](swarm.md) for lane ownership and integration gates.
 
@@ -10,18 +10,18 @@ See [swarm.md](swarm.md) for lane ownership and integration gates.
 
 Blood compiler: v0.0.26, upstream commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d`. HTTP library and transitive dependencies are pinned in `package.lock`.
 
-Run from the root with a matching Blood toolchain:
+Run from the root with a matching Blood toolchain, maintained libpq >=17 and headers (prepare with `sh toolchain/prepare-libpq.sh`), then:
 
     blood --frozen check
-    blood --frozen test
+    blood --frozen test --engine native
     blood --frozen build -o board
 
 Every production module belongs to the single root package, under `src/<swarm path>/`, with namespace `board.<path dot-separated>`. Use separate standalone packages for feasibility probes in `tests/<id>/`. The coordinator owns the root entry point, manifests, lockfile, global routing and CI.
 
-Do not deploy yet. Upstream explicitly warns its native crypto/TLS/JWT implementations are unaudited; authentication and security-sensitive production operations must use a maintained trusted implementation through an explicit boundary. No unauthenticated fallback will be shipped.
+The shared release gate is still open; do not treat development fixture success as production sign-off. Upstream explicitly warns its native crypto/TLS/JWT implementations are unaudited; authentication and security-sensitive production operations must use a maintained trusted implementation through an explicit boundary. No unauthenticated fallback will be shipped.
 
 ## Frontend decision
 
-Daniel selected **React 19**, shadcn/ui and relevant Pierre libraries (including prereleases when tested) for a slim UI. C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Board service will serve the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
+Daniel selected **React 19**, shadcn/ui and relevant Pierre libraries (including prereleases when tested) for a slim UI. C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Plasma service serves the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
 
 The Board OAuth client is separate from any agent's Google Cloud administration OAuth client. The callback will be the configured public HTTPS origin plus `/auth/google/callback` (only explicit C7 loopback development may be HTTP); login requests basic OIDC identity scopes only. Do not register a guessed production origin or commit credentials.

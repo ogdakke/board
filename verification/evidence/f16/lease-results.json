@@ -1,0 +1,295 @@
+{
+  "executable_sha256": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
+  "passed": 32,
+  "total": 32,
+  "results": [
+    {
+      "name": "complete-one-ms-before",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "equality-denies",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M1-inclusive-expiry",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "same-actor-same-token-stale-generation",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M2-ignore-generation",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "M3-missing-reclaim-expiry",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "M4-reordered-reclaim-events",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "M5-duplicate-reclaim-expiry",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "exact-proof-token-required",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M6-actor-only-proof",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "revoked-caller-exact-proof",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M7-ignore-live-revocation",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "stale-sweeper",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M8-ignore-sweeper-generation",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "single-expiry",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M9-repeat-expiry",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "retry-proof-recovery-no-event",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M10-retry-duplicate-claim-event",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "live-competitor",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "lease-minimum-reject",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "lease-maximum-reject",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "assignment-other-actor",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "root-deletion-fences",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "baseline-reset-shortens",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "amendment-nonshortening",
+      "classification": "positive",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "M11-reset-incorrect-under-amendment",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "M12-nonshortening-incorrect-under-baseline",
+      "classification": "output-mutant",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "wrong-contract-pin",
+      "classification": "metadata",
+      "expected": "contract_mismatch",
+      "observed": {
+        "verdict": "contract_mismatch"
+      },
+      "passed": true
+    },
+    {
+      "name": "bad-final-readback",
+      "classification": "readback",
+      "expected": "rejected",
+      "observed": {
+        "verdict": "rejected"
+      },
+      "passed": true
+    },
+    {
+      "name": "scope-denial-rollback-then-clock-regression",
+      "classification": "scope-control",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "scope-shared-actor-proof-current-principal",
+      "classification": "scope-control",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "scope-valid-but-inconsistent-assignment",
+      "classification": "scope-control",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    }
+  ]
+}

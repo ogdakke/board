@@ -1,11 +1,12 @@
 import Spec.LeaseReplay
+import Spec.StrictJson
 
 open Plasma.LeaseReplay
 
 /-! One strict canonical JSON witness per line. This is not the F12 capture
 parser and does not infer operation times or invent missing observations. -/
 def runLine (line : String) : String :=
-  let verdict := match Lean.Json.parse line with
+  let verdict := match Plasma.StrictJson.parse line with
     | .error _ => "invalid_json"
     | .ok j =>
       match Lean.fromJson? (α := Witness) j with

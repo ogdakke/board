@@ -1,0 +1,25 @@
+{
+  "f16LegacyPublishedCommit": "6e95e599c385f789e3528454acf71585653e49cd",
+  "f1FrozenModelCommit": "77484e36b27c2ef8cf6ec342ad736cad0046972c",
+  "f1ModelSha256": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
+  "amendedChallengeAuthor": "F16 independent agent; final published branch exact modules and evidence",
+  "independentComparatorSha256": "c729e53f5c5acee7cde4c9030059fcd54760d0c808d7d9bcdd5813f6bb5324a5",
+  "independentDispositionOriginalSha256": "2adc159b99fc45f458ab78da6de2723d94259eb202d53979059b4ee2604d2853",
+  "integratedDispositionSha256": "ac20de3304e07bee52ab71abd0306fecc4633bccc475eb6282bb54235085cc91",
+  "f0IntegrationChange": "none to final published modules; independently identical namespace-isolated draft replaced with exact final branch",
+  "scope": "F16 independently reran freeze against exact F1 model and v2 binary; F0 integrated final published modules (namespace isolation author also applied) and reran all tests.",
+  "results": {
+    "independentComparatorPass": 9,
+    "independentComparatorTotal": 9,
+    "amendedKernelDispositionPass": 13,
+    "amendedKernelDispositionTotal": 13,
+    "knownCommitV2OracleControlPass": 12,
+    "knownCommitV2OracleControlTotal": 12,
+    "independentV2OracleControlPass": 13,
+    "independentV2OracleControlTotal": 13,
+    "legacyMismatchPass": 9,
+    "legacyMismatchTotal": 9
+  },
+  "actualAmendedCaptureReplay": "NOT_RUN",
+  "f16AmendedPublishedCommit": "7ec1045f0f2fae66d4b6ff893bfdbc574c24f4be"
+}

@@ -85,3 +85,45 @@ actual comparator mutation, not full authorization/domain/C8/live service.
 The explorer covers a fixed finite synthetic domain ([bounds](tests/f15/README.md)).
 F16 independently challenges this oracle; unknown/unsupported/missing
 evidence remains inconclusive, never silently accepted.
+
+## Independent challenge and causal history
+
+The quick gate now also checks the F11 actual overlapping D1 CAS normalized
+witness (six-invocation bound, exact decision sample, privileged readback),
+and the F16 held-out independent synthetic corpus and kernel controls.
+Neither a positive normalized witness nor a bounded exhaustive failure
+establishes complete raw capture or unbounded product correctness. See
+[History/README.md](History/README.md) and [Challenge/README.md](Challenge/README.md)
+for exact assumptions, counts and new contract mismatch controls.
+[Queued work orders](work-orders.md) cover independent starts for the
+remaining model/capture domains. The approved stronger sealed-expiry
+contract has a separate proposed pin in contracts.json; legacy witnesses and
+old oracle remain intact. Version 2 uses a separate executable:
+```sh
+python3 tests/f10/sealed.py .lake/build/bin/sealed-lease-replay evidence/f16/expiry-amendment-corpus.jsonl
+```
+Only the known-commit sequential witness envelope version is changed in
+the held-out corpus. Exact C2 hash and non-shortening rule are required;
+unknown commit and malformed rich payloads require the separate F1 outcome
+model and future v2 causal-history capture. Native B4 producer tests passed on
+the exact local product in [evidence/b4-sealed](evidence/b4-sealed/README.md);
+F12 independent [B4 native capture](Capture/B4SQLite/README.md) provides
+52 records, two exact known-v2 witnesses and a separate five-step generalized
+expiry disposition witness, all accepted with limited projection. The full actual
+service, client transports and PostgreSQL are separate. See also
+[generalized disposition replay](tests/disposition/README.md) and
+[dependency model](evidence/f2/README.md). No blanket verification claim.
+
+## Witness parser boundary
+
+All three replay executables now use the same duplicate-key-rejecting JSON
+decoder. This correction was motivated by independent F16 challenges against
+the prior Lean parser, which silently replaced duplicate fields. See
+[disposition parser notes](tests/disposition/README.md) for precise accepted
+grammar and regression bounds. Model contracts and valid v1/v2 witness data
+are unchanged; previous binary hashes identify historical evidence only. [Independent follow-up](evidence/f16-disposition-independent/README.md) preserved all seven initial failures and passed 79/79 after correction.
+
+## Added domains
+
+[F3 delegated identity](tests/f3/README.md) and [F6 bounded delivery](tests/f6/README.md)
+are separate checked models, not implementation proofs. [F13 actual native PostgreSQL B4/D2 capture](Capture/Postgres/README.md) adds two exact known-v2 and one generalized disposition replay; the concurrent race/response-loss raw history remains unreplayed.

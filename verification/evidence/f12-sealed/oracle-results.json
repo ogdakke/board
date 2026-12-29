@@ -1,0 +1,42 @@
+[
+  {
+    "legacyCounterfactualRetag": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"rejected\"}",
+      "stderr": ""
+    },
+    "scenario": "sealed-expiry",
+    "records": 36,
+    "knownModelSteps": 3,
+    "v2Oracle": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"accepted\"}",
+      "stderr": ""
+    },
+    "legacyUnchangedV2": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"unsupported_version\"}",
+      "stderr": ""
+    }
+  },
+  {
+    "legacyCounterfactualRetag": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"rejected\"}",
+      "stderr": ""
+    },
+    "scenario": "cas-crossing",
+    "records": 16,
+    "knownModelSteps": 3,
+    "v2Oracle": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"accepted\"}",
+      "stderr": ""
+    },
+    "legacyUnchangedV2": {
+      "exit": 0,
+      "stdout": "{\"verdict\":\"unsupported_version\"}",
+      "stderr": ""
+    }
+  }
+]

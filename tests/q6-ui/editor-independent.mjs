@@ -40,7 +40,7 @@ try {
  await paste(edit,"<p><b>Safety</b><svg><script>alert(1)</script></svg><a href='javascript:alert(1)' onclick='alert(1)'>blocked</a><img src='https://invalid.invalid/pixel' onerror='alert(1)'></p>","Safety blocked");
  await edit.getByText("Safety",{exact:true}).waitFor();
  check("Paste sanitizes image, script, javascript URL",await edit.locator("img,svg,script,[onclick],a[href^='javascript']").count()===0);
- await edit.press("End");await edit.press("Enter");await p.getByRole("button",{name:"Code block",exact:true}).click();
+ await edit.press("End");await edit.press("Enter");await edit.press("Control+Alt+c");
  await edit.pressSequentially("const email = '@alex';");
  await edit.locator("pre code").waitFor();
  check("Code block @ does not open mentions",await list.count()===0);

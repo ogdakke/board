@@ -1,0 +1,337 @@
+{
+  "binary_sha256": "d05521c7cc7db74ae3886caa7ed39c57517892f7972ec2bdd4fe96225106c2d5",
+  "passed": 48,
+  "total": 55,
+  "cases": [
+    {
+      "name": "converged-unknown-committed",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "converged-unknown-rolled-back",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "committed-with-exact-intermediate",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "rolledback-with-exact-intermediate",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "committed-with-empty-vs-absent-event",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "rollback-with-invented-event",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "commit-duplicate-ready-event",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "commit-wrong-intermediate",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "rollback-wrong-intermediate",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "commit-wrong-retry-event",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "rollback-wrong-retry-event",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "commit-single-final",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "rollback-single-final",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "commit-incompatible-final",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "rollback-incompatible-final",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "clock-floor-exact",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "epoch-exact",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "workspace-exact",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "missing-final",
+      "expected": "inconclusive_missing_readback",
+      "observed": "inconclusive_missing_readback",
+      "pass_": true
+    },
+    {
+      "name": "wrong-public-certain",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "definite-rollback",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "definite-rollback-masquerade",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "wrong-epoch-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "wrong-token-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "wrong-actor-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "invalid-renew-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "pre-boundary-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "malformed-definite",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "malformed-unknown",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "backward-after-rollback",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "backward-after-commit",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "backward-authority-revival-after-commit",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "ordinary-unknown-choice-after-commit",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "contract-version",
+      "expected": "unsupported_version",
+      "observed": "unsupported_version",
+      "pass_": true
+    },
+    {
+      "name": "contract-rule",
+      "expected": "contract_mismatch",
+      "observed": "contract_mismatch",
+      "pass_": true
+    },
+    {
+      "name": "contract-hash",
+      "expected": "contract_mismatch",
+      "observed": "contract_mismatch",
+      "pass_": true
+    },
+    {
+      "name": "extra-property",
+      "expected": "noncanonical_schema",
+      "observed": "noncanonical_schema",
+      "pass_": true
+    },
+    {
+      "name": "initial-mismatch",
+      "expected": "rejected",
+      "observed": "rejected",
+      "pass_": true
+    },
+    {
+      "name": "invalid-json",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "multivalued-json",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "duplicate-version-conflicting",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-version-identical",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-decoded-key",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-nested-status",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-nested-disposition",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-nested-escaped-proof-token",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "duplicate-nested-proof-object",
+      "expected": "NONACCEPT",
+      "observed": "accepted",
+      "pass_": false
+    },
+    {
+      "name": "legitimate-escaped-key",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "legitimate-escaped-value",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "legitimate-repeated-keys-separate-objects",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "legitimate-whitespace",
+      "expected": "accepted",
+      "observed": "accepted",
+      "pass_": true
+    },
+    {
+      "name": "malformed-unclosed-object",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "malformed-nested-array",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "malformed-escaped-key",
+      "expected": "invalid_json",
+      "observed": "invalid_json",
+      "pass_": true
+    },
+    {
+      "name": "record-count-bound",
+      "expected": "inconclusive_bound",
+      "observed": "inconclusive_bound",
+      "pass_": true
+    }
+  ]
+}
