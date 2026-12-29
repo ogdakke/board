@@ -1,0 +1,49 @@
+{
+  "product": "e556e7663284e07bf9598735b622b7b4d881d35d",
+  "verification": "5ede90ca57ab8f488dd1631cf827be91f7dce2df",
+  "sealedReplaySourceBase": "d9c62937df7aaf9a6d37502515794d2c8743d1c2",
+  "strictJsonRebuild": true,
+  "postgresServerSha256": "18ffe5aa6231bf3b34c0000e32ea9775610168e8ab6e4eb6d444ceee8134e704",
+  "libpqSha256": "12d76c9f131d8857e4c465300a1a1bc08307a9d4b580d2c0c1cbc7cf21e66135",
+  "contracts": [
+    [
+      "C2",
+      "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232"
+    ],
+    [
+      "C3",
+      "d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e"
+    ],
+    [
+      "C4",
+      "4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb"
+    ],
+    [
+      "C6",
+      "28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc"
+    ],
+    [
+      "C8",
+      "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26"
+    ]
+  ],
+  "binary": "204171c4e52de233bf123406c1c05fdb4feea3dafdd3ec576e173df15ffb8b14",
+  "fixtureSources": {
+    "tests/b4/main.blood": "289991f448b40f08ab0dddcba07fa153b91ac80c725cb793c7101f731ac38fee",
+    "tests/b4/inject_clock_fixture.py": "a37bd3b86769a5d298a2a93526c463d8c6973ee2802735389664ade419d46b43",
+    "tests/b4/package.lock": "d82bda80715a2e1cd9d59e3e69e9e89ce2ae7604ea770654b5d38ec98d4a01b6",
+    "tests/a2/helper_fixture.py": "a57f2ea208df99a3a75578e228a21aa1f12438426629ab103de88888d4668144",
+    "tests/d2-runtime/package.lock": "ab4b898bb633cc4a0e8c688f75af76b7401db95b3705d878ff7549e30fac7d60",
+    "tests/d2/fixture.py": "961777a96bf6b066af7f8d2fdfddce1583691e30089cc9c434e08588c5dd950f"
+  },
+  "modelFiles": {
+    "Spec/Trace.lean": "0bff9716e1434e3df7bd09157b1cc827fa5e23cad87b8e13d9fa08c2b1b5c36d",
+    "Spec/Leases.lean": "f87161332832e15f38307a2e1a4efec928e5a80a474b7cc9d58af1f5447cf260",
+    "Spec/LeaseReplay.lean": "1e948c4d07836159eeead17c74de067db59c99bda18c1f56181e5471b9dfce23",
+    "Spec/Leases/SealedExpiry.lean": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
+    "Spec/SealedLeaseReplay.lean": "4b53053033d8314a50c2d3f39545b5d84ccf878e4e16e3d38be2f11620a32c3e",
+    "Spec/StrictJson.lean": "dd3dc331d0bb9c7a3cee0bebff53b46c44e0864722fe66efbeecfe5cf53c27a9"
+  },
+  "oracleBinary": "ddf858b1da608031a24aa31205b89223781377653020329340122d2a8f50a700",
+  "legacyBinary": "3a953649d862a2e9f232b4b03773b4733b78ab8627b6f69cdccd055a11fe7f4b"
+}

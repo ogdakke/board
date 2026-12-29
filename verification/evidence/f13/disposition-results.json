@@ -1,0 +1,15 @@
+{
+  "rawTraceSha256": "7741f3cdffcdff3e02b6a6183426048bc8f166c1a8257a5e40edb069a2b26738",
+  "knownWitnessSha256": "8007f035d33fbf7e1fcd972c83b41bb02c794c121350515ca6d8c31277f05bc7",
+  "candidateSha256": "9b93d78127683a004f6720c0c9bc1e07c84597c0213c39db79ee37e047f35f26",
+  "oracleBinarySha256": "a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29",
+  "verdict": "accepted",
+  "records": 5,
+  "scope": "known observation + independent absence of durable effects; branch choice is an explanatory candidate not inferred from response alone",
+  "fixtureSample": "Both controlled DB sample inputs identical; no committed floor for failed attempt, sample from fixture input under native lock; no response decision interval fabricated.",
+  "mapping": {
+    "op4": "rolledBack candidate, actual AUTH_UNAVAILABLE and exact before/after durable equality",
+    "op5": "unknownRolledBack candidate, actual COMMIT_UNKNOWN and exact before/after durable equality",
+    "op1,op6,op7": "known-v2 witnessed state/response"
+  }
+}
