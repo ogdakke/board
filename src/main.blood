@@ -1,0 +1,14 @@
+namespace board
+
+// Coordinator-owned entry point. Until the real runtime is integrated,
+// fail closed rather than starting an unauthenticated or fake Board server.
+fn unavailable_exit_code() -> u8 { 78 }
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Board is under construction; runtime is not yet integrated.\n")?
+    unavailable_exit_code()
+}
+
+test "unintegrated runtime fails closed" {
+    assert unavailable_exit_code() == 78
+}
