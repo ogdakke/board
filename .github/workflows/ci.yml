@@ -32,3 +32,13 @@ jobs:
         run: node --test tests/c2/*.test.mjs
       - name: Durable event contract fixtures
         run: python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
+      - name: Authentication library feasibility
+        run: |
+          python3 -m venv "$RUNNER_TEMP/auth-test"
+          "$RUNNER_TEMP/auth-test/bin/pip" install 'cryptography==51.0.1' 'PyJWT==2.13.0' 'Authlib==1.10.0' 'joserfc==1.8.0' 'requests==2.34.2'
+          "$RUNNER_TEMP/auth-test/bin/python" tests/c3/crypto_probe.py
+          "$RUNNER_TEMP/auth-test/bin/python" tests/c3/oidc_probe.py
+      - name: MCP protocol and extension fixtures
+        run: |
+          "$RUNNER_TEMP/auth-test/bin/pip" install 'jsonschema==4.26.0'
+          "$RUNNER_TEMP/auth-test/bin/python" tests/c6/verify.py

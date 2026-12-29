@@ -1,0 +1,5 @@
+{
+  "core":{"repository":"modelcontextprotocol/modelcontextprotocol","revision":"b01915d4bbce59b39f65a36a89282f40e72921a4","path":"schema/2026-07-28/schema.json","sha256":"5f1f428cc8902fd3c3ecacf35dba3c1befe968a37767cc5e25d035764981f039"},
+  "events":{"repository":"modelcontextprotocol/ext-events","revision":"537c03d0815f422ce2b347651185164d53abbd32","path":"schema/beta/schema.json","sha256":"9ddab07ffa16820170ba750fb535de99404aba9798959c7ae70bb43a4f017a68"},
+  "skills":{"repository":"modelcontextprotocol/ext-skills","revision":"1556add740cef9fb4322ee084f6ecaa4574fdece","path":"schema/beta/schema.json","sha256":"75895cdbf0044e8286212326122b0daf731b99904b99972e449836777b7dbc57"}
+}

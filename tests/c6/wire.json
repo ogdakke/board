@@ -1,0 +1,764 @@
+[
+  {
+    "schema": "core",
+    "definition": "DiscoverRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "server/discover",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "headers": {
+      "Mcp-Method": "server/discover",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "DiscoverResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "resultType": "complete",
+        "supportedVersions": [
+          "2026-07-28"
+        ],
+        "capabilities": {
+          "tools": {},
+          "resources": {},
+          "extensions": {
+            "io.modelcontextprotocol/events": {},
+            "io.modelcontextprotocol/skills": {}
+          }
+        },
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "ListToolsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/list",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "headers": {
+      "Mcp-Method": "tools/list",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "ListToolsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "resultType": "complete",
+        "tools": [],
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "ListEventsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "events/list",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "headers": {
+      "Mcp-Method": "events/list",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "ListEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "result": {
+        "resultType": "complete",
+        "events": [
+          {
+            "name": "fixture.changed",
+            "description": "Synthetic fixture only",
+            "delivery": [
+              "poll",
+              "push"
+            ],
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "workspaceId"
+              ]
+            },
+            "payloadSchema": {
+              "type": "object",
+              "properties": {
+                "objectId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "objectId"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "events/poll",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "name": "fixture.changed",
+        "arguments": {
+          "workspaceId": "synthetic-workspace"
+        },
+        "cursor": null,
+        "maxEvents": 1
+      }
+    },
+    "headers": {
+      "Mcp-Method": "events/poll",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Name": "fixture.changed"
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {
+        "resultType": "complete",
+        "events": [],
+        "cursor": "cursor-A",
+        "truncated": false,
+        "hasMore": false,
+        "nextPollMs": 1000
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 41,
+      "method": "events/poll",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "name": "fixture.changed",
+        "arguments": {
+          "workspaceId": "synthetic-workspace"
+        },
+        "cursor": "cursor-A",
+        "maxEvents": 1
+      }
+    },
+    "headers": {
+      "Mcp-Method": "events/poll",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Name": "fixture.changed"
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 41,
+      "result": {
+        "resultType": "complete",
+        "events": [
+          {
+            "eventId": "synthetic-event",
+            "name": "fixture.changed",
+            "timestamp": "2026-12-29T10:00:00Z",
+            "data": {
+              "objectId": "synthetic-id"
+            }
+          }
+        ],
+        "cursor": "cursor-B",
+        "truncated": false,
+        "hasMore": true,
+        "nextPollMs": 1000
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 42,
+      "result": {
+        "resultType": "complete",
+        "events": [],
+        "cursor": "cursor-C",
+        "truncated": true,
+        "hasMore": false,
+        "nextPollMs": 1000
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "StreamEventsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "events/stream",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "name": "fixture.changed",
+        "arguments": {
+          "workspaceId": "synthetic-workspace"
+        },
+        "cursor": "cursor-A",
+        "heartbeatMs": 30000
+      }
+    },
+    "headers": {
+      "Mcp-Method": "events/stream",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Name": "fixture.changed"
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "EventsActiveNotification",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "notifications/events/active",
+      "params": {
+        "cursor": "cursor-A",
+        "truncated": false,
+        "heartbeatMs": 30000,
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": 5
+        }
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "EventNotification",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "notifications/events/event",
+      "params": {
+        "eventId": "synthetic-event",
+        "name": "fixture.changed",
+        "timestamp": "2026-12-29T10:00:00Z",
+        "data": {
+          "objectId": "synthetic-id"
+        },
+        "cursor": "cursor-B",
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": 5
+        }
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "EventsHeartbeatNotification",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "notifications/events/heartbeat",
+      "params": {
+        "cursor": "cursor-C",
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": 5
+        }
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "EventsTerminatedNotification",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "notifications/events/terminated",
+      "params": {
+        "error": {
+          "code": -32024,
+          "message": "Forbidden"
+        },
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": 5
+        }
+      }
+    }
+  },
+  {
+    "schema": "events",
+    "definition": "StreamEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "result": {
+        "resultType": "complete",
+        "_meta": {
+          "io.modelcontextprotocol/subscriptionId": 5
+        }
+      }
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "ListSkillsRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "method": "skills/list",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        }
+      }
+    },
+    "headers": {
+      "Mcp-Method": "skills/list",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "ListSkillsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "result": {
+        "resultType": "complete",
+        "skills": [
+          {
+            "uri": "skill://board-example/SKILL.md",
+            "frontmatter": {
+              "name": "board-example",
+              "description": "Synthetic C6 test fixture."
+            },
+            "resources": [
+              {
+                "uri": "skill://board-example/SKILL.md",
+                "digest": "sha256:635f17d35f6cdf43e737aae67df260512471771ee5049ab12d0e92997eee63d4",
+                "size": 123
+              },
+              {
+                "uri": "skill://board-example/example.bin",
+                "digest": "sha256:b634adf2bb430fa427788fbdbb33365dc2d57c8d2e45cb8d934c2e535c6c19c8",
+                "size": 9
+              }
+            ]
+          }
+        ],
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "GetSkillRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "method": "skills/get",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "uri": "skill://board-example/SKILL.md"
+      }
+    },
+    "headers": {
+      "Mcp-Method": "skills/get",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json"
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "GetSkillResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "resultType": "complete",
+        "skill": {
+          "uri": "skill://board-example/SKILL.md",
+          "frontmatter": {
+            "name": "board-example",
+            "description": "Synthetic C6 test fixture."
+          },
+          "resources": [
+            {
+              "uri": "skill://board-example/SKILL.md",
+              "digest": "sha256:635f17d35f6cdf43e737aae67df260512471771ee5049ab12d0e92997eee63d4",
+              "size": 123
+            },
+            {
+              "uri": "skill://board-example/example.bin",
+              "digest": "sha256:b634adf2bb430fa427788fbdbb33365dc2d57c8d2e45cb8d934c2e535c6c19c8",
+              "size": 9
+            }
+          ]
+        },
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "ReadResourceRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 8,
+      "method": "resources/read",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "uri": "skill://board-example/SKILL.md"
+      }
+    },
+    "headers": {
+      "Mcp-Method": "resources/read",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Name": "skill://board-example/SKILL.md"
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "ReadResourceResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 8,
+      "result": {
+        "resultType": "complete",
+        "contents": [
+          {
+            "uri": "skill://board-example/SKILL.md",
+            "mimeType": "text/markdown",
+            "text": "---\nname: board-example\ndescription: Synthetic C6 test fixture.\n---\n# Fixture\nThis file is not an implemented Board guide.\n"
+          }
+        ],
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "ReadResourceRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 9,
+      "method": "resources/read",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {
+              "io.modelcontextprotocol/events": {},
+              "io.modelcontextprotocol/skills": {}
+            }
+          },
+          "io.modelcontextprotocol/clientInfo": {
+            "name": "board-c6-fixture",
+            "version": "1"
+          }
+        },
+        "uri": "skill://board-example/example.bin"
+      }
+    },
+    "headers": {
+      "Mcp-Method": "resources/read",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Accept": "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "Mcp-Name": "skill://board-example/example.bin"
+    }
+  },
+  {
+    "schema": "skills",
+    "definition": "ReadResourceResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 9,
+      "result": {
+        "resultType": "complete",
+        "contents": [
+          {
+            "uri": "skill://board-example/example.bin",
+            "mimeType": "application/octet-stream",
+            "blob": "AP8Kf0JPQVJE"
+          }
+        ],
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    }
+  },
+  {
+    "schema": "core",
+    "definition": "DiscoverRequest",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "server/discover",
+      "params": {}
+    },
+    "invalid": true
+  },
+  {
+    "schema": "events",
+    "definition": "PollEventsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {
+        "resultType": "complete",
+        "events": [],
+        "cursor": "cursor-A",
+        "hasMore": false,
+        "nextPollMs": 1000
+      }
+    },
+    "invalid": true
+  },
+  {
+    "schema": "events",
+    "definition": "EventNotification",
+    "message": {
+      "jsonrpc": "2.0",
+      "method": "notifications/events/event",
+      "params": {
+        "eventId": "synthetic-event",
+        "name": "fixture.changed",
+        "timestamp": "2026-12-29T10:00:00Z",
+        "data": {
+          "objectId": "synthetic-id"
+        },
+        "cursor": "cursor-B"
+      }
+    },
+    "invalid": true
+  },
+  {
+    "schema": "skills",
+    "definition": "GetSkillResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "resultType": "complete",
+        "skill": {
+          "uri": "skill://board-example/SKILL.md",
+          "frontmatter": {
+            "name": "board-example",
+            "description": "Synthetic C6 test fixture."
+          },
+          "resources": [
+            {
+              "uri": "skill://board-example/SKILL.md",
+              "digest": "sha256:635f17d35f6cdf43e737aae67df260512471771ee5049ab12d0e92997eee63d4"
+            },
+            {
+              "uri": "skill://board-example/example.bin",
+              "digest": "sha256:b634adf2bb430fa427788fbdbb33365dc2d57c8d2e45cb8d934c2e535c6c19c8",
+              "size": 9
+            }
+          ]
+        },
+        "ttlMs": 0,
+        "cacheScope": "private"
+      }
+    },
+    "invalid": true
+  },
+  {
+    "schema": "skills",
+    "definition": "ListSkillsResultResponse",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 6,
+      "result": {
+        "resultType": "complete",
+        "skills": [
+          {
+            "uri": "skill://board-example/SKILL.md",
+            "frontmatter": {
+              "name": "board-example",
+              "description": "Synthetic C6 test fixture."
+            },
+            "resources": [
+              {
+                "uri": "skill://board-example/SKILL.md",
+                "digest": "sha256:635f17d35f6cdf43e737aae67df260512471771ee5049ab12d0e92997eee63d4",
+                "size": 123
+              },
+              {
+                "uri": "skill://board-example/example.bin",
+                "digest": "sha256:b634adf2bb430fa427788fbdbb33365dc2d57c8d2e45cb8d934c2e535c6c19c8",
+                "size": 9
+              }
+            ]
+          }
+        ],
+        "ttlMs": 0
+      }
+    },
+    "invalid": true
+  }
+]
