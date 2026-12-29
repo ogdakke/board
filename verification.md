@@ -1,6 +1,6 @@
 # Plasma verification swarm
 
-Companion to [swarm.md](swarm.md). Live proof and capture evidence, with limitations and exact pins: [verification/ledger.md](verification/ledger.md). This is a design. No theorem, executable oracle or implementation check is complete yet. Start alongside development. Require a working production path before claiming implementation evidence.
+Companion to [swarm.md](swarm.md). Live proof and capture evidence, with limitations and exact pins: [verification/ledger.md](verification/ledger.md). The remaining text is the startup design and acceptance plan. Work has begun; current status and exact results are kept in the ledger, not inferred from this plan. Require a working production path before claiming implementation evidence.
 
 ## Independent startup and handoff
 

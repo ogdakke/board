@@ -4,3 +4,11 @@ defaultTargets = ["Spec"]
 
 [[lean_lib]]
 name = "Spec"
+
+[[lean_exe]]
+name = "lease-replay"
+root = "LeaseReplayMain"
+
+[[lean_exe]]
+name = "lease-explore"
+root = "LeaseExploreMain"

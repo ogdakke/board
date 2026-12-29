@@ -1,0 +1,38 @@
+{
+  "productSha": "5f94f840567eaa707cb8a77bafe9c2dd691086bb",
+  "verificationInterchange": "d30973cacf739a988a46752901c72ffba738fb76",
+  "modelEvidence": {
+    "oracleBinarySha256": "73d5c0b19772c971fd2b7c58480d3b195cb50db336603b8794b3a4a9d46317b4",
+    "leaseReplaySourceSha256": "1e948c4d07836159eeead17c74de067db59c99bda18c1f56181e5471b9dfce23",
+    "leasesSourceSha256": "b9f518ec44b3f16172fc030421cac409d53e227cf545bc07232f230161f079b7",
+    "toolchain": "Lean 4.19.0 (6caaee842e94)",
+    "actualSingleClaim": "accepted",
+    "actualMutantExpired": "rejected"
+  },
+  "binarySha256": {
+    "actual": "78e24f9bbade4d36b41ec99e7c35f7b806615b932138625ff2f0e67ae856dc9e",
+    "mutant": "15d2d5f00c1eb0ebc794e28a54b985902709cbbb20d1cb7e4eaf9218f4d7a3bc"
+  },
+  "evidenceLayer": "nativeRepository",
+  "clock": "std.sys.Clock.Test, sql sampled_clock and actual persisted floor",
+  "recordCount": 97,
+  "traceCount": 6,
+  "results": {
+    "actual-single-claim.witness.json": "09e61de92cea3250c498f935009f4a5a359728408034ce279041b262aa1fd1ff",
+    "claim-race.jsonl": "b961defb46fcf840e277a03aaf67dc493666d64e8b2a4b4ff878d91d1e37c5f0",
+    "commit-order.jsonl": "2576a68ab7b18773187e7e3633fd115b009d38698d490471591720dd42b4bb19",
+    "crash-rollback.jsonl": "976253e7ae206f16b4718dbccdf6cb222260ebe8fb1b35979e39627cad353611",
+    "expiry-loss.jsonl": "8b20cefc9855207e39edd1ba3c7c21251cf5f6a914ed945edd8263fb3762112c",
+    "mutant-expiry-bad.jsonl": "290d5675950ef1179f991f494ebda9e6a28e998807922f7062964113a0b28919",
+    "mutant-expiry.witness.json": "df28af9f7c7983bcedfccfe715504d56009c2393aa2c4735340d7f750ed101c1",
+    "oracle-results.json": "16692550967ca1262615c2e39fe1fc2381a8fc3f03e9d19c635e0bcc8a3ef264",
+    "same-actor-reclaim.jsonl": "886a7f92c794b17e46e22886ebc1eeff45c30e00e728c3dd2ed35bd43629c0ef"
+  },
+  "limitations": [
+    "Q2 test-only caller, D3 production migration and D1 native storage",
+    "No B4/C3/E1/C8 service authorization or exact event payload assertion",
+    "D1 denied false-CAS commits lastWall only; adapter reclaim lacks explicit expired event",
+    "No full F11 linearizability or F5 replay claim",
+    "Mutant defect isolated, never applied to product"
+  ]
+}

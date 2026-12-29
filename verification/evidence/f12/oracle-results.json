@@ -1,0 +1,12 @@
+{
+  "actual-single-claim": {
+    "exit": 0,
+    "stdout": "{\"verdict\":\"accepted\"}\n",
+    "stderr": ""
+  },
+  "mutant-expiry": {
+    "exit": 0,
+    "stdout": "{\"verdict\":\"rejected\"}\n",
+    "stderr": ""
+  }
+}

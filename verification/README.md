@@ -16,14 +16,9 @@ export PATH=/absolute/private/lean-toolchain/lean-4.19.0-linux/bin:$PATH
 verification/check.sh
 ```
 
-Alternatively use the pinned toolchain through elan. The quick gate checks actual
-version, builds the dependency-free Lake package, compiles reachable examples
-with warnings treated as errors, and audits each **named** proof using Lean's
-kernel axiom report. The lexical source guard is defense in depth, not a proof
+Alternatively use the pinned toolchain through elan. The quick gate checks actual version, builds the dependency-free Lake package and the executable lease replayer/explorer, compiles reachable examples with warnings treated as errors, validates stored F12 trace envelopes and replays its actual single-claim witness and native mutant, and audits each **named** proof using Lean's kernel axiom report. The lexical source guard is defense in depth, not a proof
 of absence of arbitrary unchecked metaprogramming. Reviewed inventory must
-include all claimed theorem statements. `propext` is approved only for the
-three current Nat/time theorem reports in the inventory; no `sorryAx`, custom
-axioms, or native proof shortcuts are approved. Run independently from product CI.
+include all claimed theorem statements. Only the explicitly listed foundational axioms `propext` and `Quot.sound` are approved per named declaration, not indiscriminately for future proofs; no `sorryAx`, custom axioms, or native proof shortcuts are approved. Run independently from product CI. The current [combined report](evidence/f0/combined-manifest.json) identifies what was actually checked.
 
 ## Shared types
 
@@ -68,3 +63,25 @@ entirely before or entirely at/after the deadline decide the exact boundary.
 A straddling interval is inconclusive, never rounded into a proof.
 `unknownCommit` indicates missing knowledge, not rollback or success. F5/F11
 must permit legal committed-once or absent outcomes subject to all observations.
+
+## Executable starter checks
+
+From the verification root after build:
+
+```sh
+.lake/build/bin/lease-replay < tests/f10/witnesses.jsonl
+python3 tests/f12/replay.py .lake/build/bin/lease-replay evidence/f12
+.lake/build/bin/lease-explore
+```
+
+The first executable accepts strictly canonical one-line JSON witnesses,
+including the exact rule/contract hash, valid initial, full step observations
+and final state. A kernel theorem establishes legality for accepted
+sequential witnesses. This is not a causal-history parser: matching every
+actual operation, observed outcomes, real-time precedence, and unknown commit
+choices is the F11/F5 integration gate. The F12 replay is explicitly only a
+stored lower-level native adapter single-claim derived witness and isolated
+actual comparator mutation, not full authorization/domain/C8/live service.
+The explorer covers a fixed finite synthetic domain ([bounds](tests/f15/README.md)).
+F16 independently challenges this oracle; unknown/unsupported/missing
+evidence remains inconclusive, never silently accepted.
