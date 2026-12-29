@@ -67,6 +67,7 @@ bash tests/f8/check.sh
 python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay
+python3 tests/f14-message/task_lifecycle.py --oracle .lake/build/bin/current-lease-replay
 python3 tests/f16-fresh/check.py
 python3 tests/fresh/test_producers.py
 audit="$work/axioms.txt"
