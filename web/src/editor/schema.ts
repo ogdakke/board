@@ -1,0 +1,18 @@
+import {Schema, type Node as PMNode, type MarkSpec, type NodeSpec} from "prosemirror-model"
+import {schema as commonmark,defaultMarkdownParser,defaultMarkdownSerializer,MarkdownSerializer} from "prosemirror-markdown"
+export const safeActorId=(v:unknown):v is string=>typeof v==="string"&&/^[a-zA-Z0-9._:-]{1,256}$/.test(v)
+export const safeHandle=(v:unknown):v is string=>typeof v==="string"&&/^[a-zA-Z0-9._-]{1,256}$/.test(v)
+export function safeLink(href:unknown):string|null {if(typeof href!=="string"||href.length>2048)return null;try{const u=new URL(href);return ["https:","http:"].includes(u.protocol)&&!u.username&&!u.password?u.href:null}catch{return null}}
+const mention:NodeSpec={inline:true,group:"inline",atom:true,selectable:true,attrs:{actorId:{},handle:{},label:{}},toDOM(node){return ["span",{"class":"editor-mention","data-mention":"true","contenteditable":"false"},"@"+String(node.attrs.label)]}}
+const link:MarkSpec={attrs:{href:{},title:{default:null}},inclusive:false,parseDOM:[{tag:"a[href]",getAttrs(dom){const href=safeLink(dom.getAttribute("href"));return href?{href,title:null}:false}}],toDOM(mark){return ["a",{href:safeLink(mark.attrs.href)??"#",rel:"noopener noreferrer"},0]}}
+const heading={...commonmark.spec.nodes.get("heading")!,content:"inline*"}
+export const editorSchema=new Schema({nodes:commonmark.spec.nodes.remove("image").update("heading",heading).addBefore("text","mention",mention),marks:commonmark.spec.marks.update("link",link)})
+const serializer=new MarkdownSerializer({...defaultMarkdownSerializer.nodes,mention(state,node){if(safeActorId(node.attrs.actorId))state.write("@["+node.attrs.actorId+"]");else state.text("@"+String(node.attrs.label))}},defaultMarkdownSerializer.marks)
+export function serialize(doc:PMNode){return serializer.serialize(doc)}
+// Import markup into a restricted schema. Never create image or executable DOM.
+function cleanJson(n:any):any {if(n.type==="image")return {type:"text",text:n.attrs?.alt?`[Image: ${n.attrs.alt}]`:"[Image omitted]"};if(n.marks)n.marks=n.marks.filter((m:any)=>m.type!=="link"||safeLink(m.attrs?.href)).map((m:any)=>m.type==="link"?{type:"link",attrs:{href:safeLink(m.attrs.href),title:null}}:m);if(n.content)n.content=n.content.map(cleanJson);return n}
+export function parse(text:string):PMNode {try{return editorSchema.nodeFromJSON(cleanJson(defaultMarkdownParser.parse(text).toJSON()))}catch{return editorSchema.node("doc",null,text.split(/\r?\n/).map(line=>editorSchema.node("paragraph",null,line?editorSchema.text(line):undefined)))}}
+// A detached template never loads clipboard resources. Keep only the schema's
+// harmless formatting nodes and safe attributes, including allowed code params.
+const tags=new Set(["p","div","span","br","strong","b","em","i","code","pre","blockquote","ul","ol","li","a","h1","h2","h3","h4","h5","h6","hr"])
+export function sanitizePaste(html:string):string {const t=document.createElement("template");t.innerHTML=html;for(const e of Array.from(t.content.querySelectorAll("*"))){const name=e.localName;if(!tags.has(name)){if(["script","style","iframe","object","embed","svg","math","img","video","audio","link","meta"].includes(name))e.remove();else e.replaceWith(...Array.from(e.childNodes));continue}const href=name==="a"?safeLink(e.getAttribute("href")):null;const rawLang=name==="pre"?e.getAttribute("data-params")??e.querySelector("code")?.className.match(/language-([a-z0-9_-]+)/i)?.[1]:null;for(const attr of Array.from(e.attributes))e.removeAttribute(attr.name);if(href)e.setAttribute("href",href);if(rawLang&&/^[a-z0-9_-]{1,24}$/i.test(rawLang))e.setAttribute("data-params",rawLang)}return t.innerHTML}

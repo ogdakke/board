@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="Board logo">
-  <rect x="0" y="0" width="240" height="240" rx="50" fill="#202725"/>
-  <rect x="50" y="53" width="30" height="134" rx="8" fill="#F7F7F4"/>
-  <path d="M94 53h55a37 37 0 1 1 0 74H94z" fill="#F7F7F4"/>
-  <path d="M94 140h55a23.5 23.5 0 1 1 0 47H94z" fill="#7BE0BE"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="Plasma logo">
+  <rect width="240" height="240" rx="50" fill="#171717"/>
+  <path d="M56 52h78c38 0 59 24 59 55s-21 55-59 55H92v30H56V52zm36 36v38h42c14 0 22-7 22-19s-8-19-22-19H92z" fill="#f6f5fb" fill-rule="evenodd"/>
+  <circle cx="177" cy="180" r="13" fill="#a78bfa"/>
 </svg>

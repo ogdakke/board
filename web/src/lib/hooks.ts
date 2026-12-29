@@ -5,10 +5,11 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
   const [revision,setRevision]=useState(0)
   const generation=key+"|"+revision
   const [stored,setStored]=useState<{generation:string;view:View<T>}>({generation,view:{kind:"loading"}})
+  const controller=useRef<AbortController|null>(null)
   const loader=useRef(load);loader.current=load
   const end=useRef(onSessionEnd);end.current=onSessionEnd
   useEffect(()=>{
-    const c=new AbortController()
+    const c=new AbortController();controller.current=c
     setStored({generation,view:{kind:"loading"}})
     Promise.resolve().then(()=>loader.current(c.signal)).then(data=>{
       if(!c.signal.aborted)setStored({generation,view:{kind:"value",data}})
@@ -19,7 +20,7 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
     })
     return()=>c.abort()
   },[generation])
-  return {view:stored.generation===generation?stored.view:{kind:"loading"} as View<T>,reload:()=>setRevision(v=>v+1)}
+  return {view:stored.generation===generation?stored.view:{kind:"loading"} as View<T>,reload:()=>setRevision(v=>v+1),accept:(data:T)=>{controller.current?.abort();setStored({generation,view:{kind:"value",data}})}}
 }
 export function useAction(onSessionEnd?:()=>void){
   const active=useRef<AbortController|null>(null)

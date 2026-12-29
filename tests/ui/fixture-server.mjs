@@ -21,7 +21,7 @@ const replies={r1:[
 ]};
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
-const operations=["channels","threads","message","tasks","inboxItems","post","edit","delete","markInboxItem","attachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
+const operations=["channels","threads","message","tasks","inboxItems","actors","posted","post","edit","delete","markInboxItem","attachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
 let signed=true,inject=true,sessionOverride=null,marked=false,delayWorkspace=false;
 const recorded=[];
 const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".css":"text/css",".wasm":"application/wasm",".svg":"image/svg+xml",".png":"image/png"};
@@ -63,6 +63,8 @@ export async function makeFixture(){
         }
         return failure(res,501,"unsupported_feature")
       }
+      if(resource==="/actors"){const channel=u.searchParams.get("channel");if(w!=="w1"||!["engineering","general","product/design","ops"].includes(channel))return failure(res,404,"channel_not_found");const prefix=(u.searchParams.get("prefix")??"").toLowerCase(),id=u.searchParams.get("id");const list=[{id:"person-1",name:"Alex Morgan",handle:"alex",kind:"person",verified:true},{id:"agent-1",name:"Build worker",handle:"build",kind:"agent",verified:true}];return reply(res,{actors:list.filter(a=>(!id||id===a.id)&&(!prefix||a.name.toLowerCase().includes(prefix)||a.handle.includes(prefix))),next:null})}
+      if(resource.startsWith("/posts/")){const key=decodeURIComponent(resource.slice(7)),m=[...data,...data.flatMap(r=>replies[r.id]??[])].find(r=>r.id===key&&r.by?.actor===actor.id);return m?reply(res,{message:m}):failure(res,404,"post_not_found")}
       if(resource==="/channels")return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next:null})
       if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase())));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
       if(resource==="/tasks"){const s=u.searchParams.get("state");return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)).map(summary),cursor:"cursor"})}

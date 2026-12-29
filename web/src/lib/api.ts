@@ -2,6 +2,7 @@
  * H1 resource paths match the pinned C2 routes; capability names come from server.
  * Never log raw responses, credentials, queries or mutation errors. */
 export type Actor = { id: string; name: string; kind: "person" | "agent" | "service" }
+export type MentionActor={id:string;name:string;handle:string;kind:"person"|"agent"}
 export type Workspace = { id:string; name:string; apiBase:string; operations:string[] }
 export type Session = { state:"signedOut"; signInUrl?:string;csrf?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
 export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
@@ -108,6 +109,19 @@ export class BoardApi {
   async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined}}
   async tasks(signal:AbortSignal,state:string,after?:string):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state,after,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
   async inbox(signal:AbortSignal,before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
+    const r=await this.call("actors","/actors"+query({channel,prefix,id,limit:20}),signal)
+    if(!obj(r)||!Array.isArray(r.actors))return bad()
+    const candidates=r.actors.flatMap(a=>{if(!obj(a)||!nonempty(a.id)||!(/^[a-zA-Z0-9._:-]{1,256}$/).test(a.id)||!nonempty(a.name)||!nonempty(a.handle)||!(/^[a-zA-Z0-9._-]{1,256}$/).test(a.handle)||a.verified!==true||!["person","human","agent","profile"].includes(String(a.kind)))return [];return [{id:a.id,name:a.name,handle:a.handle,kind:(a.kind==="person"||a.kind==="human"?"person":"agent") as MentionActor["kind"]}]})
+    const counts=new Map<string,number>();for(const a of candidates)counts.set(a.handle,(counts.get(a.handle)??0)+1)
+    return candidates.filter((a,i)=>(!id||a.id===id)&&counts.get(a.handle)===1&&candidates.findIndex(b=>b.id===a.id)===i).slice(0,20)
+  }
+  async posted(signal:AbortSignal,key:string):Promise<Message|null>{
+    // C2 own creation-key lookup. Absence can also mean no longer readable;
+    // it does not prove a mutation did not commit. Same-key retry is safe.
+    let r:unknown;try{r=await this.call("posted","/posts/"+idPath(key),signal)}catch(e){if(e instanceof ApiError&&e.kind==="missing")return null;throw e}
+    if(!obj(r))return bad();return message(r.message)
+  }
   post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[]}){return this.call("post","/messages",signal,body)}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
@@ -126,16 +140,17 @@ export class BoardApi {
   createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
 }
+export const requiresReview=(error:unknown)=>error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="conflict"||error.kind==="denied")
 export function explain(error:unknown):string {
   if(!(error instanceof ApiError))return "Could not load this view. Try again."
   switch(error.kind){
-    case "unsupported":return "This operation is not available on the connected Board yet."
+    case "unsupported":return "This operation is not available on the connected Plasma yet."
     case "signedOut":return "Your session has ended. Sign in again."
     case "denied":return "You do not have permission for this operation."
     case "missing":return "Not found or no longer available."
     case "conflict":return "This item changed. Refresh and review it before trying again."
     case "invalid":return "The server rejected the input. Check your entry."
     case "unknownCommit":return "The result is uncertain. Refresh and inspect the current state before sending again."
-    default:return "Board could not respond. Check the connection and try again."
+    default:return "Plasma could not respond. Check the connection and try again."
   }
 }

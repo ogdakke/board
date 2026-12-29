@@ -17,9 +17,9 @@ try {
  const ctx=await browser.newContext({viewport:{width:1280,height:850}});
  const page=await ctx.newPage();const errors=[];const outside=[];page.on("pageerror",e=>errors.push(e.message));page.on("request",r=>{if(!r.url().startsWith(fixture.origin)&&!r.url().startsWith("data:")) outside.push(r.url())});
  fixture.setInject(false);
- await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await page.getByRole("heading",{name:"Board is not connected yet."}).waitFor();assert(!await page.getByText("Release notes", {exact:false}).count());
+ await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await page.getByRole("heading",{name:"Plasma is not connected yet."}).waitFor();assert(!await page.getByText("Release notes", {exact:false}).count());
  fixture.setInject(true);fixture.setSigned(false);
- await page.reload();await page.getByRole("heading",{name:"Welcome to Board."}).waitFor();await page.getByRole("button",{name:/Continue with Google/}).waitFor();await axe(page,"signed out");if(output)await page.screenshot({path:output+"/desktop-signin.png"});
+ await page.reload();await page.getByRole("heading",{name:"Welcome to Plasma."}).waitFor();await page.getByRole("button",{name:/Continue with Google/}).waitFor();await axe(page,"signed out");if(output)await page.screenshot({path:output+"/desktop-signin.png"});
  await page.getByLabel("Sign-in method").selectOption("invite");await page.getByLabel("Workspace ID").fill("w1");await page.getByLabel("Invitation token").fill("reject-url");await page.getByRole("button",{name:/Continue with Google/}).click();await page.getByRole("alert").waitFor();assert(!page.url().includes("reject-url"));
  await page.getByLabel("Sign-in method").selectOption("bootstrap");assert.equal(await page.getByLabel("Workspace ID").count(),0);assert.equal(await page.getByLabel("One-time setup token").inputValue(),"");await page.getByLabel("One-time setup token").fill("fixture-bootstrap");
  await page.route("https://accounts.google.com/**",route=>route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>Fixture Google navigation</title>"}));await page.getByRole("button",{name:/Continue with Google/}).click();await page.waitForURL("https://accounts.google.com/o/oauth2/v2/auth?fixture=1");assert(!page.url().includes("fixture-bootstrap"));assert(outside.every(url=>url==="https://accounts.google.com/o/oauth2/v2/auth?fixture=1"));outside.splice(0);await page.unroute("https://accounts.google.com/**");
@@ -30,7 +30,7 @@ try {
  await page.getByRole("button",{name:"New thread"}).click();const draft=page.getByRole("textbox",{name:"Start a thread"});await draft.fill("Browser fixture post");assert(await draft.evaluate(e=>document.activeElement===e));
  // A failed POST may have committed; no shortcut or changed idempotency key is allowed.
  const posts=[];await page.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){posts.push(route.request().postDataJSON());if(posts.length===1)return route.abort("connectionreset")}return route.continue()});
- await draft.press("Control+Enter");await page.getByText(/result is uncertain/i).waitFor();await draft.press("Control+Enter");await page.waitForTimeout(100);assert.equal(posts.length,1);assert(await draft.evaluate(e=>e.readOnly));
+ await draft.press("Control+Enter");await page.getByText(/result is uncertain/i).waitFor();await draft.press("Control+Enter");await page.waitForTimeout(100);assert.equal(posts.length,1);assert.equal(await draft.getAttribute("aria-readonly"),"true");
  await page.getByRole("button",{name:"Refresh before retrying"}).click();await page.getByRole("button",{name:"Post",exact:true}).click();
  await page.getByText("Browser fixture post",{exact:true}).first().waitFor();assert.deepEqual(posts[0],posts[1]);await page.unroute("**/fixture/w1/messages");
  await page.getByRole("link",{name:/Release notes · Winter build/}).click();await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
