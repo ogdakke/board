@@ -5,7 +5,7 @@ import { explain,type Message,type TaskState } from "../lib/api"
 import type { View } from "../lib/hooks"
 import type { ReactNode } from "react"
 export function ErrorNote({error,retry}:{error:unknown;retry?:()=>void}){return <div className="notice" role="alert"><IconCircleBang aria-hidden="true"/><div><strong>{explain(error)}</strong>{retry&&<Button variant="outline" type="button" className="mt-3" onClick={retry}><IconArrowsClockwise aria-hidden="true"/> Retry</Button>}</div></div>}
-export function Empty({title,description,icon=<IconComment size={24} aria-hidden="true"/>}:{title:string;description:string;icon?:ReactNode}){return <div className="empty"><div className="empty-icon">{icon}</div><h2>{title}</h2><p>{description}</p></div>}
+export function Empty({title,description,icon=<IconComment size={24} aria-hidden="true"/>,action}:{title:string;description:string;icon?:ReactNode;action?:ReactNode}){return <div className="empty"><div className="empty-icon">{icon}</div><h2>{title}</h2><p>{description}</p>{action}</div>}
 export function ViewState<T>({view,retry,children}:{view:View<T>;retry?:()=>void;children:(data:T)=>ReactNode}){
   if(view.kind==="loading")return <div className="loading" role="status"><span className="loading-dot"/> Loading Plasma…</div>
   if(view.kind==="error")return <ErrorNote error={view.error} retry={retry}/>

@@ -1,5 +1,6 @@
-import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType } from "react"
+import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType,type RefObject } from "react"
 import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck } from "@pierre/icons/beta"
+import { Dialog } from "@base-ui/react/dialog"
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
 import { Textarea } from "../components/ui/textarea"
@@ -7,8 +8,8 @@ import { Badge } from "../components/ui/badge"
 import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
-import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox } from "../lib/api"
-import { useAction,useView } from "../lib/hooks"
+import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox,type Channels } from "../lib/api"
+import { useAction,useView,type View } from "../lib/hooks"
 import { MessageBody } from "./message-body"
 import {useMentionLabels,renderMentionText} from "./mention-labels"
 import {loadMarkdown,warmTechnical} from "./technical/loaders"
@@ -98,31 +99,37 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
 /** First-run and subsequent channel creation uses the actual C2 endpoint.
  * Unknown outcomes require a successful exact-prefix authorized refresh;
  * uniqueness prevents duplicate channels but never auto-retry a POST. */
-function ChannelCreator({ctx,onCreated}:{ctx:Context;onCreated:()=>void}){
-  const [path,setPath]=useState(""),[open,setOpen]=useState(false)
+export function ChannelCreator({ctx,open,onOpenChange,onCreated,returnFocus}:{ctx:Context;open:boolean;onOpenChange:(open:boolean)=>void;onCreated:()=>void;returnFocus:RefObject<HTMLElement|null>}){
+  const [path,setPath]=useState("")
   const action=useAction(ctx.onSessionEnd),refresh=useAction(ctx.onSessionEnd)
+  const inputRef=useRef<HTMLInputElement>(null),created=useRef(false)
+  useEffect(()=>{if(open)created.current=false},[open])
   const blocked=requiresReview(action.error)
+  const busy=action.busy||refresh.busy
   const valid=/^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/.test(path)&&path.length<=2048&&!path.split("/").some(x=>x==="."||x==="..")
-  function done(p:string){onCreated();navigate({page:"channel",workspace:ctx.api.workspace.id,path:p});setOpen(false);setPath("");action.clear()}
+  function clear(){setPath("");action.clear();refresh.clear()}
+  function done(p:string){created.current=true;onOpenChange(false);clear();onCreated();navigate({page:"channel",workspace:ctx.api.workspace.id,path:p})}
+  function dismiss(next:boolean){if(!next){if(blocked||busy)return;clear()}else created.current=false;onOpenChange(next)}
   if(!ctx.api.canWrite("createChannel"))return null
-  return <section className="settings-card" aria-label="Create a channel">
-    {!open?<Button variant="outline" type="button" onClick={()=>setOpen(true)}><IconPlus aria-hidden="true"/>Create channel</Button>:<form className="signin-form" onSubmit={e=>{e.preventDefault();if(!valid||blocked||action.busy)return;action.run(s=>ctx.api.createChannel(s,path),done)}}>
-      <label htmlFor="new-channel-path">Channel path</label><Input autoFocus id="new-channel-path" placeholder="engineering" value={path} maxLength={2048} readOnly={blocked} onChange={e=>setPath(e.target.value)}/>
-      <div className="button-row"><Button type="submit" disabled={!valid||blocked||action.busy}>Create channel</Button><Button type="button" variant="ghost" disabled={blocked||action.busy} onClick={()=>setOpen(false)}>Cancel</Button></div>
+  return <Dialog.Root open={open} onOpenChange={dismiss} disablePointerDismissal={blocked||busy}><Dialog.Portal><Dialog.Backdrop className="channel-dialog-backdrop"/><Dialog.Popup className="channel-dialog" initialFocus={inputRef} finalFocus={()=>created.current?false:returnFocus.current?.isConnected?returnFocus.current:true}>
+    <Dialog.Title className="channel-dialog-title">Create channel</Dialog.Title><Dialog.Description className="channel-dialog-description">Give the channel a path to organize conversations.</Dialog.Description>
+    <form className="channel-create-form" onSubmit={e=>{e.preventDefault();if(!valid||blocked||busy)return;created.current=false;action.run(s=>ctx.api.createChannel(s,path),done)}}>
+      <label htmlFor="new-channel-path">Channel path</label><Input ref={inputRef} id="new-channel-path" placeholder="engineering" value={path} maxLength={2048} readOnly={blocked||busy} onChange={e=>setPath(e.target.value)}/>
       {!!action.error&&<ErrorNote error={action.error}/>}
       {blocked&&<Button type="button" variant="outline" disabled={refresh.busy} onClick={()=>refresh.run(s=>ctx.api.channels(s,undefined,path),r=>{if(r.channels.some(c=>c.path===path)){done(path);return}if(!r.next)action.clear()})}>Refresh before retrying</Button>}
       {!!refresh.error&&<ErrorNote error={refresh.error}/>}
-    </form>}
-  </section>
+      <div className="channel-dialog-actions"><Dialog.Close render={<Button type="button" variant="ghost" size="sm" disabled={blocked||busy}/>}>Cancel</Dialog.Close><Button type="submit" size="sm" disabled={!valid||blocked||busy}>Create channel</Button></div>
+    </form>
+  </Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
-export function ChannelView({ctx,path,onChannelCreated=()=>{}}:{ctx:Context;path?:string;onChannelCreated?:()=>void}){
+export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannels,onCreateChannel}:{ctx:Context;path?:string;channelsView:View<Channels>;channelCount:number;onRefreshChannels:()=>void;onCreateChannel?:(trigger:HTMLElement)=>void}){
   const {view,reload,accept}=useView("channel:"+(path??""),s=>path?ctx.api.threads(s,{channel:path}):Promise.resolve({threads:[],older:null}),ctx.onSessionEnd)
   const [extra,setExtra]=useState<Summary[]>([]),[cursor,setCursor]=useState<string|null|undefined>()
   const load=useAction(ctx.onSessionEnd)
   useEffect(()=>{if(!path||view.kind!=="value"||!ctx.api.canWrite("post")||!("requestIdleCallback" in window))return;const idle=window.requestIdleCallback(()=>{void editorLoad().catch(()=>{})},{timeout:1200});return()=>window.cancelIdleCallback(idle)},[path,view.kind,ctx.api])
   useEffect(()=>{setExtra([]);setCursor(undefined)},[path,view.kind,view.kind==="value"?view.data.cursor:undefined])
-  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}<Button className="toolbar-refresh" variant="ghost" onClick={reload} aria-label="Refresh"><IconArrowsClockwise aria-hidden="true"/></Button></header>
-    {!path?<><Empty title="Select a channel" description="Your authorized channels are in the navigation." icon={<IconHash size={24} aria-hidden="true"/>}/><ChannelCreator ctx={ctx} onCreated={onChannelCreated}/></>:<ViewState view={view} retry={reload}>{data=>{
+  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
+    {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
       const older=cursor===undefined?data.older:cursor
       return <><div className="section-head list-heading"><h2>Threads</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} channelContext/>:<Empty title="No threads yet" description="A new conversation will appear here when posted."/>}

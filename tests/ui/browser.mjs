@@ -60,3 +60,6 @@ try {
  const c=await browser.newContext({viewport:{width:390,height:800}});const p=await c.newPage();await p.goto(fixture.origin+"/");await p.getByRole("heading",{name:"A quiet place to work together."}).waitFor();await axe(p,"public landing");await p.getByRole("link",{name:"Privacy information"}).click();await p.getByText("Draft, not a published privacy policy.",{exact:true}).waitFor();await axe(p,"privacy draft");await c.close();
  console.log("PASS: fail closed, sign-in, channels, threads/post/reply, Markdown/highlights/diffs/tree, search, inbox, claim proof loss, workspace isolation, mobile and public pages.");
 } finally{await browser?.close();await fixture.close()}
+
+// Keep the first-run empty workspace in the standard UI CI suite.
+await import("./channel-empty.mjs");
