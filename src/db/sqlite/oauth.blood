@@ -52,6 +52,11 @@ pub fn oauth_consume_consent(g:GlobalScope,approval:str,session:str,request:str,
     }
     row
 }
+// Internal enrollment postcondition: the helper must have consumed the
+// exact new grant's approval within the same still-open writer transaction.
+pub fn oauth_consumed_approval(g:GlobalScope,approval:str,client:str,ws:str,grant:str)->bool needs {sql.Db} fails {sql.Error} {
+    scalar<i64>(g.transaction_id,sql"SELECT count(*) FROM mcp_oauth_consents WHERE approval_digest=$approval AND client_id=$client AND workspace_id=$ws AND grant_id=$grant AND approved=${db_bool(true)} AND consumed_ms IS NOT NULL")?==1i64
+}
 @derive(sql.Row)
 pub struct OAuthCode {
     pub digest:str,pub client_id:str,pub workspace_id:str,pub grant_id:str,pub actor_id:str,pub kind:str,pub on_behalf_of_user_id:Option<str>,
@@ -108,6 +113,42 @@ pub struct OAuthChoice {
 pub fn oauth_choices(g:GlobalScope,client:str,uid:str) -> Vec<OAuthChoice> needs {sql.Db} fails {sql.Error} {
     let now=global_now(g)
     global_select<OAuthChoice>(g,sql"SELECT d.workspace_id,w.display_name AS workspace_name,d.grant_id,d.actor_id,a.display_name AS actor_name FROM mcp_oauth_clients c JOIN delegations d ON d.actor_id=c.actor_id JOIN workspaces w ON w.workspace_id=d.workspace_id JOIN actors a ON a.actor_id=d.actor_id JOIN memberships m ON m.workspace_id=d.workspace_id AND m.user_id=$uid JOIN users u ON u.user_id=m.user_id WHERE c.client_id=$client AND c.active=${db_bool(true)} AND a.active=${db_bool(true)} AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND d.revoked_ms IS NULL AND d.expires_ms>$now AND ((a.kind='agent' AND d.owner_user_id=$uid AND m.role IN ('owner','admin','member')) OR (a.kind='service' AND d.owner_user_id IS NULL AND m.role IN ('owner','admin'))) ORDER BY d.workspace_id,d.grant_id LIMIT 33")?
+}
+// Candidate enrollment lists only the currently authenticated owner's/admin's
+// own workspaces, for one explicitly requested registered agent. A historical
+// binding is immutable; any active grant excludes new enrollment (no union or
+// silent expansion). Global writer repeats these checks before creating one.
+@derive(sql.Row)
+pub struct OAuthEnrollmentWorkspace {pub workspace_id:str,pub workspace_name:str,pub actor_id:str,pub actor_name:str}
+@derive(sql.Row)
+priv struct EnrollmentWorkspaceRow {workspace_id:str,workspace_name:str}
+@derive(sql.Row)
+priv struct EnrollmentBinding {workspace_id:str,owner_user_id:Option<str>,service_actor_id:Option<str>}
+pub fn oauth_enrollment_workspaces(g:GlobalScope,client:str,uid:str)->Vec<OAuthEnrollmentWorkspace> needs {sql.Db} fails {sql.Error} {
+    let .Some(c)=oauth_client(g,client)? else {return []}
+    let actor=c.actor_id
+    let .Some(a)=global_actor(g,actor)? else {return []}
+    if !c.active||!a.active||a.kind!="agent"||a.user_id.is_some() {return []}
+    let now=global_now(g)
+    let active=scalar<i64>(g.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor AND revoked_ms IS NULL AND expires_ms>$now")?
+    if active!=0i64 {return []}
+    let count=scalar<i64>(g.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor")?
+    let bound:Option<str>=.None
+    if count>0i64 {
+        let .Some(b)=global_one<EnrollmentBinding>(g,sql"SELECT workspace_id,owner_user_id,service_actor_id FROM delegations WHERE actor_id=$actor ORDER BY workspace_id,grant_id LIMIT 1")? else {return []}
+        if b.owner_user_id!=.Some(uid.clone())||b.service_actor_id.is_some() {return []}
+        let ws=b.workspace_id
+        let matching=scalar<i64>(g.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor AND workspace_id=$ws AND owner_user_id=$uid AND service_actor_id IS NULL")?
+        if matching!=count {return []};bound=.Some(ws.clone())
+    }
+    let rows=if bound is .Some(ws) {
+        global_select<EnrollmentWorkspaceRow>(g,sql"SELECT w.workspace_id,w.display_name AS workspace_name FROM memberships m JOIN workspaces w ON w.workspace_id=m.workspace_id JOIN users u ON u.user_id=m.user_id WHERE m.user_id=$uid AND m.workspace_id=$ws AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND m.role IN ('owner','admin') ORDER BY w.workspace_id LIMIT 33")?
+    } else {
+        global_select<EnrollmentWorkspaceRow>(g,sql"SELECT w.workspace_id,w.display_name AS workspace_name FROM memberships m JOIN workspaces w ON w.workspace_id=m.workspace_id JOIN users u ON u.user_id=m.user_id WHERE m.user_id=$uid AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND m.role IN ('owner','admin') ORDER BY w.workspace_id LIMIT 33")?
+    }
+    let out:Vec<OAuthEnrollmentWorkspace>=[]
+    for w in rows {out.push(OAuthEnrollmentWorkspace{workspace_id:w.workspace_id.clone(),workspace_name:w.workspace_name.clone(),actor_id:actor.clone(),actor_name:a.display_name.clone()})}
+    out
 }
 pub fn oauth_access_ref(g:GlobalScope,id:str) -> Option<OAuthAccess> needs {sql.Db} fails {sql.Error} {
     let digest=try {scalar<str>(g.transaction_id,sql"SELECT c.digest_or_issuer_ref FROM credentials c WHERE c.credential_id=$id AND c.kind='board-access'")?} catch {sql.Error.NotFound=>return .None,e=>fail e}

@@ -22,7 +22,7 @@ pub struct Config {
 // Absolute trusted installed executable/script paths. No caller-supplied path.
 pub struct Installation { pub python: str, pub helper: str }
 @derive(Copy,Eq)
-pub enum Operation { AuthorizationMetadata, ResourceMetadata, Preview, Authorize, Token, Revoke, Authenticate }
+pub enum Operation { AuthorizationMetadata, ResourceMetadata, Preview, Authorize, Deny, Token, Revoke, Authenticate }
 @derive(Copy)
 pub enum Error { InvalidInput, AuthUnavailable }
 @derive(std.Json)
@@ -40,7 +40,7 @@ priv const timeout: u64 = 20_000_000_000u64;
 pub fn Operation.wire(op: Operation) -> str {
     match op {
         .AuthorizationMetadata => "as_metadata", .ResourceMetadata => "resource_metadata",
-        .Preview => "preview", .Authorize => "authorize", .Token => "token",
+        .Preview => "preview", .Authorize => "authorize", .Deny => "deny", .Token => "token",
         .Revoke => "revoke", .Authenticate => "authenticate",
     }
 }

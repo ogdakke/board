@@ -123,6 +123,7 @@ def dispatch(request):
     if op=="resource_metadata" and not a:return c.resource_metadata()
     if op=="preview" and set(a)=={"raw_query"}: return engine.preview(**a)
     if op=="authorize" and set(a)=={"raw_query","session_digest","approval_digest"}:return engine.authorize(**a)
+    if op=="deny" and set(a)=={"raw_query"}:return engine.deny(**a)
     if op=="token" and set(a)=={"raw_form"}:return engine.token(**a)
     if op=="revoke" and set(a)=={"raw_form"}:return engine.revoke(**a)
     if op=="authenticate" and set(a)=={"authorization","expected_resource","required_scopes"}:

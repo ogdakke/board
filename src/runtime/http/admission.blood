@@ -44,7 +44,7 @@ priv enum Class { Login,Callback,Consent,Token,Revoke,Metadata,Mcp,Other }
 priv fn category(route:u32)->Class {
     if route==21002u32 || route==21005u32 {return .Login}
     if route==21003u32 {return .Callback}
-    if route==board.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==board.api.mcp_auth.AUTHORIZE_POST_ROUTE {return .Consent}
+    if route==board.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==board.api.mcp_auth.AUTHORIZE_POST_ROUTE || route==board.api.mcp_auth.RESUME_ROUTE {return .Consent}
     if route==board.api.mcp_auth.TOKEN_ROUTE {return .Token}
     if route==board.api.mcp_auth.REVOKE_ROUTE {return .Revoke}
     if route==board.api.mcp_auth.AS_METADATA_ROUTE || route==board.api.mcp_auth.RESOURCE_METADATA_ROUTE {return .Metadata}

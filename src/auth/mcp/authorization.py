@@ -689,6 +689,24 @@ class McpAuthorization:
         except Exception:
             return _unavailable()
 
+    def deny(self, raw_query: str) -> Response:
+        """Explicit grant-less browser refusal. Validate exact registered
+        client/redirect/PKCE first; never create a grant, consent row or code.
+        A repeated refusal is harmless, and the client validates its state.
+        """
+        try:
+            p = _auth_params(raw_query, self.config)
+            with self._transaction() as tx:
+                server = Server(self.config, tx)
+                rq = Request("GET", self.config.origin + "/oauth/authorize?" + urlencode(p), p)
+                server.get_authorization_grant(rq).validate_authorization_request()
+                server.verified_redirect = (p["redirect_uri"], p["state"])
+                return server.handle_error_response(rq, AccessDeniedError())
+        except OAuth2Error as exc:
+            return _oauth_error(exc)
+        except Exception:
+            return _unavailable()
+
     def token(self, raw_form: str) -> Response:
         try:
             p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS)

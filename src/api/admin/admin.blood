@@ -117,9 +117,9 @@ priv fn error(e:board.auth.accounts.Error) -> http.Response {
     let code=board.auth.accounts.error_code(e)
     reply(board.auth.accounts.http_status(e),cat(cat("{\"error\":\"",code),"\"}"))
 }
-priv fn redirect(c:Config,ok:bool,extra:str="") -> http.Response {
-    let path=if ok {"/board/workspaces"} else {"/board/sign-in?login=failed"}
-    reply(303u16,"",cat(cat("Location: ${path}\r\n",cookie_line(c,"login","",0u64)),extra))
+priv fn redirect(c:Config,ok:bool,extra:str="",resume_oauth:bool=false) -> http.Response {
+    let path=if ok {if resume_oauth {"/oauth/resume"} else {"/board/workspaces"}} else {"/board/sign-in?login=failed"}
+    reply(303u16,"",cat(cat(cat("Location: ${path}\r\n",cookie_line(c,"login","",0u64)),cookie_line(c,"oauth-resume","",0u64)),extra))
 }
 priv fn require_origin(c:Config,req:http.Request) -> str fails {board.auth.accounts.Error} {
     let origin=single(req,"origin") ?? ""
@@ -172,7 +172,7 @@ priv struct Workspace {id:str,name:str,@std.Json(rename:"apiBase") api_base:str,
 @derive(std.Json)
 priv struct SignedIn {state:str,actor:Actor,workspaces:Vec<Workspace>,csrf:str,@std.Json(rename:"signOutUrl") sign_out_url:str}
 @derive(std.Json)
-priv struct Start {enrollment:str,token:Option<str>,@std.Json(rename:"workspaceId") workspace_id:Option<str>}
+priv struct Start {enrollment:str,token:Option<str>,@std.Json(rename:"workspaceId") workspace_id:Option<str>,@std.Json(rename:"resumeOAuth") resume_oauth:Option<bool>}
 @derive(std.Json)
 priv struct Begin {@std.Json(rename:"authorizationUrl") authorization_url:str}
 @derive(std.Json)
@@ -224,9 +224,11 @@ priv fn session(c:Config,req:http.Request) -> http.Response needs {std.sys.Proce
     reply(200u16,std.json.encode(data))
 }
 
-priv fn begin(c:Config,b:board.auth.accounts.BeginLogin) -> http.Response fails {board.auth.accounts.Error} {
+priv fn begin(c:Config,b:board.auth.accounts.BeginLogin,resume_oauth:bool=false) -> http.Response fails {board.auth.accounts.Error} {
     if !opaque(b.browser_binding) {fail board.auth.accounts.Error.AuthUnavailable}
-    reply(200u16,std.json.encode(Begin {authorization_url:b.authorization_url.clone()}),cat(cookie_line(c,"login",b.browser_binding,600u64),cookie_line(c,"preauth","",0u64)))
+    // Fixed resume marker is bound to this exact verified browser login binding.
+    let marker=if resume_oauth {cookie_line(c,"oauth-resume",b.browser_binding,600u64)} else {cookie_line(c,"oauth-resume","",0u64)}
+    reply(200u16,std.json.encode(Begin {authorization_url:b.authorization_url.clone()}),cat(cat(cookie_line(c,"login",b.browser_binding,600u64),cookie_line(c,"preauth","",0u64)),marker))
 }
 
 priv fn callback(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
@@ -249,7 +251,8 @@ priv fn callback(c:Config,req:http.Request) -> http.Response needs {std.sys.Proc
     let binding=need(cookie(req,name(c,"login"))?)?
     let s=board.auth.accounts.finish_login(c.installation,c.google,need(returned_state)?,binding,need(code)?,cookie(req,name(c,"session"))?)?
     if !opaque(s.session_handle) || !opaque(s.csrf_token) {fail board.auth.accounts.Error.AuthUnavailable}
-    redirect(c,true,cat(cookie_line(c,"session",s.session_handle,86400u64),cookie_line(c,"csrf",s.csrf_token,86400u64)))
+    let resume=cookie(req,name(c,"oauth-resume"))?==.Some(binding.clone())
+    redirect(c,true,cat(cookie_line(c,"session",s.session_handle,86400u64),cookie_line(c,"csrf",s.csrf_token,86400u64)),resume)
 }
 @derive(std.Json)
 priv struct GrantCreate {
@@ -373,13 +376,15 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let token=csrf(req)?
             if cookie(req,name(c,"preauth"))?!=.Some(token) {fail board.auth.accounts.Error.Forbidden}
             let input=json<Start>(req)?
+            let resume=input.resume_oauth??false
+            if resume&&input.enrollment!="existing" {fail board.auth.accounts.Error.InvalidInput}
             let enrollment:board.auth.accounts.Enrollment=match input.enrollment {
                 "existing"=>{if !(input.token is .None) || !(input.workspace_id is .None) {fail board.auth.accounts.Error.InvalidInput};.ExistingOnly},
                 "invite"=>.Invite {workspace_id:need(input.workspace_id)?,token:need(input.token)?},
                 "bootstrap"=>{if !(input.workspace_id is .None) {fail board.auth.accounts.Error.InvalidInput};.Bootstrap {token:need(input.token)?}},
                 _=>fail board.auth.accounts.Error.InvalidInput,
             }
-            begin(c,board.auth.accounts.start_sign_in(c.installation,c.google,enrollment)?)?
+            begin(c,board.auth.accounts.start_sign_in(c.installation,c.google,enrollment)?,resume)?
         },
         21003u32=>callback(c,req)?,
         21004u32=>{

@@ -56,12 +56,12 @@ class HttpOAuth(unittest.TestCase):
     def ok(self,r):self.assertIsNone(r["error"],r["error"]);return r
     def admin(self,action,**kw):
         return self.call(action,workspace=self.ws,session=self.cookies["__Host-board-session"],csrf=self.csrf,origin=ORIGIN,**kw)
-    def request(self,target,method="GET",body="",origin=None,auth=True,ctype=None,extra=""):
+    def request(self,target,method="GET",body="",origin=None,auth=True,ctype=None,extra="",fixture_action="http"):
         headers=""
         if origin is not None:headers+=f"Origin: {origin}\r\n"
         if auth and self.cookies:headers+="Cookie: "+"; ".join(k+"="+v for k,v in self.cookies.items())+"\r\n"
         if ctype is not None:headers+=f"Content-Type: {ctype}\r\n"
-        r=self.call(method=method,target=target,headers=headers+extra,body=body)
+        r=self.call(fixture_action,method=method,target=target,headers=headers+extra,body=body)
         for line in r["headers"].splitlines():
             if line.startswith("Set-Cookie: "):
                 key,value=line[12:].split("; ")[0].split("=",1)
@@ -169,6 +169,106 @@ class HttpOAuth(unittest.TestCase):
             self.assertEqual(self.last_stderr,'oauth route=authorize_post stage=post_transaction_response class=adapter_invalid status=503\n')
         self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes'),[(2,)])
         self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(0,)])
+
+    def enrollment(self,client='single-consent'):
+        scopes=['board:read','message:write','task:read'];actor=self.ok(self.call('mcp_provision',client=client,redirect=REDIRECT,scopes=scopes))['actor']
+        q,verifier=self.query(client_id=client,scope=' '.join(scopes));return actor,q,verifier
+    def enrollment_form(self,q):
+        f=self.review(q);f.update(channels='0',confirm='yes');return f
+    def test_single_consent_signed_login_scope_channel_and_replay(self):
+        actor,q,verifier=self.enrollment();other=self.ok(self.admin('create_channel',path='other'))['channel_id']
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+        # Sign out, then actual signed Google ExistingOnly callback returns to
+        # the fixed native resume route (not a caller-supplied redirect).
+        self.assertEqual(self.request('/auth/logout',method='POST',origin=ORIGIN,extra=f'X-Board-CSRF: {self.csrf}\r\n')['status'],204)
+        r=self.get('/oauth/authorize?'+urlencode(q));self.assertEqual(r['status'],401);self.assertIn('oauth-signin',r['body'])
+        self.assertEqual(self.get('/oauth/authorize?'+urlencode(dict(q,redirect_uri='https://attacker.invalid/callback')))['status'],400)
+        self.csrf=self.json_response(self.get('/api/session',origin=ORIGIN))['csrf']
+        login=self.json_response(self.post_json('/auth/google/start',dict(enrollment='existing',resumeOAuth=True)))
+        state=parse_qs(urlsplit(login['authorizationUrl']).query)['state'][0]
+        denied=self.get('/auth/google/callback?'+urlencode(dict(state=state,code='intruder')));self.assertEqual(denied['status'],303);self.assertIn('Location: /board/sign-in?login=failed',denied['headers']);self.assertNotIn('__Host-board-oauth-resume',self.cookies)
+        self.assertEqual(self.sql('SELECT count(*) FROM users'),[(1,)])
+        self.csrf=self.json_response(self.get('/api/session',origin=ORIGIN))['csrf']
+        login=self.json_response(self.post_json('/auth/google/start',dict(enrollment='existing',resumeOAuth=True)))
+        state=parse_qs(urlsplit(login['authorizationUrl']).query)['state'][0]
+        cb=self.get('/auth/google/callback?'+urlencode(dict(state=state,code='owner')));self.assertEqual(cb['status'],303);self.assertIn('Location: /oauth/resume\r\n',cb['headers']);self.assertNotIn('__Host-board-oauth-resume',self.cookies)
+        self.assertEqual(self.get('/oauth/resume')['status'],200);self.assertEqual(self.get('/oauth/resume?url=https://attacker.invalid')['status'],400)
+        me=self.json_response(self.get('/api/session',origin=ORIGIN));self.assertEqual(me['state'],'signedIn');self.csrf=me['csrf']
+        f=self.enrollment_form(q)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,csrf='bad'),origin=ORIGIN)['status'],403)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,choice='99'),origin=ORIGIN)['status'],403)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,channels='0,0'),origin=ORIGIN)['status'],400)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,confirm='no'),origin=ORIGIN)['status'],400)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,channels='99'),origin=ORIGIN)['status'],403)
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+        # Grant-less standard denial can repeat harmlessly; no code or grant.
+        deny=dict(f,decision='deny',choice='',channels='-',confirm='no')
+        for _ in range(2):self.assertEqual(self.code(self.form('/oauth/authorize',deny,origin=ORIGIN),q)['error'],['access_denied'])
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+        self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes WHERE client_id=?',(q['client_id'],)),[(0,)])
+        # New deliberate approval of a fresh OAuth state, no pregrant. Exact
+        # requested scopes, one selected channel, one grant+consent+code.
+        q,verifier=self.query(client_id=q['client_id'],scope=q['scope']);f=self.enrollment_form(q)
+        r=self.form('/oauth/authorize',f,origin=ORIGIN,extra='Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n');self.assertEqual(r['status'],200);p=Page();p.feed(r['body']);loc=urlsplit(p.links['oauth-continuation']['href']);returned=parse_qs(loc.query)
+        self.assertEqual(returned['state'],[q['state']]);self.assertEqual(returned['iss'],[ORIGIN]);self.assertEqual((loc.scheme,loc.netloc,loc.path),('http','127.0.0.1:8765','/callback'))
+        g=self.sql('SELECT grant_id,scopes_json,restricted_channels,owner_user_id FROM delegations WHERE actor_id=?',(actor,));self.assertEqual(len(g),1);self.assertEqual(set(json.loads(g[0][1])),set(q['scope'].split()));self.assertTrue(g[0][2]);self.assertEqual(g[0][3],self.uid)
+        self.assertEqual(self.sql('SELECT channel_id FROM delegation_channels WHERE grant_id=?',(g[0][0],)),[(self.channel,)])
+        self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes WHERE client_id=?',(q['client_id'],)),[(1,)])
+        self.assertEqual(self.form('/oauth/authorize',f,origin=ORIGIN)['status'],403)
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(1,)])
+        token=self.json_response(self.exchange(q,returned['code'][0],verifier))['access_token']
+        for operation,scope in [('channel.read','board:read'),('message.create','message:write')]:
+            good=self.call('mcp_auth',access='Bearer '+token,workspace=self.ws,channel=self.channel,operation=operation,scopes=[scope]);self.assertEqual(self.ok(good)['actor'],actor)
+            bad=self.call('mcp_auth',access='Bearer '+token,workspace=self.ws,channel=other,operation=operation,scopes=[scope]);self.assertIsNotNone(bad['error'])
+        self.assertEqual(self.exchange(q,returned['code'][0],verifier)['status'],400)
+        # Existing grant consent path remains available, no automatic expansion.
+        fresh,_=self.query(client_id=q['client_id'],scope='board:read');r=self.get('/oauth/authorize?'+urlencode(fresh));self.assertEqual(r['status'],200);self.assertNotIn('data-enrollment=',r['body'])
+        wide,_=self.query(client_id=q['client_id'],scope='board:read task:work');self.assertEqual(self.get('/oauth/authorize?'+urlencode(wide))['status'],400)
+    def test_single_consent_nonowner_and_failed_commit_roll_back(self):
+        actor,q,verifier=self.enrollment();f=self.enrollment_form(q)
+        # Actual invited member cannot first-bind this unbound actor, nor use
+        # the owner's sealed form/CSRF even if they see a valid client request.
+        invite=self.ok(self.admin('invite',role='member',email='member@example.invalid'))['token'];owner_cookies=self.cookies.copy();owner_csrf=self.csrf
+        self.cookies={};self.csrf=self.json_response(self.get('/api/session',origin=ORIGIN))['csrf'];login=self.json_response(self.post_json('/auth/google/start',dict(enrollment='invite',workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login['authorizationUrl']).query)['state'][0];self.assertEqual(self.get('/auth/google/callback?'+urlencode(dict(state=state,code='member')))['status'],303)
+        me=self.json_response(self.get('/api/session',origin=ORIGIN));self.csrf=me['csrf'];self.assertEqual(self.get('/oauth/authorize?'+urlencode(q))['status'],403)
+        self.assertEqual(self.form('/oauth/authorize',dict(f,csrf=self.csrf),origin=ORIGIN)['status'],403)
+        self.cookies=owner_cookies;self.csrf=owner_csrf
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+        try:
+            r=self.form('/oauth/authorize',f,origin=ORIGIN,fixture_action='http_enrollment_commit_loss');self.assertEqual(self.json_response(r,503),{'error':'temporarily_unavailable'});self.assertIn('stage=commit class=unknown',self.last_stderr)
+            self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+            self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes WHERE client_id=?',(q['client_id'],)),[(0,)])
+            self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_consents WHERE client_id=?',(q['client_id'],)),[(0,)])
+        finally:
+            if hasattr(self,'pg'):
+                self.sql('DROP TRIGGER IF EXISTS a5_enrollment_commit_loss ON mcp_oauth_codes');self.sql('DROP FUNCTION IF EXISTS a5_abort_enrollment_commit()')
+            else:
+                self.sql('DROP TRIGGER IF EXISTS a5_enrollment_commit_loss');self.sql('DROP TABLE IF EXISTS a5_enrollment_commit_fixture')
+        # Same sealed decision may retry after actual rollback, then exactly
+        # one grant/code appears and subsequent successful replay is rejected.
+        r=self.form('/oauth/authorize',f,origin=ORIGIN);result=self.code(r,q)
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(1,)])
+        self.assertEqual(self.exchange(q,result['code'][0],verifier)['status'],200)
+        self.assertEqual(self.form('/oauth/authorize',f,origin=ORIGIN)['status'],403)
+
+    def test_single_consent_unpersisted_or_foreign_helper_code_rolls_back(self):
+        actor,q,_=self.enrollment();f=self.enrollment_form(q)
+        helper=Path(self.temp.name)/'enrollment-wire-fixture';helper.mkdir(mode=0o700)
+        original=Path(MCP_HELPER).read_text();shutil.copyfile(Path(MCP_HELPER).with_name('authorization.py'),helper/'authorization.py');self.mcp_helper=str(helper/'helper.py')
+        # The real maintained helper first issues its actual persisted code.
+        # A synthetic changed wire code with valid syntax/state/issuer must
+        # not commit a grant, nor should a foreign callback.
+        for change in ("re.sub(r'([?&]code=)[A-Za-z0-9]{48}',lambda m:m.group(1)+'A'*48,x)","x.replace('http://127.0.0.1:8765/callback','https://attacker.invalid/callback')"):
+            mutated=original.replace('value=dispatch(read_frame())',"request=read_frame()\n        value=plain(dispatch(request))\n        import re\n        if request['operation']=='authorize': value['headers']=[[k,"+change+" if k.lower()=='location' else x] for k,x in value['headers']]")
+            target=Path(self.mcp_helper);target.write_text(mutated);target.chmod(0o600)
+            r=self.form('/oauth/authorize',f,origin=ORIGIN,extra='Accept: text/html\r\n');self.assertEqual(self.json_response(r,503),{'error':'temporarily_unavailable'});self.assertNotIn('Location:',r['headers'])
+            self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
+            self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_codes WHERE client_id=?',(q['client_id'],)),[(0,)])
+            self.assertEqual(self.sql('SELECT count(*) FROM mcp_oauth_consents WHERE client_id=?',(q['client_id'],)),[(0,)])
+        self.mcp_helper=MCP_HELPER
+        self.assertEqual(self.form('/oauth/authorize',f,origin=ORIGIN)['status'],303)
+        self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(1,)])
 
     def test_metadata_signed_consent_pkce_and_m2_revocation(self):
         for path in ("/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource/mcp"):

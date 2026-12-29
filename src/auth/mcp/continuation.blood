@@ -1,0 +1,64 @@
+namespace board.auth.mcp
+
+@derive(std.Json)
+priv struct RedirectReply {status:u16,body:std.json.Value,headers:Vec<Vec<str>>}
+priv fn redirect_header_safe(v:str)->bool {
+    if v.len()>8192u64 {return false}
+    let b:[u8]=v
+    for ch in b {if ch<32u8||ch>=127u8 {return false}}
+    true
+}
+pub fn checked_authorization_redirect(issuer:str,query:str,v:std.json.Value,approved:bool)->str fails {Error} {
+    let params=try {http.parse_query_pairs(query)?} catch {_=>fail Error.AuthUnavailable}
+    let registered:Option<str>=.None
+    let state:Option<str>=.None
+    for (k,x) in params {
+        if k=="redirect_uri" {if registered.is_some() {fail Error.AuthUnavailable};registered=.Some(x.clone())}
+        if k=="state" {if state.is_some() {fail Error.AuthUnavailable};state=.Some(x.clone())}
+    }
+    let .Some(target)=registered else {fail Error.AuthUnavailable}
+    let .Some(expected_state)=state else {fail Error.AuthUnavailable}
+    // The operator registration forbids query/fragment/userinfo. Preserve an
+    // exact pre-existing query if present in legacy validated registrations;
+    // never accept a normalized or different callback path/origin.
+    let u=try {std.url.parse(target)?} catch {_=>fail Error.AuthUnavailable}
+    if u.userinfo!=""||u.fragment.is_some()||u.host=="" {fail Error.AuthUnavailable}
+    let prefix=if u.query.is_some() {"${target}&"} else {"${target}?"}
+    let r=try {std.json.decode<RedirectReply>(v.encode())?} catch {_=>fail Error.AuthUnavailable}
+    if r.status!=303u16||(!(r.body is std.json.Value.Null)&&r.body.as_str()!=.Some("")) {fail Error.AuthUnavailable}
+    let loc:Option<str>=.None
+    let challenged=false
+    for h in r.headers {
+        if h.len()!=2u64||!redirect_header_safe(h[0])||!redirect_header_safe(h[1]) {fail Error.AuthUnavailable}
+        let name=h[0]
+        if name.eq_ignore_ascii_case("Location") {
+            if loc.is_some() {fail Error.AuthUnavailable};loc=.Some(h[1].clone())
+        } else if name.eq_ignore_ascii_case("WWW-Authenticate") {
+            if challenged {fail Error.AuthUnavailable};challenged=true
+        } else if !(name.eq_ignore_ascii_case("Content-Type")||name.eq_ignore_ascii_case("Cache-Control")||name.eq_ignore_ascii_case("Pragma")||name.eq_ignore_ascii_case("Referrer-Policy")||name.eq_ignore_ascii_case("X-Content-Type-Options")) {fail Error.AuthUnavailable}
+    }
+    let .Some(location)=loc else {fail Error.AuthUnavailable}
+    if !redirect_header_safe(location)||std.text.contains(location,"#") {fail Error.AuthUnavailable}
+    let tail=std.text.strip_prefix(location,prefix)??fail Error.AuthUnavailable
+    let returned=try {http.parse_query_pairs(tail)?} catch {_=>fail Error.AuthUnavailable}
+    if returned.len()!=3u64 {fail Error.AuthUnavailable}
+    let got_state:Option<str>=.None
+    let got_issuer:Option<str>=.None
+    let got_result=false
+    for (k,x) in returned {
+        match k {
+            "state"=>{if got_state.is_some() {fail Error.AuthUnavailable};got_state=.Some(x.clone())},
+            "iss"=>{if got_issuer.is_some() {fail Error.AuthUnavailable};got_issuer=.Some(x.clone())},
+            "code"=>{
+                if got_result||!approved||x.len()!=48u64 {fail Error.AuthUnavailable}
+                let bs:[u8]=x
+                for b in bs {if !((b>=48u8&&b<=57u8)||(b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)) {fail Error.AuthUnavailable}}
+                got_result=true
+            },
+            "error"=>{if got_result||approved||x!="access_denied" {fail Error.AuthUnavailable};got_result=true},
+            _=>fail Error.AuthUnavailable,
+        }
+    }
+    if !got_result||got_state!=.Some(expected_state)||got_issuer!=.Some(issuer.clone()) {fail Error.AuthUnavailable}
+    location
+}

@@ -182,30 +182,34 @@ priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<bo
 // Actor registration is explicitly operator-owned outside this API. A first
 // binding requires authorized human admin; later self-delegation of that same
 // pre-registered workspace actor can be done by its active member owner.
-pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+// Internal A5 consent writer borrows the exact already-held global writer
+// and selected workspace lock. All original A4/C3 grant checks are shared;
+// never construct a scope from an HTTP identity or open a nested transaction.
+pub fn create_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     if !valid_id(req.actor_id) {fail Error.InvalidInput}
     input_scopes(req.scopes)?
     let id=board.auth.trust.new_token()?
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {
-        let ctx=board.workspaces.browser_context(scope,h,rid)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
-        let service:Option<str>=if req.owner_user_id is .None {.Some(req.actor_id.clone())} else {.None}
-        let r=recipient(scope,req.actor_id,req.owner_user_id,service)?
-        let (bound,matching)=board.db.sqlite.delegated_actor_binding(scope,req.actor_id,req.owner_user_id,service)?
-        if !matching {fail Error.NotFound}
-        if !bound {
-            let .Some(m)=ctx.membership else {fail Error.NotFound}
-            if role_rank(m.role)<3u8 {fail Error.Forbidden}
-        }
-        let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
-        let t=board.workspaces.workspace_target(scope)?
-        t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
-        t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
-        let _=board.workspaces.consume(ctx,"grant.create",t)?
-        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids is .Some(_),expires_ms:expiry,revoked_ms:.None})?
-        if req.channel_ids is .Some(ids) {for ch in ids {if !board.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
-        current_grant(scope,id)?
-    })?
+    let ctx=board.workspaces.browser_context(scope,h,rid)?
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let service:Option<str>=if req.owner_user_id is .None {.Some(req.actor_id.clone())} else {.None}
+    let r=recipient(scope,req.actor_id,req.owner_user_id,service)?
+    let (bound,matching)=board.db.sqlite.delegated_actor_binding(scope,req.actor_id,req.owner_user_id,service)?
+    if !matching {fail Error.NotFound}
+    if !bound {
+        let .Some(m)=ctx.membership else {fail Error.NotFound}
+        if role_rank(m.role)<3u8 {fail Error.Forbidden}
+    }
+    let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
+    let t=board.workspaces.workspace_target(scope)?
+    t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
+    t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
+    let _=board.workspaces.consume(ctx,"grant.create",t)?
+    board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids is .Some(_),expires_ms:expiry,revoked_ms:.None})?
+    if req.channel_ids is .Some(ids) {for ch in ids {if !board.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
+    current_grant(scope,id)?
+}
+pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {create_grant_in_scope(scope,h,rid,req)?})?
 }
 
 // Manual native credentials are local-cli only. Remote access issuance is A5
