@@ -463,13 +463,32 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "sqlite-mcp-http-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "mcp-http",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/mcp_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/MessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/mcp_message_capture.py",
+          "verification/Capture/Clients/mcp_message_sdk.mjs",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "integrations/executor/package.json",
+          "integrations/executor/package-lock.json",
+          "tests/d2/fixture.py",
+          "src/messages/delegated.blood",
+          "src/mcp/tools/tools.blood"
+        ],
+        "oracleArtifact": "message-replay"
+      }
     },
     "f14.sqlite.mcp-http.task-lifecycle": {
       "captureJob": "f14",
@@ -715,13 +734,32 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "postgres-mcp-http-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "mcp-http",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/mcp_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/MessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/mcp_message_capture.py",
+          "verification/Capture/Clients/mcp_message_sdk.mjs",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "integrations/executor/package.json",
+          "integrations/executor/package-lock.json",
+          "tests/d2/fixture.py",
+          "src/messages/delegated.blood",
+          "src/mcp/tools/tools.blood"
+        ],
+        "oracleArtifact": "message-replay"
+      }
     },
     "f14.postgres.mcp-http.task-lifecycle": {
       "captureJob": "f14",

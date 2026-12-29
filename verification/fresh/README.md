@@ -166,7 +166,7 @@ causal/decision evidence, not merely replay an unconnected synthetic witness.
 It returns JSON {id,traceSha256,witnessSha256,verdict,reason}, and join
 requires identical result. Missing handler is unsupported/blocked. Handler
 runs with a reduced environment (no CI token), fixed timeout, no shell or
-manifest-provided command. The eight selected serial SQLite and PostgreSQL HTTP message/restart/task-lifecycle v2 and Chromium UI message-roundtrip v2 handlers are registered; other
+manifest-provided command. The ten selected serial SQLite and PostgreSQL HTTP message/restart/task-lifecycle v2, Chromium UI message-roundtrip v2, and official SDK delegated MCP HTTP message-roundtrip v2 handlers are registered; other
 unsupported mappings remain blocked.
 
 ### Independent challenge
