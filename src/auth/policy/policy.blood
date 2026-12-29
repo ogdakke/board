@@ -384,7 +384,8 @@ fn rule(op: str) -> Option<Rule> {
         "skills.read" => .Some(Rule { scope:"skills:read",min_role:1u8,delegates:true }),
         "grant.create" | "grant.revoke" | "credential.issue" => .Some(Rule { scope:"delegation:manage",min_role:2u8,delegates:false }),
         "session.revoke_self" => .Some(Rule { scope:"session:manage",min_role:1u8,delegates:false }),
-        // C2 proposed task.fail/task.block_claimed/... pending approval.
+        // Reviewed B4 lifecycle actions above are documented in the C3 v1.1
+        // lifecycle supplement. Every other unknown action remains denied.
         _ => .None,
     }
 }

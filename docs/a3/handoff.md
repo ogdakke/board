@@ -146,10 +146,13 @@ not a fictitious newly created row.
   or service authority. A4 must enforce durable grant/credential writes,
   configured TTL maxima, identity/actor mint uniqueness, one-time token
   return, digest and revocation atomically; policy permit is not token.
-- C2 proposed actor.list/task.fail/task.block_claimed/task.block/
-  task.unblock/task.reopen remain denied **until approved versioned C3
-  additions**; do not register them via guessed policy. No other unknown
-  operation, scope or role is granted.
+- Historical A3 baseline denied proposed lifecycle operations until a reviewed
+  extension. The B4 task lifecycle operation set is now documented in the
+  [C3 v1.1 lifecycle supplement](../c3/task-lifecycle-v1.1.md); valid live
+  holder proof is required for fail/block_claimed, and task management
+  remains human owner/admin policy. The original N058 denial was only an
+  unknown-operation assertion before B4. This note does not authorize other
+  unknown operations, scopes or roles.
 
 ## Verification
 
