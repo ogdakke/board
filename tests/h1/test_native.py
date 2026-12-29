@@ -76,12 +76,22 @@ class H1(unittest.TestCase):
         self.assertEqual(nested["re"],root_id);self.assertEqual(nested["replyTo"],child["id"])
         read=self.req(posts+"/"+nested["id"]);self.assertEqual(read["message"]["id"],root_id)
         self.assertEqual(len(read["replies"]),2)
+        last_page=self.req(posts+"/"+root_id+"?limit=1")
+        self.assertEqual([r["id"] for r in last_page["replies"]],[nested["id"]])
+        self.assertEqual(self.req(posts+"/"+root_id+"?after="+quote(last_page["cursor"]))["replies"],[])
         summaries=self.req(self.route("/threads?channel=work%2Fdesign"))["threads"]
         self.assertEqual(len(summaries),1);self.assertEqual(summaries[0]["replies"],2);self.assertEqual(summaries[0]["message"]["id"],root_id)
         self.req(posts+"/"+root_id+"/edit",{"text":"edited","revision":first["revision"]})
         self.error(posts+"/"+root_id+"/edit",409,"revision_conflict",{"text":"stale","revision":first["revision"]})
         gone=self.req(posts+"/"+nested["id"]+"/delete",{})["message"];self.assertTrue(gone["deleted"]);self.assertEqual(gone["text"],"")
         self.assertEqual(self.req(self.route("/threads?channel=work%2Fdesign"))["threads"][0]["replies"],1)
+        another=self.req(posts,{"channel":"work/design","text":"new thread"})["message"]
+        threads=self.route("/threads?channel=work%2Fdesign&limit=1")
+        newest=self.req(threads)
+        self.assertEqual(newest["threads"][0]["message"]["id"],another["id"])
+        older=self.req(threads+"&before="+quote(newest["older"]))
+        self.assertEqual(older["threads"][0]["message"]["id"],root_id)
+        self.error(self.route("/threads?channel=other&before="+quote(newest["older"])),400,"invalid_cursor")
     def test_membership_visibility_and_actor_bound_cursor(self):
         ch=self.route("/channels");posts=self.route("/messages")
         self.req(ch,{"path":"alpha"});self.req(ch,{"path":"beta"});self.req(ch,{"path":"secret"})
@@ -126,7 +136,12 @@ class H1(unittest.TestCase):
         self.error(ch+"?after=bad",400,"invalid_cursor")
         self.error(self.route("/threads?channel=abc&text=needle"),501,"unsupported_feature")
         self.error(self.route("/threads"),501,"unsupported_feature")
+        # Absent and real foreign workspaces are indistinguishable, including
+        # where D1 cannot sample a workspace clock for the absent workspace.
+        self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")
+        self.sql("INSERT INTO stream_heads(workspace_id) VALUES('foreign')")
         self.error("/workspaces/foreign/channels",404,"not_found")
+        self.error("/workspaces/nonexistent/channels",404,"not_found")
         # logout invalidates previous session; no page replay using old cookie.
         # H2 logout requires no body; revoke directly in this disposable DB instead.
         self.sql("UPDATE credentials SET revoked_ms=1 WHERE kind='browser-session'")

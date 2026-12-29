@@ -367,7 +367,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
         board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
-        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound=>missing(req),
+        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>missing(req),
         Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
         board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
