@@ -158,15 +158,36 @@ def suite(binary, cfg):
         assert c.execute("SELECT label FROM d3_upgrade_fixture").fetchone()==("upgrade",)
         assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("test",)
 
-    # Actual shipped OAuth v2, separately from synthetic fixture plan.
+    # Actual shipped v1→OAuth v2→refresh v3, separately from synthetic fixture.
     real="a5production";create_db(real)
     invoke(real,"auto","ok 1 1")
     with connect(real) as c:
         c.execute("INSERT INTO workspaces VALUES('w','w','preserved',1)")
-    invoke(real,"production-check")
+    invoke(real,"v2-check")
     first=start(real,"hold")
     try:
         assert line(first)=="ok 1 0"
+        invoke(real,"v2")
+    finally:cleanup(first)
+    wait_unlocked(real)
+    first=start(real,"v2-pause")
+    try:
+        assert line(first)=="paused"
+        invoke(real,"v2-check")
+        assert history(real)==[(1,"postgres",v1)]
+        with connect(real) as c:
+            assert c.execute("SELECT to_regclass('public.mcp_oauth_clients') IS NULL").fetchone()[0]
+    finally:cleanup(first)
+    wait_unlocked(real)
+    invoke(real,"check","ok 1 0")
+    invoke(real,"v2","ok 2 1")
+    invoke(real,"v2-check","ok 2 0")
+    old_history=[(1,"postgres",v1),(2,"postgres","98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457")]
+    assert history(real)==old_history
+    invoke(real,"production-check")
+    first=start(real,"v2-hold")
+    try:
+        assert line(first)=="ok 2 0"
         invoke(real,"production")
     finally: cleanup(first)
     wait_unlocked(real)
@@ -174,23 +195,23 @@ def suite(binary, cfg):
     try:
         assert line(first)=="paused"
         invoke(real,"production-check")
-        assert history(real)==[(1,"postgres",v1)]
+        assert history(real)==old_history
         with connect(real) as c:
-            assert c.execute("SELECT to_regclass('public.mcp_oauth_clients') IS NULL").fetchone()[0]
+            assert c.execute("SELECT to_regclass('public.mcp_oauth_refresh_families') IS NULL").fetchone()[0]
     finally:cleanup(first)
     wait_unlocked(real)
-    invoke(real,"check","ok 1 0")
-    invoke(real,"production","ok 2 1")
-    invoke(real,"production-check","ok 2 0")
-    invoke(real,"production","ok 2 0")
-    invoke(real,"check") # old v1-only binary cannot serve newer schema
-    assert history(real)==[(1,"postgres",v1),(2,"postgres","98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457")]
+    invoke(real,"v2-check","ok 2 0")
+    invoke(real,"production","ok 3 1")
+    invoke(real,"production-check","ok 3 0")
+    invoke(real,"production","ok 3 0")
+    invoke(real,"v2-check") # old v2-only binary cannot serve newer schema
+    assert history(real)==old_history+[(3,"postgres","289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720")]
     with connect(real) as c:
         assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("preserved",)
-        assert c.execute("SELECT count(*) FROM mcp_oauth_clients").fetchone()==(0,)
+        assert c.execute("SELECT count(*) FROM mcp_oauth_refresh_families").fetchone()==(0,)
         c.execute("DROP INDEX mcp_oauth_code_client")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v1→OAuth v2 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→refresh v3 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
 
     # Independent reference, a fresh actual PG DB installed using the frozen
     # SQL rather than native runner. Check both script and catalog separately.
@@ -207,12 +228,19 @@ def suite(binary, cfg):
             for st in statements:c.execute(st)
             rr=c.execute(query).fetchall()
             assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314"
-            actual_v2=[json.loads(x) for x in re.findall(r'^            ("(?:CREATE TABLE mcp|CREATE INDEX mcp)[^\n]+"),$',runner,re.M)]
+            actual_v2=[json.loads(x) for x in re.findall(r'^            ("(?:CREATE TABLE mcp|CREATE INDEX mcp)[^\n]+"),$',runner.split("version: 3,",1)[0],re.M)]
             assert len(actual_v2)==6
             assert digest("board-migration/postgres/v1",actual_v2)=="98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457"
             for st in actual_v2:c.execute(st)
             rr=c.execute(query).fetchall()
             assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="2e30a19aa6d32dbcf8e448c1607087a6726f853203f14869549a42ac92162998"
+            actual_v3=[json.loads(x) for x in re.findall(r'^            ("CREATE TABLE mcp_oauth_refresh_[^\n]+"),$',runner.split("version: 3,",1)[1],re.M)]
+            assert len(actual_v3)==3
+            assert digest("board-migration/postgres/v1",actual_v3)=="289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720"
+            for st in actual_v3:c.execute(st)
+            rr=c.execute(query).fetchall()
+            assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="54c6b3a0b372eee7bc849c8f55066d4cbbc77c2dfe482e4ec43e2cfbe72ae751"
+
 
     for name,stmt,admin in [
         ("d3checksum","UPDATE schema_migrations SET checksum=repeat('0',64)",False),

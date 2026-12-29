@@ -48,7 +48,7 @@ priv fn allowed(op: str) -> bool {
     match op {
         "begin" | "commit" | "rollback" | "clock" | "client" | "current_grant" |
         "consume_consent" | "save_code" | "code" | "consume_code_and_issue" |
-        "revoke_code_tokens" | "credential" | "revoke_credential" => true,
+        "revoke_code_tokens" | "credential" | "revoke_credential" | "refresh_eligible" | "refresh" | "rotate_refresh" | "revoke_refresh" => true,
         _ => false,
     }
 }

@@ -77,7 +77,7 @@ priv fn sqlite_manifest_v1() -> Vec<Migration> {
         statements:ss,
     }]
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v2() -> Vec<Migration> {
     let plan=sqlite_manifest_v1()
     plan.push(Migration {
         version: 2,
@@ -90,6 +90,20 @@ priv fn sqlite_manifest() -> Vec<Migration> {
             "CREATE TABLE mcp_oauth_access(credential_id TEXT PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT NOT NULL UNIQUE REFERENCES mcp_oauth_codes(digest), client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id), issuer TEXT NOT NULL, issued_at INTEGER NOT NULL CHECK(issued_at>=0))",
             "CREATE INDEX mcp_oauth_consent_expiry ON mcp_oauth_consents(expires_ms)",
             "CREATE INDEX mcp_oauth_code_client ON mcp_oauth_codes(client_id,digest)",
+        ],
+    })
+    plan
+}
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v2()
+    plan.push(Migration {
+        version: 3,
+        checksum: "46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f",
+        catalog_hash: "7c2452e7f47be01a3d76bd7e141c6f9a78ea1f982aebb0cf44f1804ef4694d2c",
+        statements:[
+            "CREATE TABLE mcp_oauth_refresh_families(code_digest TEXT PRIMARY KEY NOT NULL REFERENCES mcp_oauth_codes(digest), issuer TEXT NOT NULL, issued_at INTEGER, expires_at INTEGER, current_generation INTEGER NOT NULL DEFAULT 0 CHECK(current_generation>=0 AND current_generation<=1000000), revoked_ms INTEGER CHECK(revoked_ms IS NULL OR revoked_ms>=0), CHECK((issued_at IS NULL AND expires_at IS NULL AND current_generation=0) OR (issued_at IS NOT NULL AND issued_at>=0 AND expires_at IS NOT NULL AND expires_at>issued_at AND expires_at-issued_at<=2592000)))",
+            "CREATE TABLE mcp_oauth_refresh_tokens(digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64), code_digest TEXT NOT NULL REFERENCES mcp_oauth_refresh_families(code_digest), generation INTEGER NOT NULL CHECK(generation>=0 AND generation<=1000000), issued_at INTEGER NOT NULL CHECK(issued_at>=0), consumed_ms INTEGER CHECK(consumed_ms IS NULL OR consumed_ms>=0), UNIQUE(code_digest,generation))",
+            "CREATE TABLE mcp_oauth_refresh_access(credential_id TEXT PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0 AND generation<=1000000), issued_at INTEGER NOT NULL CHECK(issued_at>=0), UNIQUE(code_digest,generation), FOREIGN KEY(code_digest,generation) REFERENCES mcp_oauth_refresh_tokens(code_digest,generation))",
         ],
     })
     plan
