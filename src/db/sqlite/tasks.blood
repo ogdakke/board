@@ -149,7 +149,9 @@ pub fn renew_claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,l
     if !valid_digest(digest) || expected.state!="claimed" { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=cas_clock(scope)?
-    let until=lease_end(now,lease_ms)?
+    let requested=lease_end(now,lease_ms)?
+    let old=expected.claim_until_ms ?? fail Error.Corrupt
+    let until=if old>requested {old} else {requested}
     execute(scope,sql"UPDATE tasks SET claim_until_ms=$until WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id=$actor AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest=$digest AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms} AND claim_until_ms>$now")? == 1
 }
 
@@ -158,14 +160,14 @@ pub fn finish_claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,
     if new_state!="ready" && new_state!="completed" && new_state!="failed" && new_state!="blocked" { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=cas_clock(scope)?
-    execute(scope,sql"UPDATE tasks SET state=$new_state,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL,result=$result,reason=$reason WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id=$actor AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest=$digest AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms} AND claim_until_ms>$now")? == 1
+    execute(scope,sql"UPDATE tasks SET state=$new_state,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL,result=$result,reason=$reason,blocked_kind=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id=$actor AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest=$digest AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms} AND claim_until_ms>$now")? == 1
 }
 
 pub fn expire_claim(scope:Scope,id:str,expected:LeaseProof) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     let now=cas_clock(scope)?
     if expected.state!="claimed" { return false }
-    execute(scope,sql"UPDATE tasks SET state='ready',claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms} AND claim_until_ms<=$now")? == 1
+    execute(scope,sql"UPDATE tasks SET state='ready',claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL,blocked_kind=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms} AND claim_until_ms<=$now")? == 1
 }
 
 pub fn set_task_unclaimed_state(scope:Scope,id:str,expected_state:str,epoch:i64,new_state:str,reason:Option<str>) -> bool needs { sql.Db } fails { sql.Error,Error } {
@@ -197,7 +199,7 @@ pub fn fence_claim(scope:Scope,id:str,expected:LeaseProof,next_state:str,reason:
     if expected.state!="claimed" || (next_state!="canceled" && next_state!="blocked") { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let _=cas_clock(scope)?
-    execute(scope,sql"UPDATE tasks SET state=$next_state,reason=$reason,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms}")?==1
+    execute(scope,sql"UPDATE tasks SET state=$next_state,reason=$reason,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL,blocked_kind=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS ${expected.claim_actor_id} AND claim_token_digest IS ${expected.claim_token_digest} AND claim_until_ms IS ${expected.claim_until_ms}")?==1
 }
 
 pub struct TaskFilter {
@@ -214,4 +216,40 @@ pub fn list_tasks(scope:Scope,authorized_channels:Vec<str>,filter:TaskFilter,aft
     let ws=scope.workspace_id
     let now=scope.now_ms
     select<Task>(scope,sql"SELECT t.root_message_id,t.owner_user_id,t.by_actor_id,t.assigned_actor_id,t.state,t.epoch,t.claim_actor_id,t.claim_until_ms,t.blocked_kind,t.reason,t.result FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND m.deleted=0 AND m.channel_id IN ${sql.list(authorized_channels)} AND (${filter.state} IS NULL OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=$now THEN 'ready' ELSE t.state END)=${filter.state}) AND (${filter.owner} IS NULL OR t.owner_user_id=${filter.owner}) AND (${filter.actor} IS NULL OR t.by_actor_id=${filter.actor}) AND (${filter.assigned} IS NULL OR t.assigned_actor_id=${filter.assigned}) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+}
+
+// B4 exact-state update under workspace writer. Block metadata belongs to the
+// internal domain state, never caller controlled outside B4's validated enum.
+pub fn set_task_state(scope:Scope,id:str,expected_state:str,epoch:i64,new_state:str,reason:Option<str>,blocked:Option<str>) -> bool needs {sql.Db} fails {sql.Error,Error} {
+    if expected_state=="claimed" || new_state=="claimed" {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE tasks SET state=$new_state,reason=$reason,blocked_kind=$blocked,result=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state=$expected_state AND epoch=$epoch AND claim_actor_id IS NULL")?==1
+}
+pub fn set_task_blocked_kind(scope:Scope,id:str,kind:Option<str>) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE tasks SET blocked_kind=$kind WHERE workspace_id=$ws AND root_message_id=$id AND state='blocked'")?==1
+}
+
+// Human task listing, authorization applied before LIMIT. No channel ceiling.
+@derive(sql.Row)
+pub struct TaskPageRow {
+    pub root_message_id:str,
+    pub created_ms:i64,
+}
+
+pub fn visible_human_task_ids(scope:Scope,user_id:str,actor_id:str,channel_id:str,state:str,owner_filter:str,actor_filter:str,assigned_filter:str,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id CROSS JOIN (SELECT $actor_id AS actor, $channel_id AS ch, $state AS st, $owner_filter AS own, $actor_filter AS creator, $assigned_filter AS assignee, $now AS tick) f JOIN memberships me ON me.workspace_id=t.workspace_id AND me.user_id=$user_id AND me.active=1 JOIN users u ON u.user_id=me.user_id AND u.active=1 JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=1 LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE t.workspace_id=$ws AND m.deleted=0 AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND (f.ch='' OR c.channel_id=f.ch) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=f.tick THEN 'ready' ELSE t.state END)=f.st) AND (f.own='' OR t.owner_user_id=f.own) AND (f.creator='' OR t.by_actor_id=f.creator) AND (f.assignee='' OR t.assigned_actor_id=f.assignee) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+}
+
+// Runtime-only scheduler selection under workspace writer. No external
+// listing, no raw proof, no mutable unscoped return. Each row is re-read and
+// fenced by exact expiry CAS before publication.
+pub fn due_claims(scope:Scope,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND t.state='claimed' AND t.claim_until_ms<=$now AND m.deleted=0 ORDER BY t.claim_until_ms,t.root_message_id LIMIT $limit")?
 }

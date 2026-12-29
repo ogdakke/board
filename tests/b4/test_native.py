@@ -1,0 +1,148 @@
+"""Real signed A2, A3, B1/B4/D1/E1 native SQLite subprocess fixtures."""
+import concurrent.futures
+import importlib.util
+import json
+import pathlib
+import secrets
+import sys
+import time
+import unittest
+
+path = pathlib.Path(__file__).resolve().parents[1] / "a2" / "test_native.py"
+spec = importlib.util.spec_from_file_location("a2_fixture", path)
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+
+class NativeTasks(fixture.NativeAccounts):
+    def req(self, action, p, ws, **kw):
+        return self.call(action, session=p["token"],csrf=p["csrf"],origin=fixture.ORIGIN,workspace=ws,**kw)
+
+    def setup_board(self):
+        owner,ws=self.bootstrap()
+        inv=self.invite(owner,ws,email="member@example.invalid")
+        member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
+        ch=self.assert_ok(self.req("create_channel",owner,ws,path="general"))["channel_id"]
+        other=self.assert_ok(self.req("create_channel",owner,ws,path="other"))["channel_id"]
+        return owner,member,ws,ch,other
+
+    def create(self,p,ws,**kw):
+        return self.assert_ok(self.req("task_create",p,ws,path=kw.pop("path","general"),text=kw.pop("text","task"),**kw))["task"]
+
+    def proof(self,p,ws,id,**kw):
+        return self.assert_ok(self.req("claim",p,ws,id=id,**kw))["claim"]
+
+    def work(self,action,p,ws,proof,**kw):
+        return self.req(action,p,ws,id=proof["task"]["id"],epoch=proof["epoch"],claim_token=proof["token"],**kw)
+
+    def test_dependency_idempotency_atomic_readiness(self):
+        owner,member,ws,_,_=self.setup_board()
+        first=self.create(owner,ws,key="first")
+        repeated=self.assert_ok(self.req("task_create",owner,ws,path="general",text="task",key="first"))
+        self.assertTrue(repeated["replayed"])
+        self.assertEqual(repeated["task"]["id"],first["id"])
+        self.assert_error(self.req("post",owner,ws,path="general",text="task",key="first"),"DUPLICATE_ID")
+        second=self.create(owner,ws,needs_ids=[first["id"]])
+        self.assertEqual(second["state"],"waiting")
+        self.assert_error(self.req("needs",owner,ws,id=first["id"],needs_ids=[second["id"]]),"INVALID_NEEDS")
+        self.assert_error(self.req("claim",member,ws,id=second["id"]),"TASK_WAITING")
+        self.assert_error(self.req("needs",member,ws,id=second["id"],needs_ids=[]),"FORBIDDEN")
+        proof=self.proof(member,ws,first["id"])
+        self.sql("CREATE TRIGGER reject_ready BEFORE INSERT ON events WHEN NEW.kind='task.ready' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        self.assert_error(self.work("complete",member,ws,proof,result="done"),"AUTH_UNAVAILABLE")
+        self.assertEqual(self.assert_ok(self.req("task_read",owner,ws,id=first["id"]))["task"]["state"],"claimed")
+        self.assertEqual(self.assert_ok(self.req("task_read",owner,ws,id=second["id"]))["task"]["state"],"waiting")
+        self.sql("DROP TRIGGER reject_ready")
+        result=self.assert_ok(self.work("complete",member,ws,proof,result="done"))["task"]
+        self.assertEqual(result["state"],"completed")
+        self.assertEqual(result["result"],"done")
+        ready=self.assert_ok(self.req("task_read",member,ws,id=second["id"]))["task"]
+        self.assertEqual(ready["state"],"ready")
+        self.assertEqual(self.sql("SELECT kind,subject_id,data_json FROM events WHERE kind IN ('task.completed','task.ready') ORDER BY seq"),[("task.completed",first["id"],json.dumps({"state":"completed","version":3},separators=(",",":"))),("task.ready",second["id"],json.dumps({"state":"ready","version":2},separators=(",",":")))])
+        self.assertEqual(self.sql("SELECT value FROM labels WHERE key='board.task' AND message_id=?",(second["id"],)),[("ready",)])
+        raw=json.dumps(ready)
+        self.assertNotIn(proof["token"],raw)
+        self.assertNotIn("digest",raw)
+        self.assertNotIn("credential",raw)
+
+    def test_real_claim_race_nonshortening_exact_expiry_fence(self):
+        owner,member,ws,_,_=self.setup_board()
+        root=self.create(owner,ws)
+        with concurrent.futures.ThreadPoolExecutor(4) as ex:
+            results=list(ex.map(lambda i:self.req("claim",member if i%2 else owner,ws,id=root["id"],lease_ms=3600000),range(4)))
+        wins=[(i,r) for i,r in enumerate(results) if r["error"] is None]
+        self.assertEqual(len(wins),1,results)
+        i,r=wins[0]; proof=r["claim"]; holder=member if i%2 else owner; other=owner if i%2 else member
+        self.assertEqual(sum(r["error"]=="TASK_CLAIMED" for r in results),3)
+        repeated=self.proof(holder,ws,root["id"],claim_token=proof["token"],lease_ms=30000)
+        self.assertEqual(repeated["epoch"],proof["epoch"])
+        until=proof["task"]["claim"]["until_ms"]
+        renewed=self.assert_ok(self.work("renew",holder,ws,proof,lease_ms=30000))["task"]
+        self.assertEqual(renewed["claim"]["until_ms"],until)
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='task.renewed'"),[(0,)])
+        self.assert_error(self.work("complete",other,ws,proof),"CLAIM_LOST")
+        self.assert_error(self.req("renew",holder,ws,id=root["id"],epoch=proof["epoch"],claim_token=secrets.token_urlsafe(32),lease_ms=30000),"CLAIM_LOST")
+        # Set the exact persisted authoritative workspace clock at expiry to
+        # exercise the <= boundary without waiting an hour.
+        self.sql("UPDATE tasks SET claim_until_ms=(SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?) WHERE root_message_id=?",(ws,root["id"]))
+        self.assert_error(self.work("renew",holder,ws,proof,lease_ms=3600000),"CLAIM_LOST")
+        newer=self.proof(other,ws,root["id"])
+        self.assertEqual(newer["epoch"],proof["epoch"]+1)
+        self.assert_error(self.work("complete",holder,ws,proof),"CLAIM_LOST")
+        self.assertEqual(self.assert_ok(self.work("release",other,ws,newer))["task"]["state"],"ready")
+        self.assertEqual(self.sql("SELECT kind FROM events WHERE kind LIKE 'task.%' ORDER BY seq"),[("task.created",),("task.claimed",),("task.expired",),("task.claimed",),("task.released",)])
+
+    def test_expiry_housekeeping_is_atomic_and_once(self):
+        owner,member,ws,_,_=self.setup_board()
+        root=self.create(owner,ws)
+        proof=self.proof(member,ws,root["id"])
+        self.sql("UPDATE tasks SET claim_until_ms=(SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?) WHERE root_message_id=?",(ws,root["id"]))
+        self.assert_error(self.work("release",member,ws,proof),"CLAIM_LOST")
+        self.assert_ok(self.req("fixture_expire_due",owner,ws))
+        self.assert_ok(self.req("fixture_expire_due",owner,ws))
+        self.assertEqual(self.sql("SELECT kind,actor_id FROM events WHERE kind='task.expired'"),[("task.expired","system:expiry")])
+        self.assertEqual(self.sql("SELECT state,epoch,claim_token_digest FROM tasks WHERE root_message_id=?",(root["id"],)),[("ready",proof["epoch"],None)])
+        new=self.proof(owner,ws,root["id"])
+        self.assertEqual(new["epoch"],proof["epoch"]+1)
+        self.assert_error(self.work("complete",member,ws,proof),"CLAIM_LOST")
+
+    def test_claim_poll_prioritizes_assigned_and_recovery(self):
+        owner,member,ws,_,_=self.setup_board()
+        older=self.create(owner,ws)
+        assigned=self.create(owner,ws,assigned=member["actor"])
+        proof=self.assert_ok(self.req("claim_ready",member,ws))["claim"]
+        self.assertEqual(proof["task"]["id"],assigned["id"])
+        replay=self.assert_ok(self.req("claim_ready",member,ws,claim_token=proof["token"]))["claim"]
+        self.assertEqual(replay["task"]["id"],assigned["id"])
+        self.assertEqual(replay["epoch"],proof["epoch"])
+        next_proof=self.assert_ok(self.req("claim_ready",member,ws))["claim"]
+        self.assertEqual(next_proof["task"]["id"],older["id"])
+        self.assertIsNone(self.assert_ok(self.req("claim_ready",member,ws))["claim"])
+
+    def test_management_projection_and_permissions(self):
+        owner,member,ws,ch,other=self.setup_board()
+        root=self.create(owner,ws,assigned=member["actor"])
+        self.assert_error(self.req("claim",owner,ws,id=root["id"]),"TASK_ASSIGNED")
+        proof=self.proof(member,ws,root["id"])
+        self.assertEqual(self.assert_ok(self.work("block_claimed",member,ws,proof,reason="blocked"))["task"]["state"],"blocked")
+        self.assert_error(self.req("unblock",member,ws,id=root["id"]),"FORBIDDEN")
+        self.assertEqual(self.assert_ok(self.req("unblock",owner,ws,id=root["id"]))["task"]["state"],"ready")
+        proof=self.proof(member,ws,root["id"])
+        self.assertEqual(self.assert_ok(self.work("fail",member,ws,proof,reason="failed"))["task"]["state"],"failed")
+        self.assertEqual(self.assert_ok(self.req("reopen",owner,ws,id=root["id"]))["task"]["state"],"ready")
+        proof=self.proof(member,ws,root["id"])
+        self.assertEqual(self.assert_ok(self.req("cancel",owner,ws,id=root["id"],reason="cancel"))["task"]["state"],"canceled")
+        self.assert_error(self.work("complete",member,ws,proof),"CLAIM_LOST")
+        hidden=self.create(owner,ws,path="other")
+        self.sql("UPDATE channels SET visibility='restricted' WHERE channel_id=?",(other,))
+        self.assert_error(self.req("task_read",member,ws,id=hidden["id"]),"NOT_FOUND")
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(ws,other,owner["actor"]))
+        page=self.assert_ok(self.req("task_list",member,ws,task_state="all"))["task_page"]
+        self.assertEqual([x["id"] for x in page["tasks"]],[root["id"]])
+        self.assert_error(self.req("task_create",member,ws,path="general",text="task",needs_ids=[hidden["id"]]),"NOT_FOUND")
+        live=self.create(owner,ws)
+        self.assert_error(self.req("stale_claim",member,ws,id=live["id"]),"REVOKED_CREDENTIAL")
+
+if __name__=="__main__":
+    suite=unittest.TestSuite(NativeTasks(x) for x in ("test_dependency_idempotency_atomic_readiness","test_real_claim_race_nonshortening_exact_expiry_fence","test_management_projection_and_permissions","test_claim_poll_prioritizes_assigned_and_recovery","test_expiry_housekeeping_is_atomic_and_once"))
+    result=unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(not result.wasSuccessful())

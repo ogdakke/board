@@ -339,8 +339,8 @@ fn channel_required(op: str) -> bool {
         "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" |
         "message.read" | "thread.read" | "message.create" | "message.reply" | "message.edit_self" |
         "message.delete_self" | "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
-        "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" |
-        "task.claim" | "task.renew" | "task.release" | "task.complete" |
+        "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
+        "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" |
         "attachment.read" | "attachment.upload" | "attachment.delete_self" => true,
         _ => false,
     }
@@ -349,8 +349,8 @@ fn object_required(op: str) -> bool {
     match op {
         "message.read" | "thread.read" | "message.reply" | "message.edit_self" | "message.delete_self" |
         "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
-        "task.read" | "task.assign" | "task.dependency.edit" | "task.cancel" |
-        "task.claim" | "task.renew" | "task.release" | "task.complete" |
+        "task.read" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
+        "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" |
         "attachment.read" | "attachment.delete_self" => true,
         _ => false,
     }
@@ -373,9 +373,9 @@ fn rule(op: str) -> Option<Rule> {
         "inbox.read_self" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
         "inbox.update_self" => .Some(Rule { scope:"inbox:write",min_role:1u8,delegates:true }),
         "task.read" => .Some(Rule { scope:"task:read",min_role:1u8,delegates:true }),
-        "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" =>
+        "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" =>
             .Some(Rule { scope:"task:manage",min_role:2u8,delegates:false }),
-        "task.claim" | "task.renew" | "task.release" | "task.complete" =>
+        "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" =>
             .Some(Rule { scope:"task:work",min_role:2u8,delegates:true }),
         "attachment.upload" | "attachment.delete_self" => .Some(Rule { scope:"attachment:write",min_role:2u8,delegates:true }),
         "events.list" | "events.replay" | "events.stream" => .Some(Rule { scope:"events:read",min_role:1u8,delegates:true }),
@@ -394,10 +394,10 @@ fn exact_self(op: str) -> bool {
     }
 }
 fn is_task_management(op: str) -> bool {
-    op == "task.assign" || op == "task.dependency.edit" || op == "task.cancel"
+    op == "task.assign" || op == "task.dependency.edit" || op == "task.cancel" || op == "task.block" || op == "task.unblock" || op == "task.reopen"
 }
 fn is_lease_work(op: str) -> bool {
-    op == "task.claim" || op == "task.renew" || op == "task.release" || op == "task.complete"
+    op == "task.claim" || op == "task.renew" || op == "task.release" || op == "task.complete" || op == "task.fail" || op == "task.block_claimed"
 }
 fn can_see(ctx: AuthContext,p: Principal,t: Target,op: str) -> bool {
     if !t.exists || !t.visible || !valid_optional(t.object_id) { return false }
