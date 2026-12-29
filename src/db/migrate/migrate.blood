@@ -67,7 +67,7 @@ priv struct Migration {
     catalog_hash: str,
     statements: Vec<str>,
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v1() -> Vec<Migration> {
     let ss: Vec<str> = [HISTORY]
     for s in board.db.sqlite.initial_schema() { ss.push(s.clone()) }
     [Migration {
@@ -76,6 +76,23 @@ priv fn sqlite_manifest() -> Vec<Migration> {
         catalog_hash: "0499b870e49e51a261d04c7dd4baa74c2f97398075b4fe0373bdd9c7ecdf5869",
         statements:ss,
     }]
+}
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v1()
+    plan.push(Migration {
+        version: 2,
+        checksum: "4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843",
+        catalog_hash: "5e7889ffb7355de6b8a86c12c020cd5300baef234b91f85177bf6dc58588857f",
+        statements:[
+            "CREATE TABLE mcp_oauth_clients(client_id TEXT PRIMARY KEY NOT NULL, actor_id TEXT NOT NULL REFERENCES actors(actor_id), display_name TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, scopes_json TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)))",
+            "CREATE TABLE mcp_oauth_consents(approval_digest TEXT PRIMARY KEY NOT NULL CHECK(length(approval_digest)=64), session_digest TEXT NOT NULL CHECK(length(session_digest)=64), session_credential_id TEXT NOT NULL REFERENCES browser_sessions(credential_id), request_digest TEXT NOT NULL CHECK(length(request_digest)=64), client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id), workspace_id TEXT NOT NULL, grant_id TEXT NOT NULL, scopes_json TEXT NOT NULL, resource TEXT NOT NULL, approved INTEGER NOT NULL CHECK(approved IN (0,1)), expires_ms INTEGER NOT NULL CHECK(expires_ms>=0), consumed_ms INTEGER, UNIQUE(session_credential_id,request_digest,client_id), FOREIGN KEY(workspace_id,grant_id) REFERENCES delegations(workspace_id,grant_id))",
+            "CREATE TABLE mcp_oauth_codes(digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64), client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id), workspace_id TEXT NOT NULL, grant_id TEXT NOT NULL, actor_id TEXT NOT NULL REFERENCES actors(actor_id), kind TEXT NOT NULL CHECK(kind IN ('agent','service')), on_behalf_of_user_id TEXT REFERENCES users(user_id), redirect_uri TEXT NOT NULL, scopes_json TEXT NOT NULL, resource TEXT NOT NULL, code_challenge TEXT NOT NULL CHECK(length(code_challenge)=43), issued_at INTEGER NOT NULL CHECK(issued_at>=0), expires_at INTEGER NOT NULL CHECK(expires_at>issued_at), consumed_ms INTEGER, FOREIGN KEY(workspace_id,grant_id) REFERENCES delegations(workspace_id,grant_id))",
+            "CREATE TABLE mcp_oauth_access(credential_id TEXT PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT NOT NULL UNIQUE REFERENCES mcp_oauth_codes(digest), client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id), issuer TEXT NOT NULL, issued_at INTEGER NOT NULL CHECK(issued_at>=0))",
+            "CREATE INDEX mcp_oauth_consent_expiry ON mcp_oauth_consents(expires_ms)",
+            "CREATE INDEX mcp_oauth_code_client ON mcp_oauth_codes(client_id,digest)",
+        ],
+    })
+    plan
 }
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
     let out: [u8;32] = [0;32]

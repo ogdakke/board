@@ -76,3 +76,96 @@ PKCE, expiry, actor and grant drift, credential revocation, redaction and
 closed default store. Fixture is exclusively under tests. Native probe
 compiles under Blood 0.0.26 and executes real helper metadata + preview
 with fixture and closed default store. Run `tests/a5/run-native.sh /absolute/path/to/venv/bin/python`.
+
+## Stage 2: authoritative native SQLite adapter
+
+The previous stage's default Store.Unavailable and test-only protocol probe
+remain intentionally fail-closed. Production integration now uses the new
+**explicit durable entry points** in `src/auth/mcp/durable.blood`, not the
+default `invoke` store. All protocol decisions occur in Authlib; all business
+authority and persistence occur in D1/A2/A4/A3. A native global writer
+serializes consent, code and credential CAS, durable issuance/revocation
+and scope epochs; read-only validation uses native snapshot. The helper's
+commit acknowledgement completes the private protocol only. No result or
+raw credential escapes the enclosing native callback until SQLite commit
+succeeds; rollback/malformed reply/crash/unknown commit aborts. A read-only
+Authlib denial may legitimately roll back its helper context and return the
+standard denial without a mutation. Native read-only operations have an
+explicit store-operation allowlist.
+
+**API for coordinator** (trusted internal ports, not standalone HTTP handlers):
+
+- `register_client(id,actor,name,redirects,scopes)`: operator-only insertion
+  bound to an existing active distinct A4 actor. No client can self-register,
+  change redirect/scope/actor or impersonate another client's agent. Invalid
+  OAuth configuration cannot authorize; Authlib performs exact full validation.
+  `disable_client(id)` permanently disables this registration, revokes all its
+  OAuth-linked access credentials and bumps authorization epoch atomically.
+- `preview_durable(inst,config,raw_query)`: Authlib preview JSON or protocol
+  error. GET may render consent but never issue a code. Do not mix authorized
+  browser UI and anonymous remote auth. Use configured exact origin/resource.
+- `authorize_durable(inst,config,h:accounts.Principal,raw_query,workspace_id,
+  grant_id,approved,rid)`: ONLY after H2 has displayed exact client, grant,
+  requested scopes and resource to the human and received explicit approve or
+  deny with A2 authenticate_unsafe (actual Origin and CSRF). Re-evaluates
+  original query and A2 session/membership in one native writer. Agent grants
+  require same current human owner (not admin impersonation) and member or
+  stronger role; service grants require owner/admin. Grant's actor must match
+  immutable client actor, and scopes must fit current grant and client ceiling.
+  One-use native consent binds session credential, request digest, client,
+  workspace/grant, scope/resource, expiry; repeated identical request for the
+  same session/client is rejected (including an earlier denial). No caller
+  supplies an approval secret or authority ID. Only digest stored. Caller
+  must not invoke this operation for GET or auto-approve requests.
+- `token_durable(inst,config,raw_form)`, `revoke_durable(...)`: form POST only,
+  strict content type/body limits in HTTP transport. Exact Authlib Response
+  serialized with status/body/headers. Never log any raw forms or responses.
+- `authenticate_durable(inst,config,authorization:Option<str>,
+  required_scopes:Vec<str>,rid)`: returns `DurableAccess` with private
+  `A4.VerifiedAccess` or protocol error response. Authlib checks client, code
+  linkage, issuer, exact resource, scope, expiry and current grant, then A4
+  rechecks persisted native credential and authorization; native SHA-256
+  hashes exact MCP namespace+NUL+Authlib handle (different format from A0's
+  local-cli canonical 43-char token helper). Native MCP dispatcher must pass
+  opaque proof into A4 revalidate in every actual DB operation and use A3
+  permits; never cache the admission as permission. Do not expose public
+  introspection or project the credential metadata to unauthenticated callers.
+
+The private helper and runtime dependencies must be installed as a trusted
+read-only package; use A0 installation preflight at startup, not caller
+provided script or interpreter. A bounded worker, concurrency/rate limits
+and redaction are required at public routes. SQLite deliberately holds the
+single writer while the helper completes (hard 20 s private process timeout);
+this is a correctness-first adapter, not throughput benchmark.
+
+### Migration v2
+
+D3's v1 SQL, checksum and catalog remain immutable. v2 creates
+mcp_oauth_clients, mcp_oauth_consents, mcp_oauth_codes, mcp_oauth_access and
+two supporting indexes, with FK bindings to existing native actor, browser
+session, grant and credential. No user-data rewrite or generated reset.
+Version marker and catalog committed atomically using native migration
+lock; v1 binary refuses v2 rather than downgrade. New checksum
+`4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843`,
+v2 cumulative catalog fingerprint
+`5e7889ffb7355de6b8a86c12c020cd5300baef234b91f85177bf6dc58588857f`.
+Exact migration SQL is pinned in `src/db/migrate/migrate.blood`; D3's v1
+fixture remains separate and actual v2 upgrade/crash/recovery is exercised
+in the D3 blackbox. Root must report schema version 2 and preserve the
+migration history. PG does not yet support this adapter: D2/D3 must add
+equivalent reviewed migration, transaction/authorization locking, and actual
+independent driver coverage. Never fall back to SQLite for PG config.
+
+### Native test commands
+
+`A2_PYTHON=/absolute/path/to/venv/python sh tests/a5/durable/run.sh` uses
+actual native Blood compiler 0.0.26, pinned SQLite library and D3 migration,
+A2 signed test-only Google provider, real A4 grant issuance, real Authlib
+authorization/PKCE exchange and native digest/verified credential, replay,
+scope/audience and token/revocation/expiry checks. No manually seeded bearer.
+Only operator actor registration and negative DB expiry injection are fixture
+SQL. `bash tests/d3/run.sh` checks actual v1→v2 migration with native lock,
+SIGKILL rollback and data preservation, exact catalog/marker checks.
+The root integrated server/H2 consent UI, M2 real tool dispatch, externally
+registered client interoperability Q5, production installation and public
+deployment remain separate gates.

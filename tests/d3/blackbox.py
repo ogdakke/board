@@ -34,7 +34,6 @@ assert history(path) == [(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25
 lock = root / "board.sqlite.board.lock"
 lock_inode = lock.stat().st_ino
 run("check", path, "ok 1 0")
-run("production", path, "ok 1 0")
 run("auto", path, "ok 1 0")
 assert lock.stat().st_ino == lock_inode
 with connect(path) as db:
@@ -105,3 +104,34 @@ badwal=root/"badwal.sqlite"
 (root/"badwal.sqlite-wal").mkdir()
 run("auto",badwal)
 print("D3 native clean install/reopen, real-process exclusion, SIGKILL rollback, data preservation, checksums/schema checks, and unsafe paths passed")
+
+# Actual shipped v2, not the synthetic upgrade fixture above.
+v2 = root/"actual-v2.sqlite"
+run("auto",v2,"ok 1 1")
+with connect(v2) as db:
+    db.execute("INSERT INTO workspaces VALUES('preserved','preserved','Preserved',1)")
+run("production-check",v2)
+assert len(history(v2))==1
+paused=subprocess.Popen([binary,"production-pause",v2],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+try:
+    readable,_,_=select.select([paused.stdout],[],[],30)
+    assert readable and paused.stdout.readline().strip()=="paused"
+    assert len(history(v2))==1
+    with connect(v2) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='mcp_oauth_clients'").fetchall()
+finally:
+    if paused.poll() is None: paused.kill()
+    paused.communicate(timeout=10)
+run("check",v2,"ok 1 0")
+run("production",v2,"ok 2 1")
+run("production-check",v2,"ok 2 0")
+run("production",v2,"ok 2 0")
+assert history(v2)==[(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100"),(2,"sqlite","4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843")]
+with connect(v2) as db:
+    assert db.execute("SELECT display_name FROM workspaces WHERE workspace_id='preserved'").fetchone()==("Preserved",)
+    assert db.execute("SELECT count(*) FROM mcp_oauth_clients").fetchone()==(0,)
+    assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+    db.execute("DROP INDEX mcp_oauth_code_client")
+run("production-check",v2)
+run("production",v2)
+print("D3 actual shipped v2 upgrade, SIGKILL rollback, data and frozen v1 marker, idempotency, exact catalog tamper rejection PASS")
