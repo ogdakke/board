@@ -14,8 +14,8 @@ import gate as g
 
 CASE="native-expiry-comparator-mutant"
 IDS=("native-release","native-expiry-fixture-baseline","native-expiry-fixture-runtime",CASE)
-JOBS={"build":"fresh-build","challenge":"fresh-challenge"}
-DIAGNOSTIC_REF="refs/heads/verify/native-comparator-binding-ci"
+JOBS={"build":"fresh-build","challenge":"fresh-challenge","product":"fresh-product"}
+DIAGNOSTIC_REF="refs/heads/verify/native-product-binding-ci"
 
 class PartialRun(g.GitHubRun):
     """Reuse exact authenticated artifact/job metadata verification. The

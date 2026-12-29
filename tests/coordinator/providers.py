@@ -50,7 +50,9 @@ def main():
     parser.add_argument("--weed",required=True,type=pathlib.Path)
     parser.add_argument("--scratch",required=True,type=pathlib.Path)
     parser.add_argument("--only",choices=["sqlite-local","sqlite-s3","pg-local","pg-s3"])
+    parser.add_argument("--mode",choices=["single","shared"],help="explicit test mode; default preserves historical fixture modes")
     a=parser.parse_args();a.binary=a.binary.resolve();a.scratch=a.scratch.resolve()
+    if a.mode=="shared" and a.only!="pg-s3":parser.error("shared mode requires --only pg-s3")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=a.scratch,prefix="provider-pack-") as raw:
         providers=pathlib.Path(raw)
@@ -78,7 +80,7 @@ def main():
                         "BOARD_GOOGLE_CLIENT_SECRET":secrets.token_urlsafe(32),"BOARD_AUTH_SESSION_KEY":secrets.token_urlsafe(32),
                         "BOARD_AUTH_CURSOR_KEY":secrets.token_urlsafe(32),"BOARD_MIGRATIONS":"auto","BOARD_REQUEST_TIMEOUT_SECONDS":"30","BLOOD_WORKERS":"8",
                         **db,**blob}
-                    env["BOARD_MODE"]="shared" if pg and s3 else "single"
+                    env["BOARD_MODE"]=a.mode or ("shared" if pg and s3 else "single")
                     bench.operator(a.binary,"migrate",root,env,60)
                     proof=bench.operator(a.binary,"bootstrap-owner",root,env,60).decode().strip()
                     def op(command, payload, expected, override=None):

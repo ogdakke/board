@@ -167,3 +167,30 @@ its tested producer steps will be folded into the shared optimized workflow
 without duplicating the release build. Registration does not supply missing
 fresh manifests; full gate remains blocked until all independent producer
 roles run on the same release revision with complete evidence.
+
+### Optimized workflow convergence and actual provider producer
+
+The bound comparator producer now reuses the already optimized native
+release and libpq from the same-run native-root-build artifact (verified
+artifact ID/direct needs bundle digest, candidate, run/attempt, member
+hashes and loader). No second root optimized compilation. It compiles
+only the independent instrumented baseline and mutant, verifies the
+fixture libpq bytes equal the root runtime, and retains the existing
+native-comparator-fixture mandatory main status as an all-success
+aggregate. The old one-job fixture workflow remains on pull requests;
+main no longer runs both duplicate fixture-build workflows.
+
+The independently scoped fresh-product producer executes exactly four
+actual release-native provider cases in explicit single mode: SQLite
+local/S3 and PostgreSQL local/S3. It authenticates the same build artifact
+and exact runtime, validates actual disposable PostgreSQL 18.7 and
+SeaweedFS 4.59, and runs the existing provider test script with isolated
+scratch and synthetic signed Google fixture. The historical default
+provider fixture modes are unchanged: the existing PG/S3 shared-mode
+single-server smoke remains in the root suite. The new single-mode
+cases do not imply the separate two-shared-server, backup/restore,
+live Google, Q1–Q6 or other QA cases. Each actual successful marker is
+verified and only the four safe categorical summaries are retained.
+The independent product join authenticates both producer manifests and
+rechecks the exact case IDs, release artifact reference, fixed command,
+case count and summary bytes. It never outputs a full release verdict.
