@@ -12,24 +12,33 @@ Start [the Lean verification swarm](verification.md) at the same time as impleme
 - For each testable increment publish the exact commit, contract revisions, build and launch commands, available operations and disposable test setup. Send these to F0. Start with D1/D3 and Q2 for lease histories. Add D2, HTTP, MCP and UI captures as their producers land.
 - Route minimized failures to the owning implementation lane for a regression test and repair. Keep unrelated work moving. Before release, compare both ledgers on the same candidate SHA. Block affected release scenarios on known safety violations and explicitly list unverified claims.
 
-## Swarm 2 — ship one integrated application
+## Next swarm — converge on one tested main revision
 
-**The coordinator is an implementing engineer.** Keep merging, wiring, testing and pushing to main throughout the run. A handoff, green branch or integration branch alone never completes a lane. The target is all implementation rows and Q1–Q6 exercised against the same production build. Do not stop after dispatch, the first working slice or a set of isolated demos.
+**Both coordinators own delivery.** Launch both queues immediately. The implementation coordinator owns the final merge queue and CI registration. F0 owns Lean integration, fresh replay and independent verification sign-off. Neither closes the swarm alone. All four release scenarios remain open at kickoff.
 
 ### Review baseline
 
-Refresh these observations at kickoff. Branches may advance during the run.
+Refresh at dispatch. [Main 505a5ec](https://github.com/ogdakke/plasma/tree/505a5ec) and [its CI run](https://github.com/ogdakke/plasma/actions/runs/52524305937) establish the following baseline.
 
-| Evidence | Implication |
-|---|---|
-| [main c49c61f](https://github.com/ogdakke/plasma/tree/c49c61f) has C1–C9 artifacts, R1 configuration and M1 protocol machinery. [CI passed](https://github.com/ogdakke/plasma/actions/runs/52509669017). The local review ran 33 passing checks with two disposable-service tests skipped. | Only check-config operates. serve and migrate explicitly exit 70. There is no running Plasma service, authenticated API, live MCP endpoint or integrated product UI. No release slice passed. |
-| [integration 1268abc](https://github.com/ogdakke/plasma/tree/1268abc) contains R2 c3b9ebd, A1 6659535 and S1 e1a52f2. Its main entry point still refuses startup. | Reuse the staged HTTP, OIDC and local storage work. Verify the Python helper and C filesystem boundary in the actual distributed build. Do not reimplement or double-merge those ancestors. |
-| [D1 cd74724](https://github.com/ogdakke/plasma/tree/cd74724) and [Q2 3adf227](https://github.com/ogdakke/plasma/tree/3adf227) are outside that integration tip. | Register SQLite dependencies and grants. Rebase the tests onto the current repository API. PostgreSQL fixture results do not cover D2. |
-| Contracts and probes cover more than production. | Still needed on main are D2/D3, S2/S3, A2–A5, B1–B5, E1/E2, H1/H2, M2–M8, U1–U4, O1/O2, integrated Q1–Q6 and runtime wiring of every existing lane. |
+- The SQLite/local native server boots, migrates and persists threads. The signed-fixture listener passed 50 HTTP requests. Chromium exercised bootstrap, channel creation, ProseMirror post/reply, reaction, reload and accessibility checks against the native binary. Keep this path green. Live Google, Docker and full attachment workflows remain unverified.
+- The README still says startup fails. The implementation ledger still counts only one wired lane. Correct both from actual callers and CI before reporting progress. Two C2 live cases still skip. Register them against a disposable service.
+- Production startup rejects PostgreSQL and S3. The server registers admin, Board and web routes. MCP protocol and transport code still lack a production endpoint. Native tasks, agent coordination, replay, bundled skills and full client interoperability remain open.
+- Main Lean CI audited 90 declarations and replayed stored evidence. The [F0 branch](https://github.com/ogdakke/plasma/tree/0943414/verification) reports 281 declarations and stronger checks. Neither count establishes current binary behavior. Follow the [verification assignments](verification.md) for proof scope and gaps.
+
+### Shared revision gate
+
+This is the single acceptance procedure for both plans. Implement the gate early enough to run on every integration increment.
+
+1. **Inventory and reserve ownership.** Both coordinators fetch all refs and open PRs, compare ancestry, patch equivalence and actual file contents, and record a disposition for every unique patch in their respective ledgers. Reconcile stale and overlapping branches without dropping newer changes. Record superseded SHA, replacement and evidence. Never merge an older product tree wholesale from a proof branch.
+2. **Integrate continuously.** F0 assembles tested verification-only increments against current main and submits exact commits to the implementation coordinator. The implementation coordinator serializes pushes to main from both queues, preserving each owner's files. Acknowledge every handoff with its landed SHA or an actionable failure. Rebuild consumers after conflicts. F0 fetches main and verifies its intended changes survived. No force pushes, stranded staging branches or second independent release tip.
+3. **Choose one immutable candidate S.** Once queued changes are integrated, resolve the full remote main SHA. Both coordinators check out S cleanly. Build native, browser and container artifacts once per target from S. Record their digests, pins, contract hashes and run ID. Pass immutable artifacts to QA and capture jobs. Fail provenance checks on a mismatched revision, digest or contract. Never resolve a moving branch separately inside each job.
+4. **Fan out from S.** Run Lean kernel checks and model challenges in parallel with product tests. Q1–Q6 exercise the built artifacts while F12–F14 record fresh histories from those artifacts in separate disposable environments. F10/F11 consume those exact traces. Require a job that joins production results, fresh replay, proof audit and independent challenge results. A stored witness, fixture or adapter-only test cannot replace a required live run.
+5. **Converge after fixes.** Route minimized failures to owners immediately. Keep unrelated work moving. Every merged fix or change to main creates a new candidate. Rebuild and rerun the joined gate on the new SHA. Never combine green jobs from different commits. Missing providers, secrets, skipped mandatory cases, timeouts and unclassified branch work keep the affected gate open.
+6. **Sign off together.** Publish a single CI evidence artifact keyed by S with the two coordinator verdicts, branch dispositions, binary and trace hashes, job links, pass/fail/skip counts, proof assumptions, reproduction commands and remaining gaps. F0 verifies the product hashes and the implementation coordinator verifies the proof run. Confirm origin/main still equals S. Put final SHA-specific attestations in CI artifacts so recording them does not create another commit. If main moved, repeat. No release publication or deployment.
 
 ### Coordinator runbook
 
-1. **Start integration immediately.** Fetch and inventory main, every swarm ref, open PR and outstanding handoff. Compare ancestry and patch equivalence with the baseline above. Coordinate with any live branch owners. Use a clean coordinator worktree based on current main. Preserve newer work and never force-push. Reconcile integration first, then D1 and Q2, taking any newer unique commits too. Resolve root dependencies, grants, lockfile, CI and module linkage. Run root frozen check, native tests, lint gate, optimized build and branch regressions. Push each tested increment to main and verify its remote SHA. If branch protection applies, drive the PR through checks and merge, recording any external blocker.
+1. **Start integration immediately.** Fetch and inventory main, every swarm ref, open PR and outstanding handoff. Compare ancestry and patch equivalence with the baseline above. Coordinate with any live branch owners. Use a clean coordinator worktree based on current main. Preserve newer work and never force-push. Start with the unmerged producers listed below and reconcile any newer commits. Resolve root dependencies, grants, lockfile, CI and module linkage. Run root frozen check, native tests, lint gate, optimized build and branch regressions. Push each tested increment to main and verify its remote SHA. If branch protection applies, drive the PR through checks and merge, recording any external blocker.
 2. **Maintain a live integration ledger** in docs/integration.md during implementation. Prepopulate every ID, including split IDs and QA. Record owner, base, submitted SHA, outstanding dependencies, main SHA, production call path, test command, CI link, result and next action. Use queued → active → submitted → merged → wired → verified. Mark blocked explicitly with an owner and reproduction. A merged module with no runtime caller stays merged. A test fixture cannot verify a production lane.
 3. **Own the executable.** Wire check-config, migrate and serve, provider construction, shared transactions, auth middleware, HTTP routes, web assets, CLI dispatch, MCP registry/transports, readiness, shutdown and packaging. Integrate safe subsets continuously. Keep unavailable operations explicitly unavailable. Never open an unauthenticated route to get a smoke test passing. Remove pending-wiring exemptions as real callers land. Verify each removal in CI.
 4. **Drain the queue after every handoff.** Fetch the exact commit, inspect its diff, merge into the latest tested base, resolve shared files yourself, run the focused regression and root checks, push, then monitor CI while dispatch continues. Batch compatible changes when useful. Return failures to a named owner with logs, fix integration failures directly, and retest. Publish each new main SHA to downstream agents. Reassign abandoned work or finish it yourself. Keep a coordinator slot free throughout.
@@ -37,7 +46,7 @@ Refresh these observations at kickoff. Branches may advance during the run.
 
 ## Parallel dispatch
 
-Launch all available lanes together. C1–C9 are existing inputs. Do not repeat feasibility work or wait on a new contract phase. Use one agent per ID, one worktree and a fresh swarm2/<id> branch based on a recorded main SHA. Agents extending unmerged work start from the corresponding producer tip and report that base. Submit small independent commits as soon as each interface is usable. Split test design from live execution so QA starts immediately.
+Launch all available lanes together. C1–C9 are existing inputs. Do not repeat feasibility work or wait on a new contract phase. Use one agent per ID, one worktree and a fresh converge/<id> branch based on a recorded main SHA. Agents extending unmerged work start from the corresponding producer tip and report that base. Submit small independent commits as soon as each interface is usable. Split test design from live execution so QA starts immediately.
 
 | Start together | Independent owners | First integration target |
 |---|---|---|
@@ -49,7 +58,22 @@ Launch all available lanes together. C1–C9 are existing inputs. Do not repeat 
 | Clients | U1, U2, U3, U4 | Browser and CLI through the same authenticated API |
 | Independent verification | Q1, Q2, Q3, Q4, Q5, Q6 | Automate against a supplied binary or image and rerun after each relevant merge |
 
-With fewer slots, keep the coordinator active and prioritize D3, A0, A2, A3, B1, B2, E1 and H1 to unblock the first authenticated post. Start D2 and MCP interoperability early to expose driver and client issues. Refill slots on completion. Missing producers block live verification only while useful independent work remains.
+### Immediate parallel assignments
+
+The rows group related handoffs. Dispatch each ID independently. Start tests, interface review, fixture design and failure reproduction before upstream integrations finish. Reuse matching branch work after checking its base. Each owner submits only changes for its paths. The detailed lane tables below remain the full acceptance scope.
+
+| Owners | Start now | Integration check |
+|---|---|---|
+| Coordinator, R1, R2, O1, Q6 | Correct README and ledger, implement shared CI gate, package runtime helpers, web bundle and Docker. | Clean install, live readiness, resource limits, graceful shutdown, restart and current binary performance. |
+| D2, D3, A4, A5 | Reconcile swarm2/d2, swarm2/d3-pg, swarm3/a4-pg, swarm3/a5-pg and swarm4/a5-http against current auth and migration APIs. | Real PostgreSQL startup, locking, upgrade, delegated identity and cross-workspace denial. Compare swarm2/a5 for unique changes. |
+| B4, H1, E1, Q2 | Split swarm2/b4-core, b4-expiry-seal-patch, b4-d2-port-patch and b4-h1-integration-patch under swarm2/ by domain, repository and route owner. D1/D2 own dialect edits. | Race, expiry, backward time, reclaim, unknown commit and stale completion on both engines. Run fresh F12/F13 captures. |
+| S2, S3, O2, Q3 | Integrate swarm2/s2, attachment lifecycle and consistent backup/restore. | Both databases × both stores, bounded uploads, interruption and restore. |
+| M1, M2, M3, M4, M5, Q5 | Reconcile swarm2/m4-native-tools-patch with A5, register HTTP and stdio, scoped tools and resources. | Two real clients discover authorized operations. Remove pending-wiring exemptions only when reachable. |
+| E2, M6, M7, M8 | Build authorized replay and streaming, manifest generation and three packaged guides independently. | Real clients retrieve exact bytes and resume across a delivery gap. Revoke access mid-stream. |
+| U0–U4, H2, B1–B3, B5, Q1 | Split ui/native-wire-fix by file owner. Reconcile swarm2/q6-ui. Retest author data, final-page cursor, uncertain retries, inbox, CLI, search and live C2 cases. | Actual browser and native API across pagination boundaries and restart. Include 501 accessible channels. |
+| A0–A3, S1, D1, Q4 | Exercise live Google and invitation flow, bootstrap and revocation. Retest SQLite and local storage failure paths. | Report real provider and fixture outcomes separately. No secrets in evidence. |
+
+With limited slots reserve both coordinators. Prioritize B4/D2 integration, fresh F12/F13 capture and the MCP client path. Refill freed slots immediately. Do not idle agents behind a whole phase.
 
 ### Review fixes and additional ownership
 
@@ -63,7 +87,7 @@ These instructions supplement the original lane table. Owners of existing work e
 | R2 + S3 + Q3 | Prove bounded request ingestion under concurrent uploads, stalled clients, disconnects, quotas and storage failure. Reserved spool APIs are insufficient. Verify cleanup and measured memory use. |
 | D1 + D2 + E1 | Define one mutation boundary for authorization, state change, projections, idempotency and expected events. Inject failures between each step. Prove neither partial writes nor lost or duplicate logical events on retry. |
 | D3 + Q2 | Establish migration history before further schema changes. Test clean install, concurrent startup, checksum mismatch, interrupted upgrade and restoration with existing data. |
-| B4 + Q2 | Resolve renewal semantics explicitly in C2 before changing behavior. Current reset from database time can shorten a lease. Prefer non-shortening renewals if compatible. Test shorter requests, exact expiry, stale epochs and concurrent reclaim on both engines. |
+| B4 + Q2 | Reconcile the approved non-shortening amendment with C2, C4 and C8. Use the same version as F1. Keep historical reset semantics separately labeled. Test shorter requests, exact expiry, stale epochs and concurrent reclaim on both engines. |
 | B5 + D1 + D2 | Remove the SQLite 500-channel search ceiling without broadening access. Test 501+ channels, empty permissions, revoked access, stable pagination and snippet isolation on both engines. |
 | A1 + A2 + U1 | Provide explicit first-run guidance for Google setup, callback origin, secure secret provisioning and one-time administrator creation. Verify missing credentials fail clearly. |
 | M1 + M4–M8 + Q5 | Advertise only complete, authorized capabilities. Test a reduced principal, revoked permissions, skill file integrity and events arriving during replay-to-live transition. No user skill library or skill-to-task association. |

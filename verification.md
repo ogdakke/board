@@ -2,6 +2,40 @@
 
 Companion to [swarm.md](swarm.md). Live proof and capture evidence, with limitations and exact pins: [verification/ledger.md](verification/ledger.md). The remaining text is the startup design and acceptance plan. Work has begun; current status and exact results are kept in the ledger, not inferred from this plan. Require a working production path before claiming implementation evidence.
 
+## Next swarm — verify the same revision that ships
+
+Follow the [shared revision gate in swarm.md](swarm.md#shared-revision-gate). F0 is responsible for landing verification work on main through the shared queue, checking the landed contents and producing an independent verdict on the exact candidate S. Do not stop at a passing verify/f0 branch. Launch all available lanes alongside the product swarm.
+
+### Review findings
+
+- [Main 505a5ec](https://github.com/ogdakke/plasma/tree/505a5ec/verification) passed [Lean CI](https://github.com/ogdakke/plasma/actions/runs/52524305937) with 90 audited declarations, F1 lease and F5 commit models, sequential replay and bounded exploration of 13 actions through depth four. The quick gate reads stored SQLite evidence. It does not rerun the current product to obtain that evidence.
+- [F0 0943414](https://github.com/ogdakke/plasma/tree/0943414/verification) reports 281 audited declarations, dependency proofs, bounded concurrent history checks, stronger expiry semantics and independent challenges. Reproduce these on main. Check individual statements, assumptions and counterexamples rather than targeting a declaration count.
+- Historical lower-level SQLite traces include clock advancement on a failed compare-and-set and reclaim without an explicit expiry event. Preserve these as observations. Require domain-level evidence before claiming contract compliance. Distinguish actor from principal, valid initial states from reachable states and a legal commit envelope from the legality of its proposed mutation.
+- New PostgreSQL captures and F3 authorization proofs appeared on separate branches. Neither establishes service-level authorization or dual-engine conformance. All release scenarios remain open at kickoff.
+
+### Immediate parallel assignments
+
+Each ID has a separate owner and worktree. The full work orders below still apply. Branch names here are relative to verify/. First compare actual contents against f0 and main, including cherry-picked or rewritten work. Do not apply overlapping patches twice.
+
+| Owners | First independent output | Required convergence |
+|---|---|---|
+| F0 | Reconcile f0, proof inventory, imports, pins, ledgers and contract versions. Submit verification-only increments immediately. | Verify clean build and audit on landed main. Register fresh replay inputs with the CI owner. |
+| F1, F2, F5 | Review f1-sealed-expiry, f2 and commit disposition assumptions respectively. Prove fencing, readiness, and atomicity under the selected contracts. | Connect persisted expiry, dependency transitions and known versus uncertain outcomes to B4/E1 observations. |
+| F3, F4 | Review [f3 at 81c0d9b](https://github.com/ogdakke/plasma/commit/81c0d9b). In parallel derive messaging outcomes from C2, including denied retries and same-key conflicts. | Exercise membership removal, changed visibility, stale revisions and duplicate submissions through A3/B2/H1. |
+| F6, F7 | Independently model filtered replay safety and conditional progress. | Exercise E2/M6 disconnect, scope change, revocation and retention overrun with explicit fairness limits. |
+| F8, F9 | Start protocol discovery and attachment lifecycle models now. | Compare M1–M8 capability bundles and packaged bytes, then S1–S3 cleanup and private access against the corresponding models. |
+| F10, F11, F15 | Separate oracle decoding, f11 history checking and exploration bounds. | Run exact trace schemas against both engines. Reject malformed or incomplete evidence. Report unknown when search is incomplete. |
+| F12, F13, F14 | Reconcile f12 and f12-sealed, [f13 at a9c4c23](https://github.com/ogdakke/plasma/commit/a9c4c23), and the actual browser/API flow respectively. | Recapture on S, with separate adapter and service evidence. Start browser messaging now, then add task, CLI and MCP paths as wired. |
+| F16 | Reconcile f16 and f16-disposition-independent. Freeze held-out controls independently of oracle authors. | Confirm which defects each proof or runtime check detects. Test omitted obligations explicitly and preserve unexpected acceptances. |
+
+### Fresh evidence gate
+
+1. Keep the fast model audit and historical regression replay. Add a separate capture → replay → witness check in CI. F0 owns scripts under verification/. The product coordinator registers their jobs and supplies immutable artifacts. No writes to the production checkout during capture.
+2. Reject a manifest unless product, verification and checkout SHAs all equal S. Verify contract hashes, compiler and Lean pins, binary or image digest, adapter identity and version, scenario, run ID and trace digest against the producer job. Authenticate the artifact provenance through the same CI run. A trace cannot attest to its own origin. Exclude secrets.
+3. Start F12 and F13 on isolated SQLite and PostgreSQL instances. Run F14 against the same built service artifacts using separate data. Collect authoritative time observations, invocation and return order, uncertain responses, final readback and committed events. A separate instrumented binary needs a separate evidence label. Never transfer its verdict to a release binary.
+4. Check a race, exact expiry, backward sample after committed expiry, same-actor reclaim, stale completion, response loss, rollback and restart. Include independent invalid witnesses and a deliberately broken test variant. Require the mutant to fail for its intended reason. Fail the evidence gate on empty traces, missing mandatory scenarios or unsupported adapters.
+5. F0 returns a per-property verdict to the joined CI job with contract, model, proof inventory, assumptions, explored bounds, witness, counterexample and reproducible command as applicable. Preserve inconclusive results. Both coordinators sign off on the same S and artifact hashes using the shared gate. A fix requires new captures on the replacement revision.
+
 ## Independent startup and handoff
 
 F0 coordinates this swarm in a separate worktree from the implementation coordinator. Pin the starting contract commit and launch F1–F16 without waiting for a running server. Proof owners start with statements and reachable examples. Harness owners prepare parsers, known-good and deliberately invalid histories, and schedule generators. F16 derives challenge cases independently. Label synthetic histories as model evidence only.
@@ -9,7 +43,7 @@ F0 coordinates this swarm in a separate worktree from the implementation coordin
 - F0 owns verification.md and verification/ including its Lean package, local CI entry point and verification/ledger.md. Use verify/<id> branches. The implementation coordinator alone edits root workflows, docs/integration.md, shared contracts and product files. Send workflow registration and instrumentation requests to that coordinator. Run verification independently in the meantime.
 - Consume immutable producer revisions in disposable checkouts with isolated databases, buckets, ports and credentials. F12 can begin at the SQLite adapter before service startup. F13 and F14 begin live checks per available backend or client. A missing target blocks only its own evidence. Never substitute fixtures for missing production paths.
 - Record the product SHA, verification SHA, contract hashes, toolchain pins and replay command together. Send each minimized failure to the product owner with expected and observed behavior. Keep the failing case, rerun against the fix and report results to the implementation coordinator. Resolve disputed semantics jointly before changing the oracle.
-- Each coordinator integrates their own paths against current main, preserving concurrent changes. Recheck affected proofs and captures when contracts or producers change. For release, rerun both suites on one agreed main SHA and cross-link the ledgers. Keep proof results separate from implementation coverage.
+- F0 submits tested changes to the single main merge queue and checks the resulting tree. Recheck affected proofs and captures when contracts or producers change. For release, rerun both suites on one agreed main SHA and cross-link the ledgers. Keep proof results separate from implementation coverage.
 
 ## What we can certify
 
@@ -66,7 +100,7 @@ F0 owns the verification integration queue. For each handoff record producer com
 2. At 129 a competitor cannot claim it. At 130 A's old proof can no longer renew or complete it. Race B's reclaim against A's stale completion. With no other failures and continuing authorization, B wins epoch 2. Require the expiry transition exactly once.
 3. Drop B's response after commit, restart, read back state and replay events. Exercise contract-authorized proof recovery separately. Reject A's old proof without mutating B's claim. Repeat with A reclaiming as the same actor to expose missing generation checks.
 4. Force a rollback between state update and event append. Verify neither effect persists. Repeat after successful commit but before response and require both effects. Compare exact ordered logical effects, allowing transport redelivery by stable event ID.
-5. Seed challenge cases that accept an expired proof at equality, reuse an epoch, authorize by actor alone or commit state without its event. Require the corresponding checks to fail. Under C2 renewal currently resets the deadline from database time. A non-shortening rule requires a separate contract change.
+5. Seed challenge cases that accept an expired proof at equality, reuse an epoch, authorize by actor alone or commit state without its event. Require the corresponding checks to fail. Keep the historical reset rule as a versioned regression. Check the approved non-shortening rule against the exact landed contract and reject mixed versions. A committed expiry denial must remain fenced after a backward clock sample. Treat unknown commit separately.
 
 The exact-boundary proof uses symbolic time. Real runs must record an authoritative decision time or a justified time interval. If the interval straddles the deadline, mark the exact-boundary experiment inconclusive. Never set production clocks or invent a timestamp to force agreement.
 
