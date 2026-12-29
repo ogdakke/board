@@ -1,0 +1,51 @@
+# SOURCE-ONLY preflight template; after owner verifies actual private repo
+# visibility/access/ID, copy into that private repo as the exact path
+# .github/workflows/plasma-verification.yml. This does not capture/upload raw.
+name: Private synthetic verification preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: private-verification-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  resolve-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source-sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Resolve exact current public Plasma source S once
+        id: source
+        run: |
+          set -euo pipefail
+          result=$(git ls-remote --exit-code https://github.com/ogdakke/plasma.git refs/heads/main)
+          sha=$(printf '%s\n' "$result" | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$result" = "$(printf '%s\trefs/heads/main' "$sha")"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  private-preflight:
+    needs: resolve-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PLASMA_SOURCE_SHA: ${{ needs.resolve-source.outputs.source-sha }}
+      PLASMA_PRIVATE_REPO_ID: ${{ vars.PLASMA_PRIVATE_REPO_ID }}
+      PLASMA_FIXTURE_SCOPE: synthetic-only
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ogdakke/plasma
+          ref: ${{ needs.resolve-source.outputs.source-sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify actual private repository, workflow P and source S
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python3 source/verification/fresh/private_context.py --checkout "$GITHUB_WORKSPACE/source" --candidate "$PLASMA_SOURCE_SHA" --out "$RUNNER_TEMP/private-preflight.json"
+          # No raw capture or artifact upload in this preflight workflow.

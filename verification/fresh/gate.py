@@ -140,7 +140,7 @@ class GitHubRun:
         self.opener=urllib.request.build_opener(NoRedirect)
         self.jobs=arr(self.get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs"),"CI jobs")
     def get(self,suffix):
-        req=urllib.request.Request(f"https://api.github.com/repos/{self.repo}/{suffix}",
+        req=urllib.request.Request(f"https://api.github.com/repos/{self.repo}"+("/"+suffix if suffix else ""),
             headers={"Authorization":f"Bearer {self.token}","Accept":"application/vnd.github+json",
                      "X-GitHub-Api-Version":"2022-11-28"})
         try:
@@ -158,6 +158,94 @@ class GitHubRun:
                 a.get("digest")=="sha256:"+t["archiveSha256"] and w.get("id")==self.run_id and
                 w.get("head_sha")==self.candidate,"artifact provider provenance mismatch")
 
+PRIVATE_REPOSITORY="ogdakke/plasma-verification"
+PRIVATE_WORKFLOW=".github/workflows/plasma-verification.yml"
+PRIVATE_SCOPE="synthetic-only"
+PRIVATE_FIELDS={"runnerRepository","runnerRepositoryId","runnerSha","runnerWorkflowPath","fixtureScope"}
+
+def private_trust(trust):
+    return type(trust.get("schemaVersion")) is int and trust["schemaVersion"]==2
+
+def check_private_source(root,trust,final=False):
+    """S is the public product AND verification source, never the CI runner P."""
+    require(private_trust(trust),"private source context required")
+    check_checkout(root,trust["candidate"])
+    require(git(root,"remote","get-url","origin") in
+            {"https://github.com/ogdakke/plasma","https://github.com/ogdakke/plasma.git"},
+            "private verification source is not exact public Plasma origin")
+    if final:check_checkout(root,trust["candidate"],final=True)
+
+class PrivateGitHubRun(GitHubRun):
+    """v2 private runner provenance. Public candidate S and private workflow
+    commit P are distinct identities. Never substitutes P for S in traces.
+    Every producer must preflight before capture and immediately before upload;
+    repo visibility/id checks are repeated for each artifact and final verdict.
+    """
+    def __init__(self,trust):
+        check_trust(trust)
+        require(private_trust(trust),"private verifier requires v2 trust")
+        self.repo=trust["runnerRepository"]
+        self.run_id=trust["runId"]
+        self.candidate=trust["runnerSha"] # provider metadata uses P, not source S
+        self.source_candidate=trust["candidate"]
+        self.repo_id=trust["runnerRepositoryId"]
+        self.attempt=trust["runAttempt"]
+        self.workflow=trust["runnerWorkflowPath"]
+        for key,value in {
+            "GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":self.repo,
+            "GITHUB_REPOSITORY_ID":str(self.repo_id),
+            # Independently configured after owner verifies private repo ID.
+            "PLASMA_PRIVATE_REPO_ID":str(self.repo_id),"PLASMA_FIXTURE_SCOPE":PRIVATE_SCOPE,
+            "GITHUB_SHA":self.candidate,"GITHUB_REF":"refs/heads/main",
+            "GITHUB_WORKFLOW_REF":self.repo+"/"+self.workflow+"@refs/heads/main",
+            "GITHUB_WORKFLOW_SHA":self.candidate,"GITHUB_EVENT_NAME":"workflow_dispatch",
+            "GITHUB_RUN_ID":str(self.run_id),"GITHUB_RUN_ATTEMPT":str(self.attempt),
+            # Direct resolver job output, exact public source S.
+            "PLASMA_SOURCE_SHA":self.source_candidate
+        }.items():
+            require(os.environ.get(key)==value,f"private CI environment mismatch: {key}")
+        self.token=os.environ.get("GITHUB_TOKEN")
+        require(bool(self.token),"private CI metadata token missing")
+        self.opener=urllib.request.build_opener(NoRedirect)
+        self.verify_private_repo()
+        run=self.get(f"actions/runs/{self.run_id}")
+        require(is_nat(run.get("id")) and is_nat(run.get("run_attempt")) and
+                run["id"]==self.run_id and run["run_attempt"]==self.attempt and
+                run.get("head_sha")==self.candidate and run.get("head_branch")=="main" and
+                run.get("event")=="workflow_dispatch" and run.get("path")==self.workflow,
+                "private runner workflow/run/head mismatch")
+        for field in ("repository","head_repository"):
+            repo=obj(run.get(field),"private runner repository identity")
+            require(is_nat(repo.get("id")) and repo["id"]==self.repo_id and repo.get("full_name")==self.repo and
+                    repo.get("private") is True,"private runner run repository mismatch")
+        self.jobs=arr(self.get(f"actions/runs/{self.run_id}/attempts/{self.attempt}/jobs?per_page=100").get("jobs"),"private CI jobs")
+    def verify_private_repo(self):
+        # Actual authenticated success proves current access; no public
+        # fallback, API redirect, user-provided visibility assertion or
+        # matching name alone suffices.
+        repo=self.get("")
+        require(is_nat(repo.get("id")) and repo["id"]==self.repo_id and repo.get("full_name")==self.repo and
+                obj(repo.get("owner"),"private repository owner").get("login")=="ogdakke" and
+                repo.get("private") is True and repo.get("visibility")=="private" and
+                repo.get("fork") is False and repo.get("archived") is False and repo.get("disabled") is False,
+                "private repository identity/visibility/access mismatch")
+    def verify(self,t):
+        self.verify_private_repo()
+        jobs=[j for j in self.jobs if j.get("name")==t["jobName"]]
+        require(len(jobs)==1 and jobs[0].get("conclusion")=="success","private producer job missing/ambiguous/non-success")
+        a=self.get(f"actions/artifacts/{t['artifactId']}")
+        w=obj(a.get("workflow_run"),"private artifact workflow run")
+        require(is_nat(a.get("id")) and is_nat(w.get("id")) and is_nat(w.get("repository_id")) and is_nat(w.get("head_repository_id")) and
+                a["id"]==t["artifactId"] and a.get("name")==t["name"] and a.get("expired") is False and
+                a.get("digest")=="sha256:"+t["archiveSha256"] and w["id"]==self.run_id and
+                w.get("head_sha")==self.candidate and w.get("head_branch")=="main" and
+                w["repository_id"]==self.repo_id and w["head_repository_id"]==self.repo_id,
+                "private artifact provider provenance mismatch")
+
+def check_context_checkout(root,trust,final=False):
+    if private_trust(trust):check_private_source(root,trust,final)
+    else:check_checkout(root,trust["candidate"],final)
+
 @dataclass
 class Manifest:
     slot:str
@@ -168,11 +256,25 @@ class Manifest:
         path=under(self.root,p);check_sha(path,sha);return path
 
 def check_trust(trust):
-    fields(trust,{"candidate","repository","runId","runAttempt","artifacts"},"trusted CI input")
+    base={"candidate","repository","runId","runAttempt","artifacts"}
+    if private_trust(trust):
+        fields(trust,base|PRIVATE_FIELDS|{"schemaVersion"},"private trusted CI input")
+        require(trust["runnerRepository"]==PRIVATE_REPOSITORY and
+                is_nat(trust["runnerRepositoryId"]) and trust["runnerRepositoryId"]>0 and
+                is_sha(trust["runnerSha"],40) and trust["runnerSha"]!=trust["candidate"] and
+                trust["runnerWorkflowPath"]==PRIVATE_WORKFLOW and trust["fixtureScope"]==PRIVATE_SCOPE,
+                "invalid private runner identity/synthetic scope")
+    else:
+        fields(trust,base,"trusted CI input")
     require(is_sha(trust["candidate"],40) and trust["repository"]=="ogdakke/plasma" and
             is_nat(trust["runId"]) and trust["runId"]>0 and is_nat(trust["runAttempt"]) and
             trust["runAttempt"]>0,"invalid CI candidate/run")
     obj(trust["artifacts"],"trusted artifacts")
+
+def expected_artifact_name(trust,slot):
+    if private_trust(trust):
+        return f"plasma-private-fresh-{slot}-{trust['candidate']}-{trust['runId']}-{trust['runAttempt']}"
+    return f"plasma-fresh-{slot}-{trust['runId']}-{trust['runAttempt']}"
 
 ERR=(GateError,KeyError,ValueError,TypeError,OSError)
 def load_trusted(root,trust,jobs,verify):
@@ -184,7 +286,7 @@ def load_trusted(root,trust,jobs,verify):
         try:
             t=trust["artifacts"].get(slot);require(t is not None,"mandatory producer artifact missing")
             fields(t,{"jobName","artifactId","name","archiveSha256","manifestSha256"},slot)
-            expected_name=f"plasma-fresh-{slot}-{trust['runId']}-{trust['runAttempt']}"
+            expected_name=expected_artifact_name(trust,slot)
             require(t["jobName"]==job and is_nat(t["artifactId"]) and t["artifactId"]>0 and
                     t["name"]==expected_name and is_sha(t["archiveSha256"]) and
                     is_sha(t["manifestSha256"]),"invalid trusted producer output")
@@ -200,10 +302,21 @@ def load_trusted(root,trust,jobs,verify):
 
 COMMON={"schemaVersion","kind","productSha","verificationSha","checkoutSha","runId",
         "runAttempt","repository","jobName","contracts","pins","toolchain","status"}
+def manifest_common(m):
+    version=m.data.get("schemaVersion")
+    require(type(version) is int and version in (1,2),"unsupported manifest context version")
+    return COMMON|PRIVATE_FIELDS if version==2 else COMMON
+
 def check_common(m,trust,contracts,pins,toolchain):
     d=m.data
-    require(COMMON<=set(d),"common provenance fields missing")
-    require(type(d["schemaVersion"]) is int and d["schemaVersion"]==1 and d["kind"]==m.slot and
+    require(manifest_common(m)<=set(d),"common provenance fields missing")
+    if private_trust(trust):
+        require(d["schemaVersion"]==2 and is_nat(d.get("runnerRepositoryId")) and
+                all(d.get(k)==trust[k] for k in PRIVATE_FIELDS),
+                "private manifest runner/synthetic scope mismatch")
+    else:
+        require(d["schemaVersion"]==1,"public/private manifest context version mismatch")
+    require(d["kind"]==m.slot and
             d["productSha"]==d["verificationSha"]==d["checkoutSha"]==trust["candidate"] and
             is_nat(d["runId"]) and d["runId"]==trust["runId"] and is_nat(d["runAttempt"]) and
             d["runAttempt"]==trust["runAttempt"] and d["repository"]==trust["repository"] and
@@ -281,7 +394,7 @@ def verify_oci(path,image_digest):
     except (tarfile.TarError,AttributeError): raise GateError("invalid OCI archive") from None
 
 def product_index(build,policy):
-    fields(build.data,COMMON|{"products"},"build manifest")
+    fields(build.data,manifest_common(build)|{"products"},"build manifest")
     products=obj(build.data["products"],"build products")
     require(set(policy["requiredBuildProducts"])<=set(products),"mandatory built products missing")
     out={}
@@ -504,7 +617,7 @@ def check_replay(checkout,m,r,cm,c,trace,req,products):
             "checker":h["path"],"command":r["command"]}
 
 def check_proof(checkout,m):
-    fields(m.data,COMMON|{"audit","auditSha256","proofInventorySha256","auditCommand",
+    fields(m.data,manifest_common(m)|{"audit","auditSha256","proofInventorySha256","auditCommand",
                           "historicalRegression","modelChallengeCount"},"proof manifest")
     d=m.data; inv=under(checkout,"verification/proof-inventory.tsv")
     check_sha(inv,d["proofInventorySha256"]); audit=m.file(d["audit"],d["auditSha256"])
@@ -527,7 +640,7 @@ def check_proof(checkout,m):
             "modelChallengeCount":d["modelChallengeCount"]}
 
 def check_qa(m,policy,products):
-    fields(m.data,COMMON|{"cases"},"QA manifest")
+    fields(m.data,manifest_common(m)|{"cases"},"QA manifest")
     cases=by_id(m);require(set(policy["requiredQa"])<=cases.keys(),"mandatory product QA missing")
     for ident,kinds in policy["requiredQa"].items():
         r=cases[ident]
@@ -543,7 +656,7 @@ def check_qa(m,policy,products):
     return {"requiredCases":len(policy["requiredQa"])}
 
 def check_challenge(checkout,m,policy,products,build):
-    fields(m.data,COMMON|{"cases"},"challenge manifest")
+    fields(m.data,manifest_common(m)|{"cases"},"challenge manifest")
     cases=by_id(m);out={}
     for ident,req in policy["requiredChallenges"].items():
         r=cases.get(ident);require(r is not None,"mandatory independent challenge missing")
@@ -588,6 +701,9 @@ def evaluate(checkout,root,trust,policy,verify):
     report={"schemaVersion":1,"candidate":trust["candidate"],"runId":trust["runId"],"runAttempt":trust["runAttempt"],
             "contracts":contracts,"pins":pins,"toolchain":tools,"historical":historical(checkout),
             "producerArtifacts":{},"properties":{},"blockers":errors}
+    if private_trust(trust):
+        report["schemaVersion"]=2
+        report.update({k:trust[k] for k in PRIVATE_FIELDS})
     valid={}
     for slot,m in manifests.items():
         try:
@@ -603,7 +719,7 @@ def evaluate(checkout,root,trust,policy,verify):
     report["productQA"]=attempt("product",lambda:check_qa(valid["product"],policy,products))
     report["independentChallenge"]=attempt("challenge",lambda:check_challenge(checkout,valid["challenge"],policy,products,valid["build"]))
     def read_cases(slot):
-        fields(valid[slot].data,COMMON|{"cases"},f"{slot} manifest")
+        fields(valid[slot].data,manifest_common(valid[slot])|{"cases"},f"{slot} manifest")
         return by_id(valid[slot])
     caprows={k:attempt(k,lambda k=k:read_cases(k)) or {} for k in ("f12","f13","f14") if k in valid}
     replayrows=attempt("replay",lambda:read_cases("replay")) or {} if "replay" in valid else {}
@@ -637,17 +753,21 @@ def cli():
             "evidence must be outside clean checkout")
     try:
         trust=read_json(a.trusted_input);check_trust(trust)
-        candidate=trust["candidate"];check_checkout(a.checkout,candidate)
+        candidate=trust["candidate"];check_context_checkout(a.checkout,trust)
         policy=read_json(a.checkout/"verification/fresh/policy.json")
-        verifier=GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],candidate)
+        verifier=PrivateGitHubRun(trust) if private_trust(trust) else GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],candidate)
         report=evaluate(a.checkout,a.artifacts,trust,policy,verifier.verify)
-        try:check_checkout(a.checkout,candidate,final=True)
+        try:
+            if private_trust(trust):verifier.verify_private_repo()
+            check_context_checkout(a.checkout,trust,final=True)
         except (GateError,subprocess.SubprocessError,OSError) as exc:
             report["blockers"].append({"slot":"candidate","status":"blocked","reason":str(exc)})
             report["verificationVerdict"]="blocked";report["counts"]["blockers"]=len(report["blockers"])
     except ERR+(subprocess.SubprocessError,) as exc:
         report={"schemaVersion":1,"verificationVerdict":"blocked","blockers":[{"slot":"CI trust","reason":str(exc)}],
-                "historical":{"acceptedForRelease":False},"candidate":os.environ.get("GITHUB_SHA")}
+                "historical":{"acceptedForRelease":False},"candidate":os.environ.get("PLASMA_SOURCE_SHA",os.environ.get("GITHUB_SHA"))}
+        if os.environ.get("GITHUB_REPOSITORY")==PRIVATE_REPOSITORY:
+            report.update(schemaVersion=2,runnerRepository=PRIVATE_REPOSITORY,runnerSha=os.environ.get("GITHUB_SHA"))
     report["signoff"]="F0 verification verdict only; implementation coordinator must independently join and verify same candidate"
     a.out.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
     print("Fresh candidate verification:",report["verificationVerdict"],report.get("counts"))
