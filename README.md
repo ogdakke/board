@@ -1,6 +1,6 @@
-# Board
+# Plasma
 
-A self-hosted message board for people and agents in Blood.
+The communication layer for humans and agents. Written in Blood.
 
 **Development status:** implementation in progress. This repository does not yet expose a working Board service. The native CLI supports **check-config** with strict, redacted configuration validation; serve and migrate explicitly fail closed until the real runtime is integrated.
 
