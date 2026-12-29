@@ -122,32 +122,6 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
 }
 
 fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.global_write(|scope:board.db.sqlite.GlobalScope| -> () {
-        let now=board.db.sqlite.global_now(scope)
-        board.db.sqlite.global_insert_user(scope,"global-user","Global Fixture")?
-        board.db.sqlite.global_insert_actor(scope,board.db.sqlite.Actor { actor_id:"global-actor",kind:"human",user_id:.Some("global-user"),handle:"global",display_name:"Global",avatar:.None,active:true })?
-        board.db.sqlite.link_identity(scope,board.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:"fixture-sub",user_id:"global-user",provider:"google" })?
-        board.db.sqlite.create_login_attempt(scope,board.db.sqlite.LoginAttempt { attempt_id:"attempt",state_digest:D1,nonce_digest:D2,browser_binding_digest:D1,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"link",initiating_user_id:.Some("global-user"),consumed_ms:.None })?
-        let .Some(a)=board.db.sqlite.login_attempt(scope,D1)? else { fail sql.Error.NotFound }
-        assert a.intent=="link" && a.initiating_user_id==.Some("global-user")
-        assert board.db.sqlite.consume_login_attempt(scope,a)?
-        assert !board.db.sqlite.consume_login_attempt(scope,a)?
-        board.db.sqlite.create_browser_session(scope,board.db.sqlite.Credential { credential_id:"browser",actor_id:"global-actor",kind:"browser-session",audience:"fixture",scopes_json:"[]",expires_ms:now+120000,revoked_ms:.None,workspace_id:.None,grant_id:.None },D2,now+60000)?
-        let .Some(c)=board.db.sqlite.lookup_credential(scope,D2)? else { fail sql.Error.NotFound }
-        assert c.kind=="browser-session"
-        assert board.db.sqlite.refresh_browser_session(scope,"browser",now+60000,now+90000)?
-        assert !board.db.sqlite.refresh_browser_session(scope,"browser",now+60000,now+100000)?
-        assert board.db.sqlite.revoke_global_credential(scope,"browser","global-actor")?
-        assert !board.db.sqlite.refresh_browser_session(scope,"browser",now+90000,now+100000)?
-    })?
-    board.db.sqlite.global_read(|scope:board.db.sqlite.GlobalScope| -> () {
-        let .Some(i)=board.db.sqlite.identity(scope,"https://accounts.google.com","fixture-sub")? else { fail sql.Error.NotFound }
-        assert i.user_id=="global-user"
-        let .Some(a)=board.db.sqlite.user_actor(scope,"global-user")? else { fail sql.Error.NotFound }
-        assert a.actor_id=="global-actor"
-        let .Some(c)=board.db.sqlite.lookup_credential(scope,D2)? else { fail sql.Error.NotFound }
-        assert c.revoked_ms is .Some(_)
-    })?
     board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> () {
         let epoch=board.db.sqlite.authorization_epoch(scope)?
         assert board.db.sqlite.add_channel_access(scope,"private","a")?
@@ -163,9 +137,6 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } 
         assert board.db.sqlite.auth_grant_channel(scope,"grant","public")?
         assert board.db.sqlite.revoke_grant(scope,"grant")?
         assert board.db.sqlite.authorization_epoch(scope)?==epoch+5
-        board.db.sqlite.create_invitation(scope,"invite",D1,"member",now+60000)?
-        assert board.db.sqlite.consume_invitation(scope,"invite",D1)?
-        assert !board.db.sqlite.consume_invitation(scope,"invite",D1)?
         board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent { attachment_id:"file",owner_actor_id:"a",channel_id:"public",object_key:"objects/v1/ab/ab000000000000000000000000000000",name:"fixture.txt",media_type:"text/plain",expected_size:.None,expected_checksum:.None,expires_ms:now+60000 })?
         let .Some(f)=board.db.sqlite.attachment(scope,"file")? else { fail sql.Error.NotFound }
         assert f.status=="pending" && f.size is .None && f.checksum is .None

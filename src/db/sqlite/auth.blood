@@ -69,6 +69,21 @@ pub fn global_write<T>(body:|GlobalScope| -> T from { body } fails E) -> T needs
     result
 }
 
+// SQLite holds the single writer lock before any auth/domain read; a
+// workspace scope may borrow the same transaction for global identity/session
+// writes without nested begin/commit. The borrowed clock is immutable and
+// the linear GlobalScope cannot escape the callback.
+@inline
+pub fn global_from_workspace<T>(scope:Scope,body:|GlobalScope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+    let global=GlobalScope { transaction_id:scope.transaction_id,now_ms:scope.now_ms,writable:scope.writable }
+    defer { let GlobalScope { transaction_id:_,now_ms:_,writable:_ }=move global }
+    if scope.writable {
+        let now=scope.now_ms
+        require_one(global_execute(global,sql"UPDATE auth_clock SET last_wall_ms=$now WHERE singleton=1 AND last_wall_ms<=$now")?)?
+    }
+    body(global)?
+}
+
 @derive(sql.Row)
 pub struct User {
     pub user_id:str,
@@ -95,6 +110,10 @@ pub struct LoginAttempt {
     pub redirect_uri:str,
     pub intent:str,
     pub initiating_user_id:Option<str>,
+    pub initiating_credential_id:Option<str>,
+    pub enrollment_kind:Option<str>,
+    pub enrollment_digest:Option<str>,
+    pub enrollment_workspace_id:Option<str>,
     pub consumed_ms:Option<i64>,
 }
 
@@ -103,6 +122,8 @@ pub struct BrowserSession {
     pub credential_id:str,
     pub idle_until_ms:i64,
     pub last_seen_ms:i64,
+    pub issued_ms:i64,
+    pub csrf_digest:str,
 }
 
 pub fn user(scope:GlobalScope,id:str) -> Option<User> needs { sql.Db } fails { sql.Error } {
@@ -129,26 +150,35 @@ pub fn link_identity(scope:GlobalScope,i:Identity) needs { sql.Db } fails { sql.
 
 pub fn create_login_attempt(scope:GlobalScope,a:LoginAttempt) needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(a.state_digest) || !valid_digest(a.nonce_digest) || !valid_digest(a.browser_binding_digest) || a.expires_ms<=scope.now_ms || a.consumed_ms is .Some(_) { fail Error.InvalidInput }
-    require_one(global_execute(scope,sql"INSERT INTO login_attempts(attempt_id,state_digest,nonce_digest,browser_binding_digest,encrypted_verifier,expires_ms,redirect_uri,intent,initiating_user_id,consumed_ms) VALUES(${a.attempt_id},${a.state_digest},${a.nonce_digest},${a.browser_binding_digest},${a.encrypted_verifier},${a.expires_ms},${a.redirect_uri},${a.intent},${a.initiating_user_id},NULL)")?)?
+    if a.enrollment_kind is .Some(kind) {
+        let .Some(digest)=a.enrollment_digest else { fail Error.InvalidInput }
+        if !valid_digest(digest) || a.intent!="signIn" { fail Error.InvalidInput }
+        if kind=="invite" {
+            if a.enrollment_workspace_id is .None { fail Error.InvalidInput }
+        } else if kind=="bootstrap" {
+            if a.enrollment_workspace_id is .Some(_) { fail Error.InvalidInput }
+        } else { fail Error.InvalidInput }
+    } else if a.enrollment_digest is .Some(_) || a.enrollment_workspace_id is .Some(_) { fail Error.InvalidInput }
+    require_one(global_execute(scope,sql"INSERT INTO login_attempts(attempt_id,state_digest,nonce_digest,browser_binding_digest,encrypted_verifier,expires_ms,redirect_uri,intent,initiating_user_id,initiating_credential_id,enrollment_kind,enrollment_digest,enrollment_workspace_id,consumed_ms) VALUES(${a.attempt_id},${a.state_digest},${a.nonce_digest},${a.browser_binding_digest},${a.encrypted_verifier},${a.expires_ms},${a.redirect_uri},${a.intent},${a.initiating_user_id},${a.initiating_credential_id},${a.enrollment_kind},${a.enrollment_digest},${a.enrollment_workspace_id},NULL)")?)?
 }
 
 // A1 verifies constant-time equality before consuming; nonce and verifier are
 // internal handles. Consume returns false on another concurrent callback or expiry.
 pub fn login_attempt(scope:GlobalScope,state_digest:str) -> Option<LoginAttempt> needs { sql.Db } fails { sql.Error } {
-    global_one<LoginAttempt>(scope,sql"SELECT attempt_id,state_digest,nonce_digest,browser_binding_digest,encrypted_verifier,expires_ms,redirect_uri,intent,initiating_user_id,consumed_ms FROM login_attempts WHERE state_digest=$state_digest")?
+    global_one<LoginAttempt>(scope,sql"SELECT attempt_id,state_digest,nonce_digest,browser_binding_digest,encrypted_verifier,expires_ms,redirect_uri,intent,initiating_user_id,initiating_credential_id,enrollment_kind,enrollment_digest,enrollment_workspace_id,consumed_ms FROM login_attempts WHERE state_digest=$state_digest")?
 }
 
 pub fn consume_login_attempt(scope:GlobalScope,expected:LoginAttempt) -> bool needs { sql.Db } fails { sql.Error } {
     let now=scope.now_ms
     if expected.consumed_ms is .Some(_) { return false }
-    global_execute(scope,sql"UPDATE login_attempts SET consumed_ms=$now WHERE attempt_id=${expected.attempt_id} AND state_digest=${expected.state_digest} AND nonce_digest=${expected.nonce_digest} AND browser_binding_digest=${expected.browser_binding_digest} AND encrypted_verifier=${expected.encrypted_verifier} AND redirect_uri=${expected.redirect_uri} AND intent=${expected.intent} AND initiating_user_id IS ${expected.initiating_user_id} AND expires_ms=${expected.expires_ms} AND consumed_ms IS NULL AND expires_ms>$now")? == 1
+    global_execute(scope,sql"UPDATE login_attempts SET consumed_ms=$now WHERE attempt_id=${expected.attempt_id} AND state_digest=${expected.state_digest} AND nonce_digest=${expected.nonce_digest} AND browser_binding_digest=${expected.browser_binding_digest} AND encrypted_verifier=${expected.encrypted_verifier} AND redirect_uri=${expected.redirect_uri} AND intent=${expected.intent} AND initiating_user_id IS ${expected.initiating_user_id} AND initiating_credential_id IS ${expected.initiating_credential_id} AND enrollment_kind IS ${expected.enrollment_kind} AND enrollment_digest IS ${expected.enrollment_digest} AND enrollment_workspace_id IS ${expected.enrollment_workspace_id} AND expires_ms=${expected.expires_ms} AND consumed_ms IS NULL AND expires_ms>$now")? == 1
 }
 
-pub fn create_browser_session(scope:GlobalScope,c:Credential,digest:str,idle_until_ms:i64) needs { sql.Db } fails { sql.Error,Error } {
+pub fn create_browser_session(scope:GlobalScope,c:Credential,digest:str,csrf_digest:str,idle_until_ms:i64) needs { sql.Db } fails { sql.Error,Error } {
     let now=scope.now_ms
-    if c.kind!="browser-session" || c.workspace_id is .Some(_) || c.grant_id is .Some(_) || c.revoked_ms is .Some(_) || c.expires_ms<=now || idle_until_ms<=now || idle_until_ms>c.expires_ms || !valid_digest(digest) { fail Error.InvalidInput }
+    if c.kind!="browser-session" || c.workspace_id is .Some(_) || c.grant_id is .Some(_) || c.revoked_ms is .Some(_) || c.expires_ms<=now || idle_until_ms<=now || idle_until_ms>c.expires_ms || !valid_digest(digest) || !valid_digest(csrf_digest) || digest==csrf_digest { fail Error.InvalidInput }
     require_one(global_execute(scope,sql"INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,digest_or_issuer_ref) VALUES(${c.credential_id},${c.actor_id},${c.kind},${c.audience},${c.scopes_json},${c.expires_ms},NULL,$digest)")?)?
-    require_one(global_execute(scope,sql"INSERT INTO browser_sessions(credential_id,idle_until_ms,last_seen_ms) VALUES(${c.credential_id},$idle_until_ms,$now)")?)?
+    require_one(global_execute(scope,sql"INSERT INTO browser_sessions(credential_id,idle_until_ms,last_seen_ms,issued_ms,csrf_digest) VALUES(${c.credential_id},$idle_until_ms,$now,$now,$csrf_digest)")?)?
 }
 
 pub fn lookup_credential(scope:GlobalScope,digest_or_ref:str) -> Option<Credential> needs { sql.Db } fails { sql.Error } {
@@ -156,7 +186,7 @@ pub fn lookup_credential(scope:GlobalScope,digest_or_ref:str) -> Option<Credenti
 }
 
 pub fn browser_session(scope:GlobalScope,id:str) -> Option<BrowserSession> needs { sql.Db } fails { sql.Error } {
-    global_one<BrowserSession>(scope,sql"SELECT credential_id,idle_until_ms,last_seen_ms FROM browser_sessions WHERE credential_id=$id")?
+    global_one<BrowserSession>(scope,sql"SELECT credential_id,idle_until_ms,last_seen_ms,issued_ms,csrf_digest FROM browser_sessions WHERE credential_id=$id")?
 }
 
 pub fn refresh_browser_session(scope:GlobalScope,id:str,expected_idle:i64,next_idle:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
@@ -172,6 +202,15 @@ pub fn revoke_global_credential(scope:GlobalScope,id:str,actor:str) -> bool need
     global_execute(scope,sql"UPDATE credentials SET revoked_ms=$now WHERE credential_id=$id AND actor_id=$actor AND revoked_ms IS NULL")? == 1
 }
 
+// Canonical issuer+subject OR explicit verified email, never both. A2
+// constructs verified target only from A1 trusted verified identity claims.
+// Repository comparison is exact; it performs no account linking by email.
+pub struct InvitationTarget {
+    pub issuer:Option<str>,
+    pub subject:Option<str>,
+    pub verified_email:Option<str>,
+}
+
 @derive(sql.Row)
 pub struct Invitation {
     pub invitation_id:str,
@@ -179,24 +218,39 @@ pub struct Invitation {
     pub expires_ms:i64,
     pub accepted_ms:Option<i64>,
     pub revoked_ms:Option<i64>,
+    pub target_issuer:Option<str>,
+    pub target_subject:Option<str>,
+    pub target_email:Option<str>,
 }
 
-pub fn create_invitation(scope:Scope,id:str,digest:str,role:str,expires_ms:i64) needs { sql.Db } fails { sql.Error,Error } {
-    if !valid_digest(digest) || expires_ms<=scope.now_ms { fail Error.InvalidInput }
+priv fn valid_invitation_target(t:InvitationTarget) -> bool {
+    if t.issuer is .Some(issuer) {
+        if t.subject is .Some(subject) { return issuer!="" && subject!="" && t.verified_email is .None }
+        return false
+    }
+    if t.verified_email is .Some(email) { return email!="" && t.subject is .None }
+    false
+}
+
+pub fn create_invitation(scope:Scope,id:str,digest:str,role:str,expires_ms:i64,target:InvitationTarget) needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(digest) || expires_ms<=scope.now_ms || !valid_invitation_target(target) { fail Error.InvalidInput }
     let ws=scope.workspace_id
-    require_one(execute(scope,sql"INSERT INTO invitations(workspace_id,invitation_id,token_digest,role,expires_ms) VALUES($ws,$id,$digest,$role,$expires_ms)")?)?
+    require_one(execute(scope,sql"INSERT INTO invitations(workspace_id,invitation_id,token_digest,role,expires_ms,target_issuer,target_subject,target_email) VALUES($ws,$id,$digest,$role,$expires_ms,${target.issuer},${target.subject},${target.verified_email})")?)?
 }
 
 pub fn lookup_invitation(scope:Scope,digest:str) -> Option<Invitation> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    one<Invitation>(scope,sql"SELECT invitation_id,role,expires_ms,accepted_ms,revoked_ms FROM invitations WHERE workspace_id=$ws AND token_digest=$digest")?
+    one<Invitation>(scope,sql"SELECT invitation_id,role,expires_ms,accepted_ms,revoked_ms,target_issuer,target_subject,target_email FROM invitations WHERE workspace_id=$ws AND token_digest=$digest")?
 }
 
-// Consume + new membership belong to SAME workspace write callback.
-pub fn consume_invitation(scope:Scope,id:str,digest:str) -> bool needs { sql.Db } fails { sql.Error } {
+// Consume + new membership belong to SAME workspace write callback. Compare
+// all immutable invite fields and expected unconsumed/unrevoked state.
+pub fn consume_invitation(scope:Scope,digest:str,expected:Invitation,verified:InvitationTarget) -> bool needs { sql.Db } fails { sql.Error } {
+    if !valid_invitation_target(verified) || expected.accepted_ms is .Some(_) || expected.revoked_ms is .Some(_) { return false }
+    if expected.target_issuer!=verified.issuer || expected.target_subject!=verified.subject || expected.target_email!=verified.verified_email { return false }
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"UPDATE invitations SET accepted_ms=$now WHERE workspace_id=$ws AND invitation_id=$id AND token_digest=$digest AND expires_ms>$now AND accepted_ms IS NULL AND revoked_ms IS NULL")? == 1
+    execute(scope,sql"UPDATE invitations SET accepted_ms=$now WHERE workspace_id=$ws AND invitation_id=${expected.invitation_id} AND token_digest=$digest AND role=${expected.role} AND expires_ms=${expected.expires_ms} AND target_issuer IS ${expected.target_issuer} AND target_subject IS ${expected.target_subject} AND target_email IS ${expected.target_email} AND expires_ms>$now AND accepted_ms IS NULL AND revoked_ms IS NULL")? == 1
 }
 
 pub fn revoke_invitation(scope:Scope,id:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -277,7 +331,7 @@ pub fn update_service_identity(scope:Scope,id:str,old_role:str,old_active:bool,r
 // workspace exists; never default/null proof nor first visitor wins.
 pub fn seed_bootstrap_enrollment(scope:GlobalScope,digest:str,expires_ms:i64) needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(digest) || expires_ms<=scope.now_ms { fail Error.InvalidInput }
-    if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM workspaces")?!=0 { fail Error.Conflict }
+    if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM workspaces")?!=0 || scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users")?!=0 { fail Error.Conflict }
     require_one(global_execute(scope,sql"INSERT INTO bootstrap_enrollment(singleton,token_digest,expires_ms) VALUES(1,$digest,$expires_ms)")?)?
 }
 
@@ -286,6 +340,7 @@ pub fn seed_bootstrap_enrollment(scope:GlobalScope,digest:str,expires_ms:i64) ne
 // workspace+head transaction, not proceed.
 pub fn consume_bootstrap_enrollment(scope:Scope,digest:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(digest) { fail Error.InvalidInput }
+    if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM workspaces")?!=1 || scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users")?!=0 { return false }
     let now=scope.now_ms
     execute(scope,sql"UPDATE bootstrap_enrollment SET consumed_ms=$now WHERE singleton=1 AND token_digest=$digest AND consumed_ms IS NULL AND expires_ms>$now")?==1
 }

@@ -15,7 +15,7 @@ def call(mode, path):
 
 assert not (directory / "expiry.db").exists()
 call("expiry", directory / "expiry.db")
-print("PASS: schema, scoped isolation, rollback, FTS, lease CAS, dependency cycles, expiry/retention, OIDC/sessions, grants/auth epochs, attachments, inbox/follows")
+print("PASS: schema, scoped isolation, rollback, FTS, lease CAS, dependency cycles, expiry/retention, grants/auth epochs, attachments, inbox/follows")
 for n in range(3):
     db = directory / f"race-{n}.db"
     assert not db.exists()
