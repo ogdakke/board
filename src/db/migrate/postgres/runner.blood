@@ -4,10 +4,27 @@ namespace board.db.migrate
 // Do not use pooled/reconnecting sessions: session advisory locks are the gate.
 pub linear struct PostgresGuard { priv backend:i64 }
 priv const PG_HISTORY:str="CREATE TABLE schema_migrations(version BIGINT PRIMARY KEY CHECK(version>0), driver TEXT COLLATE \"C\" NOT NULL CHECK(driver='postgres'), checksum TEXT COLLATE \"C\" NOT NULL CHECK(length(checksum)=64), applied_ms BIGINT NOT NULL CHECK(applied_ms>=0))"
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v1() -> Vec<Migration> {
     let ss:Vec<str>=[PG_HISTORY]
     for s in board.db.postgres.initial_schema() { ss.push(s.clone()) }
     [Migration { version:1, checksum:"1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d",catalog_hash:"5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314",statements:ss }]
+}
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v1()
+    plan.push(Migration {
+        version: 2,
+        checksum: "98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457",
+        catalog_hash: "2e30a19aa6d32dbcf8e448c1607087a6726f853203f14869549a42ac92162998",
+        statements:[
+            "CREATE TABLE mcp_oauth_clients(client_id TEXT COLLATE \"C\" PRIMARY KEY NOT NULL, actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actors(actor_id), display_name TEXT COLLATE \"C\" NOT NULL, redirect_uris_json TEXT COLLATE \"C\" NOT NULL, scopes_json TEXT COLLATE \"C\" NOT NULL, active BOOLEAN NOT NULL)",
+            "CREATE TABLE mcp_oauth_consents(approval_digest TEXT COLLATE \"C\" PRIMARY KEY NOT NULL CHECK(length(approval_digest)=64), session_digest TEXT COLLATE \"C\" NOT NULL CHECK(length(session_digest)=64), session_credential_id TEXT COLLATE \"C\" NOT NULL REFERENCES browser_sessions(credential_id), request_digest TEXT COLLATE \"C\" NOT NULL CHECK(length(request_digest)=64), client_id TEXT COLLATE \"C\" NOT NULL REFERENCES mcp_oauth_clients(client_id), workspace_id TEXT COLLATE \"C\" NOT NULL, grant_id TEXT COLLATE \"C\" NOT NULL, scopes_json TEXT COLLATE \"C\" NOT NULL, resource TEXT COLLATE \"C\" NOT NULL, approved BOOLEAN NOT NULL, expires_ms BIGINT NOT NULL CHECK(expires_ms>=0), consumed_ms BIGINT, UNIQUE(session_credential_id,request_digest,client_id), FOREIGN KEY(workspace_id,grant_id) REFERENCES delegations(workspace_id,grant_id))",
+            "CREATE TABLE mcp_oauth_codes(digest TEXT COLLATE \"C\" PRIMARY KEY NOT NULL CHECK(length(digest)=64), client_id TEXT COLLATE \"C\" NOT NULL REFERENCES mcp_oauth_clients(client_id), workspace_id TEXT COLLATE \"C\" NOT NULL, grant_id TEXT COLLATE \"C\" NOT NULL, actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actors(actor_id), kind TEXT COLLATE \"C\" NOT NULL CHECK(kind IN ('agent','service')), on_behalf_of_user_id TEXT COLLATE \"C\" REFERENCES users(user_id), redirect_uri TEXT COLLATE \"C\" NOT NULL, scopes_json TEXT COLLATE \"C\" NOT NULL, resource TEXT COLLATE \"C\" NOT NULL, code_challenge TEXT COLLATE \"C\" NOT NULL CHECK(length(code_challenge)=43), issued_at BIGINT NOT NULL CHECK(issued_at>=0), expires_at BIGINT NOT NULL CHECK(expires_at>issued_at), consumed_ms BIGINT, FOREIGN KEY(workspace_id,grant_id) REFERENCES delegations(workspace_id,grant_id))",
+            "CREATE TABLE mcp_oauth_access(credential_id TEXT COLLATE \"C\" PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT COLLATE \"C\" NOT NULL UNIQUE REFERENCES mcp_oauth_codes(digest), client_id TEXT COLLATE \"C\" NOT NULL REFERENCES mcp_oauth_clients(client_id), issuer TEXT COLLATE \"C\" NOT NULL, issued_at BIGINT NOT NULL CHECK(issued_at>=0))",
+            "CREATE INDEX mcp_oauth_consent_expiry ON mcp_oauth_consents(expires_ms)",
+            "CREATE INDEX mcp_oauth_code_client ON mcp_oauth_codes(client_id,digest)",
+        ],
+    })
+    plan
 }
 priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {
     let buf=std.bytes.Bytes.with_capacity(32768)

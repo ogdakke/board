@@ -5,11 +5,10 @@ namespace board.db.sqlite
 // borrowed solely after DB linkage or an A2 principal has been established.
 @inline
 pub fn oauth_workspace<T>(g:GlobalScope,ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
-    let now=sampled_clock(g.transaction_id,previous_clock(g.transaction_id,ws)?)?
-    let s=Scope{workspace_id:ws.clone(),transaction_id:g.transaction_id,now_ms:now,writable:g.writable}
-    defer {let Scope{workspace_id:_,transaction_id:_,now_ms:_,writable:_}=move s}
-    if g.writable {require_one(execute(s,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?)?}
-    body(s)?
+    delegated_workspace(g,ws,body)?
+}
+pub fn oauth_lock_human(g:GlobalScope,locks:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
+    delegated_lock_human(g,locks,.None)?
 }
 
 @derive(sql.Row)
@@ -20,11 +19,12 @@ pub fn oauth_client(g:GlobalScope,id:str) -> Option<OAuthClient> needs {sql.Db} 
     global_one<OAuthClient>(g,sql"SELECT client_id,actor_id,display_name,redirect_uris_json,scopes_json,active FROM mcp_oauth_clients WHERE client_id=$id")?
 }
 pub fn oauth_register_client(g:GlobalScope,c:OAuthClient) needs {sql.Db} fails {sql.Error,Error} {
-    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_clients(client_id,actor_id,display_name,redirect_uris_json,scopes_json,active) SELECT ${c.client_id},${c.actor_id},${c.display_name},${c.redirect_uris_json},${c.scopes_json},${c.active} FROM actors WHERE actor_id=${c.actor_id} AND active=1 AND kind IN ('agent','service')")?)?
+    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_clients(client_id,actor_id,display_name,redirect_uris_json,scopes_json,active) SELECT ${c.client_id},${c.actor_id},${c.display_name},${c.redirect_uris_json},${c.scopes_json},${c.active} FROM actors WHERE actor_id=${c.actor_id} AND active=${db_bool(true)} AND kind IN ('agent','service')")?)?
 }
 pub fn oauth_disable_client(g:GlobalScope,id:str) -> bool needs {sql.Db} fails {sql.Error,Error} {
-    let changed=global_execute(g,sql"UPDATE mcp_oauth_clients SET active=0 WHERE client_id=$id AND active=1")?==1i64
+    let changed=global_execute(g,sql"UPDATE mcp_oauth_clients SET active=${db_bool(false)} WHERE client_id=$id AND active=${db_bool(true)}")?==1i64
     if changed {
+        if is_pg() {let _=rows(g.transaction_id,sql"SELECT c.credential_id FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id WHERE l.client_id=$id AND c.kind='board-access' AND c.revoked_ms IS NULL ORDER BY c.credential_id FOR UPDATE OF c")?}
         let now=global_now(g)
         let _=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$id)")?
         require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?
@@ -42,7 +42,7 @@ pub fn oauth_save_consent(g:GlobalScope,c:OAuthConsent) needs {sql.Db} fails {sq
 }
 pub fn oauth_consume_consent(g:GlobalScope,approval:str,session:str,request:str,client:str,scopes:str,resource:str) -> Option<OAuthConsent> needs {sql.Db} fails {sql.Error,Error} {
     let now=global_now(g)
-    let row=global_one<OAuthConsent>(g,sql"SELECT o.approval_digest,o.session_digest,o.session_credential_id,o.request_digest,o.client_id,o.workspace_id,o.grant_id,o.scopes_json,o.resource,o.approved,o.expires_ms FROM mcp_oauth_consents o JOIN browser_sessions b ON b.credential_id=o.session_credential_id JOIN credentials c ON c.credential_id=b.credential_id JOIN actors a ON a.actor_id=c.actor_id JOIN users u ON u.user_id=a.user_id JOIN memberships m ON m.user_id=u.user_id AND m.workspace_id=o.workspace_id WHERE o.approval_digest=$approval AND o.session_digest=$session AND o.request_digest=$request AND o.client_id=$client AND o.scopes_json=$scopes AND o.resource=$resource AND o.consumed_ms IS NULL AND o.expires_ms>$now AND c.kind='browser-session' AND c.revoked_ms IS NULL AND c.expires_ms>$now AND b.idle_until_ms>$now AND a.active=1 AND a.kind='human' AND u.active=1 AND m.active=1")?
+    let row=global_one<OAuthConsent>(g,sql"SELECT o.approval_digest,o.session_digest,o.session_credential_id,o.request_digest,o.client_id,o.workspace_id,o.grant_id,o.scopes_json,o.resource,o.approved,o.expires_ms FROM mcp_oauth_consents o JOIN browser_sessions b ON b.credential_id=o.session_credential_id JOIN credentials c ON c.credential_id=b.credential_id JOIN actors a ON a.actor_id=c.actor_id JOIN users u ON u.user_id=a.user_id JOIN memberships m ON m.user_id=u.user_id AND m.workspace_id=o.workspace_id WHERE o.approval_digest=$approval AND o.session_digest=$session AND o.request_digest=$request AND o.client_id=$client AND o.scopes_json=$scopes AND o.resource=$resource AND o.consumed_ms IS NULL AND o.expires_ms>$now AND c.kind='browser-session' AND c.revoked_ms IS NULL AND c.expires_ms>$now AND b.idle_until_ms>$now AND a.active=${db_bool(true)} AND a.kind='human' AND u.active=${db_bool(true)} AND m.active=${db_bool(true)}")?
     if row is .Some(_) {
         require_one(global_execute(g,sql"UPDATE mcp_oauth_consents SET consumed_ms=$now WHERE approval_digest=$approval AND consumed_ms IS NULL")?)?
     }
@@ -63,7 +63,7 @@ pub fn oauth_save_code(g:GlobalScope,c:OAuthCode) needs {sql.Db} fails {sql.Erro
 pub fn oauth_take_code(g:GlobalScope,c:OAuthCode) -> bool needs {sql.Db} fails {sql.Error} {
     let now=global_now(g)
     let seconds=now/1000i64
-    global_execute(g,sql"UPDATE mcp_oauth_codes SET consumed_ms=$now WHERE digest=${c.digest} AND client_id=${c.client_id} AND workspace_id=${c.workspace_id} AND grant_id=${c.grant_id} AND actor_id=${c.actor_id} AND kind=${c.kind} AND on_behalf_of_user_id IS ${c.on_behalf_of_user_id} AND redirect_uri=${c.redirect_uri} AND scopes_json=${c.scopes_json} AND resource=${c.resource} AND code_challenge=${c.code_challenge} AND issued_at=${c.issued_at} AND expires_at=${c.expires_at} AND consumed_ms IS NULL AND issued_at<=$seconds AND expires_at>$seconds")?==1i64
+    global_execute(g,sql"UPDATE mcp_oauth_codes SET consumed_ms=$now WHERE digest=${c.digest} AND client_id=${c.client_id} AND workspace_id=${c.workspace_id} AND grant_id=${c.grant_id} AND actor_id=${c.actor_id} AND kind=${c.kind} AND on_behalf_of_user_id ${null_eq()} ${c.on_behalf_of_user_id} AND redirect_uri=${c.redirect_uri} AND scopes_json=${c.scopes_json} AND resource=${c.resource} AND code_challenge=${c.code_challenge} AND issued_at=${c.issued_at} AND expires_at=${c.expires_at} AND consumed_ms IS NULL AND issued_at<=$seconds AND expires_at>$seconds")?==1i64
 }
 @derive(sql.Row)
 pub struct OAuthAccess {

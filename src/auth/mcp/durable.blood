@@ -238,6 +238,7 @@ pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.P
         let p=decode<PreviewWire>(v)?
         let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
         if !c.active||p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
+        board.db.sqlite.oauth_lock_human(g,board.auth.accounts.auth_locks(h))?
         try {
             board.db.sqlite.oauth_workspace(g,workspace_id,|s:board.db.sqlite.Scope| -> () {
                 let ctx=board.workspaces.browser_context(s,h,rid)?

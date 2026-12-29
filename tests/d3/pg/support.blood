@@ -1,7 +1,7 @@
 namespace board.db.migrate
 
 priv fn pg_fixture_plan() -> Vec<Migration> {
-    let plan=pg_manifest()
+    let plan=pg_manifest_v1()
     plan.push(Migration {
         version:2,
         checksum:"0f531d9fdb16421a597eed6ca9ab8fc17e95a6afa6cd08a0760ba3a396498d61",
@@ -22,11 +22,15 @@ priv layer PgPaused: Observer needs {std.sys.Stdio,std.sys.Clock} {
     fn phase(label:str) {std.sys.Stdio.write_err_bytes("D3 phase: ${label}\n") ?? ()}
 }
 pub fn pg_fixture_acquire(action:str) -> (PostgresGuard,ResultInfo) needs {Native,sql.Db,std.sys.Stdio,std.sys.Clock} fails {sql.Error,Error} {
-    if action=="pause" {
+    if action=="production-pause" {
+        provide {PgPaused} {pg_gate(.Auto,pg_manifest())?}
+    } else if action=="production-check" {
+        provide {PgDiagnostic} {pg_gate(.Check,pg_manifest())?}
+    } else if action=="pause" {
         provide {PgPaused} {pg_gate(.Auto,pg_fixture_plan())?}
     } else if action=="upgrade" {
         provide {PgDiagnostic} {pg_gate(.Auto,pg_fixture_plan())?}
     } else {
-        provide {PgDiagnostic} {pg_gate(if action=="check" {.Check} else {.Auto},pg_manifest())?}
+        provide {PgDiagnostic} {pg_gate(if action=="check" {.Check} else {.Auto},pg_manifest_v1())?}
     }
 }

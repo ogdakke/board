@@ -116,7 +116,6 @@ def suite(binary, cfg):
         assert c.execute("SELECT to_regclass('public.schema_migrations') IS NULL").fetchone()[0]
     invoke(name,"auto","ok 1 1")
     assert history(name)==[(1,"postgres",v1)]
-    invoke(name,"production","ok 1 0")
     invoke(name,"check","ok 1 0")
     with connect(name) as c:
         c.execute("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('w','w','test',1)")
@@ -159,6 +158,40 @@ def suite(binary, cfg):
         assert c.execute("SELECT label FROM d3_upgrade_fixture").fetchone()==("upgrade",)
         assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("test",)
 
+    # Actual shipped OAuth v2, separately from synthetic fixture plan.
+    real="a5production";create_db(real)
+    invoke(real,"auto","ok 1 1")
+    with connect(real) as c:
+        c.execute("INSERT INTO workspaces VALUES('w','w','preserved',1)")
+    invoke(real,"production-check")
+    first=start(real,"hold")
+    try:
+        assert line(first)=="ok 1 0"
+        invoke(real,"production")
+    finally: cleanup(first)
+    wait_unlocked(real)
+    first=start(real,"production-pause")
+    try:
+        assert line(first)=="paused"
+        invoke(real,"production-check")
+        assert history(real)==[(1,"postgres",v1)]
+        with connect(real) as c:
+            assert c.execute("SELECT to_regclass('public.mcp_oauth_clients') IS NULL").fetchone()[0]
+    finally:cleanup(first)
+    wait_unlocked(real)
+    invoke(real,"check","ok 1 0")
+    invoke(real,"production","ok 2 1")
+    invoke(real,"production-check","ok 2 0")
+    invoke(real,"production","ok 2 0")
+    invoke(real,"check") # old v1-only binary cannot serve newer schema
+    assert history(real)==[(1,"postgres",v1),(2,"postgres","98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457")]
+    with connect(real) as c:
+        assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("preserved",)
+        assert c.execute("SELECT count(*) FROM mcp_oauth_clients").fetchone()==(0,)
+        c.execute("DROP INDEX mcp_oauth_code_client")
+    invoke(real,"production-check");invoke(real,"production")
+    print("D3 real PostgreSQL v1→OAuth v2 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
+
     # Independent reference, a fresh actual PG DB installed using the frozen
     # SQL rather than native runner. Check both script and catalog separately.
     oracle="d3oracle";create_db(oracle)
@@ -174,6 +207,12 @@ def suite(binary, cfg):
             for st in statements:c.execute(st)
             rr=c.execute(query).fetchall()
             assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314"
+            actual_v2=[json.loads(x) for x in re.findall(r'^            ("(?:CREATE TABLE mcp|CREATE INDEX mcp)[^\n]+"),$',runner,re.M)]
+            assert len(actual_v2)==6
+            assert digest("board-migration/postgres/v1",actual_v2)=="98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457"
+            for st in actual_v2:c.execute(st)
+            rr=c.execute(query).fetchall()
+            assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="2e30a19aa6d32dbcf8e448c1607087a6726f853203f14869549a42ac92162998"
 
     for name,stmt,admin in [
         ("d3checksum","UPDATE schema_migrations SET checksum=repeat('0',64)",False),

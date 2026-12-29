@@ -1,7 +1,13 @@
 namespace board
 
 @derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
 priv struct Input {
+    pg:Option<PgInput>,
     action:str,
     client:Option<str>,redirect:Option<str>,oauth_input:Option<str>,approved:Option<bool>,mcp_origin:Option<str>,mcp_helper:Option<str>,
     config:board.auth.google.Config,
@@ -190,12 +196,16 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let result=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),input.scopes.clone()??[],"fixture-request")?
             let o=empty()
             if result.verified is .Some(v) {
-                let t=board.db.sqlite.read(need(input.workspace)?,|scope:board.db.sqlite.Scope| -> board.auth.policy.ActorAttribution {
+                let t=board.db.sqlite.write_authorized(need(input.workspace)?,board.auth.agents.auth_locks(v),|scope:board.db.sqlite.Scope| -> board.auth.policy.ActorAttribution {
                     board.auth.agents.authorize_channel(scope,v,"fixture-request",need(input.channel)?,input.operation??"channel.read")?
                 })?
                 o.actor=.Some(t.actor_id.clone());o.credential=.Some(t.credential_id.clone());o.grant_id=t.grant_id.clone();o.on_behalf=t.on_behalf_of_user_id.clone()
             } else {o.oauth=result.response.clone()}
             o
+        },
+        "revoke_credential"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.changed=board.auth.agents.revoke_credential(h,"fixture-request",need(input.workspace)?,need(input.grant)?,need(input.credential_id)?)?;o
         },
         "revoke_grant"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
@@ -208,23 +218,8 @@ priv fn error_output(code:str) -> Output {
     let o=empty();o.error=.Some(code.clone());o
 }
 
-pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migrate.Error} {
-    provide {std.sys.Host,board.auth.trust.Native,board.db.migrate.Native} {
-        let args=std.os.args()
-        if args.len()!=3u64 {return 64u8}
-        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
-        if input.action=="init" {
-            let lock=board.db.migrate.acquire_sqlite(args[0],true)?
-            defer board.db.migrate.release_sqlite(move lock)
-            provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:5000u64)} {
-                let _=board.db.migrate.apply_sqlite(lock,.Auto)?
-            }
-            std.sys.Stdio.write_out(std.json.encode(empty()))?
-            return 0u8
-        }
-        let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
-            board.db.sqlite.configure()?
-            try {run(input,board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()})?}
+priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+            try {run(input,installation)?}
             catch {
                 board.auth.mcp.Error.InvalidInput=>error_output("INVALID_INPUT"),
                 board.auth.mcp.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
@@ -274,6 +269,38 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migra
                 board.db.sqlite.Error.InvalidInput => error_output("TEST_D1_INVALID_INPUT"),
                 _=>error_output("AUTH_UNAVAILABLE"),
             }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migrate.Error} {
+    provide {std.sys.Host,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let inst=board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()}
+        let out:Output=match input.pg {
+            .Some(pg)=>{
+                let c=board.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {board.db.postgres.Open(c)} {
+                    let (guard,_)=board.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                    board.db.migrate.verify_postgres_guard(guard)?
+                    if input.action=="init" {empty()} else {dispatch(input,inst)}
+                }
+            },
+            .None=>{
+                if input.action=="init" {
+                    let lock=board.db.migrate.acquire_sqlite(args[0],true)?
+                    defer board.db.migrate.release_sqlite(move lock)
+                    provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:5000u64)} {
+                        let _=board.db.migrate.apply_sqlite(lock,.Auto)?
+                    }
+                    empty()
+                } else {
+                    provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                        board.db.sqlite.configure()?
+                        dispatch(input,inst)
+                    }
+                }
+            },
         }
         std.sys.Stdio.write_out(std.json.encode(out))?
         0u8

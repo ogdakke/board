@@ -169,3 +169,57 @@ SIGKILL rollback and data preservation, exact catalog/marker checks.
 The root integrated server/H2 consent UI, M2 real tool dispatch, externally
 registered client interoperability Q5, production installation and public
 deployment remain separate gates.
+
+## Stage 3: PostgreSQL 18.7 equivalent durable OAuth authority
+
+The repository's D2 shared dialect facade is the single native adapter for
+both SQLite and PostgreSQL. All previously frozen SQLite v1/v2 and PG v1
+statements, checksums and catalog references remain unchanged. The new
+PostgreSQL v2 maps the same six OAuth schema statements to TEXT COLLATE "C",
+BIGINT clocks and BOOLEAN flags, preserving FK, unique session/request/client
+and one-code/one-access constraints. No fallback to SQLite, no destructive
+migration. D3 native PostgreSQL advisory lock guard installs the immutable
+migration only under exclusive migration lock, holds shared guard after
+verified catalog, and checks exact history. Version 2 checksum:
+`98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457`;
+cumulative PG18 catalog:
+`2e30a19aa6d32dbcf8e448c1607087a6726f853203f14869549a42ac92162998`
+(1132 metadata rows, independently calculated from frozen PG18.7 SQL).
+
+Native PG auth writer acquires D2 auth_clock FOR UPDATE before actual human
+credential/actor/user locks and workspace FOR UPDATE; grant and code issuance
+remain serialized while the private Authlib helper executes. D1 global read
+is PostgreSQL REPEATABLE READ READ ONLY; admission proof is not a permission.
+For delegated domain mutations, use the new A4
+`auth_locks(v:VerifiedAccess)` deriving actual credential, delegated actor,
+current immutable owner user and human actor from private verified snapshot.
+Then `board.db.sqlite.write_authorized(workspace,auth_locks(v),...)` and
+`agents.revalidate(scope,v,rid)`, resolve actual target and consume A3
+permit in that transaction. Never accept lock IDs from request input.
+A4 native manual grant lifecycle now uses global-clock lock (cross-workspace
+first-binding cannot race), verified human row locks, and workspace lock.
+Revoking a specific credential resolves scoped credential first and locks
+human and target credential rows in sorted order FOR UPDATE before workspace,
+preventing inverse lock order with domain writes. Disabling an OAuth client
+locks linked credential rows in sorted order before revoking and bumps global
+authorization epoch. Global clock prevents competing provider credential
+issuance/revocation; workspace lock protects grant/member/channel state.
+PostgreSQL OAuth flags use the existing D2 dialect helpers for BOOLEAN and
+null-safe equality, not SQLite integer or IS parameter syntax.
+
+Test commands:
+- `bash tests/d3/pg/run.sh` with `PG_NATIVE`, `LIBPQ_INCLUDE_ROOT`,
+  `LIBPQ_LIBRARY` supplied to pinned disposable PG18.7 distribution and
+  maintained libpq. Actual v1→v2 lock exclusion, process-death rollback,
+  frozen v1 marker, preserved data, idempotency, exact catalog tamper
+  rejection, and independent reference fingerprint passed.
+- `A2_PYTHON=/absolute/path/to/venv/python D2_PG_NATIVE=/path/to/pg18.7
+  D2_LIBPQ_INCLUDE=/path/to/include/postgresql sh tests/a5/durable/run.sh`.
+  Requires maintained libpq development headers/runtime plus pinned
+  A2/Authlib Python dependencies and psycopg fixture-only driver. Native
+  auth fixture runs SQLite baseline and real PostgreSQL TLS/SCRAM on
+  dedicated non-superuser database owner, no live DSN. PostgreSQL uses
+  actual D3 guard per native fixture operation and asserts no SQLite file.
+  A2 signed provider fixture, actual native A4 grant, Authlib code/PKCE flow,
+  native credential verification and locked A4 domain permit; no seeded
+  bearer. Root still owns actual H2/M2 HTTP dispatch and deployment.
