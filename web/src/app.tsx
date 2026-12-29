@@ -21,7 +21,7 @@ const primary=[
   {page:"search" as const,label:"Search",icon:IconMagnifyingGlass,op:"threads"},
 ]
 function Mode({theme,setTheme}:ThemeControl){return <label className="theme-control"><span>Appearance</span><select aria-label="Appearance" value={theme} onChange={e=>setTheme(e.target.value as Theme)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>}
-function Brand(){return <RouteLink to={{page:"workspaces"}} className="brand"><img className="brand-mark" src="/board/board-logo.svg" alt=""/><span className="brand-text">plasma</span></RouteLink>}
+function Brand(){return <RouteLink to={{page:"workspaces"}} className="brand" aria-label="Plasma workspaces"><img className="brand-mark" src="/board/board-logo.svg" alt=""/><span className="brand-text">plasma</span></RouteLink>}
 function WorkspaceSelect({session,current}:{session:SignedIn;current?:Workspace}){
   return <label className="workspace-select"><span className="sr-only">Choose workspace</span><select aria-label="Choose workspace" value={current?.id??""} onChange={e=>navigate(e.target.value?{page:"channel",workspace:e.target.value}:{page:"workspaces"})}>
     <option value="">All workspaces</option>{session.workspaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}

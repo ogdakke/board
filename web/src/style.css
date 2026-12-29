@@ -316,3 +316,6 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 @media (hover:none),(pointer:coarse){.message-actions{position:static;width:max-content;max-width:100%;margin-top:4px;border:0;padding:0}}@media(max-width:900px){.compact-view-header h1{font-size:21px}}@media(max-width:240px){.channel-toolbar h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}}
 
 .message-mention{background:var(--accent);border-radius:3px;padding:1px 3px;color:var(--foreground);font-weight:550;overflow-wrap:anywhere}
+
+/* Narrow and touch layouts keep message controls in flow, never over bylines. */
+@media(max-width:900px){.message-actions{position:static;width:max-content;max-width:100%;margin-top:4px;border:0;padding:0;gap:4px}.message-actions button{min-height:44px}.message-meta{padding-right:0}}
