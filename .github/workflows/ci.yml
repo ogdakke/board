@@ -42,3 +42,11 @@ jobs:
         run: |
           "$RUNNER_TEMP/auth-test/bin/pip" install 'jsonschema==4.26.0'
           "$RUNNER_TEMP/auth-test/bin/python" tests/c6/verify.py
+      - name: Database contract and native SQLite adapter feasibility
+        run: |
+          python3 tests/c4/sql_probe.py
+          cd tests/c4/native
+          blood pkg fetch
+          blood --frozen check
+          blood --frozen build -o "$RUNNER_TEMP/c4-native-probe"
+          "$RUNNER_TEMP/c4-native-probe" sqlite "$RUNNER_TEMP/c4-fresh.sqlite"

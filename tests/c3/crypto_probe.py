@@ -126,8 +126,10 @@ class CryptoLibraryProbe(unittest.TestCase):
         self.assertEqual(b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
                          "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
 
-    def test_tls_verifies_chain_and_hostname_by_default(self):
+    def test_tls_verifies_chain_and_hostname_with_explicit_protocol_floor(self):
         ctx = ssl.create_default_context()
+        # Do not depend on distro-specific OpenSSL minimum-version defaults.
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         self.assertTrue(ctx.check_hostname)
         self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(ctx.minimum_version >= ssl.TLSVersion.TLSv1_2)
@@ -135,6 +137,7 @@ class CryptoLibraryProbe(unittest.TestCase):
     @unittest.skipUnless("--live-google" in sys.argv, "pass --live-google for read-only public TLS probe")
     def test_live_google_discovery_and_untrusted_ca(self):
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         request = urllib.request.Request(DISCOVERY, headers={"Accept": "application/json"})
         with urllib.request.urlopen(request, timeout=10, context=ctx) as result:
             self.assertEqual(result.geturl(), DISCOVERY)

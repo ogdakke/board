@@ -72,8 +72,11 @@ python tests/c3/crypto_probe.py --live-google
 deactivate
 ```
 
-**12/12 passed** (4.896 seconds). Min TLS1.2, certificate chain and hostname
-verification enabled by default; live public Google discovery request succeeded
+**12/12 passed** (4.896 seconds). Certificate chain and hostname verification
+were enabled; the cloud image defaulted to TLS1.2 minimum. Ubuntu CI exposed
+a different minimum-version setting, so the probe now explicitly sets TLS1.2
+as the required floor. The production boundary must configure that floor too.
+Live public Google discovery request succeeded
 and rejected against empty trust store with certificate verification error.
 Live discovery had issuer https://accounts.google.com, authorization endpoint
 https://accounts.google.com/o/oauth2/v2/auth, token endpoint
