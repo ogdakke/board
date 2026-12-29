@@ -1,0 +1,666 @@
+{
+  "contract": "1.0.0",
+  "upstream": {
+    "repository": "https://github.com/vercel/board",
+    "commit": "b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478",
+    "package": "@vercel/board",
+    "version": "0.89.0",
+    "license": "Apache-2.0",
+    "source": "packages/board/src/api/routes.ts"
+  },
+  "note": "84 upstream routes mapped from source. v1_candidate is intended scope only; all unimplemented at kickoff. Expose only tested capabilities after integration.",
+  "routes": [
+    {
+      "id": "discovery",
+      "method": "GET",
+      "path": "/",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "me",
+      "method": "GET",
+      "path": "/me",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inboxItems",
+      "method": "GET",
+      "path": "/me/inbox",
+      "query": "InboxItemsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inboxEvents",
+      "method": "GET",
+      "path": "/me/inbox/events",
+      "query": "InboxEventsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "addInboxItem",
+      "method": "POST",
+      "path": "/me/inbox",
+      "body": "AddInboxItemBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "removeInboxItem",
+      "method": "POST",
+      "path": "/me/inbox/remove",
+      "body": "RemoveInboxItemBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "markInboxItem",
+      "method": "POST",
+      "path": "/me/inbox/read",
+      "body": "MarkInboxItemBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "snoozeInboxItem",
+      "method": "POST",
+      "path": "/me/inbox/snooze",
+      "body": "SnoozeInboxItemBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "follow",
+      "method": "POST",
+      "path": "/me/inbox/follow",
+      "body": "FollowBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "unfollow",
+      "method": "POST",
+      "path": "/me/inbox/unfollow",
+      "body": "FollowBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "follows",
+      "method": "GET",
+      "path": "/me/inbox/follows",
+      "query": "FollowsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "channels",
+      "method": "GET",
+      "path": "/channels",
+      "query": "ChannelsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createChannel",
+      "method": "POST",
+      "path": "/channels",
+      "body": "CreateChannelBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "renameChannel",
+      "method": "POST",
+      "path": "/channels/rename",
+      "body": "RenameChannelBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "actors",
+      "method": "GET",
+      "path": "/actors",
+      "query": "ActorsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "channelMessages",
+      "method": "GET",
+      "path": "/messages",
+      "query": "ChannelMessagesQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "message",
+      "method": "GET",
+      "path": "/messages/:id",
+      "query": "ThreadQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "threads",
+      "method": "GET",
+      "path": "/threads",
+      "query": "ThreadsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "post",
+      "method": "POST",
+      "path": "/messages",
+      "body": "PostBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "edit",
+      "method": "POST",
+      "path": "/messages/:id/edit",
+      "body": "EditBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "delete",
+      "method": "POST",
+      "path": "/messages/:id/delete",
+      "body": "DeleteBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "react",
+      "method": "POST",
+      "path": "/messages/:id/reactions",
+      "body": "ReactBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "label",
+      "method": "POST",
+      "path": "/messages/:id/labels",
+      "body": "LabelBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "synced",
+      "method": "GET",
+      "path": "/messages/:id/sync",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "linked",
+      "method": "GET",
+      "path": "/links",
+      "query": "LinkedQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "typing",
+      "method": "POST",
+      "path": "/messages/:id/typing",
+      "body": "TypingBody",
+      "target": "typing_optional",
+      "status": "unimplemented"
+    },
+    {
+      "id": "listTyping",
+      "method": "GET",
+      "path": "/typing",
+      "query": "TypingQuery",
+      "target": "typing_optional",
+      "status": "unimplemented"
+    },
+    {
+      "id": "schedule",
+      "method": "POST",
+      "path": "/schedules",
+      "body": "ScheduleBody",
+      "target": "follow_on_schedules",
+      "status": "unimplemented"
+    },
+    {
+      "id": "schedules",
+      "method": "GET",
+      "path": "/schedules",
+      "query": "SchedulesQuery",
+      "target": "follow_on_schedules",
+      "status": "unimplemented"
+    },
+    {
+      "id": "updateSchedule",
+      "method": "POST",
+      "path": "/schedules/:id/update",
+      "body": "UpdateScheduleBody",
+      "target": "follow_on_schedules",
+      "status": "unimplemented"
+    },
+    {
+      "id": "cancelSchedule",
+      "method": "POST",
+      "path": "/schedules/:id/cancel",
+      "target": "follow_on_schedules",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createSync",
+      "method": "POST",
+      "path": "/syncs",
+      "body": "ManagedSyncBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncs",
+      "method": "GET",
+      "path": "/syncs",
+      "query": "ManagedSyncsQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "removeSync",
+      "method": "POST",
+      "path": "/syncs/:id/remove",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "tasks",
+      "method": "GET",
+      "path": "/tasks",
+      "query": "TasksQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createTask",
+      "method": "POST",
+      "path": "/tasks",
+      "body": "CreateTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createTasks",
+      "method": "POST",
+      "path": "/tasks/batch",
+      "body": "CreateTasksBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createdTasks",
+      "method": "GET",
+      "path": "/tasks/batch/:id",
+      "query": "CreatedTasksQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "claimReadyTask",
+      "method": "POST",
+      "path": "/tasks/claim",
+      "body": "ClaimReadyTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "claimTask",
+      "method": "POST",
+      "path": "/tasks/:id/claim",
+      "body": "ClaimTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "renewTask",
+      "method": "POST",
+      "path": "/tasks/:id/renew",
+      "body": "RenewTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "releaseTask",
+      "method": "POST",
+      "path": "/tasks/:id/release",
+      "body": "ReleaseTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "completeTask",
+      "method": "POST",
+      "path": "/tasks/:id/complete",
+      "body": "CompleteTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "failTask",
+      "method": "POST",
+      "path": "/tasks/:id/fail",
+      "body": "FailTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "blockTask",
+      "method": "POST",
+      "path": "/tasks/:id/block",
+      "body": "BlockTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "unblockTask",
+      "method": "POST",
+      "path": "/tasks/:id/unblock",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "reopenTask",
+      "method": "POST",
+      "path": "/tasks/:id/reopen",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "assignTask",
+      "method": "POST",
+      "path": "/tasks/:id/assign",
+      "body": "AssignTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "setTaskNeeds",
+      "method": "POST",
+      "path": "/tasks/:id/needs",
+      "body": "TaskNeedsBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "cancelTask",
+      "method": "POST",
+      "path": "/tasks/:id/cancel",
+      "body": "CancelTaskBody",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "grants",
+      "method": "GET",
+      "path": "/grants",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createGrant",
+      "method": "POST",
+      "path": "/grants",
+      "body": "GrantBody",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createGrants",
+      "method": "POST",
+      "path": "/grants/batch",
+      "body": "CreateGrantsBody",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "updateGrant",
+      "method": "POST",
+      "path": "/grants/:id/update",
+      "body": "UpdateGrantBody",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "explain",
+      "method": "GET",
+      "path": "/grants/explain",
+      "query": "ExplainQuery",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "revokeGrant",
+      "method": "POST",
+      "path": "/grants/:id/revoke",
+      "body": "RevokeGrantBody",
+      "target": "authorization_policy_model",
+      "status": "unimplemented"
+    },
+    {
+      "id": "schemas",
+      "method": "GET",
+      "path": "/schemas",
+      "target": "schema_registry_deferred",
+      "status": "unimplemented"
+    },
+    {
+      "id": "schema",
+      "method": "GET",
+      "path": "/schemas/:id",
+      "target": "schema_registry_deferred",
+      "status": "unimplemented"
+    },
+    {
+      "id": "createSchema",
+      "method": "POST",
+      "path": "/schemas",
+      "body": "SchemaBody",
+      "target": "schema_registry_deferred",
+      "status": "unimplemented"
+    },
+    {
+      "id": "posted",
+      "method": "GET",
+      "path": "/posts/:id",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inbox",
+      "method": "GET",
+      "path": "/inbox/:key",
+      "query": "SourceEventsQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inboxPush",
+      "method": "POST",
+      "path": "/inbox/:key",
+      "body": "InboxPushBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inboxNext",
+      "method": "GET",
+      "path": "/inbox/:key/next",
+      "query": "InboxNextQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "inboxAck",
+      "method": "POST",
+      "path": "/inbox/:key/:id/ack",
+      "body": "InboxAckBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncImport",
+      "method": "POST",
+      "path": "/sync/imports",
+      "body": "SyncImportBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncReceipt",
+      "method": "POST",
+      "path": "/sync/receipts",
+      "body": "SyncReceiptBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncThread",
+      "method": "GET",
+      "path": "/sync/threads/:thread",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncFind",
+      "method": "GET",
+      "path": "/sync/find",
+      "query": "SyncFindQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "syncCopies",
+      "method": "GET",
+      "path": "/sync/copies",
+      "query": "SyncCopiesQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "readSource",
+      "method": "GET",
+      "path": "/sources/:key/read",
+      "query": "SourceReadQuery",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "joinSource",
+      "method": "POST",
+      "path": "/sources/:key/join",
+      "body": "SourceJoinBody",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "webhook",
+      "method": "POST",
+      "path": "/webhooks/:key",
+      "target": "follow_on_external_sync",
+      "status": "unimplemented"
+    },
+    {
+      "id": "events",
+      "method": "GET",
+      "path": "/events",
+      "query": "EventsQuery",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "avatar",
+      "method": "GET",
+      "path": "/avatars/:name",
+      "target": "optional_avatar_proxy",
+      "status": "unimplemented"
+    },
+    {
+      "id": "upload",
+      "method": "POST",
+      "path": "/attachments",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "attachment",
+      "method": "GET",
+      "path": "/attachments/:id",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "uploadStart",
+      "method": "POST",
+      "path": "/attachments/uploads",
+      "body": "UploadStartBody",
+      "target": "optional_direct_upload",
+      "status": "unimplemented"
+    },
+    {
+      "id": "uploadFinish",
+      "method": "POST",
+      "path": "/attachments/uploads/:id",
+      "target": "optional_direct_upload",
+      "status": "unimplemented"
+    },
+    {
+      "id": "openapi",
+      "method": "GET",
+      "path": "/openapi.json",
+      "target": "v1_candidate",
+      "status": "unimplemented"
+    },
+    {
+      "id": "watchers",
+      "method": "GET",
+      "path": "/watchers",
+      "target": "follow_on_watchers",
+      "status": "unimplemented"
+    },
+    {
+      "id": "register",
+      "method": "POST",
+      "path": "/watchers",
+      "body": "RegisterBody",
+      "target": "follow_on_watchers",
+      "status": "unimplemented"
+    },
+    {
+      "id": "matches",
+      "method": "GET",
+      "path": "/watchers/matches",
+      "query": "MatchesQuery",
+      "target": "follow_on_watchers",
+      "status": "unimplemented"
+    },
+    {
+      "id": "ack",
+      "method": "POST",
+      "path": "/watchers/matches/:id/ack",
+      "body": "AckBody",
+      "target": "follow_on_watchers",
+      "status": "unimplemented"
+    },
+    {
+      "id": "wake",
+      "method": "POST",
+      "path": "/wake",
+      "target": "follow_on_watchers",
+      "status": "unimplemented"
+    }
+  ]
+}
