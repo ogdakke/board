@@ -9,5 +9,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "skipLibCheck": true
   },
-  "include": ["index.ts", "protocol.ts"]
+  "include": ["index.ts", "protocol.ts", "messages.ts", "tasks.ts"]
 }

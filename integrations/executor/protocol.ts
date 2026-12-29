@@ -12,6 +12,10 @@ export const READ_TOOLS = [
   "board_workspace_get", "board_channels_list", "board_channel_messages", "board_thread_get"
 ] as const;
 export type ReadTool = typeof READ_TOOLS[number];
+const MESSAGE_TOOLS=["board_post","board_reply"] as const;
+type MessageTool=typeof MESSAGE_TOOLS[number];
+type AdapterTool=ReadTool|MessageTool|"board_task_get";
+type Profile="read"|"message"|"taskRead";
 export type Page = { limit?: number; cursor?: string };
 export type ToolArgs = {
   board_workspace_get: Record<string, never>;
@@ -98,6 +102,13 @@ function message(v:unknown):SafeRecord {
   const o=object(v);keys(o,["id","channel","thread_id","root_id","reply_to_id","actor_id","on_behalf_of","text","deleted","created_ms","revision","version"]);
   return {id:str(o.id),channel:str(o.channel),thread_id:str(o.thread_id),root_id:nullable(o.root_id,str),reply_to_id:nullable(o.reply_to_id,str),actor_id:str(o.actor_id),on_behalf_of:nullable(o.on_behalf_of,str),text:str(o.text),deleted:bool(o.deleted),created_ms:int(o.created_ms),revision:int(o.revision),version:int(o.version)};
 }
+function claim(v:unknown):SafeRecord {const o=object(v);keys(o,["actor","until_ms"]);return {actor:str(o.actor),until_ms:int(o.until_ms)};}
+function task(v:unknown):SafeRecord {const o=object(v);keys(o,["id","channel","channel_id","owner","by","assigned","needs","state","epoch","claim","blocked","result","reason","version","revision","created_ms","text"]);return {id:str(o.id),channel:str(o.channel),channel_id:str(o.channel_id),owner:str(o.owner),by:str(o.by),assigned:nullable(o.assigned,str),needs:arr(o.needs,str,512),state:str(o.state),epoch:int(o.epoch),claim:nullable(o.claim,claim),blocked:nullable(o.blocked,str),result:nullable(o.result,str),reason:nullable(o.reason,str),version:int(o.version),revision:int(o.revision),created_ms:int(o.created_ms),text:str(o.text)};}
+function messageText(v:unknown):string {if(typeof v!=="string"||!v.trim()||v.length>10000||v.includes("\0"))return inputError();return v;}
+function messageKey(v:unknown):string {if(typeof v!=="string"||!v||new TextEncoder().encode(v).length>200||v.includes("\0"))return inputError();return v;}
+export type PostArgs={channel:string;text:string;idempotencyKey:string};
+export type ReplyArgs={parent:string;text:string;after?:string;idempotencyKey:string};
+type Posted={message_id:string;replayed:boolean};
 type ResultMap = {
   board_workspace_get: { workspace: SafeRecord };
   board_channels_list: { channels: SafeRecord[]; nextCursor: string|null };
@@ -165,22 +176,26 @@ async function withClient<T>(fetcher:Fetcher,a:Auth,signal:AbortSignal,run:(c:Cl
   catch(e){if(failure)throw failure;if(e instanceof BoardFailure)throw e;return protocol();}
   finally{await client.close();}
 }
-async function validateCatalog(client:Client,signal:AbortSignal) {
+async function validateCatalog(client:Client,signal:AbortSignal,profile:Profile="read") {
   const d=client.getDiscoverResult();
   if(!d||d.resultType!=="complete"||d.cacheScope!=="private"||d.ttlMs!==0||!d.supportedVersions.includes(VERSION)||!isRecord(d.capabilities)||!isRecord(d.capabilities.tools))protocol();
   const t=await client.listTools(undefined,{signal,cacheMode:"bypass",timeout:15000});
   if((t.resultType!==undefined&&t.resultType!=="complete")||t.cacheScope!=="private"||t.ttlMs!==0||!Array.isArray(t.tools)||t.nextCursor!==undefined)protocol();
   const seen=new Set<string>();
-  const shape:Record<ReadTool,{inputs:string[];required:string[];outputs:string[]}>={
+  const shape:Record<AdapterTool,{inputs:string[];required:string[];outputs:string[]}>={
     board_workspace_get:{inputs:[],required:[],outputs:["workspace"]},
     board_channels_list:{inputs:["limit","cursor"],required:[],outputs:["channels","nextCursor"]},
     board_channel_messages:{inputs:["channel","limit","cursor"],required:["channel"],outputs:["messages","nextCursor"]},
-    board_thread_get:{inputs:["id","limit","cursor"],required:["id"],outputs:["root","replies","nextCursor"]}
+    board_thread_get:{inputs:["id","limit","cursor"],required:["id"],outputs:["root","replies","nextCursor"]},
+    board_post:{inputs:["channel","text","idempotencyKey"],required:["channel","text"],outputs:["message_id","replayed"]},
+    board_reply:{inputs:["parent","text","after","idempotencyKey"],required:["parent","text"],outputs:["message_id","replayed"]},
+    board_task_get:{inputs:["id"],required:["id"],outputs:["task"]}
   };
+  const allowed:readonly AdapterTool[]=profile==="message"?[...READ_TOOLS,...MESSAGE_TOOLS]:profile==="taskRead"?[...READ_TOOLS,"board_task_get"]:READ_TOOLS;
   for(const entry of t.tools) {
     const x=object(entry);
-    if(typeof x.name!=="string"||!READ_TOOLS.includes(x.name as ReadTool)||seen.has(x.name)||object(x.annotations).readOnlyHint!==true)protocol();
-    const expected=shape[x.name as ReadTool], i=object(x.inputSchema), o=object(x.outputSchema);
+    if(typeof x.name!=="string"||!allowed.includes(x.name as AdapterTool)||seen.has(x.name)||object(x.annotations).readOnlyHint!==!MESSAGE_TOOLS.includes(x.name as MessageTool))protocol();
+    const expected=shape[x.name as AdapterTool], i=object(x.inputSchema), o=object(x.outputSchema);
     if(i.type!=="object"||i.additionalProperties!==false||o.type!=="object"||o.additionalProperties!==false)protocol();
     keys(object(i.properties),expected.inputs);keys(object(o.properties),expected.outputs);
     const ir=i.required,or=o.required;
@@ -188,18 +203,18 @@ async function validateCatalog(client:Client,signal:AbortSignal) {
     if(!Array.isArray(or)||or.length!==expected.outputs.length||!expected.outputs.every(k=>or.includes(k)))protocol();
     seen.add(x.name);
   }
-  if(seen.size!==READ_TOOLS.length)fail("forbidden","Plasma read-only catalog is missing expected tools or the credential was granted other scopes.");
+  if(seen.size!==allowed.length)fail("forbidden","Plasma read-only catalog is missing expected tools or the credential was granted other scopes.");
   return t.tools;
 }
 /** Actual linked account check: valid native discovery + exact read-only catalog. */
 export async function verifyAccount(fetcher:Fetcher,a:Auth,signal:AbortSignal):Promise<void> {
   await withClient(fetcher,a,signal,c=>validateCatalog(c,signal));
 }
-export async function readTool<T extends ReadTool>(fetcher:Fetcher,a:Auth,tool:T,args:ToolArgs[T],signal:AbortSignal):Promise<ResultMap[T]> {
-  if(!READ_TOOLS.includes(tool))return inputError();
-  const input=normalizeInput(tool,args);
+export async function verifyMessageAccount(fetcher:Fetcher,a:Auth,signal:AbortSignal):Promise<void> {await withClient(fetcher,a,signal,c=>validateCatalog(c,signal,"message"));}
+export async function verifyTaskReadAccount(fetcher:Fetcher,a:Auth,signal:AbortSignal):Promise<void> {await withClient(fetcher,a,signal,c=>validateCatalog(c,signal,"taskRead"));}
+async function invoke(fetcher:Fetcher,a:Auth,tool:AdapterTool,input:SafeRecord,signal:AbortSignal,profile:Profile):Promise<unknown> {
   const result=await withClient(fetcher,a,signal,async c=>{
-    const catalog=await validateCatalog(c,signal);
+    const catalog=await validateCatalog(c,signal,profile);
     const toolDefinition=catalog.find(t=>t.name===tool);if(!toolDefinition)return protocol();
     return c.callTool({name:tool,arguments:input},{signal,timeout:15000,maxTotalTimeout:15000,allowInputRequired:true,toolDefinition});
   });
@@ -211,11 +226,23 @@ export async function readTool<T extends ReadTool>(fetcher:Fetcher,a:Auth,tool:T
       case "unauthorized":return fail("unauthorized","Plasma delegated credential is no longer authorized.");
       case "forbidden":return fail("forbidden","Plasma denied this delegated operation.");
       case "not_found":return fail("not_found","Plasma object was not found or is not visible.");
+      case "duplicate_id":return fail("invalid_input","Plasma idempotency key already belongs to a different operation. Do not retry with a new key until the original outcome is known.");
+      case "replay_unavailable":return fail("unavailable","Plasma write outcome is unavailable; preserve the idempotency key and verify before retrying.");
       case "invalid_request":return fail("invalid_input","Plasma refused the request or cursor; start a fresh read.");
       case "unavailable":return fail("unavailable","Plasma could not complete this read.");
       default:return protocol();
     }
   }
   keys(result,result.resultType===undefined?["content","isError","structuredContent"]:["content","resultType","isError","structuredContent"]);
-  return decodeResult(tool,result.structuredContent) as ResultMap[T];
+  return result.structuredContent;
 }
+export async function readTool<T extends ReadTool>(fetcher:Fetcher,a:Auth,tool:T,args:ToolArgs[T],signal:AbortSignal):Promise<ResultMap[T]> {
+  if(!READ_TOOLS.includes(tool))return inputError();
+  return decodeResult(tool,await invoke(fetcher,a,tool,normalizeInput(tool,args),signal,"read")) as ResultMap[T];
+}
+function posted(v:unknown):Posted {const o=object(v);keys(o,["message_id","replayed"]);return {message_id:str(o.message_id),replayed:bool(o.replayed)};}
+/** Fixed write methods only. Host approval must be attached at every caller. */
+export async function postMessage(fetcher:Fetcher,a:Auth,input:PostArgs,signal:AbortSignal):Promise<Posted> {const o=inputKeys(input,["channel","text","idempotencyKey"]);return posted(await invoke(fetcher,a,"board_post",{channel:pathInput(o.channel),text:messageText(o.text),idempotencyKey:messageKey(o.idempotencyKey)},signal,"message"));}
+export async function replyMessage(fetcher:Fetcher,a:Auth,input:ReplyArgs,signal:AbortSignal):Promise<Posted> {const o=inputKeys(input,["parent","text","after","idempotencyKey"]);const args={parent:idInput(o.parent),text:messageText(o.text),idempotencyKey:messageKey(o.idempotencyKey),...(Object.hasOwn(o,"after")?{after:idInput(o.after)}:{})};return posted(await invoke(fetcher,a,"board_reply",args,signal,"message"));}
+export async function readTask(fetcher:Fetcher,a:Auth,input:{id:string},signal:AbortSignal):Promise<{task:SafeRecord}> {const o=inputKeys(input,["id"]);const t=object(await invoke(fetcher,a,"board_task_get",{id:idInput(o.id)},signal,"taskRead"));keys(t,["task"]);return {task:task(t.task)};}
+
