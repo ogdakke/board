@@ -1,5 +1,5 @@
-Source guard: 27 Lean source files scanned
-ℹ [25/28] Built Challenge.F16Commit
+Source guard: 34 Lean source files scanned
+ℹ [18/37] Replayed Challenge.F16Commit
 info: ././././Challenge/F16Commit.lean:48:0: 'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:49:0: 'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:50:0: 'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
@@ -18,7 +18,7 @@ info: ././././Challenge/F16Commit.lean:62:0: 'Plasma.Challenge.rejectCommitDisap
 info: ././././Challenge/F16Commit.lean:63:0: 'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:64:0: 'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:65:0: 'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
-ℹ [26/28] Built Challenge.F16ModelMutants
+ℹ [19/37] Replayed Challenge.F16ModelMutants
 info: ././././Challenge/F16ModelMutants.lean:87:0: 'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:88:0: 'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:89:0: 'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
@@ -26,7 +26,20 @@ info: ././././Challenge/F16ModelMutants.lean:90:0: 'Plasma.Challenge.killsAuthor
 info: ././././Challenge/F16ModelMutants.lean:91:0: 'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:92:0: 'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
 info: ././././Challenge/F16ModelMutants.lean:93:0: 'Plasma.Challenge.killsAckMutation' does not depend on any axioms
-✔ [27/28] Built Challenge
+ℹ [20/37] Replayed Challenge.F16AmendedDisposition
+info: ././././Challenge/F16AmendedDisposition.lean:56:0: 'Plasma.Challenge.Amended.commitSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:57:0: 'Plasma.Challenge.Amended.rollbackNotDefinite' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:58:0: 'Plasma.Challenge.Amended.unknownCommitRealEffect' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:59:0: 'Plasma.Challenge.Amended.unknownRollbackNoEffect' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:60:0: 'Plasma.Challenge.Amended.unknownPublicAmbiguous' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:61:0: 'Plasma.Challenge.Amended.rollbackThenBackwardsWork' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:62:0: 'Plasma.Challenge.Amended.committedThenBackwardsNoWork' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:63:0: 'Plasma.Challenge.Amended.malformedNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:64:0: 'Plasma.Challenge.Amended.wrongEpochNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:65:0: 'Plasma.Challenge.Amended.wrongActorNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:66:0: 'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:67:0: 'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:68:0: 'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
 Build completed successfully.
 6
 16
@@ -68,6 +81,30 @@ scope-no-event-observation accepted PASS
 unknown-response-not-invented inconclusive PASS
 legacy-revival-accepted accepted PASS
 9/9 legacy mismatch, new oracle NOT_RUN
+known-expiry-seal-at-equality accepted PASS
+backward-sample-after-known-seal-denial accepted PASS
+expiry-event-once-then-reclaim accepted PASS
+stale-token-at-equality-no-effect accepted PASS
+unauthorized-proof-at-equality-no-effect accepted PASS
+definite-denial-without-seal rejected PASS
+revival-after-known-seal rejected PASS
+stale-proof-seals-others-lease rejected PASS
+duplicate-expiry rejected PASS
+wrong-renewal-rule contract_mismatch PASS
+old-contract-pin contract_mismatch PASS
+old-envelope-version unsupported_version PASS
+F10 v2: 12/12 known-commit controls passed
+known-expiry-seal-at-equality expected=accepted observed=accepted
+backward-sample-after-known-seal-denial expected=accepted observed=accepted
+expiry-event-once-then-reclaim expected=accepted observed=accepted
+stale-token-at-equality-no-effect expected=accepted observed=accepted
+unauthorized-proof-at-equality-no-effect expected=accepted observed=accepted
+definite-denial-without-seal expected=rejected observed=rejected
+revival-after-known-seal expected=rejected observed=rejected
+stale-proof-seals-others-lease expected=rejected observed=rejected
+duplicate-expiry expected=rejected observed=rejected
+passed=9 total=9
+13/13 v2; 9/9 legacy mismatch
 'Plasma.public_claim_token_independent' does not depend on any axioms
 'Plasma.clock_monotone' depends on axioms: [propext]
 'Plasma.clock_sample_floor' depends on axioms: [propext]
@@ -199,5 +236,87 @@ legacy-revival-accepted accepted PASS
 'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
 'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
 'Plasma.Challenge.killsAckMutation' does not depend on any axioms
-Kernel axiom audit: 131 named theorem reports accepted
+'Plasma.Leases.SealedExpiry.eligible_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_iff' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_exact_current' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.knownStep_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.knownStep_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.committed_step_matches_known' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.committed_expiry_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.failed_expiry_rollback_is_unavailable' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.unknown_expiry_observation_not_definite' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.unknown_expiry_distinct_hidden_effects' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.malformed_never_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.ineligible_falls_back' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.expired_seal_never_executes_work' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.wrong_binding_ineligible' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.wrong_binding_no_work_authority' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.legacy_no_authority_no_work' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.wrong_binding_no_expiry_effect' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.invalid_action_ineligible' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.invalid_expired_action_no_effect' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.sealed_valid' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_exclusive_effective_authority' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_no_authority' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_no_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.sealed_fences_epoch' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.legacy_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_no_revival' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.fenced_expire_no_event' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_work_no_event' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.reclaim_after_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.knownStep_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.knownStep_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.sealed_denial_effect_iff' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_persists_floor' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.reclaim_first_fences_old_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.legacy_denial_then_backward_revival' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_exact_deadline_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_backward_sample_does_not_revive' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_duplicate_due_expiry_denied' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_reclaim_after_seal_same_actor_token' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_reclaim_first_no_duplicate_expiry' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.predeadline_work_still_enabled' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_actor_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_token_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.stale_epoch_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_principal_cannot_seal_same_actor' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.revoked_caller_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.malformed_payload_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.invalid_renewal_duration_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.exact_deadline_renewal_seals_not_renews' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.rollback_unavailable_not_definitive' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_observations_equal_hidden_durable_effects_differ' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_committed_backward_sample_fenced' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_rolled_back_backward_sample_can_work' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.replay_sound' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.replay_complete' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.accepted_witness_legal' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.accepted_contract_pinned' depends on axioms: [propext, Quot.sound]
+'Plasma.Challenge.Amended.commitSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.rollbackNotDefinite' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownCommitRealEffect' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownRollbackNoEffect' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownPublicAmbiguous' depends on axioms: [propext]
+'Plasma.Challenge.Amended.rollbackThenBackwardsWork' depends on axioms: [propext]
+'Plasma.Challenge.Amended.committedThenBackwardsNoWork' depends on axioms: [propext]
+'Plasma.Challenge.Amended.malformedNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongEpochNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongActorNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
+Kernel axiom audit: 213 named theorem reports accepted
 Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)

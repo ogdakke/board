@@ -23,14 +23,14 @@
     {
       "id": "B4-sealed-expiry-denial",
       "sourceLocalCommit": "9d70158f598f57651dca40b4d05f8f1651615639",
-      "review": "Implementation coordinator approved direction; F0 and F16 independently reviewed exact wording. Native amended B4 behavior and new versioned oracle gate pending; legacy witnesses unchanged.",
+      "review": "Implementation coordinator approved direction; F0 and F16 independently reviewed exact wording. Native amended B4 test gate passed locally; new known-commit version checker passes independent corpus. Integrated product replay NOT_RUN; legacy witnesses unchanged.",
       "contractSha256": {
         "C2": "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232",
         "C3": "d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e",
         "C4": "4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb",
         "C8": "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26"
       },
-      "modelRule": "sealedExpiryDenial (new specification version, NOT_RUN)",
+      "modelRule": "sealedExpiryDenial (known-commit witness version 2, nonShortening only)",
       "historicalRule": "nonShortening with denied rollback"
     }
   ]

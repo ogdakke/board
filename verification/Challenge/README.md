@@ -118,3 +118,46 @@ Race sweep/reclaim must emit exactly once. New witness corpus uses explicit
 new C2 pin; never alter legacy model in place. Implementation and amended
 oracle gate require exact producer SHA, native readback and event log,
 rollback/unknown ack and backwards sample, and independent rerun.
+
+## Frozen amendment rerun
+
+F1 sealed-expiry producer 77484e36b27c2ef8cf6ec342ad736cad0046972c,
+tree da7f78c04fc44c53ed5f2e4002648a4bbf0333f7, exact model source sha256
+fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b.
+The earlier NOT_RUN entry above is superseded for abstract model evidence:
+
+- Independent exact comparator `F16AmendedReplay.lean`: **9/9** against
+  frozen model (prospective version-1 fixture shape, mandatory nonShortening
+  and exact amended pin). This comparator is a test harness, not a second
+  certified production oracle.
+- Frozen F0 v2 executable: **13/13** (same 9 controls converted only by
+  version 1 -> 2, four metadata mismatch cases), plus **9/9** historical
+  legacy mismatch reproduced. Binary SHA and individual outcomes in
+  amended-v2-results.json; Spec/SealedLeaseReplay.lean SHA256
+  4b53053033d8314a50c2d3f39545b5d84ccf878e4e16e3d38be2f11620a32c3e,
+  SealedLeaseReplayMain.lean SHA256
+  53c588ff0d7641a11ded5680fa89d2f5be87f00e026f559e14f3cbbc4ae7998d.
+- Separate abstract disposition controls **13/13**, all only propext:
+  known commit vs rollback/uncertain commit, distinct hidden durable
+  outcomes with same public unknown, backwards sample denied after commit
+  but can execute after rollback, malformed/invalid renew, wrong epoch,
+  actor, token and revocation. Syntax and exact authorization are assumptions.
+  No v2 bounded history search or native uncertainty refinement is claimed.
+- B4 independently reported its compiled native isolated fixture **8/8**
+  on ac639dc41926e93a6ca7295c808ec12e7a449365, using injected test-only
+  initial & immediate pre-CAS wall sample, actual SQLite writer, policy,
+  proof CAS, event operations, forced statement rollback and actual COMMIT
+  error classified unknown. This was reviewed as separate producer evidence;
+  F16 did not execute it or infer a lost-but-committed native case.
+
+Reproduce on combined source with frozen F1 and F10 v2:
+```sh
+lake env lean --run Challenge/F16AmendedReplay.lean evidence/f16/expiry-amendment-corpus.jsonl
+lake env lean Challenge/F16AmendedDisposition.lean
+python3 tests/f16/amendment_frozen.py .lake/build/bin/sealed-lease-replay .lake/build/bin/lease-replay evidence/f16
+```
+
+F0 integrates these seven exact amended challenge files from published
+`7ec1045f0f2fae66d4b6ff893bfdbc574c24f4be`. The final independent
+disposition source already incorporates namespace isolation; original corpus
+and all expected observations remain unchanged.

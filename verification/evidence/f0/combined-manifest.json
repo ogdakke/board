@@ -1,5 +1,5 @@
 {
-  "status": "local combined gate passed; model and exact stored native-adapter evidence only",
+  "status": "combined historical and separately versioned amended model gates passed; native adapter replay historical only; amended B4 producer native test passed separately; actual v2 service capture replay NOT_RUN",
   "baseline": "be92f53b30857519d9de415345e25e149340851f",
   "componentCommits": {
     "F0": "d30973cacf739a988a46752901c72ffba738fb76",
@@ -7,7 +7,10 @@
     "F5": "a8a25a68ad39efdf5c443b906dd502bae76366c3",
     "F12": "f4c95a791b65db4c1c712e8e6a41313920a56402",
     "F11": "49b514fa73b22e097bf0f000b14c81aa6e15b798",
-    "F16": "6e95e599c385f789e3528454acf71585653e49cd"
+    "F16": "6e95e599c385f789e3528454acf71585653e49cd",
+    "F1SealedExpiry": "77484e36b27c2ef8cf6ec342ad736cad0046972c",
+    "F0HistoricalCombined": "5ede90ca57ab8f488dd1631cf827be91f7dce2df",
+    "F16Amended": "7ec1045f0f2fae66d4b6ff893bfdbc574c24f4be"
   },
   "toolchain": "Lean 4.19.0 (6caaee842e94)",
   "sourceSha256": {
@@ -19,16 +22,16 @@
     "Spec/LeaseExplore.lean": "fb0710e3aa1a2e383e946a135216f0e7dd7aa1fe5cd8959170b1c3f2c40b4be7",
     "LeaseReplayMain.lean": "ffdcd5e3ff84d6abf2999c8ebcf1921a071b13f162e1807563c9f1c4eb910215",
     "LeaseExploreMain.lean": "979c5cb0942c3e8b47fb57209862caae06fef6d2d3700b961dd9b64802c2a0ad",
-    "check.sh": "e7dfd6c316e290cf533f6fc6a4738d6ae15bb5e9c3f8a3fcd33218e1e2348ac2",
-    "proof-inventory.tsv": "e3484cdc9b7f198cf540c910bb3a68aac5969fb429740a88db1f34f19306726e",
-    "Challenge.lean": "62c2aa6227d080e8a0872a7b2f5050252c6fc4e7e5d99532983b49867a523c63",
+    "check.sh": "3e1731d80285632c9a349b2f5a4fed3d80126696829139a96ad7133921bba55e",
+    "proof-inventory.tsv": "0b578da68c132029e800f2ddfd4a500c2861476f03a5b47d96093ddef5702d36",
+    "Challenge.lean": "62bd4654a3a3cd4b605303dc663db60c55358df6e36256669a931016cad0a60c",
     "History.lean": "ebbbbde25076aa1d80206b3e6330603e2bc188f9fa98185ca3c8af3cfab0690d",
-    "Spec.lean": "6e212d0b88cc13f4ded00ea8a6e31c6eb3621664031f05fc2b2e7ee7b4e38189",
+    "Spec.lean": "bf8670c5138afbfc45565530244df07b7401bfaa21757ecb72d30006f646c272",
     "F1/Audit.lean": "d601d5baabf78cb50960c8b1fa2520ed1dd9408a63a79d8ffeca866aaa788ab1",
     "Challenge/F16ModelMutants.lean": "3020149881eeb0fe244d2c8cd02f98fda04ba28818745ec95756e08513f1bd01",
     "Challenge/F16Commit.lean": "961a3dd883c9889b6b8333324610527b3ee31f0d10e963cbcdef0444f477ff19",
     "Challenge/F16Inventory.lean": "d655b7b211d84124428a302a85ae9cf659ce1fb3d252a51cbab41971a2e2d1b6",
-    "Spec/Audit.lean": "86d7678f33da736b82835e52e9494a579bbf26182e33ce3ea5ba4cf629801d14",
+    "Spec/Audit.lean": "a56b2301135a2fd772f70bd76104e6b4ce71b00cd49cd8ccbe2dcfaa7c1fa754",
     "History/Search.lean": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
     "History/Main.lean": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c",
     "History/Check.lean": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
@@ -40,14 +43,24 @@
     "tests/f12/validate.lean": "1fc8a6ff9a534119500ab03f268adf60609ea95b4862666665ed7bca8df187ee",
     "tests/f0/examples.lean": "b3aae7d62ef2dcda0b3f1556223886202ffa9149c3e08891715e6a12c7f5dcc7",
     "Spec/Leases/Examples.lean": "b2052ca5fde31e55cfc2a68eceaee7076409d1ed19b6262ff2d0c81d1d57b325",
-    "contracts.json": "ef1afb2db16bbafd1c20fa79fb44a6c42792ba3f0ffedcf1d947989843c19a1e",
-    "lakefile.toml": "2e0edc85b45abcd481d70d03e1201f1a01c4f2b2c4d03cb5a8d01e77078863f6"
+    "contracts.json": "224dc329e3e1ee98b4415c39417e0746c5b30ee1c7153f1ef6a076e44bb81b21",
+    "lakefile.toml": "4fefa1886096ec0e05008cb8432f0197fda9fd88f49c026f02adda5d3f55c673",
+    "SealedLeaseReplayMain.lean": "53c588ff0d7641a11ded5680fa89d2f5be87f00e026f559e14f3cbbc4ae7998d",
+    "F1/SealedExpiryAudit.lean": "508c1119888b5ea3665415891a6645a484ee242f045e47cc0248742e16a3d539",
+    "Challenge/F16AmendedReplay.lean": "c729e53f5c5acee7cde4c9030059fcd54760d0c808d7d9bcdd5813f6bb5324a5",
+    "Challenge/F16AmendedDisposition.lean": "ac20de3304e07bee52ab71abd0306fecc4633bccc475eb6282bb54235085cc91",
+    "Spec/SealedLeaseReplay.lean": "4b53053033d8314a50c2d3f39545b5d84ccf878e4e16e3d38be2f11620a32c3e",
+    "Spec/Leases/SealedExpiry.lean": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
+    "Spec/Leases/SealedExpiryExamples.lean": "dcfd3450630e130398e89fcd90b68737a3f01eed9fa404c75f4324b1f83a9e11",
+    "tests/f10/sealed.py": "737b40d73e65dc6f3838e1d21c8777cb89a233b2c99cf5817e195df224aebf33",
+    "tests/f16/amendment_frozen.py": "3990b8f5cc4dbbef599990ca066f0791105cb671c464b3fdc5cd35458343a6c0"
   },
   "binarySha256": {
     "lease-replay": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
-    "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e"
+    "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e",
+    "sealed-lease-replay": "76c5a0ee4619549068cd40741a34917f1835c92c27cc6fe0520d6fed5e768af0"
   },
-  "namedAxiomReports": 131,
+  "namedAxiomReports": 213,
   "approvedFoundationalAxioms": [
     "propext",
     "Quot.sound"
@@ -82,7 +95,21 @@
     "isolatedModelMutantsKilled": 7,
     "normalizedHistory": 17,
     "legacyPinMismatchProspectiveSealedExpiry": 9,
-    "newOracle": "NOT_RUN",
+    "newOracle": "13/13 independent final frozen v2 (9 exact, 4 metadata); legacy mismatch 9/9; separate comparator 9/9 and 13 kernel disposition controls; F0 own controls 12/12",
     "limitations": "legacy rollback denied expiry can revive proof after backward sample; actor/proof not distinct principal ownership; valid initial not genesis; F5 proposal legality assumed"
+  },
+  "sealedExpiry": {
+    "version": 2,
+    "contractC2": "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232",
+    "nativeProductLocalCommit": "ac639dc41926e93a6ca7295c808ec12e7a449365",
+    "producerNativeTests": "8/8 pass; not actual captured model replay",
+    "actualAmendedCaptureReplay": "NOT_RUN",
+    "generalModelProofReports": 46,
+    "reachableModelControls": 19,
+    "knownCommitReplayTheoremReports": 4,
+    "independentDispositionControls": 13,
+    "knownCommitOracleControls": 12,
+    "independentV2OracleControls": 13,
+    "legacyMismatchControls": 9
   }
 }

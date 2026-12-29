@@ -18,3 +18,7 @@ name = "History"
 
 [[lean_lib]]
 name = "Challenge"
+
+[[lean_exe]]
+name = "sealed-lease-replay"
+root = "SealedLeaseReplayMain"

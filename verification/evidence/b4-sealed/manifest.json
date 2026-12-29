@@ -1,0 +1,27 @@
+{
+  "productLocalCommit": "ac639dc41926e93a6ca7295c808ec12e7a449365",
+  "productTree": "1d30d2dddde418c3b902a5aec3b29d9a86c27c4c",
+  "contractLocalCommit": "9d70158f598f57651dca40b4d05f8f1651615639",
+  "contractSha256": {
+    "C2": "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232",
+    "C3": "d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e",
+    "C4": "4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb",
+    "C8": "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26"
+  },
+  "testSourceSha256": {
+    "src/main.blood": "c061a8eff413f794a2fc100093ee607a150b5cdbad3fca75939c51a973b9359c",
+    "tests/b4/test_native.py": "de1595fb4fff8a4acd665f1dc848f3a6f8daf07363465e633883b6ebf0d561f8",
+    "tests/b4/inject_clock_fixture.py": "a37bd3b86769a5d298a2a93526c463d8c6973ee2802735389664ade419d46b43",
+    "src/tasks/tasks.blood": "cc552de05dee04e76da8fbdbb94afb4a3aa078b7f3d52df3f8634476de139a19",
+    "tests/b4/main.blood": "289991f448b40f08ab0dddcba07fa153b91ac80c725cb793c7101f731ac38fee"
+  },
+  "nativeCheckSha256": "49ed562436fd72834c047b2479bf560bd6b8ddb1e75574bcb803d983768c28bb",
+  "reportedNativeTests": {
+    "passed": 8,
+    "total": 8,
+    "seconds": 17.552
+  },
+  "scope": "Native compiled B4 SQLite tests provided by implementation owner, test-only sample injection, persisted DB readback and event counts. Not F10/F11 captured observations; no derived replay witness. PostgreSQL and full integrated service gate separate.",
+  "formalReplay": "NOT_RUN",
+  "fixtureMainHashStatus": "tests/b4/main.blood fixture copied verbatim to disposable src/main.blood by run.sh; production src/main.blood not replaced"
+}

@@ -1,0 +1,16 @@
+pkg: 3 verified dependencies
+ok: check
+ok: built board.main -> /workspace/scratch/d11b6d834144/plasma-b4-integrated/tmp/tmp.pX9ERcgNdF/b4
+test_dependency_idempotency_atomic_readiness (__main__.NativeTasks.test_dependency_idempotency_atomic_readiness) ... ok
+test_real_claim_race_nonshortening_exact_expiry_fence (__main__.NativeTasks.test_real_claim_race_nonshortening_exact_expiry_fence) ... ok
+test_management_projection_and_permissions (__main__.NativeTasks.test_management_projection_and_permissions) ... ok
+test_claim_poll_prioritizes_assigned_and_recovery (__main__.NativeTasks.test_claim_poll_prioritizes_assigned_and_recovery) ... ok
+test_expiry_housekeeping_is_atomic_and_once (__main__.NativeTasks.test_expiry_housekeeping_is_atomic_and_once) ... ok
+test_delegated_grant_scope_and_root_hooks (__main__.NativeTasks.test_delegated_grant_scope_and_root_hooks) ... ok
+test_definitive_expiry_never_revives_after_backwards_sample (__main__.NativeTasks.test_definitive_expiry_never_revives_after_backwards_sample) ... ok
+test_expiry_crosses_between_scope_sample_and_cas (__main__.NativeTasks.test_expiry_crosses_between_scope_sample_and_cas) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 17.552s
+
+OK

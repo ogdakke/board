@@ -98,4 +98,13 @@ for exact assumptions, counts and new contract mismatch controls.
 [Queued work orders](work-orders.md) cover independent starts for the
 remaining model/capture domains. The approved stronger sealed-expiry
 contract has a separate proposed pin in contracts.json; legacy witnesses and
-old oracle must remain intact, and new version is not yet asserted.
+old oracle remain intact. Version 2 uses a separate executable:
+```sh
+python3 tests/f10/sealed.py .lake/build/bin/sealed-lease-replay evidence/f16/expiry-amendment-corpus.jsonl
+```
+Only the known-commit sequential witness envelope version is changed in
+the held-out corpus. Exact C2 hash and non-shortening rule are required;
+unknown commit and malformed rich payloads require the separate F1 outcome
+model and future v2 causal-history capture. Native B4 producer tests passed on
+the exact local product in [evidence/b4-sealed](evidence/b4-sealed/README.md);
+actual amended capture replay is not run. No blanket verification claim.
