@@ -1,0 +1,43 @@
+namespace board.interactions
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidEmoji, InvalidRequest, MessageNotFound, MessageDeleted, Corrupt }
+
+// A2 transport authentication incl origin/CSRF before entry, exact actor and
+// current scope from B1/A3 inside the real transaction. No client actor field.
+priv fn mutate_reaction(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,emoji:str,remove:bool) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let canonical=normalize_emoji(emoji)?
+    let bytes:[u8]=id
+    if bytes.len==0u64 || bytes.len>128u64 {fail Error.InvalidRequest}
+    for b in bytes {if b==0u8 {fail Error.InvalidRequest}}
+    let event_id=board.auth.trust.new_token()?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.MessageNotFound}
+        let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+        let t=board.workspaces.channel_target(scope,ctx,ch)?
+        t.object_id=.Some(m.message_id.clone())
+        t.owner_actor_id=.Some(m.actor_id.clone())
+        let actor=board.workspaces.consume(ctx,"reaction.write",t)?
+        if m.deleted {fail Error.MessageDeleted}
+        let .Proceed(plan)=board.events.log.begin_message(scope,.ReactionChanged,id,.None,actor.actor_id)? else {fail Error.Corrupt}
+        let changed=if remove {board.db.sqlite.remove_reaction(scope,id,canonical,actor.actor_id)?}
+                    else {board.db.sqlite.add_reaction(scope,id,canonical,actor.actor_id)?}
+        if changed {
+            // Relation uniqueness is (message, normalized emoji, exact actor).
+            // CAS update revision-independent version before one C8 event.
+            // Zero changed rows must roll back relation mutation.
+            if !board.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}
+        }
+        board.events.log.finish_message(scope,plan,changed,if changed {event_id.clone()} else {""})?
+    })?
+}
+
+pub fn add_reaction(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,emoji:str) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    mutate_reaction(p,request_id,ws,id,emoji,false)?
+}
+
+pub fn remove_reaction(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,emoji:str) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    mutate_reaction(p,request_id,ws,id,emoji,true)?
+}
