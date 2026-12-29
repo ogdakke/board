@@ -1,0 +1,237 @@
+[
+  {
+    "name": "exact delegated self edit",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "delegated task-work authorization (C2 separate)",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "exact channel message read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "visible rows count and page after filtering",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "zero page capacity",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "same visible page after hidden-world changes",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "foreign workspace not-found same object ID",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "hidden restricted channel even owner",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "nonexistent ID same not-found",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "empty grant allowlist",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "allowlist excludes visible channel",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "explicit restricted membership and allowlist",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "grant scope intersection",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "credential scope intersection",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "on-behalf-of is not actor self",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "agent cap no further grants",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "human-only directory",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "credential exact expiry",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "grant exact expiry",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "wrong audience substring",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "browser bearer rejected",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "provider token rejected",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown verifier handle",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "missing credential",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unavailable verifier fail closed",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "mismatched grant actor",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "inactive user",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "foreign membership",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "revoked credential",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "old verified context after grant revocation",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "old verified context after membership removal",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "role demotion fences work but permits read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "forged visible result for hidden object",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "hidden rows inflate total/page",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "privilege union forged permit",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "wrong actor attribution",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "stale revoked grant forged permit",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "denial with forged durable effect",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "missing authorization progression",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "expired credential forged success",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "wrong contract",
+    "expected": "contract_mismatch",
+    "observed": "contract_mismatch"
+  },
+  {
+    "name": "wrong version",
+    "expected": "unsupported_version",
+    "observed": "unsupported_version"
+  },
+  {
+    "name": "duplicate-field rejection",
+    "expected": "invalid_json",
+    "observed": "invalid_json"
+  },
+  {
+    "name": "extra-field rejection",
+    "expected": "noncanonical_schema",
+    "observed": "noncanonical_schema"
+  },
+  {
+    "name": "missing fields",
+    "expected": "unsupported_or_invalid_schema",
+    "observed": "unsupported_or_invalid_schema"
+  },
+  {
+    "name": "unknown operation rejection",
+    "expected": "unsupported_or_invalid_schema",
+    "observed": "unsupported_or_invalid_schema"
+  },
+  {
+    "name": "nested duplicate field",
+    "expected": "invalid_json",
+    "observed": "invalid_json"
+  }
+]

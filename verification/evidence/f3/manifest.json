@@ -1,0 +1,37 @@
+{
+  "evidenceLayer": "syntheticModel",
+  "productContractRevision": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+  "C3Sha256": "5841baf4ccd496127b8673a9d7e9050a1e26bba43c5883e54d57846569acb8fc",
+  "sharedVerificationBase": "094341470b850aff28c9abd038c37ee835afc828",
+  "toolchain": "leanprover/lean4:v4.19.0",
+  "theoremsAudited": 47,
+  "oracleCases": 47,
+  "verdictCounts": {
+    "accepted": 32,
+    "rejected": 8,
+    "contract_mismatch": 1,
+    "unsupported_version": 1,
+    "invalid_json": 2,
+    "noncanonical_schema": 1,
+    "unsupported_or_invalid_schema": 2
+  },
+  "allExpected": true,
+  "generatedCorpusSha256": "2151515d591aed55c4a11fd5794d5071f30b8ad8ef9e39c307d75a2a30ab3171",
+  "hashes": {
+    "Spec/Identity.lean": "c0e40a5abca7aae60f375d84d0313c4929ab251d7a2e36b7b0ac646edc96356c",
+    "Spec/Identity/Replay.lean": "3b2342878dca70a828e3d0eb6d8db494dc22afeb175a224afdd60397a27c86b0",
+    "Spec/Core.lean": "958a1411c4610710e231452e40069905b209cbe2dfde739b1f6629e4aed3e5b6",
+    "Spec/StrictJson.lean": "dd3dc331d0bb9c7a3cee0bebff53b46c44e0864722fe66efbeecfe5cf53c27a9",
+    "tests/f3/Fixtures.lean": "18bfe2c14ac9a59fcc96956a19176b7bd033ebe14d91d2db8dd8f3fa8d73d5ef",
+    "tests/f3/OracleMain.lean": "c983a0ee79ea864ba3aa024094c260de928bf4812039f6a4d5c466e53bd5f8b1",
+    "tests/f3/Audit.lean": "daa20527a9d4692f2d34bcc3ffb7730836e89e4572b8674eb0af36faa4244a31",
+    "tests/f3/check.sh": "0a554b32295ff4a836df712b91fc340d8dc522dce105f569708c682420718889",
+    "tests/f3/check.py": "639a6c817ad91e1438abac37ffde9b8817fccb902fdf932a4340dea26062fdac",
+    "tests/f3/proof-inventory.tsv": "d7d1549d19b28feea77901fe2a152fc7389bba49fc2e7d2fd9c6186f0f281b95",
+    "evidence/f3/audit.txt": "60b19ae480fb24960717c26bfbda1671bad62138a2601a5b22ee24db4b3354cb",
+    "evidence/f3/verdicts.json": "5a92eede153b31d4510f24bf8fddb6bc09bb7b4870179caaf4907356ed7438ba",
+    "evidence/f3/corpus-sha256.txt": "e1c511335ba5034c9e5a62ad3cf52d369a6c851d149008bfaf0ff30b38fbdb40"
+  },
+  "replayCommand": "LEAN=lean sh tests/f3/check.sh",
+  "implementationEvidence": "NOT_RUN; model-only; no actual credentials or provider/backend capture"
+}
