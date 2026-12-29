@@ -1,0 +1,140 @@
+namespace board
+
+@derive(std.Json)
+priv struct Input {
+    action:str,
+    config:board.auth.google.Config,
+    enrollment:Option<str>,
+    proof:Option<str>,
+    workspace:Option<str>,
+    session:Option<str>,
+    csrf:Option<str>,
+    origin:Option<str>,
+    state:Option<str>,
+    binding:Option<str>,
+    code:Option<str>,
+    email:Option<str>,
+    issuer:Option<str>,
+    subject:Option<str>,
+    role:Option<str>,
+    invite_id:Option<str>,
+}
+
+@derive(std.Json)
+priv struct Output {
+    error:Option<str>,
+    token:Option<str>,
+    url:Option<str>,
+    binding:Option<str>,
+    csrf:Option<str>,
+    user:Option<str>,
+    actor:Option<str>,
+    credential:Option<str>,
+    invite_id:Option<str>,
+    workspaces:Vec<str>,
+}
+
+priv fn empty() -> Output {
+    Output {error:.None,token:.None,url:.None,binding:.None,csrf:.None,user:.None,actor:.None,credential:.None,invite_id:.None,workspaces:[]}
+}
+
+priv fn show_principal(p:board.auth.accounts.Principal) -> Output {
+    let o=empty()
+    o.user=.Some(p.user_id.clone())
+    o.actor=.Some(p.actor_id.clone())
+    o.credential=.Some(p.credential_id.clone())
+    o
+}
+
+priv fn show_issue(s:board.auth.accounts.IssuedSession) -> Output {
+    let o=show_principal(s.principal)
+    o.token=.Some(s.session_handle.clone())
+    o.csrf=.Some(s.csrf_token.clone())
+    o
+}
+
+priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
+    let .Some(s)=a else {fail board.auth.accounts.Error.InvalidInput}
+    s.clone()
+}
+
+priv fn schema() needs {sql.Db} fails {sql.Error} {
+    let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
+        for s in board.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
+        0
+    })?
+}
+
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let c=input.config
+    match input.action {
+        "init" => {schema()?;empty()},
+        "seed" => {
+            let proof=board.auth.accounts.seed_bootstrap(installation,c)?
+            let o=empty();o.token=.Some(proof.token.clone());o
+        },
+        "start" => {
+            let e:board.auth.accounts.Enrollment=match input.enrollment {
+                .Some("bootstrap")=>.Bootstrap {token:need(input.proof)?},
+                .Some("invite")=>.Invite {workspace_id:need(input.workspace)?,token:need(input.proof)?},
+                .None=>.ExistingOnly,
+                _=>fail board.auth.accounts.Error.InvalidInput,
+            }
+            let b=board.auth.accounts.start_sign_in(installation,c,e)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "finish" => show_issue(board.auth.accounts.finish_login(installation,c,need(input.state)?,need(input.binding)?,need(input.code)?,input.session)?),
+        "link" => {
+            let b=board.auth.accounts.start_link(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "auth" => show_principal(board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?),
+        "workspaces" => {
+            let p=board.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let after=input.workspace ?? ""
+            let records=board.auth.accounts.list_user_workspaces(p,after,100i64)?
+            let o=empty()
+            for item in records { o.workspaces.push(item.workspace_id.clone()) }
+            o
+        },
+        "unsafe" => show_principal(board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?),
+        "logout" => {board.auth.accounts.revoke_session(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?;empty()},
+        "invite" => {
+            let inv=board.auth.accounts.issue_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.role)?,board.db.sqlite.InvitationTarget {issuer:input.issuer.clone(),subject:input.subject.clone(),verified_email:input.email.clone()})?
+            let o=empty();o.token=.Some(inv.token.clone());o.invite_id=.Some(inv.invitation_id.clone());o
+        },
+        "revoke_invite" => {board.auth.accounts.revoke_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.invite_id)?)?;empty()},
+        _=>fail board.auth.accounts.Error.InvalidInput,
+    }
+}
+
+priv fn error_output(code:str) -> Output {
+    let o=empty();o.error=.Some(code.clone());o
+}
+
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error} {
+    provide {std.sys.Host} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+            board.db.sqlite.configure()?
+            try {run(input,board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()})?}
+            catch {
+                board.auth.accounts.Error.AuthRequired => error_output("AUTH_REQUIRED"),
+                board.auth.accounts.Error.InvalidCredential => error_output("INVALID_CREDENTIAL"),
+                board.auth.accounts.Error.ExpiredCredential => error_output("EXPIRED_CREDENTIAL"),
+                board.auth.accounts.Error.RevokedCredential => error_output("REVOKED_CREDENTIAL"),
+                board.auth.accounts.Error.LoginReplay => error_output("LOGIN_REPLAY"),
+                board.auth.accounts.Error.NotFound => error_output("NOT_FOUND"),
+                board.auth.accounts.Error.Forbidden => error_output("FORBIDDEN"),
+                board.auth.accounts.Error.Conflict => error_output("CONFLICT"),
+                board.auth.accounts.Error.InvalidInput => error_output("INVALID_INPUT"),
+                board.auth.accounts.Error.AuthUnavailable => error_output("AUTH_UNAVAILABLE"),
+                _=>error_output("AUTH_UNAVAILABLE"),
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}
