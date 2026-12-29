@@ -88,8 +88,17 @@ pub fn configure() needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
     check_writer(id)?
 }
 
-priv fn previous_clock(id: u64,ws: str) -> i64 needs { sql.Db } fails { sql.Error } {
-    scalar<i64>(id,sql"SELECT last_wall_ms FROM stream_heads WHERE workspace_id=$ws")?
+priv fn previous_clock(id: u64,ws: str) -> i64 needs { sql.Db } fails { sql.Error,Error } {
+    let workspace_wall=match try scalar<i64>(id,sql"SELECT last_wall_ms FROM stream_heads WHERE workspace_id=$ws") {
+        .Ok(v)=>v,
+        .Err(sql.Error.NotFound)=>{
+            if scalar<i64>(id,sql"SELECT count(*) FROM workspaces WHERE workspace_id=$ws")?!=0 { fail Error.Corrupt }
+            fail sql.Error.NotFound
+        },
+        .Err(e)=>fail e,
+    }
+    let global_wall=scalar<i64>(id,sql"SELECT last_wall_ms FROM auth_clock WHERE singleton=1")?
+    if workspace_wall>global_wall { workspace_wall } else { global_wall }
 }
 
 priv fn sampled_clock(id: u64, previous: i64) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -99,7 +108,7 @@ priv fn sampled_clock(id: u64, previous: i64) -> i64 needs { sql.Db } fails { sq
 }
 
 @inline
-pub fn read<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,E } {
+pub fn read<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
     let id=sql.Db.begin(.ReadOnly)?
     let closed = false
     defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
@@ -136,7 +145,7 @@ pub fn create_workspace<T>(ws: str, slug: str, display: str, body: |Scope| -> T 
     let closed = false
     defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
     check_writer(id)?
-    let now=sampled_clock(id,0)?
+    let now=global_clock(id)?
     let _=statement(id,sql"INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES($ws,$slug,$display,$now)")?
     let _=statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?
     let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true }
@@ -152,4 +161,27 @@ pub fn head(scope: Scope) -> Head needs { sql.Db } fails { sql.Error } {
     let h=one<Head>(scope,sql"SELECT last_seq, retention_floor, last_wall_ms FROM stream_heads WHERE workspace_id=$ws")?
     let .Some(value)=h else { fail sql.Error.NotFound }
     value
+}
+
+// E2 binds cursor scope to durable authorization epoch. Any workspace policy
+// change (including expansions) invalidates checkpoints for this workspace.
+pub fn authorization_epoch(scope:Scope) -> i64 needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM stream_heads WHERE workspace_id=$ws")?
+}
+
+pub fn bump_authorization_epoch(scope:Scope) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"UPDATE stream_heads SET auth_epoch=auth_epoch+1 WHERE workspace_id=$ws AND auth_epoch<9223372036854775807")?)?
+}
+
+pub struct AuthorizationEpochs {
+    pub workspace:i64,
+    pub global:i64,
+}
+
+// E2 should bind both counters, rather than only the workspace counter;
+// global identity deactivation/reactivation can affect every workspace.
+pub fn auth_epochs(scope:Scope) -> AuthorizationEpochs needs { sql.Db } fails { sql.Error } {
+    AuthorizationEpochs { workspace:authorization_epoch(scope)?,global:scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM auth_clock WHERE singleton=1")? }
 }

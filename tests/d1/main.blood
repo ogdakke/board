@@ -27,7 +27,12 @@ fn append(scope:board.db.sqlite.Scope,id:str,kind:str,subject:str,actor:str) -> 
 
 fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     initial_schema()?
+    board.db.sqlite.global_write(|scope:board.db.sqlite.GlobalScope| -> () {
+        board.db.sqlite.seed_bootstrap_enrollment(scope,D1,board.db.sqlite.global_now(scope)+60000)?
+    })?
     board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> () {
+        assert board.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
+        assert !board.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
         add_person(scope,"alice","a","ca")?
         add_person(scope,"bob","b","cb")?
         board.db.sqlite.insert_channel(scope,"public","public","workspace")?
@@ -116,6 +121,86 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     })?
 }
 
+fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+    board.db.sqlite.global_write(|scope:board.db.sqlite.GlobalScope| -> () {
+        let now=board.db.sqlite.global_now(scope)
+        board.db.sqlite.global_insert_user(scope,"global-user","Global Fixture")?
+        board.db.sqlite.global_insert_actor(scope,board.db.sqlite.Actor { actor_id:"global-actor",kind:"human",user_id:.Some("global-user"),handle:"global",display_name:"Global",avatar:.None,active:true })?
+        board.db.sqlite.link_identity(scope,board.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:"fixture-sub",user_id:"global-user",provider:"google" })?
+        board.db.sqlite.create_login_attempt(scope,board.db.sqlite.LoginAttempt { attempt_id:"attempt",state_digest:D1,nonce_digest:D2,browser_binding_digest:D1,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"link",initiating_user_id:.Some("global-user"),consumed_ms:.None })?
+        let .Some(a)=board.db.sqlite.login_attempt(scope,D1)? else { fail sql.Error.NotFound }
+        assert a.intent=="link" && a.initiating_user_id==.Some("global-user")
+        assert board.db.sqlite.consume_login_attempt(scope,a)?
+        assert !board.db.sqlite.consume_login_attempt(scope,a)?
+        board.db.sqlite.create_browser_session(scope,board.db.sqlite.Credential { credential_id:"browser",actor_id:"global-actor",kind:"browser-session",audience:"fixture",scopes_json:"[]",expires_ms:now+120000,revoked_ms:.None,workspace_id:.None,grant_id:.None },D2,now+60000)?
+        let .Some(c)=board.db.sqlite.lookup_credential(scope,D2)? else { fail sql.Error.NotFound }
+        assert c.kind=="browser-session"
+        assert board.db.sqlite.refresh_browser_session(scope,"browser",now+60000,now+90000)?
+        assert !board.db.sqlite.refresh_browser_session(scope,"browser",now+60000,now+100000)?
+        assert board.db.sqlite.revoke_global_credential(scope,"browser","global-actor")?
+        assert !board.db.sqlite.refresh_browser_session(scope,"browser",now+90000,now+100000)?
+    })?
+    board.db.sqlite.global_read(|scope:board.db.sqlite.GlobalScope| -> () {
+        let .Some(i)=board.db.sqlite.identity(scope,"https://accounts.google.com","fixture-sub")? else { fail sql.Error.NotFound }
+        assert i.user_id=="global-user"
+        let .Some(a)=board.db.sqlite.user_actor(scope,"global-user")? else { fail sql.Error.NotFound }
+        assert a.actor_id=="global-actor"
+        let .Some(c)=board.db.sqlite.lookup_credential(scope,D2)? else { fail sql.Error.NotFound }
+        assert c.revoked_ms is .Some(_)
+    })?
+    board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> () {
+        let epoch=board.db.sqlite.authorization_epoch(scope)?
+        assert board.db.sqlite.add_channel_access(scope,"private","a")?
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+1
+        assert !board.db.sqlite.add_channel_access(scope,"private","a")?
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+1
+        assert board.db.sqlite.remove_channel_access(scope,"private","a")?
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+2
+        board.db.sqlite.insert_actor(scope,board.db.sqlite.Actor { actor_id:"agent",kind:"agent",user_id:.None,handle:"agent",display_name:"Agent",avatar:.None,active:true })?
+        let now=board.db.sqlite.clock_ms(scope)
+        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:now+60000,revoked_ms:.None })?
+        assert board.db.sqlite.add_grant_channel(scope,"grant","public")?
+        assert board.db.sqlite.auth_grant_channel(scope,"grant","public")?
+        assert board.db.sqlite.revoke_grant(scope,"grant")?
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+5
+        board.db.sqlite.create_invitation(scope,"invite",D1,"member",now+60000)?
+        assert board.db.sqlite.consume_invitation(scope,"invite",D1)?
+        assert !board.db.sqlite.consume_invitation(scope,"invite",D1)?
+        board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent { attachment_id:"file",owner_actor_id:"a",channel_id:"public",object_key:"objects/v1/ab/ab000000000000000000000000000000",name:"fixture.txt",media_type:"text/plain",expected_size:.None,expected_checksum:.None,expires_ms:now+60000 })?
+        let .Some(f)=board.db.sqlite.attachment(scope,"file")? else { fail sql.Error.NotFound }
+        assert f.status=="pending" && f.size is .None && f.checksum is .None
+        assert !board.db.sqlite.link_attachment(scope,"file","a","task")?
+        assert board.db.sqlite.finalize_upload(scope,"file","a",f.object_key,5,D2)?
+        assert !board.db.sqlite.finalize_upload(scope,"file","a",f.object_key,5,D2)?
+        assert !board.db.sqlite.link_attachment(scope,"file","a","private-msg")?
+        assert board.db.sqlite.link_attachment(scope,"file","a","task")?
+        let files=board.db.sqlite.attached_to(scope,"task",10)?
+        assert files.len()==1u64 && files[0].size==.Some(5)
+        assert board.db.sqlite.labels(scope,"task",10)?.len()==1u64
+        assert board.db.sqlite.reactions(scope,"task",10)?.len()==1u64
+        assert board.db.sqlite.add_mention(scope,"task","b")?
+        assert !board.db.sqlite.add_mention(scope,"task","b")?
+        assert board.db.sqlite.set_follow(scope,"a","channel","public",false)?
+        assert !board.db.sqlite.set_follow(scope,"a","channel","public",false)?
+        assert board.db.sqlite.set_follow(scope,"a","channel","public",true)?
+        assert board.db.sqlite.follows(scope,"a","","",10)?.len()==1u64
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox1",root_id:"task",reply_id:.None,reasons_json:"[]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox2",root_id:"private-msg",reply_id:.None,reasons_json:"[]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
+        let page=board.db.sqlite.inbox_page(scope,"a",["public"],board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
+        assert page.len()==1u64 && page[0].item_id=="inbox1"
+        assert board.db.sqlite.inbox_page(scope,"b",["public"],board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?.len()==0u64
+        assert board.db.sqlite.list_ready(scope,"a",["public"],10)?.len()==2u64
+        assert board.db.sqlite.list_visible_channels(scope,["public"],"",10)?.len()==1u64
+        let page_tasks=board.db.sqlite.list_tasks(scope,["public"],board.db.sqlite.TaskFilter { state:.Some("ready"),owner:.Some("alice"),actor:.None,assigned:.None },board.db.sqlite.TimelineKey { ms:0,id:"" },10)?
+        assert page_tasks.len()==2u64
+    })?
+    board.db.sqlite.read("beta", |scope:board.db.sqlite.Scope| -> () {
+        assert board.db.sqlite.attachment(scope,"file")? is .None
+        assert board.db.sqlite.auth_grant(scope,"grant")? is .None
+        assert board.db.sqlite.inbox_item(scope,"a","inbox1")? is .None
+    })?
+}
+
 fn claim_once(actor:str,digest:str) -> bool needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> bool {
         let .Some(proof)=board.db.sqlite.lease_proof(scope,"task")? else { fail sql.Error.NotFound }
@@ -170,6 +255,7 @@ pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error } {
                     board.db.sqlite.configure()?
                     setup()?
                     verify_base()?
+                    verify_extended()?
                     expiry()?
                 }
             }
@@ -179,6 +265,7 @@ pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error } {
                 if args[0]=="setup" {
                     setup()?
                     verify_base()?
+                    verify_extended()?
                 } else if args[0]=="claim-a" || args[0]=="claim-b" {
                     let won=if args[0]=="claim-a" {claim_once("a",D1)?} else {claim_once("b",D2)?}
                     if won { std.sys.Stdio.eprintln("won") } else { std.sys.Stdio.eprintln("lost") }

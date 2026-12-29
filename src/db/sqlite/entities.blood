@@ -118,6 +118,7 @@ pub fn insert_channel(scope:Scope,id:str,path:str,visibility:str) needs { sql.Db
     let ws=scope.workspace_id
     let now=scope.now_ms
     require_one(execute(scope,sql"INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES($ws,$id,$path,$now,$visibility)")?)?
+    bump_authorization_epoch(scope)?
 }
 
 pub fn rename_channel(scope:Scope,id:str,old_path:str,new_path:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -133,11 +134,14 @@ pub fn membership(scope:Scope,user_id:str) -> Option<Membership> needs { sql.Db 
 pub fn insert_membership(scope:Scope,m:Membership) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     require_one(execute(scope,sql"INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES($ws,${m.user_id},${m.membership_id},${m.role},${m.active})")?)?
+    bump_authorization_epoch(scope)?
 }
 
-pub fn change_membership(scope:Scope,user_id:str,old_role:str,old_active:bool,role:str,active:bool) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn change_membership(scope:Scope,user_id:str,old_role:str,old_active:bool,role:str,active:bool) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    execute(scope,sql"UPDATE memberships SET role=$role,active=$active WHERE workspace_id=$ws AND user_id=$user_id AND role=$old_role AND active=$old_active")? == 1
+    let changed=execute(scope,sql"UPDATE memberships SET role=$role,active=$active WHERE workspace_id=$ws AND user_id=$user_id AND role=$old_role AND active=$old_active")? == 1
+    if changed { bump_authorization_epoch(scope)? }
+    changed
 }
 
 pub fn channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -145,14 +149,18 @@ pub fn channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { s
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
 }
 
-pub fn add_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn add_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    execute(scope,sql"INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES($ws,$channel_id,$actor_id) ON CONFLICT DO NOTHING")? == 1
+    let changed=execute(scope,sql"INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES($ws,$channel_id,$actor_id) ON CONFLICT DO NOTHING")? == 1
+    if changed { bump_authorization_epoch(scope)? }
+    changed
 }
 
-pub fn remove_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn remove_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    execute(scope,sql"DELETE FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
+    let changed=execute(scope,sql"DELETE FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
+    if changed { bump_authorization_epoch(scope)? }
+    changed
 }
 
 // Actor, credential and user lookup are internal auth revalidation primitives,
@@ -195,10 +203,12 @@ pub fn insert_credential(scope:Scope,c:Credential,digest_or_issuer_ref:str) need
     require_one(execute(scope,sql"INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id,digest_or_issuer_ref) VALUES(${c.credential_id},${c.actor_id},${c.kind},${c.audience},${c.scopes_json},${c.expires_ms},${c.revoked_ms},${c.workspace_id},${c.grant_id},$digest_or_issuer_ref)")?)?
 }
 
-pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"UPDATE credentials SET revoked_ms=$now WHERE credential_id=$credential_id AND actor_id=$actor_id AND (workspace_id IS NULL OR workspace_id=$ws) AND revoked_ms IS NULL")? == 1
+    let changed=execute(scope,sql"UPDATE credentials SET revoked_ms=$now WHERE credential_id=$credential_id AND actor_id=$actor_id AND (workspace_id IS NULL OR workspace_id=$ws) AND revoked_ms IS NULL")? == 1
+    if changed { bump_authorization_epoch(scope)? }
+    changed
 }
 
 pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { sql.Error } {
@@ -282,4 +292,39 @@ pub fn set_label(scope:Scope,id:str,key:str,value:str) -> bool needs { sql.Db } 
 pub fn unset_label(scope:Scope,id:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     execute(scope,sql"DELETE FROM labels WHERE workspace_id=$ws AND message_id=$id AND key=$key")? == 1
+}
+
+@derive(sql.Row)
+pub struct Workspace {
+    pub workspace_id:str,
+    pub slug:str,
+    pub display_name:str,
+    pub created_ms:i64,
+}
+
+pub fn workspace_record(scope:Scope) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Workspace>(scope,sql"SELECT workspace_id,slug,display_name,created_ms FROM workspaces WHERE workspace_id=$ws")?
+}
+
+pub fn list_memberships(scope:Scope,after_id:str,limit:i64) -> Vec<Membership> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Membership>(scope,sql"SELECT membership_id,user_id,role,active FROM memberships WHERE workspace_id=$ws AND membership_id>$after_id ORDER BY membership_id LIMIT $limit")?
+}
+
+pub fn update_channel_visibility(scope:Scope,id:str,expected:str,visibility:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let changed=execute(scope,sql"UPDATE channels SET visibility=$visibility WHERE workspace_id=$ws AND channel_id=$id AND visibility=$expected AND visibility<>$visibility")?==1
+    if changed { bump_authorization_epoch(scope)? }
+    changed
+}
+
+// Consumer must use permission-filtered list for client-facing pagination.
+pub fn list_visible_channels(scope:Scope,authorized_channels:Vec<str>,after_path:str,limit:i64) -> Vec<Channel> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    if authorized_channels.len()==0u64 { return [] }
+    if authorized_channels.len()>500u64 { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(authorized_channels)} AND path>$after_path ORDER BY path LIMIT $limit")?
 }

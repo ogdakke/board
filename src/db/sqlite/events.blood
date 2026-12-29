@@ -49,7 +49,7 @@ pub fn append_event(scope:Scope,e:EventInput) -> i64 needs { sql.Db } fails { sq
 // Internal E2 scan only: unfiltered rows are not client-safe. E2 applies
 // current auth/policy and event filter, and signs cursor at *actual* scan point.
 pub fn scan_events(scope:Scope,after:i64,limit:i64) -> EventScan needs { sql.Db } fails { sql.Error,Error } {
-    check_limit(limit)?
+    if limit<1 || limit>1024 { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let h=head(scope)?
     if after<h.retention_floor { fail Error.CursorExpired }

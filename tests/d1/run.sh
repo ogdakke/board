@@ -16,5 +16,5 @@ cp -R "$root/src/db/sqlite" "$out/src/db/"
 cd "$out"
 blood pkg fetch
 blood --frozen check
-blood --frozen build -o "$out/d1"
+blood --frozen build --dev -o "$out/d1"
 python3 "$here/native_race.py" "$out/d1" "$out"
