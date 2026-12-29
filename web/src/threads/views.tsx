@@ -16,17 +16,17 @@ export type Context={api:BoardApi;actorId:string;dark:boolean;onSessionEnd:()=>v
 const rootRoute=(workspace:string,id:string,task=false)=>({page:task?"task" as const:"thread" as const,workspace,root:id})
 const snippet=(text:string)=>text.replace(/\s+/g," ").trim().slice(0,200)||"(No text)"
 function titleOf(m:Message){return m.deleted?"Message deleted":(m.text.split("\n")[0].replace(/^#+\s+/,"").slice(0,120)||"Attachment")}
-export function ThreadList({items,workspace}:{items:Summary[];workspace:string}){
-  return <ul className="thread-list" aria-label="Threads">{items.map(row=>{
-    const m=row.message,last=row.last??m
+export function ThreadList({items,workspace,channelContext=false,compact=false}:{items:Summary[];workspace:string;channelContext?:boolean;compact?:boolean}){
+  return <ul className={"thread-list "+(compact?"compact-list":"")} aria-label={compact?"Tasks":"Threads"}>{items.map(row=>{
+    const m=row.message,last=row.last??m,title=titleOf(m)
+    const remainder=m.deleted?"":m.text.split("\n").slice(1).join(" ").replace(/\s+/g," ").trim().slice(0,200)
     return <li key={m.id}><RouteLink className="thread-row" to={rootRoute(workspace,m.id,!!m.task)}>
       <ActorAvatar message={m}/>
-      <div className="thread-summary"><div className="row-meta"><span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span><Time value={last.createdAt}/></div>
-        <div className="row-title"><strong>{titleOf(m)}</strong>{m.task&&<StateBadge state={m.task.state}/>}</div>
-        <p>{m.deleted?"Deleted root":snippet(m.text)}</p>
-        <div className="row-meta"><span>{authorName(m)}</span><span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}</div>
+      <div className="thread-summary">
+        <div className="row-title"><strong>{title}</strong>{m.task&&<StateBadge state={m.task.state}/>}</div>
+        {!compact&&remainder&&<p>{remainder}</p>}
+        <div className="row-meta">{!channelContext&&<span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span>}<span>{authorName(m)}</span>{row.replies>0&&<span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>}{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}<Time value={last.createdAt}/></div>
       </div>
-      <IconArrowRight className="row-arrow" aria-hidden="true"/>
     </RouteLink></li>
   })}</ul>
 }
@@ -66,12 +66,12 @@ export function ChannelView({ctx,path}:{ctx:Context;path?:string}){
   const [extra,setExtra]=useState<Summary[]>([]),[cursor,setCursor]=useState<string|null|undefined>()
   const load=useAction(ctx.onSessionEnd)
   useEffect(()=>{setExtra([]);setCursor(undefined)},[path,view.kind,view.kind==="value"?view.data.cursor:undefined])
-  return <><header className="page-header"><div><div className="eyebrow">Channel</div><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1><p>{path?"A room for durable conversations.":"Choose a channel from the workspace."}</p></div><div className="button-row"><Button variant="ghost" onClick={reload} aria-label="Refresh"><IconArrowsClockwise aria-hidden="true"/></Button></div></header>
+  return <><header className="page-header"><div><div className="eyebrow">Channel</div><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{!path&&<p>Choose a channel from the workspace.</p>}</div><div className="button-row"><Button variant="ghost" onClick={reload} aria-label="Refresh"><IconArrowsClockwise aria-hidden="true"/></Button></div></header>
     {path&&<div className="new-post"><Composer ctx={ctx} channel={path} onSent={reload}/></div>}
     {!path?<Empty title="Select a channel" description="Your authorized channels are in the navigation." icon={<IconHash size={24} aria-hidden="true"/>}/>:<ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
       const older=cursor===undefined?data.older:cursor
-      return <><div className="section-head"><h2>Threads</h2><span className="muted">{rows.length} shown</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id}/>:<Empty title="No threads yet" description="A new conversation will appear here when posted."/>}
+      return <><div className="section-head"><h2>Threads</h2><span className="muted">{rows.length} shown</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} channelContext/>:<Empty title="No threads yet" description="A new conversation will appear here when posted."/>}
       {older&&<div className="pagination"><Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.threads(s,{channel:path,before:older}),r=>{setExtra(e=>[...e,...r.threads]);setCursor(r.older??null)})}>Load older</Button></div>}{!!load.error&&<ErrorNote error={load.error}/>}</>
     }}</ViewState>}
   </>

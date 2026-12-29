@@ -48,7 +48,7 @@ svg{display:inline-block;vertical-align:middle;flex-shrink:0}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .skip-link{position:fixed;top:8px;left:8px;z-index:10;transform:translateY(-200%);background:var(--background);padding:12px;border:1px solid var(--input)}
 .skip-link:focus{transform:none}
-.app-frame{display:grid;grid-template-columns:244px minmax(0,1fr);height:100dvh;min-height:0;max-width:100%;overflow:hidden}
+.app-frame{display:grid;grid-template-columns:228px minmax(0,1fr);height:100dvh;min-height:0;max-width:100%;overflow:hidden}
 .sidebar{display:flex;flex-direction:column;min-height:0;background:var(--sidebar);border-right:1px solid var(--border);padding:14px 12px 10px;overflow:hidden}
 .sidebar-top{padding:0 4px;display:grid;gap:14px;margin-bottom:16px}
 .brand{display:inline-flex;align-items:center;gap:9px;min-height:44px;width:fit-content}
@@ -87,7 +87,7 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 .sidebar.collapsed .brand-text,.sidebar.collapsed .workspace-select,.sidebar.collapsed .nav-item span,.sidebar.collapsed .nav-section-label,.sidebar.collapsed .nav-message,.sidebar.collapsed .channel-nav-list,.sidebar.collapsed .account-label,.sidebar.collapsed .theme-control,.sidebar.collapsed .sidebar-footer [data-slot=button]{display:none}
 .sidebar.collapsed .nav-item{justify-content:center;padding:8px;width:44px}
 .main-shell{min-width:0;display:flex;flex-direction:column;min-height:0;background:var(--background)}
-.app-header{height:58px;min-height:58px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 20px;gap:12px;background:var(--background)}
+.app-header{height:52px;min-height:52px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 20px;gap:12px;background:var(--background)}
 .header-desktop,.header-mobile{display:flex;align-items:center;gap:9px;min-width:0;font-size:13px}
 .header-desktop{overflow:hidden}.header-desktop [data-slot=button]{min-width:42px;padding:0;min-height:42px}
 .header-mobile{display:none}
@@ -98,11 +98,11 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 .header-end{display:flex;align-items:center;color:var(--muted-foreground);gap:7px;font-size:12px;white-space:nowrap}
 .status-dot{height:7px;width:7px;border-radius:50%;background:var(--success)}
 .main-content{flex:1;min-height:0;overflow:auto;outline:none!important;scrollbar-gutter:stable}
-.content-inner{max-width:1040px;margin:0 auto;padding:32px 32px 40px;min-width:0}
-.page-header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+.content-inner{max-width:1040px;margin:0 auto;padding:24px 28px 40px;min-width:0}
+.page-header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:18px}
 .page-header>div:first-child{min-width:0;flex:1}
 .eyebrow{font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.09em;color:var(--muted-foreground);margin-bottom:5px}
-.page-header h1,.gate-card h1{font-size:30px;font-weight:720;letter-spacing:-1.1px;line-height:1.2;overflow-wrap:anywhere}
+.page-header h1,.gate-card h1{font-size:26px;font-weight:680;letter-spacing:-.7px;line-height:1.2;overflow-wrap:anywhere}
 .page-header p{margin-top:7px;color:var(--muted-foreground);font-size:14px}
 .heading-hash{color:var(--muted-foreground);font-weight:500}
 .section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0;padding:10px 0;border-bottom:1px solid var(--border)}
@@ -112,14 +112,14 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 .new-post{margin-bottom:18px}
 .thread-list{list-style:none;margin:0;padding:0;min-width:0}
 .thread-list>li{border-bottom:1px solid var(--border)}
-.thread-row{display:flex;align-items:flex-start;gap:12px;padding:14px 8px;min-width:0;border-radius:6px;min-height:76px;text-align:left}
+.thread-row{display:flex;align-items:flex-start;gap:12px;padding:10px 6px;min-width:0;border-radius:5px;min-height:58px;text-align:left}
 .thread-row:hover{background:var(--canvas)}
-.thread-summary{min-width:0;flex:1;display:grid;gap:5px}
+.thread-summary{min-width:0;flex:1;display:grid;gap:3px}
 .row-meta{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap;color:var(--muted-foreground);font-size:12px;line-height:1.35}
 .row-meta time{margin-left:auto}
 .row-title{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
 .row-title strong,.thread-summary>strong{font-size:15px;line-height:1.4;font-weight:680;overflow-wrap:anywhere}
-.thread-summary p{font-size:14px;color:var(--muted-foreground);line-height:1.45;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.thread-summary p{font-size:14px;color:var(--muted-foreground);line-height:1.45;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
 .channel-tag,.row-replies{display:inline-flex;align-items:center;gap:4px;overflow-wrap:anywhere}
 .row-arrow{align-self:center;color:var(--muted-foreground);opacity:.6}
 .actor-avatar{width:34px;height:34px;font-weight:700;background:var(--muted);border-radius:6px}
@@ -224,7 +224,7 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 .workspace-card strong{flex:1;overflow-wrap:anywhere;min-width:0}
 .workspace-avatar{background:var(--accent);color:var(--accent-foreground)}
 .mobile-nav,.mobile-channels,.mobile-settings{display:none}
-@media(min-width:1100px){.content-inner{padding:34px 40px}.page-header h1{font-size:32px}}
+@media(min-width:1100px){.content-inner{padding:26px 34px}.page-header h1{font-size:28px}}
 @media(max-width:1099px){.app-frame{grid-template-columns:214px minmax(0,1fr)}.sidebar-is-collapsed{grid-template-columns:65px minmax(0,1fr)}.content-inner{padding:26px 22px}.task-detail-layout{display:flex;flex-direction:column}.task-panel,.task-conversation{width:100%}}
 @media(max-width:719px){
   .app-frame,.sidebar-is-collapsed{height:auto;min-height:100dvh;display:flex;flex-direction:column;overflow:visible}
@@ -245,9 +245,9 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
   .mobile-channels label{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted-foreground)}
   .mobile-channels select{min-width:0;flex:1}
   .mobile-settings{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:0 16px 84px}
-  .thread-row{padding:14px 0;gap:10px}
+  .thread-row{padding:12px 0;gap:10px;min-height:58px}
   .thread-row .row-meta time{margin-left:0}
-  .row-arrow{display:none}.row-title strong{font-size:15px}.row-meta{font-size:11px}
+  .thread-summary p{-webkit-line-clamp:2}.row-arrow{display:none}.row-title strong{font-size:15px}.row-meta{font-size:11px}
   .task-filters{gap:5px}.filter{padding:7px 10px;min-height:44px}
   .message-card{gap:9px}.message-card .actor-avatar{width:29px;height:29px}
   .message-meta{gap:5px}.message-meta time{font-size:11px}
@@ -260,3 +260,12 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 @media(forced-colors:active){.nav-item.active,.filter.active,.mobile-nav-item.active{outline:2px solid Highlight}.brand-mark{border:1px solid ButtonText}}
+
+/* Compact work queue follows the title/metadata distinction from reference reviews. */
+.compact-list .thread-row{align-items:center;min-height:46px;padding:8px 6px}
+.compact-list .actor-avatar{width:26px;height:26px;font-size:12px}
+.compact-list .thread-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.compact-list .row-title{flex:1;min-width:150px}
+.compact-list .row-meta{margin-left:auto;justify-content:flex-end;gap:8px}
+.compact-list .row-title strong{font-size:14px}
+@media(max-width:719px){.compact-list .thread-summary{display:grid;gap:4px}.compact-list .row-meta{margin-left:0;justify-content:flex-start}.compact-list .row-title{min-width:0}.compact-list .thread-row{min-height:58px}}
