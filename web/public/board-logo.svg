@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="Board logo">
+  <rect x="0" y="0" width="240" height="240" rx="50" fill="#202725"/>
+  <rect x="50" y="53" width="30" height="134" rx="8" fill="#F7F7F4"/>
+  <path d="M94 53h55a37 37 0 1 1 0 74H94z" fill="#F7F7F4"/>
+  <path d="M94 140h55a23.5 23.5 0 1 1 0 47H94z" fill="#7BE0BE"/>
+</svg>
