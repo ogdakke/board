@@ -34,6 +34,7 @@ assert history(path) == [(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25
 lock = root / "board.sqlite.board.lock"
 lock_inode = lock.stat().st_ino
 run("check", path, "ok 1 0")
+run("production", path, "ok 1 0")
 run("auto", path, "ok 1 0")
 assert lock.stat().st_ino == lock_inode
 with connect(path) as db:

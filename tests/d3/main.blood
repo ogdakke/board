@@ -4,13 +4,17 @@ pub fn main() -> u8 fails { std.sys.IoError,sql.Error,board.db.migrate.Error } {
         let args = std.os.args()
         if args.len()!=2 { return 64 }
         let mode = if args[0]=="check" { board.db.migrate.Mode.Check } else { board.db.migrate.Mode.Auto }
+        std.sys.Stdio.write_err_bytes("D3 phase: acquire lock\n")?
         let lock=board.db.migrate.acquire_sqlite(args[1],mode==.Auto)?
         defer board.db.migrate.release_sqlite(move lock)
+        std.sys.Stdio.write_err_bytes("D3 phase: open SQLite\n")?
         provide { sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64) } {
             let r=if args[0]=="upgrade" || args[0]=="pause" {
                 board.db.migrate.fixture_apply(lock,args[0]=="pause")?
-            } else {
+            } else if args[0]=="production" {
                 board.db.migrate.apply_sqlite(lock,mode)?
+            } else {
+                board.db.migrate.fixture_v1(lock,mode)?
             }
             std.sys.Stdio.write_out("ok ${r.current_version} ${r.applied}\n")?
         }

@@ -189,8 +189,8 @@ priv fn catalog_fingerprint(id:u64) -> str needs { sql.Db,Native } fails { sql.E
     digest(buf)?
 }
 priv fn verify_integrity(id:u64) needs { sql.Db } fails { sql.Error,Error } {
-    if scalar<i64>(id,sql"SELECT count(*) FROM (SELECT 1 FROM pragma_foreign_key_check LIMIT 1)")?!=0 { fail Error.SchemaMismatch }
-    if scalar<str>(id,sql"PRAGMA quick_check(1)")?!="ok" { fail Error.SchemaMismatch }
+    if rows(id,sql"PRAGMA foreign_key_check")?.items.len()!=0u64 { fail Error.SchemaMismatch }
+    if scalar<str>(id,sql"PRAGMA integrity_check")?!="ok" { fail Error.SchemaMismatch }
 }
 priv fn verify_history(id:u64,plan:Vec<Migration>) -> u64 needs { sql.Db,Native } fails { sql.Error,Error } {
     let exists=scalar<i64>(id,sql"SELECT count(*) FROM sqlite_schema WHERE name='schema_migrations' AND type='table'")?
@@ -215,30 +215,41 @@ priv fn verify_history(id:u64,plan:Vec<Migration>) -> u64 needs { sql.Db,Native 
 
 // Internal test hook. Production can only supply Quiet; tests compile a
 // separate entry using the same namespace and injected test-only observers.
-priv service Observer { fn before_commit() -> () }
-priv layer Quiet: Observer { fn before_commit() {} }
+priv service Observer { fn before_commit() -> (); fn phase(label:str) -> () }
+priv layer Quiet: Observer { fn before_commit() {} fn phase(label:str) {} }
 
 priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native,Observer } fails { sql.Error,Error } {
     if sql.Db.dialect()!=.Sqlite { fail Error.Unsupported }
+    Observer.phase("manifest")
     validate_manifest(plan)?
     // Native driver defaults NORMAL. Require FULL on the writer and verify
     // actual PRAGMAs on the same connection used for migration.
+    Observer.phase("synchronous")
     sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    Observer.phase("begin")
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    Observer.phase("verify connection")
     verify_connection(id,lock)?
+    Observer.phase("verify history")
     let prefix=verify_history(id,plan)?
     if mode==.Check && prefix!=plan.len() { fail Error.Pending }
     for i in prefix..plan.len() {
         let m=plan[i]
-        for s in m.statements { let _=statement(id,sql"${sql.frag(s)}")? }
+        let n=0u64
+        for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
+        Observer.phase("write marker")
         let version=m.version
         let checksum=m.checksum
         let ms=scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
         if ms<0 { fail Error.MigrationFailed }
         if statement(id,sql"INSERT INTO schema_migrations(version,driver,checksum,applied_ms) VALUES($version,'sqlite',$checksum,$ms)")?!=1 { fail Error.MigrationFailed }
-        if catalog_fingerprint(id)?!=m.catalog_hash { fail Error.SchemaMismatch }
+        Observer.phase("catalog")
+        let actual=catalog_fingerprint(id)?
+        Observer.phase("catalog sha256 ${actual}")
+        if actual!=m.catalog_hash { fail Error.SchemaMismatch }
+        Observer.phase("integrity")
         verify_integrity(id)?
     }
     // All DDL, data transforms and markers commit together; no guessing a

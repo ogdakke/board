@@ -56,7 +56,7 @@ derived independently with SQLite 3.55.0 from frozen SQL. The SQLite
 version used for migration must preserve its catalog serialization;
 a driver version change requires compatibility verification. The
 hash is an integrity/version marker, not a MAC against the DB owner.
-Foreign-key and quick_check operations may take time on large DBs; the
+Direct foreign-key and integrity_check operations may take time on large DBs; the
 busy timeout bounds lock contention, not CPU wall clock. External startup
 watchdog remains responsible for a process deadline.
 
