@@ -70,6 +70,7 @@ python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/task_lifecycle.py --oracle .lake/build/bin/current-lease-replay
 python3 tests/f14-message/mcp_roundtrip.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/browser.py --oracle .lake/build/bin/browser-message-replay
+python3 tests/f14-message/browser_restart.py --oracle .lake/build/bin/browser-message-replay
 python3 tests/f16-fresh/check.py
 python3 tests/fresh/test_producers.py
 python3 tests/fresh/test_browser_static.py

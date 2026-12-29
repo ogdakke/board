@@ -12,10 +12,10 @@ ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol'
 OWNER={'principal':1,'actor':11,'role':'owner','active':True};channel={'id':1,'path':'f14-live','visibility':'workspace'}
 TEXT=['F14 root · actual Chromium','F14 reply · actual Chromium','F14 keyed message','F14 conflicting keyed message','F14 edited root']
 def fingerprint(x):return hashlib.sha256(json.dumps(x,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
-def fixture(backend):
+def fixture(backend,scenario='message-roundtrip'):
  marker='PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if backend=='postgres' else 'SQLite/local'
- toolchain='Blood 0.0.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+marker+'; no production clock override; message-roundtrip v2 per-operation independent DB readback; browser static tree SHA256='+'5'*64+'; browser artifact mode=diagnostic; Chromium 158.0.8127.0; Playwright 1.66.1'
- header={'version':1,'runId':'f14-'+('postgres-' if backend=='postgres' else '')+'browser-message-roundtrip-'+'0'*32,'layer':'clientCapture','backend':backend,'productSha':'1'*40,'verificationSha':'2'*40,'binarySha256':'3'*64,'contractSha256':list(map(list,PIN.items())),'toolchain':toolchain}
+ toolchain='Blood 0.0.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+marker+'; no production clock override; '+scenario+' v2 per-operation independent DB readback; browser static tree SHA256='+'5'*64+'; browser artifact mode=diagnostic; Chromium 158.0.8127.0; Playwright 1.66.1'
+ header={'version':1,'runId':'f14-'+('postgres-' if backend=='postgres' else '')+'browser-'+scenario+'-'+'0'*32,'layer':'clientCapture','backend':backend,'productSha':'1'*40,'verificationSha':'2'*40,'binarySha256':'3'*64,'contractSha256':list(map(list,PIN.items())),'toolchain':toolchain}
  scope='privileged independent read-only repeatable-read PostgreSQL transaction, not public event delivery' if backend=='postgres' else 'privileged independent query-only SQLite transaction, not public event delivery'
  rows=[];done=[];state={'scope':scope,'head':0,'floor':0,'lastWall':100,'authEpoch':1,'owner':OWNER,'channels':[],'messages':[],'tasks':[],'eventLog':[],'receipts':[],'searchProjection':[],'migrations':[[1,backend,'4'*64]]}
  if backend=='postgres':state['pgReadback']=PG
@@ -43,12 +43,20 @@ def fixture(backend):
  call(2,'message.create',dict(common,channel='f14-live',text=TEXT[0],symbolicRequestKey=1),{'message':wire(root)},{'action':'composerPost','renderedText':TEXT[0]},lambda:receipt(root,1,fingerprint(['post.create','channel','f14-live',TEXT[0]])))
  dg=fingerprint(['post.create','reply','disposable-root-id','disposable-root-id',TEXT[1]])
  call(3,'message.reply',dict(common,root=1,after=1,text=TEXT[1],symbolicRequestKey=2,syntheticReplyRequestSha256=dg),{'message':wire(reply)},{'action':'composerReply','renderedText':TEXT[1]},lambda:receipt(reply,2,dg))
- ka=dict(common,channel='f14-live',text=TEXT[2],symbolicRequestKey=3)
- call(4,'message.create',ka,{'message':wire(keyed)},{'action':'composerPost','renderedText':TEXT[2]},lambda:receipt(keyed,3,fingerprint(['post.create','channel','f14-live',TEXT[2]])))
- call(5,'message.create',ka,{'message':wire(keyed)},{'action':'browserFetchSameKey'});call(6,'message.create',dict(ka,text=TEXT[3]),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
- ea=dict(common,id=1,action='edit',text=TEXT[4],revision=1);call(7,'message.edit',ea,{'message':wire(edit)},{'action':'messageEdit','renderedText':TEXT[4]},lambda:add(edit,'message.updated'));call(8,'message.edit',dict(ea,text=TEXT[3]),{'error':{'code':'revision_conflict'}},{'action':'browserFetchStaleRevision'})
- snap('snapshot-before-restart',done);append('barrier','restart','server.restart',{}, {'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},None,None,done);done.append('restart')
- call(9,'messages.read',{'workspace':1,'method':'GET','resource':'messages','id':1,'limit':100},{'message':wire(edit),'replies':[wire(reply)]},{'action':'browserReloadAfterRestart','renderedRoot':TEXT[4],'renderedReply':TEXT[1]});snap('snapshot-after-restart',done);assert len(rows)==31;return rows
+ ea=dict(common,id=1,action='edit',text=TEXT[4],revision=1)
+ def restart():snap('snapshot-before-restart',done);append('barrier','restart','server.restart',{}, {'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},None,None,done);done.append('restart')
+ def readUI(i,action):call(i,'messages.read',{'workspace':1,'method':'GET','resource':'messages','id':1,'limit':100},{'message':wire(edit),'replies':[wire(reply)]},{'action':action,'renderedRoot':TEXT[4],'renderedReply':TEXT[1]})
+ if scenario=='restart-readback':
+  call(4,'message.edit',ea,{'message':wire(edit)},{'action':'messageEdit','renderedText':TEXT[4]},lambda:add(edit,'message.updated'));restart();readUI(5,'browserReloadAfterRestart')
+  ka=dict(common,channel='f14-live',text=TEXT[0],symbolicRequestKey=1)
+  call(6,'message.create',ka,{'message':wire(edit)},{'action':'browserFetchSameKey'});call(7,'message.create',dict(ka,text=TEXT[3]),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
+  call(8,'message.edit',dict(ea,text=TEXT[3]),{'error':{'code':'revision_conflict'}},{'action':'browserFetchStaleRevision'});readUI(9,'browserReloadAfterRetry')
+ else:
+  assert scenario=='message-roundtrip';ka=dict(common,channel='f14-live',text=TEXT[2],symbolicRequestKey=3)
+  call(4,'message.create',ka,{'message':wire(keyed)},{'action':'composerPost','renderedText':TEXT[2]},lambda:receipt(keyed,3,fingerprint(['post.create','channel','f14-live',TEXT[2]])))
+  call(5,'message.create',ka,{'message':wire(keyed)},{'action':'browserFetchSameKey'});call(6,'message.create',dict(ka,text=TEXT[3]),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
+  call(7,'message.edit',ea,{'message':wire(edit)},{'action':'messageEdit','renderedText':TEXT[4]},lambda:add(edit,'message.updated'));call(8,'message.edit',dict(ea,text=TEXT[3]),{'error':{'code':'revision_conflict'}},{'action':'browserFetchStaleRevision'});restart();readUI(9,'browserReloadAfterRestart')
+ snap('snapshot-after-restart',done);assert len(rows)==31;return rows
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--oracle',required=True,type=P);p.add_argument('--actual-sqlite',type=P);p.add_argument('--actual-pg',type=P);a=p.parse_args();assert bool(a.actual_pg)==bool(a.actual_sqlite);count=[]

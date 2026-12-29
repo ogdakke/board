@@ -434,9 +434,10 @@ def browser_static_tree_sha(archive):
         return h.hexdigest()
     except (tarfile.TarError,AttributeError,OSError):raise GateError("invalid browser static archive") from None
 
-def verify_browser_release_marker(toolchain,backend,archive):
+def verify_browser_release_marker(toolchain,backend,archive,scenario="message-roundtrip"):
+    require(scenario in {"message-roundtrip","restart-readback"},"unsupported browser release scenario")
     marker="PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction" if backend=="postgres" else "SQLite/local"
-    match=re.fullmatch(r"Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; "+re.escape(marker)+r"; no production clock override; message-roundtrip v2 per-operation independent DB readback; browser static tree SHA256=([0-9a-f]{64}); browser artifact mode=release; Chromium 161\.0\.8219\.4; Playwright 1\.66\.1",toolchain)
+    match=re.fullmatch(r"Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; "+re.escape(marker)+r"; no production clock override; "+re.escape(scenario)+r" v2 per-operation independent DB readback; browser static tree SHA256=([0-9a-f]{64}); browser artifact mode=release; Chromium 161\.0\.8219\.4; Playwright 1\.66\.1",toolchain)
     require(match is not None,"selected browser release artifact/toolchain marker mismatch")
     require(match.group(1)==browser_static_tree_sha(archive),"browser static tree does not match verified build archive")
 
@@ -457,9 +458,9 @@ def check_capture(m,c,req,trust,contracts,products):
         require(ref["artifact"] not in related_names,"duplicate related capture artifact")
         related_names.add(ref["artifact"])
     if c["client"]=="browser": require("browser-static" in related_names,"browser bundle provenance missing")
-    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip"} and c["adapterVersion"]=="2":
+    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback"} and c["adapterVersion"]=="2":
         require(related_names=={"browser-static"},"selected browser static artifact reference mismatch")
-        verify_browser_release_marker(c["traceToolchain"],c["backend"],products["browser-static"][1])
+        verify_browser_release_marker(c["traceToolchain"],c["backend"],products["browser-static"][1],c["scenario"])
     trace=m.file(c["trace"],c["traceSha256"])
     return trace,trace_headers(trace,c,trust,contracts)
 

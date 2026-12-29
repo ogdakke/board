@@ -49,8 +49,8 @@ def static_archive(archive,dest):
   assert len(candidates)==1,'ambiguous browser artifact root';return candidates[0]
 
 class BrowserProtocol:
- def __init__(self,node,script,repo,origin,proof,cwd,timeout):
-  self.log=tempfile.TemporaryFile();self.process=subprocess.Popen([node,script,repo,origin],cwd=cwd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,bufsize=0,start_new_session=True)
+ def __init__(self,node,script,repo,origin,proof,cwd,timeout,script_args=()):
+  self.log=tempfile.TemporaryFile();self.process=subprocess.Popen([node,script,repo,origin,*script_args],cwd=cwd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log,bufsize=0,start_new_session=True)
   self.buf=b'';self.records=[];self.timeout=timeout;self.send(proof)
  def send(self,s):self.process.stdin.write(s.encode()+b'\n');self.process.stdin.flush()
  def control(self,expected):
@@ -150,7 +150,7 @@ def static_tree_sha(root):
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
  p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=not browser and a.scenario=='restart-readback';browser_message=browser and a.scenario=='message-roundtrip';message_v2=browser_message or not browser and not task;assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=a.scenario=='restart-readback';browser_message=browser and a.scenario in ('message-roundtrip','restart-readback');message_v2=browser_message or not browser and not task;assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -210,7 +210,7 @@ def main():
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser_message:
      from browser_message import BrowserMessageProtocol
-     br=BrowserMessageProtocol(a.node,str(P(__file__).with_name('browser_message.mjs').resolve()),str(repo),origin,proof,root,a.timeout,observer=snapshot)
+     br=BrowserMessageProtocol(a.node,str(P(__file__).with_name('browser_message.mjs').resolve()),str(repo),origin,proof,root,a.timeout,observer=snapshot,scenario=a.scenario)
      boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and boot['playwrightVersion']=='1.66.1';assert not release or boot['browserVersion']=='161.0.8219.4','pinned release Chromium mismatch';trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=snapshot(boot);assert initial['messages']==[] and initial['channels']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.epoch=epoch;br.done.append('snapshot-initial');pre=br.run()
     elif browser:
      br=BrowserProtocol(a.node,str(P(__file__).with_name('browser.mjs').resolve()),str(repo),origin,proof,root,a.timeout)

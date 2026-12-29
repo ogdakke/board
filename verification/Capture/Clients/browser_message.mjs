@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {createInterface} from 'node:readline';
 import {resolve} from 'node:path';
-const [repo,origin]=process.argv.slice(2);assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
+const [repo,origin,scenario]=process.argv.slice(2);assert(['message-roundtrip','restart-readback'].includes(scenario));assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
 const require=createRequire(resolve(process.env.F14_PLAYWRIGHT_ROOT||resolve(repo,'web'),'package.json'));
 const {chromium}=require('@playwright/test');const playwrightVersion=require('@playwright/test/package.json').version;
 const input=createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
@@ -61,14 +61,22 @@ try {
  const root=await operation('message.create','POST','/messages',postUI(texts.root),postSeen(texts.root),200);const rootId=root.raw.message.id;
  await p.getByRole('link',{name:new RegExp(texts.root)}).click();await p.getByRole('heading',{name:texts.root}).waitFor();const threadUrl=p.url();
  await operation('message.reply','POST','/messages',async()=>{await p.getByRole('textbox',{name:'Write a reply'}).fill(texts.reply);await p.getByRole('button',{name:'Reply',exact:true}).click()},async()=>{await p.locator('.message-card').filter({hasText:texts.reply}).waitFor();return {action:'composerReply',renderedText:texts.reply}},200);
- await p.goto(channelUrl);await p.getByRole('heading',{name:/f14-live/}).waitFor();
- const keyed=await operation('message.create','POST','/messages',postUI(texts.keyed),postSeen(texts.keyed),200);assert(keyed.body.id);
- const retry=await operation('message.create','POST','/messages',()=>fetchProbe('/messages',keyed.body),async b=>{assert.equal(b.message.id,keyed.raw.message.id);return {action:'browserFetchSameKey'}},200);assert.equal(retry.raw.message.id,keyed.raw.message.id);
- await operation('message.create','POST','/messages',()=>fetchProbe('/messages',{...keyed.body,text:texts.conflict}),async b=>{assert.equal(b.error.code,'duplicate_id');return {action:'browserFetchConflictingKey'}},409);
- await p.goto(threadUrl);await p.getByRole('heading',{name:texts.root}).waitFor();
- await operation('message.edit','POST','/messages/'+rootId+'/edit',async()=>{const card=p.locator('.message-card').first();await card.hover();await card.getByRole('button',{name:'Edit',exact:true}).click();await card.getByRole('textbox',{name:'Edit message'}).fill(texts.edited);await card.getByRole('button',{name:'Save edit'}).click()},async()=>{await p.getByRole('heading',{name:texts.edited}).waitFor();return {action:'messageEdit',renderedText:texts.edited}},200);
- await operation('message.edit','POST','/messages/'+rootId+'/edit',()=>fetchProbe('/messages/'+rootId+'/edit',{text:texts.conflict,revision:root.raw.message.revision}),async b=>{assert.equal(b.error.code,'revision_conflict');return {action:'browserFetchStaleRevision'}},409);
- enabled=false;mark('restart');assert.equal((await input.next()).value,'RESUME');enabled=true;
- await operation('messages.read','GET','/messages/'+rootId,()=>p.goto(threadUrl),async()=>{await p.getByRole('heading',{name:texts.edited}).waitFor();await p.locator('.message-card').filter({hasText:texts.reply}).waitFor();return {action:'browserReloadAfterRestart',renderedRoot:texts.edited,renderedReply:texts.reply}},200);
+ const editUI=()=>operation('message.edit','POST','/messages/'+rootId+'/edit',async()=>{const card=p.locator('.message-card').first();await card.hover();await card.getByRole('button',{name:'Edit',exact:true}).click();await card.getByRole('textbox',{name:'Edit message'}).fill(texts.edited);await card.getByRole('button',{name:'Save edit'}).click()},async()=>{await p.getByRole('heading',{name:texts.edited}).waitFor();return {action:'messageEdit',renderedText:texts.edited}},200);
+ const sameKey=keyed=>operation('message.create','POST','/messages',()=>fetchProbe('/messages',keyed.body),async b=>{assert.equal(b.message.id,keyed.raw.message.id);return {action:'browserFetchSameKey'}},200);
+ const conflictKey=keyed=>operation('message.create','POST','/messages',()=>fetchProbe('/messages',{...keyed.body,text:texts.conflict}),async b=>{assert.equal(b.error.code,'duplicate_id');return {action:'browserFetchConflictingKey'}},409);
+ const staleEdit=()=>operation('message.edit','POST','/messages/'+rootId+'/edit',()=>fetchProbe('/messages/'+rootId+'/edit',{text:texts.conflict,revision:root.raw.message.revision}),async b=>{assert.equal(b.error.code,'revision_conflict');return {action:'browserFetchStaleRevision'}},409);
+ const readUI=action=>operation('messages.read','GET','/messages/'+rootId,()=>p.goto(threadUrl),async()=>{await p.getByRole('heading',{name:texts.edited}).waitFor();await p.locator('.message-card').filter({hasText:texts.reply}).waitFor();return {action,renderedRoot:texts.edited,renderedReply:texts.reply}},200);
+ if(scenario==='restart-readback'){
+  // Distinct selected history: the material UI edit happens BEFORE true
+  // listener restart, and same original root key recovery AFTER the reopened
+  // database is independently read by the UI. Never relabel roundtrip traces.
+  await editUI();enabled=false;mark('restart');assert.equal((await input.next()).value,'RESUME');enabled=true;
+  await readUI('browserReloadAfterRestart');const retry=await sameKey(root);assert.equal(retry.raw.message.text,texts.edited);await conflictKey(root);await staleEdit();await readUI('browserReloadAfterRetry');
+ }else{
+  await p.goto(channelUrl);await p.getByRole('heading',{name:/f14-live/}).waitFor();
+  const keyed=await operation('message.create','POST','/messages',postUI(texts.keyed),postSeen(texts.keyed),200);assert(keyed.body.id);
+  await sameKey(keyed);await conflictKey(keyed);await p.goto(threadUrl);await p.getByRole('heading',{name:texts.root}).waitFor();await editUI();await staleEdit();
+  enabled=false;mark('restart');assert.equal((await input.next()).value,'RESUME');enabled=true;await readUI('browserReloadAfterRestart');
+ }
  enabled=false;assert(!failed);mark('complete');await context.close();
 } catch(e){console.error('browser-capture-error '+e.name+' '+(e.stack?.match(/browser_message\.mjs:[0-9]+:[0-9]+/)?.[0]??''));throw e} finally {await browser.close();await input.return?.()}

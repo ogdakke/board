@@ -8,8 +8,8 @@ import hashlib,json,re
 from capture import BrowserProtocol
 
 class BrowserMessageProtocol(BrowserProtocol):
- def __init__(self,*args,observer):
-  super().__init__(*args);self.observer=observer;self.done=[];self.epoch=None
+ def __init__(self,*args,observer,scenario):
+  assert scenario in ('message-roundtrip','restart-readback');super().__init__(*args,script_args=(scenario,));self.scenario=scenario;self.observer=observer;self.done=[];self.epoch=None
  def consume(self):
   n=len(self.records)
   try:mark=self.control('operation')
@@ -31,7 +31,9 @@ class BrowserMessageProtocol(BrowserProtocol):
   self.done.extend([oid,'readback-'+oid]);self.epoch=snap['authEpoch'];self.send('ACK')
  def run(self):
   self.send('GO')
-  for _ in range(8):self.consume()
+  for _ in range(4 if self.scenario=='restart-readback' else 8):self.consume()
   return self.control('restart')
  def resume(self):
-  self.send('RESUME');self.consume();return self.control('complete')
+  self.send('RESUME')
+  for _ in range(5 if self.scenario=='restart-readback' else 1):self.consume()
+  return self.control('complete')

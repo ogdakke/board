@@ -329,13 +329,29 @@
       "captureJob": "f14",
       "scenario": "restart-readback",
       "adapter": "sqlite-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Spec/BrowserMessages.lean",
+          "verification/BrowserMessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.mjs",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json"
+        ],
+        "oracleArtifact": "browser-message-replay"
+      }
     },
     "f14.sqlite.http.message-roundtrip": {
       "captureJob": "f14",
@@ -596,13 +612,31 @@
       "captureJob": "f14",
       "scenario": "restart-readback",
       "adapter": "postgres-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Spec/BrowserMessages.lean",
+          "verification/BrowserMessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.mjs",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py"
+        ],
+        "oracleArtifact": "browser-message-replay"
+      }
     },
     "f14.postgres.http.message-roundtrip": {
       "captureJob": "f14",
