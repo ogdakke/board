@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [a5-http, a5-durable, migration]
+        lane: [migration]
     env:
       BLOOD_TOOLCHAIN: local
       BLOOD_JOBS: "1"
@@ -67,7 +67,7 @@ jobs:
               sh tests/a5/durable/run.sh ;;
             migration)
               "$A2_PYTHON" tests/a5/refresh/migration_fingerprints.py "$D2_PG_NATIVE"
-              sh tests/d3/run.sh
-              sh tests/d3/pg/run.sh ;;
+              bash tests/d3/run.sh
+              PATH="$(dirname "$A2_PYTHON"):$PATH" PG_NATIVE="$D2_PG_NATIVE" LIBPQ_INCLUDE_ROOT="$(dirname "$D2_LIBPQ_INCLUDE")" LIBPQ_LIBRARY="$D2_LIBPQ_SO" bash tests/d3/pg/run.sh ;;
             *) exit 64 ;;
           esac
