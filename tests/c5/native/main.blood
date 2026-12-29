@@ -1,0 +1,24 @@
+namespace blob_probe
+
+// Feasibility only: validate native POSIX directory and atomic publish APIs.
+pub fn main() -> u8 fails { std.os.Errno } {
+    provide { std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let root = std.os.DirFd.open_dir_nofollow(args[0])?
+        defer std.os.DirFd.close_quiet(move root)
+        root.mkdir_at_bytes(b"objects", 448)?
+        root.sync()?
+        let dir = root.open_dir_at_nofollow_bytes(b"objects")?
+        defer std.os.DirFd.close_quiet(move dir)
+        let stage = dir.open_at_bytes(b".stage", std.os.O_WRONLY + std.os.O_CREAT + std.os.O_EXCL, 384)?
+        defer std.os.close_quiet(move stage)
+        std.os.write_all(stage, b"native bytes")?
+        std.os.sync(stage)?
+        dir.link_at_bytes(b".stage", dir, b"committed", 0)?
+        dir.sync()?
+        dir.unlink_at_bytes(b".stage", 0)?
+        dir.sync()?
+        0
+    }
+}
