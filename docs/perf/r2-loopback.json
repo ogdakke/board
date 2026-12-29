@@ -1,0 +1,2182 @@
+{
+  "schema": 1,
+  "mode": "transport",
+  "revision": "7ff2ce0bccac4aa58e648056d7fc8ac0ba256e29",
+  "binary_sha256": "ad5d935aee071a9319dc5167861b8b194fc6139385f9c200c7cb985a8e470e28",
+  "binary_bytes": 1083000,
+  "time_utc": "2026-12-29T11:53:43Z",
+  "machine": {
+    "system": "Linux",
+    "kernel": "6.18.64",
+    "architecture": "x86_64",
+    "cpu_model": "AMD EPYC 9V45 96-Core Processor",
+    "logical_cpus_available": 9,
+    "memory_total": "10206448 kB",
+    "memory_available_at_start": "3461600 kB",
+    "load_average_at_start": [
+      1.49755859375,
+      1.6103515625,
+      1.486328125
+    ],
+    "proc_clock_ticks_per_sec": 100,
+    "page_kib": 4,
+    "cgroup_cpu_max": null,
+    "cgroup_memory_max": null,
+    "cgroup_cpu_quota_v1": null,
+    "cgroup_cpu_period_v1": null,
+    "cgroup_memory_limit_v1": null
+  },
+  "settings": {
+    "trials": 3,
+    "requests": 1500,
+    "concurrency": [
+      1,
+      4,
+      8
+    ],
+    "idle_seconds": 3.0,
+    "recovery_seconds": 1.5,
+    "sample_interval": 0.05,
+    "http_fresh_connection": true,
+    "timeout_seconds": 2.0
+  },
+  "result": "complete",
+  "product_coverage": "transport-only R2 fixture; no auth/domain/DB/storage",
+  "fixture_limits": {
+    "max_connections": 8,
+    "max_operations": 4,
+    "body_bytes": 1024,
+    "request_ms": 1000,
+    "worker_count": 1,
+    "BLOOD_WORKERS": 8
+  },
+  "trials": [
+    {
+      "trial": 1,
+      "startup_to_ready_ms": 105.99260099979801,
+      "startup_resources": {
+        "duration_s": 0.106,
+        "samples": 3,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1576,
+          "median": 1576,
+          "peak": 1576
+        },
+        "root_pss_kib": {
+          "last": 1424,
+          "median": 1422,
+          "peak": 1424
+        },
+        "tree_rss_kib": {
+          "last": 1576,
+          "median": 1576,
+          "peak": 1576
+        },
+        "tree_pss_kib": {
+          "last": 1424,
+          "median": 1422,
+          "peak": 1424
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.0,
+        "cpu_core_percent": 0.0
+      },
+      "idle_resources": {
+        "duration_s": 3.0,
+        "samples": 59,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1576,
+          "median": 1576,
+          "peak": 1576
+        },
+        "root_pss_kib": {
+          "last": 1416,
+          "median": 1424,
+          "peak": 1424
+        },
+        "tree_rss_kib": {
+          "last": 1576,
+          "median": 1576,
+          "peak": 1576
+        },
+        "tree_pss_kib": {
+          "last": 1416,
+          "median": 1424,
+          "peak": 1424
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.0,
+        "cpu_core_percent": 0.0
+      },
+      "workloads": [
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.09660430700023426,
+          "attempts_per_s": 15527.258013417173,
+          "successful_requests_per_s": 15527.258013417173,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.044016,
+            "p50": 0.054051,
+            "p95": 0.132278,
+            "p99": 0.189644,
+            "max": 0.908017
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.044016,
+            "p50": 0.054051,
+            "p95": 0.132278,
+            "p99": 0.189644,
+            "max": 0.908017
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.097,
+            "samples": 2,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1416,
+              "median": 1416.0,
+              "peak": 1416
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1416,
+              "median": 1416.0,
+              "peak": 1416
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 19.608
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 30,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1416,
+              "median": 1416.0,
+              "peak": 1416
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1416,
+              "median": 1416.0,
+              "peak": 1416
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.23225223500003267,
+          "attempts_per_s": 6458.495437082829,
+          "successful_requests_per_s": 6458.495437082829,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.113551,
+            "p50": 0.544446,
+            "p95": 1.122985,
+            "p99": 1.897176,
+            "max": 5.093271
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.113551,
+            "p50": 0.544446,
+            "p95": 1.122985,
+            "p99": 1.897176,
+            "max": 5.093271
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.232,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1418,
+              "median": 1419.0,
+              "peak": 1420
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1418,
+              "median": 1419.0,
+              "peak": 1420
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 12.132
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1440,
+              "median": 1429,
+              "peak": 1440
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1440,
+              "median": 1429,
+              "peak": 1440
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1497,
+          "errors": {
+            "transport_error": 3
+          },
+          "status_counts": {
+            "200": 1497,
+            "None": 3
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.22891777799986812,
+          "attempts_per_s": 6552.571028366631,
+          "successful_requests_per_s": 6539.4658863098975,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.244717,
+            "p50": 1.127491,
+            "p95": 2.117877,
+            "p99": 2.839248,
+            "max": 3.967681
+          },
+          "success_latency_ms": {
+            "n": 1497,
+            "min": 0.244717,
+            "p50": 1.126209,
+            "p95": 2.109154,
+            "p99": 2.96696,
+            "max": 3.967681
+          },
+          "response_bytes": 5988,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.229,
+            "samples": 3,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1440,
+              "median": 1440,
+              "peak": 1440
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1440,
+              "median": 1440,
+              "peak": 1440
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 8.492
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 28,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1443,
+              "median": 1443.0,
+              "peak": 1443
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1443,
+              "median": 1443.0,
+              "peak": 1443
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 1.418
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.10063310099985756,
+          "attempts_per_s": 14905.632292918443,
+          "successful_requests_per_s": 14905.632292918443,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.046249,
+            "p50": 0.050316,
+            "p95": 0.136384,
+            "p99": 0.250055,
+            "max": 0.929514
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.046249,
+            "p50": 0.050316,
+            "p95": 0.136384,
+            "p99": 0.250055,
+            "max": 0.929514
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.101,
+            "samples": 2,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1443,
+              "median": 1443.0,
+              "peak": 1443
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1443,
+              "median": 1443.0,
+              "peak": 1443
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 39.246
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1427,
+              "median": 1427,
+              "peak": 1443
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1427,
+              "median": 1427,
+              "peak": 1443
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.2805108759998802,
+          "attempts_per_s": 5347.386245375528,
+          "successful_requests_per_s": 5347.386245375528,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.184908,
+            "p50": 0.709705,
+            "p95": 1.223646,
+            "p99": 1.478658,
+            "max": 2.327041
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.184908,
+            "p50": 0.709705,
+            "p95": 1.223646,
+            "p99": 1.478658,
+            "max": 2.327041
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.281,
+            "samples": 6,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1445,
+              "median": 1445.0,
+              "peak": 1445
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1445,
+              "median": 1445.0,
+              "peak": 1445
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 14.646
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1445,
+              "median": 1445,
+              "peak": 1446
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1445,
+              "median": 1445,
+              "peak": 1446
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.702
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1499,
+          "errors": {
+            "transport_error": 1
+          },
+          "status_counts": {
+            "200": 1499,
+            "None": 1
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.2431705859999056,
+          "attempts_per_s": 6168.509212707915,
+          "successful_requests_per_s": 6164.396873232777,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.238248,
+            "p50": 1.22014,
+            "p95": 2.205899,
+            "p99": 2.687702,
+            "max": 3.918498
+          },
+          "success_latency_ms": {
+            "n": 1499,
+            "min": 0.238248,
+            "p50": 1.220832,
+            "p95": 2.212719,
+            "p99": 2.704127,
+            "max": 3.918498
+          },
+          "response_bytes": 383744,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.243,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1457,
+              "median": 1455.0,
+              "peak": 1457
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1457,
+              "median": 1455.0,
+              "peak": 1457
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 17.132
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 30,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "root_pss_kib": {
+              "last": 1446,
+              "median": 1457.0,
+              "peak": 1457
+            },
+            "tree_rss_kib": {
+              "last": 1576,
+              "median": 1576.0,
+              "peak": 1576
+            },
+            "tree_pss_kib": {
+              "last": 1446,
+              "median": 1457.0,
+              "peak": 1457
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.679
+          }
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "startup_to_ready_ms": 103.37601999981416,
+      "startup_resources": {
+        "duration_s": 0.103,
+        "samples": 3,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1548,
+          "median": 1548,
+          "peak": 1548
+        },
+        "root_pss_kib": {
+          "last": 1412,
+          "median": 1412,
+          "peak": 1413
+        },
+        "tree_rss_kib": {
+          "last": 1548,
+          "median": 1548,
+          "peak": 1548
+        },
+        "tree_pss_kib": {
+          "last": 1412,
+          "median": 1412,
+          "peak": 1413
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.0,
+        "cpu_core_percent": 0.0
+      },
+      "idle_resources": {
+        "duration_s": 3.001,
+        "samples": 58,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1548,
+          "median": 1548.0,
+          "peak": 1548
+        },
+        "root_pss_kib": {
+          "last": 1414,
+          "median": 1414.0,
+          "peak": 1414
+        },
+        "tree_rss_kib": {
+          "last": 1548,
+          "median": 1548.0,
+          "peak": 1548
+        },
+        "tree_pss_kib": {
+          "last": 1414,
+          "median": 1414.0,
+          "peak": 1414
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1.0,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0.0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.01,
+        "cpu_core_percent": 0.344
+      },
+      "workloads": [
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.13929208200033827,
+          "attempts_per_s": 10768.738455617005,
+          "successful_requests_per_s": 10768.738455617005,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.0471,
+            "p50": 0.081623,
+            "p95": 0.14667,
+            "p99": 0.22631,
+            "max": 0.788919
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.0471,
+            "p50": 0.081623,
+            "p95": 0.14667,
+            "p99": 0.22631,
+            "max": 0.788919
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.139,
+            "samples": 3,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1414,
+              "median": 1414,
+              "peak": 1414
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1414,
+              "median": 1414,
+              "peak": 1414
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 29.562
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 30,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1425,
+              "median": 1425.0,
+              "peak": 1425
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1425,
+              "median": 1425.0,
+              "peak": 1425
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.2536950710000383,
+          "attempts_per_s": 5912.60994581867,
+          "successful_requests_per_s": 5912.60994581867,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.140932,
+            "p50": 0.598728,
+            "p95": 1.19339,
+            "p99": 2.267918,
+            "max": 4.880701
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.140932,
+            "p50": 0.598728,
+            "p95": 1.19339,
+            "p99": 2.267918,
+            "max": 4.880701
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.254,
+            "samples": 5,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429,
+              "peak": 1429
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429,
+              "peak": 1429
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 18.204
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429,
+              "peak": 1430
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429,
+              "peak": 1430
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.69
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1494,
+          "errors": {
+            "transport_error": 6
+          },
+          "status_counts": {
+            "200": 1494,
+            "None": 6
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.2508173840001291,
+          "attempts_per_s": 5980.446714168855,
+          "successful_requests_per_s": 5956.52492731218,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.305068,
+            "p50": 1.251818,
+            "p95": 2.267872,
+            "p99": 2.970866,
+            "max": 5.181502
+          },
+          "success_latency_ms": {
+            "n": 1494,
+            "min": 0.305068,
+            "p50": 1.251818,
+            "p95": 2.259199,
+            "p99": 2.956445,
+            "max": 4.91973
+          },
+          "response_bytes": 5976,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.251,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 16.893
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 28,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 1.39
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.21158916300009878,
+          "attempts_per_s": 7089.209951642465,
+          "successful_requests_per_s": 7089.209951642465,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.050656,
+            "p50": 0.085178,
+            "p95": 0.217657,
+            "p99": 1.662864,
+            "max": 7.46764
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.050656,
+            "p50": 0.085178,
+            "p95": 0.217657,
+            "p99": 1.662864,
+            "max": 7.46764
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.212,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429.5,
+              "peak": 1430
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429.5,
+              "peak": 1430
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 25.076
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 30,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1429,
+              "median": 1429.0,
+              "peak": 1429
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.676
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.20880322999983036,
+          "attempts_per_s": 7183.796917323638,
+          "successful_requests_per_s": 7183.796917323638,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.118238,
+            "p50": 0.433721,
+            "p95": 1.303795,
+            "p99": 2.037416,
+            "max": 2.936605
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.118238,
+            "p50": 0.433721,
+            "p95": 1.303795,
+            "p99": 2.037416,
+            "max": 2.936605
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.209,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1445,
+              "median": 1445.0,
+              "peak": 1445
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1445,
+              "median": 1445.0,
+              "peak": 1445
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 24.576
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1445,
+              "median": 1445,
+              "peak": 1447
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1445,
+              "median": 1445,
+              "peak": 1447
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.707
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1499,
+          "errors": {
+            "transport_error": 1
+          },
+          "status_counts": {
+            "200": 1499,
+            "None": 1
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.43414418800011845,
+          "attempts_per_s": 3455.073317714415,
+          "successful_requests_per_s": 3452.7699355026057,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.067181,
+            "p50": 1.431968,
+            "p95": 4.605012,
+            "p99": 30.723794,
+            "max": 57.509521
+          },
+          "success_latency_ms": {
+            "n": 1499,
+            "min": 0.067181,
+            "p50": 1.432889,
+            "p95": 4.679158,
+            "p99": 30.770968,
+            "max": 57.509521
+          },
+          "response_bytes": 383744,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.434,
+            "samples": 6,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1449,
+              "median": 1449.0,
+              "peak": 1453
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548.0,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1449,
+              "median": 1449.0,
+              "peak": 1453
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.07,
+            "cpu_core_percent": 19.674
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "root_pss_kib": {
+              "last": 1449,
+              "median": 1449,
+              "peak": 1449
+            },
+            "tree_rss_kib": {
+              "last": 1548,
+              "median": 1548,
+              "peak": 1548
+            },
+            "tree_pss_kib": {
+              "last": 1449,
+              "median": 1449,
+              "peak": 1449
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "startup_to_ready_ms": 104.40797799992652,
+      "startup_resources": {
+        "duration_s": 0.104,
+        "samples": 3,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1536,
+          "median": 1536,
+          "peak": 1536
+        },
+        "root_pss_kib": {
+          "last": 1425,
+          "median": 1423,
+          "peak": 1425
+        },
+        "tree_rss_kib": {
+          "last": 1536,
+          "median": 1536,
+          "peak": 1536
+        },
+        "tree_pss_kib": {
+          "last": 1425,
+          "median": 1423,
+          "peak": 1425
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.0,
+        "cpu_core_percent": 0.0
+      },
+      "idle_resources": {
+        "duration_s": 3.0,
+        "samples": 58,
+        "sampling_interval_s": 0.05,
+        "root_rss_kib": {
+          "last": 1536,
+          "median": 1536.0,
+          "peak": 1536
+        },
+        "root_pss_kib": {
+          "last": 1429,
+          "median": 1429.0,
+          "peak": 1429
+        },
+        "tree_rss_kib": {
+          "last": 1536,
+          "median": 1536.0,
+          "peak": 1536
+        },
+        "tree_pss_kib": {
+          "last": 1429,
+          "median": 1429.0,
+          "peak": 1429
+        },
+        "tree_processes": {
+          "last": 1,
+          "median": 1.0,
+          "peak": 1
+        },
+        "helper_processes": {
+          "last": 0,
+          "median": 0.0,
+          "peak": 0
+        },
+        "cpu_seconds": 0.01,
+        "cpu_core_percent": 0.342
+      },
+      "workloads": [
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.13809308600002623,
+          "attempts_per_s": 10862.238244134214,
+          "successful_requests_per_s": 10862.238244134214,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.044717,
+            "p50": 0.084557,
+            "p95": 0.154281,
+            "p99": 0.264166,
+            "max": 1.043194
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.044717,
+            "p50": 0.084557,
+            "p95": 0.154281,
+            "p99": 0.264166,
+            "max": 1.043194
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.138,
+            "samples": 3,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1536,
+              "median": 1536,
+              "peak": 1536
+            },
+            "root_pss_kib": {
+              "last": 1424,
+              "median": 1424,
+              "peak": 1424
+            },
+            "tree_rss_kib": {
+              "last": 1536,
+              "median": 1536,
+              "peak": 1536
+            },
+            "tree_pss_kib": {
+              "last": 1424,
+              "median": 1424,
+              "peak": 1424
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 29.474
+          },
+          "recovery_resources": {
+            "duration_s": 1.502,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1536,
+              "median": 1536,
+              "peak": 1536
+            },
+            "root_pss_kib": {
+              "last": 1424,
+              "median": 1424,
+              "peak": 1425
+            },
+            "tree_rss_kib": {
+              "last": 1536,
+              "median": 1536,
+              "peak": 1536
+            },
+            "tree_pss_kib": {
+              "last": 1424,
+              "median": 1424,
+              "peak": 1425
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.21202912299986565,
+          "attempts_per_s": 7074.499855385198,
+          "successful_requests_per_s": 7074.499855385198,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.156425,
+            "p50": 0.538248,
+            "p95": 0.892308,
+            "p99": 1.191356,
+            "max": 1.821672
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.156425,
+            "p50": 0.538248,
+            "p95": 0.892308,
+            "p99": 1.191356,
+            "max": 1.821672
+          },
+          "response_bytes": 6000,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.212,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428.0,
+              "peak": 1428
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428.0,
+              "peak": 1428
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 18.143
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1499,
+          "errors": {
+            "transport_error": 1
+          },
+          "status_counts": {
+            "200": 1499,
+            "None": 1
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.2725397230001363,
+          "attempts_per_s": 5503.784855608919,
+          "successful_requests_per_s": 5500.11566570518,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.086369,
+            "p50": 1.243325,
+            "p95": 2.76299,
+            "p99": 5.914944,
+            "max": 13.107756
+          },
+          "success_latency_ms": {
+            "n": 1499,
+            "min": 0.086369,
+            "p50": 1.243345,
+            "p95": 2.763455,
+            "p99": 6.144928,
+            "max": 13.107756
+          },
+          "response_bytes": 5996,
+          "workload": "ping",
+          "load_resources": {
+            "duration_s": 0.273,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428.0,
+              "peak": 1428
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428.0,
+              "peak": 1428
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.03,
+            "cpu_core_percent": 16.953
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1429
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1429
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 1.368
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 1,
+          "elapsed_s": 0.13503051399993637,
+          "attempts_per_s": 11108.600238318775,
+          "successful_requests_per_s": 11108.600238318775,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.058298,
+            "p50": 0.078568,
+            "p95": 0.151878,
+            "p99": 0.229785,
+            "max": 0.579619
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.058298,
+            "p50": 0.078568,
+            "p95": 0.151878,
+            "p99": 0.229785,
+            "max": 0.579619
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.135,
+            "samples": 3,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 39.241
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1428,
+              "median": 1428,
+              "peak": 1428
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.02,
+            "cpu_core_percent": 1.379
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 4,
+          "elapsed_s": 0.2421940879999056,
+          "attempts_per_s": 6193.379914379184,
+          "successful_requests_per_s": 6193.379914379184,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.184557,
+            "p50": 0.609154,
+            "p95": 1.03324,
+            "p99": 1.36655,
+            "max": 2.080371
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.184557,
+            "p50": 0.609154,
+            "p95": 1.03324,
+            "p99": 1.36655,
+            "max": 2.080371
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.242,
+            "samples": 5,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1444,
+              "median": 1444,
+              "peak": 1444
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1444,
+              "median": 1444,
+              "peak": 1444
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.04,
+            "cpu_core_percent": 18.194
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1447,
+              "median": 1451,
+              "peak": 1451
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1447,
+              "median": 1451,
+              "peak": 1451
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.0,
+            "cpu_core_percent": 0.0
+          }
+        },
+        {
+          "attempts": 1500,
+          "successes": 1500,
+          "errors": {},
+          "status_counts": {
+            "200": 1500
+          },
+          "concurrency": 8,
+          "elapsed_s": 0.2599676989998443,
+          "attempts_per_s": 5769.94759645466,
+          "successful_requests_per_s": 5769.94759645466,
+          "all_attempt_latency_ms": {
+            "n": 1500,
+            "min": 0.392198,
+            "p50": 1.305388,
+            "p95": 2.315393,
+            "p99": 3.108432,
+            "max": 4.465638
+          },
+          "success_latency_ms": {
+            "n": 1500,
+            "min": 0.392198,
+            "p50": 1.305388,
+            "p95": 2.315393,
+            "p99": 3.108432,
+            "max": 4.465638
+          },
+          "response_bytes": 384000,
+          "workload": "echo_256B",
+          "load_resources": {
+            "duration_s": 0.26,
+            "samples": 4,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1463,
+              "median": 1463.0,
+              "peak": 1463
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664.0,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1463,
+              "median": 1463.0,
+              "peak": 1463
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1.0,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0.0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.05,
+            "cpu_core_percent": 26.944
+          },
+          "recovery_resources": {
+            "duration_s": 1.5,
+            "samples": 29,
+            "sampling_interval_s": 0.05,
+            "root_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "root_pss_kib": {
+              "last": 1463,
+              "median": 1463,
+              "peak": 1463
+            },
+            "tree_rss_kib": {
+              "last": 1664,
+              "median": 1664,
+              "peak": 1664
+            },
+            "tree_pss_kib": {
+              "last": 1463,
+              "median": 1463,
+              "peak": 1463
+            },
+            "tree_processes": {
+              "last": 1,
+              "median": 1,
+              "peak": 1
+            },
+            "helper_processes": {
+              "last": 0,
+              "median": 0,
+              "peak": 0
+            },
+            "cpu_seconds": 0.01,
+            "cpu_core_percent": 0.705
+          }
+        }
+      ]
+    }
+  ]
+}

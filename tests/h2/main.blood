@@ -1,0 +1,53 @@
+namespace board
+@derive(std.Json)
+priv struct Input {
+    config:board.auth.google.Config,
+    action:str,
+    method:Option<str>,
+    target:Option<str>,
+    headers:Option<str>,
+    body:Option<str>,
+}
+@derive(std.Json)
+priv struct Output {status:u16,headers:str,body:str}
+priv layer Probe(c:board.api.admin.Config):http.App needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {board.api.admin.routes(mut b)?}
+    fn handle(mut req:http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {return res}
+        board.api.admin.handle(c,req)
+    }
+}
+priv fn schema() needs {sql.Db} fails {sql.Error} {
+    let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
+        for s in board.db.sqlite.initial_schema() {let _=tx.exec(sql"${sql.frag(s)}")?}
+        0
+    })?
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error,board.auth.accounts.Error} {
+    provide {std.sys.Host,board.auth.trust.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let conf=board.api.admin.Config {google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:[]}
+        let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+            board.db.sqlite.configure()?
+            match input.action {
+                "init"=>{schema()?;Output {status:200u16,headers:"",body:""}},
+                "seed"=>{
+                    let proof=board.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
+                    Output {status:200u16,headers:"",body:proof.token}
+                },
+                _=>{
+                    provide {Probe(conf)} {
+                        let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
+                        let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
+                        let body=match r.body {.Text(s)=>s.clone(),_=>""}
+                        Output {status:r.status,headers:r.headers.clone(),body}
+                    }
+                },
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}

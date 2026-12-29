@@ -65,7 +65,7 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
     })?
 }
 
-priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     let c=input.config
     match input.action {
         "init" => {schema()?;empty()},
@@ -113,7 +113,7 @@ priv fn error_output(code:str) -> Output {
 }
 
 pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error} {
-    provide {std.sys.Host} {
+    provide {std.sys.Host,board.auth.trust.Native} {
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?

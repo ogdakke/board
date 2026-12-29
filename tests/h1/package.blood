@@ -1,0 +1,22 @@
+Package {
+ name: "board"
+ src: "src"
+ entry: "board.main"
+ toolchain: "0.0.26"
+ ffi:Ffi {
+ symbols:["board_a0_random_token","board_a0_sha256","board_a0_token_digest","board_a0_same_digest","board_a0_seal_cursor","board_a0_open_cursor","board_a0_verify_file","board_a0_verify_tree"]
+ common:Link {c_sources:["src/auth/trust/native.c"]}
+ linux:Link {libs:["crypto"]}
+ }
+ deps: [
+  Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+  Dep { name: "sql", source: .Blood, caps: [.Clock] },
+  Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+ ]
+ grants: [
+  Grant { via: ["http", "schedule"], caps: [.Clock] },
+  Grant { via: ["http", "tls"], caps: [.Fs] },
+  Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] },
+  Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+ ]
+}

@@ -1,0 +1,891 @@
+namespace board.mcp.http
+
+// Coordinator reserves these IDs; HTTP routes have exact paths only.
+pub const POST_ROUTE: u32 = 420101u32
+pub const OPTIONS_ROUTE: u32 = 420102u32
+pub const BAD_METHOD_ROUTE: u32 = 420103u32
+
+pub struct Settings {
+    pub public_origin: str,
+    pub trusted_origins: Vec<str> = [],
+    pub allow_loopback_http: bool = false,
+    pub max_body_bytes: u64 = 262_144u64,
+    pub max_response_bytes: u64 = 1_048_576u64,
+    pub max_frame_bytes: u64 = 32_768u64,
+    pub request_ms: u64 = 30_000u64,
+    pub stream_ms: u64 = 300_000u64,
+    pub heartbeat_ms: u64 = 15_000u64,
+    pub max_rate_subjects: u64 = 1024u64,
+    pub requests_per_minute: u64 = 120u64,
+    pub max_streams_per_subject: u64 = 4u64,
+    pub max_streams: u64 = 64u64,
+    pub rate_window_ms: u64 = 60_000u64,
+}
+
+@derive(Copy)
+pub struct InvalidSettings {}
+pub struct Config {
+    priv settings: Settings,
+    priv audience: str,
+    priv metadata_url: str,
+}
+priv fn safe_origin(origin: str, allow_loopback: bool) -> bool {
+    if origin.is_empty() || origin.len() > 512u64 { return false }
+    for i in 0u64..origin.len() {
+        let c = std.text.byte(origin,i)
+        if c <= 32u8 || c >= 127u8 || c == 34u8 || c == 92u8 || c == 37u8 || c == 64u8 || c == 42u8 { return false }
+    }
+    let parsed = try std.url.parse(origin)
+    let .Ok(url) = parsed else { return false }
+    if url.host.is_empty() || !url.username().is_empty() || !url.password().is_empty() || url.origin() != origin { return false }
+    if origin.starts_with("https://") { return true }
+    allow_loopback && (origin == "http://127.0.0.1" || origin.starts_with("http://127.0.0.1:"))
+}
+pub fn Config.new(move settings: Settings) -> Config fails { InvalidSettings } {
+    if !safe_origin(settings.public_origin,settings.allow_loopback_http) ||
+       settings.max_body_bytes < 1024u64 || settings.max_body_bytes > 1_048_576u64 ||
+       settings.max_response_bytes < 1024u64 || settings.max_response_bytes > 4_194_304u64 ||
+       settings.max_frame_bytes < 1024u64 || settings.max_frame_bytes > 65_000u64 ||
+       settings.request_ms < 1000u64 || settings.request_ms > 300_000u64 ||
+       settings.stream_ms < 1000u64 || settings.stream_ms > 3_600_000u64 ||
+       settings.heartbeat_ms < 100u64 || settings.heartbeat_ms > settings.stream_ms ||
+       settings.max_rate_subjects == 0u64 || settings.max_rate_subjects > 10_000u64 ||
+       settings.requests_per_minute == 0u64 || settings.requests_per_minute > 10_000u64 ||
+       settings.rate_window_ms != 60_000u64 ||
+       settings.max_streams == 0u64 || settings.max_streams > 256u64 ||
+       settings.max_streams_per_subject == 0u64 || settings.max_streams_per_subject > settings.max_streams ||
+       settings.trusted_origins.len() > 32u64 {
+        fail InvalidSettings {}
+    }
+    for value in settings.trusted_origins {
+        if !safe_origin(value,settings.allow_loopback_http) { fail InvalidSettings {} }
+    }
+    let audience = settings.public_origin.clone()
+    audience.push("/mcp")
+    let metadata_url = settings.public_origin.clone()
+    metadata_url.push("/.well-known/oauth-protected-resource/mcp")
+    Config { settings, audience, metadata_url }
+}
+pub fn Config.resource(c: Config) -> str { c.audience.clone() }
+pub fn Config.protected_metadata(c: Config) -> str { c.metadata_url.clone() }
+
+// Only an authoritative A5/C3 provider creates this projection. credential_ref
+// is an opaque server-side reference, never a bearer token. No cookie fallback.
+pub struct Verified {
+    pub credential_ref: str,
+    pub access: board.mcp.protocol.AccessView,
+}
+pub enum Auth {
+    Valid { principal: Verified },
+    Invalid,
+    Insufficient { required_scope: str },
+    Unavailable,
+}
+pub enum Invocation {
+    Result { value: std.json.Value },
+    Failure { reason: board.mcp.protocol.HandlerFailure },
+    Stream { producer_ref: str },
+}
+pub enum StreamItem {
+    Wait,
+    Notification { name: str, params: std.json.Value },
+    Complete { result: std.json.Value },
+    Failure { reason: board.mcp.protocol.HandlerFailure },
+    Abort,
+}
+
+// Trusted producer port. Implementations must honor the absolute monotonic
+// deadline, execute C3 target/mutation checks inside their DB transaction, and
+// not block the ingress reactor. No provider -> fail closed. Stream poll and
+// revalidation must be nonblocking and authoritative (no authorization cache).
+// Stream refs only live within this transport request. A provider must bound
+// and close any resources allocated by an unsuccessful start itself.
+pub service Backend default Backend.Unavailable {
+    fn registry() -> Option<board.mcp.protocol.Registry>;
+    fn authenticate(bearer: str, audience: str, deadline_ns: u64) -> Auth;
+    fn revalidate(principal: Verified, audience: str, deadline_ns: u64) -> Auth;
+    fn invoke(principal: Verified, request: board.mcp.protocol.Request, method: board.mcp.protocol.Method, deadline_ns: u64) -> Invocation;
+    fn next(principal: Verified, producer_ref: str, request: board.mcp.protocol.Request, deadline_ns: u64) -> StreamItem;
+    fn close(producer_ref: str);
+}
+pub layer Backend.Unavailable: Backend {
+    fn registry() -> Option<board.mcp.protocol.Registry> { .None }
+    fn authenticate(_bearer: str, _audience: str, _deadline_ns: u64) -> Auth { .Unavailable }
+    fn revalidate(_principal: Verified, _audience: str, _deadline_ns: u64) -> Auth { .Unavailable }
+    fn invoke(_principal: Verified, _request: board.mcp.protocol.Request, _method: board.mcp.protocol.Method, _deadline_ns: u64) -> Invocation {
+        .Failure { reason: .Internal }
+    }
+    fn next(_principal: Verified, _producer_ref: str, _request: board.mcp.protocol.Request, _deadline_ns: u64) -> StreamItem { .Abort }
+    fn close(_producer_ref: str) {}
+}
+
+priv enum SingleHeader { Missing, Invalid, Value { value: str } }
+priv fn headers(req: http.Request, sought: str) -> SingleHeader {
+    // Request.header returns the FIRST header, so inspect the validated raw
+    // head ourselves for duplication and invalid UTF-8. Never consult trailers.
+    let bytes: [u8] = req.rx.view_of()
+    let span = req.head.headers
+    let at = span.off.to_u64()
+    let end = at + span.len.to_u64()
+    if end > bytes.len() { return .Invalid }
+    let result: SingleHeader = .Missing
+    while at < end {
+        let e = at
+        while e < end && bytes[e] != 13u8 { e += 1u64 }
+        if e + 1u64 >= end || bytes[e+1u64] != 10u8 { return .Invalid }
+        let colon = at
+        while colon < e && bytes[colon] != 58u8 { colon += 1u64 }
+        if colon == e { return .Invalid }
+        let name = std.text.from_utf8_slice(bytes[at..colon]) ?? return .Invalid
+        if name.eq_ignore_ascii_case(sought) {
+            if !(result is .Missing) { return .Invalid }
+            let begin = colon + 1u64
+            let last = e
+            while begin < last && (bytes[begin] == 32u8 || bytes[begin] == 9u8) { begin += 1u64 }
+            while last > begin && (bytes[last-1u64] == 32u8 || bytes[last-1u64] == 9u8) { last -= 1u64 }
+            let value = std.text.from_utf8_slice(bytes[begin..last]) ?? return .Invalid
+            result = .Value { value }
+        }
+        at = e + 2u64
+    }
+    result
+}
+priv fn value(h: SingleHeader) -> Option<str> {
+    match h { .Value { value } => .Some(value.clone()), _ => .None }
+}
+priv fn single(req: http.Request, name: str) -> Option<str> { value(headers(req,name)) }
+priv fn allowed_origin(c: Config, req: http.Request) -> Option<str> {
+    match headers(req,"origin") {
+        .Missing => .Some(""),
+        .Invalid => .None,
+        .Value { value } => {
+            if value == c.settings.public_origin { return .Some(value) }
+            for candidate in c.settings.trusted_origins {
+                if candidate == value { return .Some(value) }
+            }
+            .None
+        },
+    }
+}
+priv fn split_media(raw: str) -> str {
+    let v = raw.split(";")
+    std.text.trim(v.get(0) ?? "")
+}
+priv fn accepts(raw: str, wanted: str) -> bool {
+    // Explicit range and positive quality; wildcard is not an advertisement
+    // of both required formats. Duplicate ranges and malformed q reject.
+    let present = false
+    for part in raw.split(",") {
+        let bits = part.split(";")
+        if std.text.trim(bits.get(0) ?? "").eq_ignore_ascii_case(wanted) {
+            if present { return false }
+            present = true
+            let saw_q = false
+            for i in 1u64..bits.len() {
+                let param = std.text.trim(bits.get(i) ?? "")
+                let pair = param.split("=")
+                if pair.len() != 2u64 { return false }
+                let key = std.text.trim(pair.get(0) ?? "")
+                if key.eq_ignore_ascii_case("q") {
+                    if saw_q { return false }
+                    saw_q = true
+                    let q = std.text.trim(pair.get(1) ?? "")
+                    if !positive_quality(q) { return false }
+                }
+            }
+        }
+    }
+    present
+}
+priv fn positive_quality(q: str) -> bool {
+    // RFC 9110 qvalue 0[.0..3digits] or 1[.0..3zeroes].
+    if q == "1" { return true }
+    if q.len() < 2u64 || q.len() > 5u64 || std.text.byte(q,1u64) != 46u8 { return false }
+    let whole = std.text.byte(q,0u64)
+    if whole != 48u8 && whole != 49u8 { return false }
+    let positive = whole == 49u8
+    for i in 2u64..q.len() {
+        let digit = std.text.byte(q,i)
+        if digit < 48u8 || digit > 57u8 || (whole == 49u8 && digit != 48u8) { return false }
+        if digit > 48u8 { positive = true }
+    }
+    positive
+}
+priv fn header_plain(raw: str) -> bool {
+    if raw.len() == 0u64 { return false }
+    if raw.starts_with("=?base64?") && raw.ends_with("?=") { return false }
+    if std.text.byte(raw,0u64) == 32u8 || std.text.byte(raw,0u64) == 9u8 ||
+       std.text.byte(raw,raw.len()-1u64) == 32u8 || std.text.byte(raw,raw.len()-1u64) == 9u8 { return false }
+    for i in 0u64..raw.len() {
+        let x = std.text.byte(raw,i)
+        if (x < 32u8 && x != 9u8) || x >= 127u8 { return false }
+    }
+    true
+}
+pub fn decode_name(raw: str) -> Option<str> {
+    if raw.starts_with("=?base64?") && raw.ends_with("?=") {
+        let payload = std.text.strip_prefix(raw,"=?base64?") ?? return .None
+        let payload = std.text.strip_suffix(payload,"?=") ?? return .None
+        let bytes = std.enc.base64_decode_vec_with(payload,.Standard,.Strict) ?? return .None
+        // Strict canonical re-encoding excludes nonzero unused bits and ambiguous padding.
+        if std.enc.base64_str(bytes,.Standard) != payload { return .None }
+        return try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed {} => .None }
+    }
+    if !header_plain(raw) { return .None }
+    .Some(raw.clone())
+}
+
+priv fn field(v: std.json.Value, key: str) -> Option<std.json.Value> { try { .Some(v.get(key)?) } catch { std.NotFound {} => .None } }
+priv fn member(v: std.json.Value, key: str) -> Option<str> { (field(v,key) ?? .Null).as_str() }
+priv fn method_name_field(method: str) -> Option<str> {
+    if method == "resources/read" { return .Some("uri") }
+    if method == "tools/call" || method == "prompts/get" || method == "events/poll" || method == "events/stream" { return .Some("name") }
+    .None
+}
+priv fn custom_headers(req: http.Request) -> bool {
+    // No v1 Board descriptor supports x-mcp-header. Never accept a client
+    // assertion as a routing/authorization parameter when no descriptor exists.
+    let bytes = req.rx.view_of()
+    let span = req.head.headers
+    let at = span.off.to_u64()
+    let end = at + span.len.to_u64()
+    if end > bytes.len() { return true }
+    while at < end {
+        let e = at
+        while e < end && bytes[e] != 13u8 { e += 1u64 }
+        if e + 1u64 >= end || bytes[e+1u64] != 10u8 { return true }
+        let colon = at
+        while colon < e && bytes[colon] != 58u8 { colon += 1u64 }
+        if colon == e { return true }
+        if colon-at >= 10u64 {
+            let prefix = std.text.from_utf8_slice(bytes[at..at+10u64]) ?? return true
+            if prefix.eq_ignore_ascii_case("mcp-param-") { return true }
+        }
+        at = e + 2u64
+    }
+    false
+}
+priv fn mirror(req: http.Request, raw: str) -> bool {
+    let v = std.json.decode<std.json.Value>(raw) ?? return false
+    if !v.is_object() { return false }
+    let p = field(v,"params") ?? .Null
+    let meta = field(p,"_meta") ?? .Null
+    let version = member(meta,"io.modelcontextprotocol/protocolVersion")
+    let method = member(v,"method")
+    if !version.is_some() || !method.is_some() ||
+       single(req,"mcp-protocol-version") != version || single(req,"mcp-method") != method {
+        return false
+    }
+    if custom_headers(req) { return false }
+    if method_name_field(method ?? "") is .Some(key) {
+        let expected = member(p,key)
+        let h = single(req,"mcp-name")
+        if !expected.is_some() || !h.is_some() { return false }
+        return decode_name(h ?? "") == expected
+    }
+    headers(req,"mcp-name") is .Missing
+}
+
+priv fn bearer(req: http.Request) -> Option<str> {
+    let raw = single(req,"authorization") ?? return .None
+    if raw.len() < 8u64 || raw.len() > 8199u64 { return .None }
+    let bytes: [u8] = raw
+    let scheme = std.text.from_utf8_slice(bytes[0u64..6u64]) ?? return .None
+    if !scheme.eq_ignore_ascii_case("Bearer") || bytes[6u64] != 32u8 { return .None }
+    // b64token per RFC6750; no commas, control characters, empty token,
+    // or ambiguous multiple credentials. Do not retain token after verifier.
+    let start = 7u64
+    while start < bytes.len() && bytes[start] == 32u8 { start += 1u64 }
+    if start == bytes.len() { return .None }
+    let padding = false
+    let chars = 0u64
+    for i in start..bytes.len() {
+        let x = bytes[i]
+        if x == 61u8 { padding = true }
+        else {
+            if padding || !((x >= 48u8 && x <= 57u8) || (x >= 65u8 && x <= 90u8) || (x >= 97u8 && x <= 122u8) ||
+                x == 45u8 || x == 46u8 || x == 95u8 || x == 126u8 || x == 43u8 || x == 47u8) { return .None }
+            chars += 1u64
+        }
+    }
+    if chars == 0u64 { return .None }
+    try { .Some(std.text.from_utf8_slice(bytes[start..bytes.len()])?) } catch { std.Malformed {} => .None }
+}
+
+priv fn scope_safe(s: str) -> bool {
+    if s.is_empty() || s.len() > 256u64 { return false }
+    for i in 0u64..s.len() {
+        let c = std.text.byte(s,i)
+        if c < 32u8 || c >= 127u8 || c == 34u8 || c == 92u8 { return false }
+    }
+    true
+}
+priv fn response(status: u16, origin: str, body: str = "", content_type: str = "application/json") -> http.Response {
+    let extra = "Cache-Control: no-store\r\nVary: Origin\r\n"
+    if !origin.is_empty() {
+        extra.push("Access-Control-Allow-Origin: ")
+        extra.push(origin)
+        extra.push("\r\nAccess-Control-Expose-Headers: WWW-Authenticate\r\n")
+    }
+    http.Response {
+        status, content_type: content_type.clone(), headers:extra,
+        body:if body.is_empty() { http.Body.Empty } else { http.Body.Text(body.clone()) },
+    }
+}
+priv fn plain_status(status: u16, origin: str) -> http.Response { response(status,origin,"","") }
+priv fn challenge(c: Config, origin: str, status: u16, error: str, scope: str = "") -> http.Response {
+    let val = "Bearer resource_metadata=\""
+    val.push(c.protected_metadata())
+    val.push("\"")
+    if !error.is_empty() {
+        val.push(", error=\"")
+        val.push(error)
+        val.push("\"")
+    }
+    if !scope.is_empty() && scope_safe(scope) {
+        val.push(", scope=\"")
+        val.push(scope)
+        val.push("\"")
+    }
+    plain_status(status,origin).with_header("WWW-Authenticate",val)
+}
+priv fn auth_error(c: Config, origin: str, auth: Auth) -> http.Response {
+    match auth {
+        .Invalid => challenge(c,origin,401u16,"invalid_token"),
+        .Insufficient { required_scope } => challenge(c,origin,403u16,"insufficient_scope",required_scope),
+        _ => plain_status(503u16,origin).with_header("Retry-After","1"),
+    }
+}
+priv fn denied(c: Config, req: http.Request, origin: str) -> Option<http.Response> {
+    if req.head.target.len.to_u64() != 4u64 || req.path() != b"/mcp" { return .Some(plain_status(404u16,origin)) }
+    if req.method() != .Post { return .Some(plain_status(405u16,origin).with_header("Allow","POST, OPTIONS")) }
+    if !(headers(req,"last-event-id") is .Missing) || !(headers(req,"mcp-session-id") is .Missing) {
+        return .Some(plain_status(400u16,origin))
+    }
+    let raw = single(req,"content-type") ?? ""
+    if !split_media(raw).eq_ignore_ascii_case("application/json") { return .Some(plain_status(415u16,origin)) }
+    // Reject ambiguous content encoding or non-UTF8 charset.
+    if !(headers(req,"content-encoding") is .Missing) { return .Some(plain_status(415u16,origin)) }
+    let parts = raw.split(";")
+    if parts.len() > 2u64 { return .Some(plain_status(415u16,origin)) }
+    if parts.len() == 2u64 {
+        let pair = std.text.trim(parts.get(1u64) ?? "").split("=")
+        if pair.len() != 2u64 || !std.text.trim(pair.get(0u64) ?? "").eq_ignore_ascii_case("charset") {
+            return .Some(plain_status(415u16,origin))
+        }
+        let charset = std.text.trim(pair.get(1u64) ?? "")
+        if !charset.eq_ignore_ascii_case("UTF-8") && !charset.eq_ignore_ascii_case("\"UTF-8\"") { return .Some(plain_status(415u16,origin)) }
+    }
+    let accept = single(req,"accept") ?? ""
+    if !accepts(accept,"application/json") || !accepts(accept,"text/event-stream") {
+        return .Some(plain_status(406u16,origin))
+    }
+    if headers(req,"authorization") is .Missing { return .Some(challenge(c,origin,401u16,"")) }
+    let token = bearer(req) ?? return .Some(challenge(c,origin,401u16,"invalid_token"))
+    std.text.zeroize(mut token)
+    .None
+}
+
+priv fn preflight(req: http.Request, origin: str) -> http.Response {
+    if origin.is_empty() || req.head.target.len.to_u64() != 4u64 || req.path() != b"/mcp" ||
+       single(req,"access-control-request-method") != .Some("POST") { return plain_status(403u16,origin) }
+    let wanted = single(req,"access-control-request-headers") ?? ""
+    if wanted.is_empty() { return plain_status(403u16,origin) }
+    let allowed: Vec<str> = ["authorization","content-type","accept","mcp-protocol-version","mcp-method","mcp-name"]
+    for part in wanted.split(",") {
+        let found = false
+        let key = std.text.trim(part)
+        for candidate in allowed {
+            if key.eq_ignore_ascii_case(candidate) { found = true }
+        }
+        if !found { return plain_status(403u16,origin) }
+    }
+    plain_status(204u16,origin).with_header("Access-Control-Allow-Methods","POST")
+        .with_header("Access-Control-Allow-Headers","Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
+        .with_header("Access-Control-Max-Age","600")
+        .with_header("Vary","Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+}
+
+priv struct Rate {
+    key: str,
+    began: u64,
+    count: u64,
+}
+priv struct Active {
+    connection: http.ConnId,
+    flight: u64,
+    principal: Verified,
+    request: board.mcp.protocol.Request,
+    producer_ref: str,
+    deadline_ns: u64,
+    last_ns: u64,
+    started: bool = false,
+    terminated: bool = false,
+}
+priv struct State {
+    rates: Vec<Rate> = [],
+    streams: Vec<Active> = [],
+}
+pub struct TransportState {
+    priv inner: std.sync.Shared<std.sync.Mutex<State>>,
+}
+pub fn TransportState.new() -> TransportState {
+    TransportState { inner:std.sync.Shared.new(std.sync.Mutex.new(State {})) }
+}
+pub fn TransportState.release(move s: TransportState) {
+    let TransportState { inner } = move s
+    // Coordinator closes all active streams before release. If any remain
+    // their producer refs are delivered by shutdown(), not silently dropped.
+    std.sync.Shared.release_with(move inner, |move m: std.sync.Mutex<State>| { let _ = std.sync.Mutex.into_inner(move m) })
+}
+pub fn TransportState.shutdown(s: TransportState) needs { Backend } {
+    let refs = std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Vec<str> {
+        let found: Vec<str> = []
+        for stream in state.streams { found.push(stream.producer_ref.clone()) }
+        state.streams.clear()
+        state.rates.clear()
+        found
+    })
+    for ref in refs { Backend.close(ref) }
+}
+pub fn TransportState.active_count(s: TransportState) -> u64 {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> u64 { state.streams.len() })
+}
+priv fn rate_allow(s: TransportState, c: Config, key: str, now: u64) -> bool {
+    let window_ns = c.settings.rate_window_ms * 1_000_000u64
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> bool {
+        let i = 0u64
+        while i < state.rates.len() {
+            let item = state.rates.get(i) ?? return false
+            if now < item.began || now-item.began >= window_ns {
+                let _ = state.rates.try_remove(i)
+            } else { i += 1u64 }
+        }
+        for j in 0u64..state.rates.len() {
+            let item = state.rates.get(j) ?? return false
+            if item.key == key {
+                if item.count >= c.settings.requests_per_minute { return false }
+                let replacement = Rate { key:key.clone(), began:item.began, count:item.count + 1u64 }
+                state.rates.set(j,replacement) ?? return false
+                return true
+            }
+        }
+        if state.rates.len() >= c.settings.max_rate_subjects { return false }
+        state.rates.push(Rate { key:key.clone(), began:now, count:1u64 })
+        true
+    })
+}
+priv fn active_ids(s: TransportState, key: str) -> Vec<board.mcp.protocol.RpcId> {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Vec<board.mcp.protocol.RpcId> {
+        let ids: Vec<board.mcp.protocol.RpcId> = []
+        for stream in state.streams {
+            if stream.principal.access.principal_key == key { ids.push(stream.request.id.clone()) }
+        }
+        ids
+    })
+}
+priv fn stream_room(s: TransportState, c: Config, key: str) -> bool {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> bool {
+        if state.streams.len() >= c.settings.max_streams { return false }
+        let count = 0u64
+        for stream in state.streams { if stream.principal.access.principal_key == key { count += 1u64 } }
+        count < c.settings.max_streams_per_subject
+    })
+}
+priv fn add_stream(s: TransportState, move entry: Active) {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| { state.streams.push(entry.clone()) })
+}
+priv fn find_stream(s: TransportState, m: http.RequestMeta) -> Option<Active> {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Option<Active> {
+        for entry in state.streams {
+            if entry.connection == m.conn_id && entry.flight == m.request_id { return .Some(entry.clone()) }
+        }
+        .None
+    })
+}
+priv fn touch_stream(s: TransportState, m: http.RequestMeta, now: u64, started: bool = false, terminated: bool = false) {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| {
+        for i in 0u64..state.streams.len() {
+            let entry = state.streams.get(i) ?? return
+            if entry.connection == m.conn_id && entry.flight == m.request_id {
+                let replacement = entry.clone()
+                replacement.last_ns = now
+                replacement.started = replacement.started || started
+                replacement.terminated = replacement.terminated || terminated
+                state.streams.set(i,replacement) ?? ()
+                return
+            }
+        }
+    })
+}
+priv fn close_stream(s: TransportState, m: http.RequestMeta) needs { Backend } {
+    let ref = std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Option<str> {
+        for i in 0u64..state.streams.len() {
+            let entry = state.streams.get(i) ?? return .None
+            if entry.connection == m.conn_id && entry.flight == m.request_id {
+                let gone = state.streams.try_remove(i) ?? return .None
+                return .Some(gone.producer_ref.clone())
+            }
+        }
+        .None
+    })
+    if ref is .Some(name) { Backend.close(name) }
+}
+
+priv fn now_deadline(start: u64, budget_ms: u64) -> u64 {
+    let duration = budget_ms * 1_000_000u64
+    if start > std.u64.MAX - duration { std.u64.MAX } else { start + duration }
+}
+priv fn usable(p: Verified) -> bool {
+    !p.credential_ref.is_empty() && p.credential_ref.len() <= 256u64 &&
+    !p.access.principal_key.is_empty() && p.access.principal_key.len() <= 256u64 &&
+    p.access.allowed_methods.len() <= 64u64
+}
+priv fn same_principal(a: Verified, b: Verified) -> bool {
+    usable(b) && a.credential_ref == b.credential_ref && a.access.principal_key == b.access.principal_key
+}
+priv fn permitted(p: Verified, method: str) -> bool {
+    for name in p.access.allowed_methods { if method == name { return true } }
+    false
+}
+priv fn reply_decision(c: Config, origin: str, decision: board.mcp.protocol.Decision) -> http.Response {
+    match decision {
+        .Reply { body, http_status } => {
+            if body.len() > c.settings.max_response_bytes { return plain_status(500u16,origin) }
+            response(http_status,origin,body)
+        },
+        _ => plain_status(500u16,origin),
+    }
+}
+priv fn mismatch(c: Config, origin: str, id: Option<board.mcp.protocol.RpcId>) -> http.Response {
+    reply_decision(c,origin,board.mcp.protocol.header_mismatch(id))
+}
+priv fn parse_failure(c: Config, origin: str) -> http.Response {
+    reply_decision(c,origin,.Reply { body:board.mcp.protocol.encode_error(board.mcp.protocol.RpcError {
+        id:.None, code:-32700, message:"Parse error", data:.None, http_status:400u16
+    }), http_status:400u16 })
+}
+priv fn sse_head(origin: str) -> http.ResponseHead {
+    let head = http.ResponseHead.sse()
+    head.headers.set("Cache-Control","no-store") ?? ()
+    head.headers.set("X-Accel-Buffering","no") ?? ()
+    head.headers.set("Vary","Origin") ?? ()
+    if !origin.is_empty() {
+        head.headers.set("Access-Control-Allow-Origin",origin) ?? ()
+    }
+    head
+}
+
+// Same native request handling logic is independently exercised over real
+// TCP, R2 can provide Gate around ExchangeLayer. For the initial v1 layer
+// producer operations must complete in bounded nonblocking reactor calls.
+// Do not wire network or blocking DB calls directly into this service.
+// Prevent deeply nested attacker input from exhausting M1's recursive
+// duplicate-key validation. Quoted and escaped structural characters are
+// ignored here; the actual JSON grammar is still M1's responsibility.
+priv fn bounded_nesting(raw:str) -> bool {
+    let depth = 0u64
+    let quoted = false
+    let escaped = false
+    for i in 0u64..raw.len() {
+        let c = std.text.byte(raw,i)
+        if quoted {
+            if escaped { escaped = false }
+            else if c == 92u8 { escaped = true }
+            else if c == 34u8 { quoted = false }
+        } else if c == 34u8 { quoted = true }
+        else if c == 91u8 || c == 123u8 {
+            depth += 1u64
+            if depth > 64u64 { return false }
+        } else if c == 93u8 || c == 125u8 {
+            if depth == 0u64 { return false }
+            depth -= 1u64
+        }
+    }
+    true
+}
+
+priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: http.Request, origin: str) ->
+    http.Outcome needs { Backend,std.sys.Clock } {
+    if denied(c,req,origin) is .Some(res) { return .Reply(res.clone()) }
+    let clock = std.sys.Clock.now()
+    let deadline = now_deadline(meta.start_ns,c.settings.request_ms)
+    if meta.cancelled || clock >= deadline || clock < meta.start_ns { return .Reply(plain_status(408u16,origin)) }
+    if req.body_bytes().len() > c.settings.max_body_bytes { return .Reply(plain_status(413u16,origin)) }
+    let raw_token = bearer(req) ?? return .Reply(challenge(c,origin,401u16,"invalid_token"))
+    let auth = Backend.authenticate(raw_token,c.resource(),deadline)
+    std.text.zeroize(mut raw_token)
+    let principal = match auth {
+        .Valid { principal } => principal.clone(),
+        _ => return .Reply(auth_error(c,origin,auth)),
+    }
+    if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
+    if !rate_allow(s,c,principal.access.principal_key,clock) {
+        return .Reply(plain_status(429u16,origin).with_header("Retry-After","60"))
+    }
+    let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
+    if !bounded_nesting(raw) { return .Reply(parse_failure(c,origin)) }
+    let parsed = board.mcp.protocol.decode(raw)
+    match parsed {
+        .Call { request } => {
+            if !mirror(req,raw) { return .Reply(mismatch(c,origin,.Some(request.id.clone()))) }
+        },
+        .Reject { error } => {
+            // Unsupported version still must mirror the exact supplied version.
+            if error.code == -32022 && !mirror(req,raw) { return .Reply(mismatch(c,origin,error.id)) }
+            return .Reply(reply_decision(c,origin,.Reply { body:board.mcp.protocol.encode_error(error), http_status:error.http_status }))
+        },
+        // Modern HTTP defines no client-to-server notifications. In particular
+        // notifications/cancelled can never cancel another HTTP connection.
+        _ => return .Reply(plain_status(400u16,origin)),
+    }
+    let fresh = Backend.revalidate(principal,c.resource(),deadline)
+    let verified = match fresh {
+        .Valid { principal:fresh_principal } => fresh_principal.clone(),
+        _ => return .Reply(auth_error(c,origin,fresh)),
+    }
+    if !same_principal(principal,verified) { return .Reply(challenge(c,origin,401u16,"invalid_token")) }
+    if std.sys.Clock.now() >= deadline { return .Reply(plain_status(408u16,origin)) }
+    let reg = Backend.registry() ?? return .Reply(plain_status(503u16,origin))
+    let decision = board.mcp.protocol.route(parsed,reg,verified.access,active_ids(s,verified.access.principal_key))
+    match decision {
+        .Invoke { request,method } => {
+            if request.method == "events/stream" && !stream_room(s,c,verified.access.principal_key) {
+                return .Reply(reply_decision(c,origin,board.mcp.protocol.handler_failure(request,.EventQuota {
+                    limit:.ConcurrentStreams, maximum:.Some(c.settings.max_streams_per_subject)
+                })).with_header("Retry-After","1"))
+            }
+            let invoked = Backend.invoke(verified,request,method,deadline)
+            if std.sys.Clock.now() >= deadline {
+                if invoked is .Stream { producer_ref } { Backend.close(producer_ref) }
+                return .Reply(plain_status(504u16,origin))
+            }
+            let final_auth = Backend.revalidate(verified,c.resource(),deadline)
+            let final_principal = match final_auth {
+                .Valid { principal } => principal.clone(),
+                _ => {
+                    if invoked is .Stream { producer_ref } { Backend.close(producer_ref) }
+                    return .Reply(auth_error(c,origin,final_auth))
+                },
+            }
+            if !same_principal(verified,final_principal) {
+                if invoked is .Stream { producer_ref } { Backend.close(producer_ref) }
+                return .Reply(challenge(c,origin,401u16,"invalid_token"))
+            }
+            if !permitted(final_principal,request.method) {
+                if invoked is .Stream { producer_ref } { Backend.close(producer_ref) }
+                return .Reply(challenge(c,origin,403u16,"insufficient_scope",method.required_scope))
+            }
+            match invoked {
+                .Result { value } => {
+                    let result = board.mcp.protocol.complete(request,method,value)
+                    if result is .Reply { body, .. } {
+                        if body.len() > c.settings.max_response_bytes {
+                            return .Reply(reply_decision(c,origin,board.mcp.protocol.internal_error(request.id)))
+                        }
+                    }
+                    .Reply(reply_decision(c,origin,result))
+                },
+                .Failure { reason } => .Reply(reply_decision(c,origin,board.mcp.protocol.handler_failure(request,reason))),
+                .Stream { producer_ref } => {
+                    if request.method != "events/stream" || producer_ref.is_empty() || producer_ref.len() > 256u64 {
+                        Backend.close(producer_ref)
+                        return .Reply(reply_decision(c,origin,board.mcp.protocol.internal_error(request.id)))
+                    }
+                    add_stream(s,Active {
+                        connection:meta.conn_id, flight:meta.request_id,
+                        principal:final_principal.clone(), request:request.clone(),
+                        producer_ref:producer_ref.clone(), deadline_ns:now_deadline(std.sys.Clock.now(),c.settings.stream_ms),
+                        last_ns:std.sys.Clock.now(),
+                    })
+                    .Pull { head:sse_head(origin), flight:http.FlightId.new(meta.request_id) }
+                },
+            }
+        },
+        .Unauthenticated => .Reply(challenge(c,origin,401u16,"invalid_token")),
+        .Reply { .. } => .Reply(reply_decision(c,origin,decision)),
+        _ => .Reply(plain_status(400u16,origin)),
+    }
+}
+
+priv fn sse_frame(c: Config, data: str, mut out: std.bytes.Bytes) -> bool {
+    // M1 encoded JSON contains no literal CR/LF; never accept raw producer
+    // text, SSE IDs, or preformatted frames. A bounded frame per reactor turn.
+    if data.is_empty() || data.len()+8u64 > c.settings.max_frame_bytes || data.contains("\r") || data.contains("\n") { return false }
+    out.push_str("data: ")
+    out.push_str(data)
+    out.push_str("\n\n")
+    true
+}
+priv fn terminal(c: Config, stream: Active, mut out: std.bytes.Bytes) -> http.PullStep {
+    // Revocation notification is generic, contains no private event data.
+    let params = std.json.decode<std.json.Value>("{\"error\":{\"code\":-32024,\"message\":\"Forbidden\"}}") ?? return .Abort
+    let frame = board.mcp.protocol.stream_notification(stream.request,"notifications/events/terminated",params) ?? return .Abort
+    let result = board.mcp.protocol.handler_failure(stream.request,.ForbiddenEvent)
+    if result is .Reply { body, .. } {
+        if !stream.started || stream.terminated { return if sse_frame(c,body,mut out) { .Done } else { .Abort } }
+        if frame.len()+body.len()+16u64 > c.settings.max_frame_bytes { return .Abort }
+        if !sse_frame(c,frame,mut out) || !sse_frame(c,body,mut out) { return .Abort }
+        return .Done
+    }
+    .Abort
+}
+priv fn fresh_stream(c: Config, stream: Active, deadline: u64) -> Option<Verified> needs { Backend } {
+    let auth = Backend.revalidate(stream.principal,c.resource(),deadline)
+    if auth is .Valid { principal } {
+        if same_principal(stream.principal,principal) && permitted(principal,stream.request.method) {
+            return .Some(principal.clone())
+        }
+    }
+    .None
+}
+priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Registry, meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) ->
+    http.PullStep needs { Backend,std.sys.Clock } {
+    if meta.cancelled || flight.raw() != meta.request_id { close_stream(s,meta); return .Abort }
+    let stream = find_stream(s,meta) ?? return .Abort
+    let now = std.sys.Clock.now()
+    if now >= stream.deadline_ns {
+        close_stream(s,meta)
+        return .Abort
+    }
+    let deadline = now_deadline(now,c.settings.request_ms)
+    let budget = if stream.deadline_ns < deadline { stream.deadline_ns } else { deadline }
+    let verified = fresh_stream(c,stream,budget)
+    if !(verified is .Some) {
+        let done = terminal(c,stream,mut out)
+        close_stream(s,meta)
+        return done
+    }
+    let producer = verified ?? return .Abort
+    let route = board.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
+    if !(route is .Invoke) {
+        let done = terminal(c,stream,mut out)
+        close_stream(s,meta)
+        return done
+    }
+    let item = Backend.next(producer,stream.producer_ref,stream.request,budget)
+    // Re-check current principal after the producer operation and *before*
+    // emitting any event/result/heartbeat (no queued authorization reuse).
+    if std.sys.Clock.now() >= budget || !(fresh_stream(c,stream,budget) is .Some) {
+        let done = terminal(c,stream,mut out)
+        close_stream(s,meta)
+        return done
+    }
+    match item {
+        .Wait => {
+            if stream.terminated { close_stream(s,meta); return .Abort }
+            if now >= stream.last_ns && now-stream.last_ns >= c.settings.heartbeat_ms*1_000_000u64 {
+                // Transport keepalive comment, not an Events cursor heartbeat.
+                out.push_str(":\n\n")
+                touch_stream(s,meta,now)
+                .More
+            } else { .Wait }
+        },
+        .Notification { name,params } => {
+            if stream.terminated || (!stream.started && name != "notifications/events/active") {
+                close_stream(s,meta)
+                return .Abort
+            }
+            let frame = try board.mcp.protocol.stream_notification(stream.request,name,params)
+            if frame is .Ok(data) {
+                if sse_frame(c,data,mut out) {
+                    touch_stream(s,meta,now,true,name == "notifications/events/terminated")
+                    return .More
+                }
+            }
+            close_stream(s,meta)
+            .Abort
+        },
+        .Complete { result } => {
+            if !stream.started { close_stream(s,meta); return .Abort }
+            let routed = board.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
+            let .Invoke { method,.. } = routed else { close_stream(s,meta); return .Abort }
+            let decision = board.mcp.protocol.complete(stream.request,method,result)
+            close_stream(s,meta)
+            if decision is .Reply { body, .. } {
+                if sse_frame(c,body,mut out) { return .Done }
+            }
+            .Abort
+        },
+        .Failure { reason } => {
+            let decision = board.mcp.protocol.handler_failure(stream.request,reason)
+            close_stream(s,meta)
+            if decision is .Reply { body, .. } {
+                if sse_frame(c,body,mut out) { return .Done }
+            }
+            .Abort
+        },
+        .Abort => { close_stream(s,meta); .Abort },
+    }
+}
+
+pub layer ExchangeLayer(config: Config, state: TransportState): http.Exchange needs { Backend,std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post,"/mcp",POST_ROUTE,http.BodyPlan.Buffer { max_bytes:.Some(config.settings.max_body_bytes) })?
+        b.add_with_plan(.Options,"/mcp",OPTIONS_ROUTE,http.BodyPlan.Discard)?
+        // The native unmatched-response handler supplies 405 for unsupported
+        // verbs. Explicit GET/DELETE routes ensure origin is checked in hook.
+        b.add_with_plan(.Get,"/mcp",BAD_METHOD_ROUTE,http.BodyPlan.Discard)?
+        b.add_with_plan(.Delete,"/mcp",BAD_METHOD_ROUTE+1u32,http.BodyPlan.Discard)?
+    }
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.path() != b"/mcp" { return .Proceed }
+        let origin = allowed_origin(config,req) ?? return .Reply(plain_status(403u16,""))
+        if req.method() == .Options { return .Reply(preflight(req,origin)) }
+        if denied(config,req,origin) is .Some(res) { return .Reply(res.clone()) }
+        if meta.cancelled { return .Reply(plain_status(408u16,origin)) }
+        .Proceed
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.path() != b"/mcp" {
+            return .Reply(http.unmatched_response(req) ?? http.Response.status(404u16))
+        }
+        let origin = allowed_origin(config,req) ?? return .Reply(plain_status(403u16,""))
+        if req.method() == .Options { return .Reply(preflight(req,origin)) }
+        handle_post(config,state,meta,req,origin)
+    }
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let registry = Backend.registry() ?? { close_stream(state,meta); return .Abort }
+        pull_stream(config,state,registry,meta,flight,mut out)
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == POST_ROUTE { close_stream(state,meta) }
+    }
+}
+
+test "M2 canonical origin and metadata resource" {
+    let c = Config.new(Settings { public_origin:"https://board.example.test" })?
+    assert c.resource() == "https://board.example.test/mcp"
+    assert c.protected_metadata() == "https://board.example.test/.well-known/oauth-protected-resource/mcp"
+    for origin in ["http://board.example.test","https://*","https://a.test/","https://a.test?x=1","https://a.test#frag","https://user@a.test","https://a.test\n","null","file://a.test"] {
+        let result = try Config.new(Settings { public_origin:origin.clone() })
+        assert result is .Err
+    }
+    let local = try Config.new(Settings { public_origin:"http://127.0.0.1:8080", allow_loopback_http:true })
+    assert local is .Ok
+    let bad_local = try Config.new(Settings { public_origin:"http://127.0.0.2:8080", allow_loopback_http:true })
+    assert bad_local is .Err
+}
+
+test "M2 sentinel canonical decoding and ambiguous header rejection" {
+    assert decode_name("fixture.changed") == .Some("fixture.changed")
+    assert decode_name("=?base64?SGVsbG8sIOS4lueVjA==?=") == .Some("Hello, 世界")
+    assert decode_name("=?base64?IHBhZGRlZCA=?=") == .Some(" padded ")
+    assert decode_name("=?base64?bGluZTEKbGluZTI=?=") == .Some("line1\nline2")
+    assert decode_name("=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=") == .Some("=?base64?literal?=")
+    assert decode_name("=?base64?QR==?=") is .None
+    assert decode_name("=?base64?/w==?=") is .None
+    assert decode_name("Hello, 世界") is .None
+    assert decode_name(" padded ") is .None
+}
+test "M2 accepts explicit positive negotiated media ranges" {
+    assert accepts("application/json;q=0.1, text/event-stream","application/json")
+    assert !accepts("application/json;q=0, text/event-stream","application/json")
+    assert !accepts("application/json;q=1.1,text/event-stream","application/json")
+    assert !accepts("application/json;q=1;q=1,text/event-stream","application/json")
+    assert !accepts("*/*","application/json")
+}
+test "M2 depth bound excludes braces and escaped quotes inside strings" {
+    assert bounded_nesting("{\"foo\":\"{[\\\"}]}\"}")
+    assert !bounded_nesting(std.text.repeat("[",65u64))
+}

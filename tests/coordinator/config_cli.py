@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as root:
         assert not (Path(root)/"data").exists(), "configuration unexpectedly mutated state"
         return text
     assert "sqlite" in run(["check-config"], 0).lower()
-    assert "not integrated" in run(["serve"], 70)
+    assert "PROVIDER_INSTALLATION_UNAVAILABLE" in run(["serve"], 70)
     # Real migration is tested separately; config validation must not create data.
     run(["migrate"], 78, {"BOARD_MIGRATIONS":"check"})
     run(["check-config"], 78, {})

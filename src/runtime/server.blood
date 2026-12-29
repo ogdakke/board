@@ -1,0 +1,243 @@
+namespace board.runtime.server
+
+// Operator-selected, immutable provider tree. Production uses a non-root
+// service and root-owned package; the only local development exception is a
+// literal HTTP loopback origin validated by R1. Never select from a request.
+priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runtime.config.GoogleConfig)
+    -> board.api.admin.Config needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let local=std.text.starts_with(server.public_url,"http://127.0.0.1:")
+    let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
+    let python="${google.provider_root}/google/venv/bin/python"
+    let helper="${google.provider_root}/google/helper.py"
+    board.auth.trust.verify_package_tree(google.provider_root,mode)?
+    board.auth.trust.verify_installation(python,helper,mode)?
+    board.api.admin.Config {
+        installation:board.auth.google.Installation {python,helper},
+        google:board.auth.google.Config {
+            client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
+            public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
+        },
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads"],
+    }
+}
+
+priv fn authority(origin:str) -> str {
+    if std.text.starts_with(origin,"https://") {
+        std.text.strip_prefix(origin,"https://") ?? ""
+    } else {
+        std.text.strip_prefix(origin,"http://") ?? ""
+    }
+}
+
+// Request Host is not a trusted source of origin or redirect. Exactly one
+// expected Host; Forwarded/X-Forwarded-Host never override public origin.
+priv fn valid_host(req:http.Request,expected:str) -> bool {
+    let bytes:[u8]=req.rx.view_of()
+    let span=req.head.headers
+    let at=span.off.to_u64()
+    let end=at+span.len.to_u64()
+    if end>bytes.len() || expected=="" {return false}
+    let count=0u64
+    while at<end {
+        let e=at
+        while e<end && bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end || bytes[e+1u64]!=10u8 {return false}
+        let colon=at
+        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return false}
+        let name=std.text.from_utf8_slice(bytes[at..colon]) ?? return false
+        if name.eq_ignore_ascii_case("host") {
+            count+=1u64
+            let begin=colon+1u64
+            let last=e
+            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
+            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
+            let raw=std.text.from_utf8_slice(bytes[begin..last]) ?? return false
+            if !raw.eq_ignore_ascii_case(expected) {return false}
+        }
+        at=e+2u64
+    }
+    count==1u64
+}
+
+pub layer Routes: http.Exchange {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+        board.api.admin.routes(mut b)?
+        board.api.board.routes(mut b)?
+    }
+    fn handle(_meta:http.RequestMeta, mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) {return .Reply(move res)}
+        // Actual requests use Worker body plan, never fall back to reactor.
+        .Reply(http.Response.status(503u16))
+    }
+}
+priv layer Worker(config:board.api.board.Config,path:str,host:str):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native} {
+    fn handle(_meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
+        if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
+        let ans=try {
+            provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
+                board.db.sqlite.configure()?
+                if req.route_id>=21001u32 && req.route_id<=21007u32 {
+                    board.api.admin.handle(config.admin,req)
+                } else if req.route_id>=22001u32 && req.route_id<=22010u32 {
+                    board.api.board.handle(config,req)
+                } else {http.Response.status(404u16)}
+            }
+        }
+        let response=ans.ok() ?? http.Response.error_json(503u16,"unavailable","Dependency unavailable").with_header("Cache-Control","no-store")
+        .Reply(move response)
+    }
+}
+
+priv fn nap(ms:u64) {
+    let flag=std.sync.WaitFlag.new()
+    defer flag.close()
+    let _=flag.wait_timeout(ms*1_000_000u64)
+}
+
+priv fn check_database(path:str) -> bool needs {std.sys.Fs,std.sys.Clock} {
+    (try {
+        provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
+            board.db.sqlite.configure()?
+            let version=sql.scalar<i64>("SELECT version FROM schema_migrations WHERE version=1 AND driver='sqlite' AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100'",[])?
+            version==1
+        }
+    }).ok() ?? false
+}
+priv fn check_dependencies(config:board.api.admin.Config,path:str,store:board.storage.local.StoreAccess) -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native} {
+    if !check_database(path) {return false}
+    if (try board.storage.local.check_ready(store,std.sys.Clock.now()+3_000_000_000u64,{=>false})).is_err() {return false}
+    (try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
+}
+
+priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,path:str,store:board.storage.local.StoreAccess) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native} {
+    while c.snapshot().phase==.Starting || c.snapshot().phase==.Serving {
+        c.report(check_dependencies(config,path,store))
+        let ticks=0u64
+        while ticks<100u64 && (c.snapshot().phase==.Starting || c.snapshot().phase==.Serving) {
+            nap(100u64)
+            ticks+=1u64
+        }
+    }
+}
+
+priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
+    config:board.api.board.Config,path:str,host:str,store:board.storage.local.StoreAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool)
+    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
+    let timeout=limits.request_ms*1_000_000u64
+    provide {Worker(config,path,host),board.runtime.http.WorkerGate(c,handle,timeout)} {
+        scope {
+            let checker=fork {monitor(c,config.admin,path,store)}
+            let t_pool=fork {pool.run()}
+            let result:Option<bool>=try {
+                provide {board.runtime.http.Gate(c,handle,timeout),http.WorkerLane.FromPool(pool),http.Ticker.None} {
+                    server.run()?
+                }
+                true
+            }
+            let _=c.begin_drain()
+            pool.close()
+            t_pool.join_ok()
+            checker.join_ok()
+            (result ?? false) && pool.in_flight()==0u64
+        }
+    }
+}
+
+// Check all configured providers before listener enters Serving. Holding the
+// D3 lock and S1 owner across the complete lifetime prevents concurrent local
+// processes accessing one SQLite/blob store. No implicit PG/S3 fallback.
+priv fn with_providers(config:board.runtime.config.ValidatedConfig,
+    api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits)
+    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    fails {board.db.migrate.Error,board.storage.local.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
+    let .Sqlite {path}=config.database else {fail board.db.migrate.Error.Unsupported}
+    let .Some(.Local {path:blob_path})=config.storage else {fail board.storage.local.Error.Unsupported}
+    let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
+    let auto=config.migrations==.Auto
+    let lock=board.db.migrate.acquire_sqlite(path,auto)?
+    errdefer board.db.migrate.release_sqlite(move lock)
+    let db_path=board.db.migrate.database_path(lock)
+    provide {sql.sqlite.Open(db_path,busy_ms:3000u64)} {
+        let _=board.db.migrate.apply_sqlite(lock,if auto {.Auto} else {.Check})?
+    }
+    let store=board.storage.local.open_store(board.storage.local.Config {
+        root_path:blob_path.clone(),max_bytes:uploads.max_bytes,staging_quota_bytes:uploads.staging_quota_bytes,
+        max_concurrent:uploads.max_concurrent,chunk_bytes:uploads.chunk_bytes,operation_timeout_seconds:uploads.operation_timeout_seconds,
+    })?
+    errdefer board.storage.local.close_store(move store)
+    if !check_dependencies(api.admin,db_path,board.storage.local.borrow_store(store)) {fail board.storage.local.Error.Unavailable}
+    let pool=http.WorkerPool.new(http.WorkerConfig {
+        workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)},
+    })?
+    defer pool.release()
+    let (server,handle)=http.BoundServer.bind(limits.native()?)?
+    defer handle.release()
+    c.report(true)
+    if !c.start_serving() {server.close(); fail board.storage.local.Error.Unavailable}
+    scope {
+        let supervisor=fork {
+            provide {std.sys.Signals.Live,std.sys.SystemProcess,std.sys.Clock.Live} {
+                let own=try std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])
+                match move own {
+                    .Ok(watcher)=>{defer {watcher.close() ?? ()};board.runtime.http.supervise(c,handle,watcher)},
+                    .Err(_)=>{c.request_stop(handle);c.force();std.sys.Process.exit(75u8)},
+                }
+            }
+        }
+        let clean=run_workers(move server,handle,c,api,db_path,authority(api.admin.google.public_origin),board.storage.local.borrow_store(store),limits,pool)
+        if !handle.is_stopping() {c.request_stop(handle)}
+        // Provider owners close only after all request/checker workers join.
+        board.storage.local.close_store(move store)
+        board.db.migrate.release_sqlite(move lock)
+        let code=c.finish_shutdown(clean && handle.is_stopping() && handle.is_done(),pool.in_flight())
+        supervisor.join_ok()
+        code
+    }
+}
+
+pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    fails {std.sys.IoError} {
+    let s=config.server ?? return 78u8
+    let google=config.google ?? return 78u8
+    let limits=board.runtime.limits.for_server(s) ?? return 78u8
+    if !(config.database is .Sqlite {..}) || !(config.storage is .Some(.Local {..})) {
+        std.sys.Stdio.write_err_bytes("serve: DRIVER_UNAVAILABLE\n")?
+        return 70u8
+    }
+    let admin=try {admin_config(s,google)?} catch {
+        _=>{std.sys.Stdio.write_err_bytes("serve: PROVIDER_INSTALLATION_UNAVAILABLE\n")?;return 70u8}
+    }
+    let api=board.api.board.Config {admin,cursor_key:std.Redacted.expose(google.cursor_key).to_owned()}
+    let result:Option<u8>=try {
+        let c=board.runtime.http.Control.new(limits)?
+        defer c.release()
+        with_providers(config,api,c,limits)?
+    }
+    let code=result ?? 70u8
+    if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STARTUP_OR_RUNTIME_UNAVAILABLE\n")?}
+    code
+}
+
+pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native} fails {std.sys.IoError} {
+    let s=config.server ?? return 78u8
+    let google=config.google ?? return 78u8
+    let .Sqlite {path}=config.database else {return 70u8}
+    provide {board.auth.trust.Native,board.db.migrate.Native} {
+        let proof=try {
+            let admin=admin_config(s,google)?
+            let lock=board.db.migrate.acquire_sqlite(path,false)?
+            defer board.db.migrate.release_sqlite(move lock)
+            provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
+                let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                board.auth.accounts.seed_bootstrap(admin.installation,admin.google)?
+            }
+        } catch {
+            _=>{std.sys.Stdio.write_err_bytes("bootstrap: UNAVAILABLE_OR_ALREADY_SEEDED\n")?;return 70u8}
+        }
+        // One-time proof deliberately delivered only to the local operator;
+        // never logged, exposed to HTTP, or printed by readiness.
+        std.sys.Stdio.write_out("${proof.token}\n")?
+        0u8
+    }
+}

@@ -32,6 +32,15 @@ jobs:
           sh tests/r1/run.sh
           python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/board"
           python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/board"
+      - name: Actual native service persistence and authorization smoke
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/service-auth"
+          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
+          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
+          python3 tests/perf/test_harness.py
+          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/board" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Native optimized signed-fixture listener persistence and 50/50 HTTP requests PASS")' "$RUNNER_TEMP/service-smoke.json"
       - name: Design acceptance contract
         run: node --test tests/c9/contract.test.mjs
   native-contracts:
@@ -159,6 +168,37 @@ jobs:
           bash tests/d3/run.sh
       - name: Native accounts and atomic login integration
         run: A2_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a2/run.sh
+  domain-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [event, workspace, messages, browser, mcp]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install pinned Blood
+        run: |
+          sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+          echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+      - name: Provider test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/auth-test"
+          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt -r src/auth/mcp/requirements.txt
+          echo "A2_PYTHON=$RUNNER_TEMP/auth-test/bin/python" >> "$GITHUB_ENV"
+      - name: Actual native domain fixture
+        run: |
+          case "${{ matrix.lane }}" in
+            event) sh tests/e1/run.sh ;;
+            workspace) sh tests/b1/run.sh ;;
+            messages) sh tests/b2/run.sh ;;
+            browser) sh tests/h2/run.sh; sh tests/h1/run.sh ;;
+            mcp) sh tests/m2/run.sh; "$A2_PYTHON" -m unittest discover -s tests/a5 -p 'test_*.py' -v; sh tests/a5/run-native.sh "$A2_PYTHON" ;;
+          esac
   frontend-feasibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
