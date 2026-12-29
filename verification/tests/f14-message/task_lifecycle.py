@@ -7,10 +7,15 @@ P=pathlib.Path;ROOT=P(__file__).resolve().parents[2];HANDLER=ROOT/'Replay/task_l
 spec=importlib.util.spec_from_file_location('fixture',P(__file__).with_name('challenge.py'));base=importlib.util.module_from_spec(spec);spec.loader.exec_module(base)
 PG={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
 TEXT='F14 task lifecycle'
-def fixture(db):
+def fixture(db,browser=False,material=True):
+ ui=[{'action':'channelDialog','renderedChannel':True},{'action':'taskComposer','renderedText':TEXT},{'action':'taskClaim','renderedState':'claimed'},{'action':'taskRenew','renderedState':'claimed'},{'action':'browserFetchWrongToken'},{'action':'taskRelease','renderedState':'ready'},{'action':'taskClaim','renderedState':'claimed'},{'action':'browserFetchStaleGeneration'},{'action':'taskComplete','renderedState':'completed','renderedResult':'done'},{'action':'browserReloadAfterRestart','renderedState':'completed','renderedResult':'done'}]
+ lease_ms=900000 if browser else 3600000
  rows=[];done=[];h=copy.deepcopy(base.HEADER);h.update(backend=db,runId=f'f14-{db}-http-task-lifecycle-SYNTHETIC-ONLY',toolchain='SYNTHETIC ONLY; '+('SQLite/local' if db=='sqlite' else 'PostgreSQL 18.7 TLS/SCRAM')+'; task-lifecycle v2 independent CAS floor/event interval readback (simulated)')
  state={'scope':'privileged independent task snapshot, not public event delivery','head':0,'floor':0,'lastWall':100,'authEpoch':4,'owner':base.OWNER,'channels':[],'messages':[],'tasks':[],'dependencies':[],'eventLog':[],'searchProjection':[],'receiptCount':0,'migrations':[[1,db,'4'*64]]}
  if db=='postgres':state['pgReadback']=copy.deepcopy(PG)
+ if browser:
+  h.update(runId='f14-'+('postgres-' if db=='postgres' else '')+'browser-task-lifecycle-SYNTHETIC-ONLY',toolchain='Blood 0.0.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+('SQLite/local' if db=='sqlite' else 'PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction')+'; no production clock override; task-lifecycle v2 per-operation independent DB readback; browser static tree SHA256='+'c'*64+'; browser artifact mode=diagnostic; Chromium 158.0.8127.0; Playwright 1.66.1')
+  state['receipts']=[]
  mid=7;channel={'id':5,'path':'f14-live','visibility':'workspace'}
  def append(kind,oid,op,args,obs,knowledge,caller,pred,dt=None):rows.append({'header':copy.deepcopy(h),'sequence':len(rows)+1,'kind':kind,'opId':oid,'operation':op,'args':copy.deepcopy(args),'observation':copy.deepcopy(obs),'knowledge':knowledge,'caller':caller,'decisionTime':dt,'happensAfter':list(pred)})
  def snap(oid,pred):append('durableReadback',oid,'readback',{},state,None,None,pred);done.append(oid)
@@ -18,31 +23,37 @@ def fixture(db):
   i=len(state['eventLog'])+1;state['head']=i;state['eventLog'].append({'seq':i,'id':i,'kind':kind,'channel':5,'actor':11,'occurredMs':time,'subjectType':'message' if st is None else 'task','subject':mid,'policyMatchesChannel':True,'data':{'rootId':mid,'parentId':None,'version':version} if st is None else {'state':st,'version':version}})
  def create():
   state['lastWall']=110;state['messages']=[{'id':mid,'channel':5,'thread':3,'root':None,'replyTo':None,'actor':11,'text':TEXT,'revision':1,'version':1,'deleted':False,'attribution':base.ATTR}];state['tasks']=[{'message':mid,'ownerIsCurrent':True,'byActor':11,'assigned':None,'state':'ready','epoch':0,'claimActor':None,'claimToken':None,'untilMs':None,'result':None,'reason':None,'blockedKind':None}];event('message.created',110,1);event('task.created',110,1,'ready');state['searchProjection']=[{'message':mid,'channel':5,'terms':' '.join('t'+w.lower().encode().hex() for w in TEXT.split()),'updatedMs':110}]
+  if browser:
+   state['receiptCount']=1;state['receipts']=[{'actor':11,'operation':'post.create','key':1,'digest':hashlib.sha256(json.dumps(['task.create','new','f14-live',TEXT,'[]','null',''],separators=(',',':')).encode()).hexdigest(),'result':mid}]
  def wire_time(n):return (datetime.datetime(1970,1,1,tzinfo=datetime.timezone.utc)+datetime.timedelta(milliseconds=n)).isoformat(timespec='milliseconds').replace('+00:00','Z')
  def view():
   m=state['messages'][0];t=state['tasks'][0];return {**{k:v for k,v in m.items() if k not in ('thread','attribution')},'channel':'f14-live','task':{'state':t['state'],'epoch':t['epoch'],'claim':None if t['claimToken'] is None else {'actor':11,'until':wire_time(t['untilMs'])}}}
  def claim_reply():
   t=state['tasks'][0];return {'message':view(),'claim':{'epoch':t['epoch'],'symbolicClaimToken':t['claimToken'],'until':wire_time(t['untilMs'])}}
  def transition(st,gen,token,time,kind):
-  state['lastWall']=time;state['tasks'][0].update(state=st,epoch=gen,claimActor=11 if token else None,claimToken=token,untilMs=time+3600000 if token else None,result='done' if st=='completed' else None);state['messages'][0]['version']+=1;event(kind,time,state['messages'][0]['version'],st)
+  state['lastWall']=time;state['tasks'][0].update(state=st,epoch=gen,claimActor=11 if token else None,claimToken=token,untilMs=time+lease_ms if token else None,result='done' if st=='completed' else None);state['messages'][0]['version']+=1;event(kind,time,state['messages'][0]['version'],st)
  def call(n,op,args,resp,mut=None,dt=None):
   oid=f'op{n}';caller={'principal':1,'actor':11,'authEpoch':state['authEpoch']};append('invocation',oid,op,args,{},None,caller,done)
   if mut:mut()
-  ob=resp();denied='error' in ob;append('response',oid,op,{}, {'scope':'actual signed HTTP response','status':409 if denied else 200,'privilegedAuthEpochAfter':state['authEpoch'],**ob},'denial' if denied else 'success',caller,[],dt);done.append(oid);snap('readback-'+oid,[oid])
+  ob=resp();denied='error' in ob;append('response',oid,op,{}, {'scope':'actual Chromium request response' if browser else 'actual signed HTTP response','status':409 if denied else 200,'privilegedAuthEpochAfter':state['authEpoch'],**ob,**({'browserUi':ui[n-1]} if browser else {})},'denial' if denied else 'success',caller,[],dt);done.append(oid);snap('readback-'+oid,[oid])
  def bootstrap():state['channels']=[channel];state['authEpoch']=5;state['lastWall']=105
  snap('snapshot-initial',[]);call(1,'channel.create',{'workspace':1,'method':'POST','resource':'channels','channel':'f14-live'},lambda:{'channel':{'id':5,'path':'f14-live'}},bootstrap)
- call(2,'task.create',{'workspace':1,'method':'POST','resource':'tasks','channel':'f14-live','text':TEXT},lambda:{'message':view()},create)
+ call(2,'task.create',{'workspace':1,'method':'POST','resource':'tasks','channel':'f14-live','text':TEXT,**({'symbolicRequestKey':1} if browser else {})},lambda:{'message':view()},create)
  common={'workspace':1,'method':'POST','resource':'tasks','id':mid}
- call(3,'task.claim',dict(common,action='claim',lease=3600),claim_reply,lambda:transition('claimed',1,21,120,'task.claimed'),{'lower':120,'upper':120})
- call(4,'task.renew',dict(common,action='renew',epoch=1,symbolicClaimToken=21,lease=30),lambda:{'message':view(),'until':wire_time(state['tasks'][0]['untilMs'])},lambda:state.update(lastWall=125),{'lower':120,'upper':125})
+ call(3,'task.claim',dict(common,action='claim',**({} if browser else {'lease':3600})),claim_reply,lambda:transition('claimed',1,21,120,'task.claimed'),{'lower':120,'upper':120})
+ if browser and material:
+  call(4,'task.renew',dict(common,action='renew',epoch=1,symbolicClaimToken=21),lambda:{'message':view(),'until':wire_time(state['tasks'][0]['untilMs'])},lambda:transition('claimed',1,21,125,'task.renewed'),{'lower':125,'upper':125})
+ elif browser:
+  call(4,'task.renew',dict(common,action='renew',epoch=1,symbolicClaimToken=21),lambda:{'message':view(),'until':wire_time(state['tasks'][0]['untilMs'])},None,{'lower':120,'upper':120})
+ else:call(4,'task.renew',dict(common,action='renew',epoch=1,symbolicClaimToken=21,lease=30),lambda:{'message':view(),'until':wire_time(state['tasks'][0]['untilMs'])},lambda:state.update(lastWall=125),{'lower':120,'upper':125})
  bad=lambda:{'error':{'code':'claim_lost'}}
  call(5,'task.complete',dict(common,action='complete',epoch=1,symbolicClaimToken=22),bad)
  call(6,'task.release',dict(common,action='release',epoch=1,symbolicClaimToken=21),lambda:{'message':view()},lambda:transition('ready',1,None,130,'task.released'),{'lower':130,'upper':130})
- call(7,'task.claim',dict(common,action='claim',lease=3600),claim_reply,lambda:transition('claimed',2,23,140,'task.claimed'),{'lower':140,'upper':140})
+ call(7,'task.claim',dict(common,action='claim',**({} if browser else {'lease':3600})),claim_reply,lambda:transition('claimed',2,23,140,'task.claimed'),{'lower':140,'upper':140})
  call(8,'task.complete',dict(common,action='complete',epoch=1,symbolicClaimToken=21),bad)
  call(9,'task.complete',dict(common,action='complete',epoch=2,symbolicClaimToken=23,result='done'),lambda:{'message':view()},lambda:transition('completed',2,None,150,'task.completed'),{'lower':150,'upper':150})
  snap('snapshot-before-restart',done);append('barrier','restart','server.restart',{}, {'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},None,None,done);done.append('restart')
- call(10,'messages.read',{'workspace':1,'method':'GET','resource':'messages','id':mid},lambda:{'message':view(),'replies':[]});snap('snapshot-after-restart',done);assert len(rows)==34;return rows
+ call(10,'messages.read',{'workspace':1,'method':'GET','resource':'messages','id':mid,**({'limit':100} if browser else {})},lambda:{'message':view(),'replies':[]});snap('snapshot-after-restart',done);assert len(rows)==34;return rows
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--oracle',required=True,type=P);p.add_argument('--actual-sqlite',type=P);p.add_argument('--actual-pg',type=P);a=p.parse_args();assert bool(a.actual_sqlite)==bool(a.actual_pg)

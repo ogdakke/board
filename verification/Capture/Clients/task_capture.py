@@ -12,7 +12,7 @@ from http_recorder import HttpProtocol
 sys.dont_write_bytecode=True
 P=pathlib.Path
 
-def observe(dbfile,mark,reader):
+def observe(dbfile,mark,reader,browser=False):
  maps={k:dict(v) for k,v in mark['identityMap'].items()}
  def sym(kind,v):
   if v is None:return None
@@ -40,11 +40,15 @@ def observe(dbfile,mark,reader):
     if k in data:data[k]=sym('message',data[k])
    events.append({'seq':seq,'id':sym('event',eid),'kind':kind,'channel':sym('channel',ch),'actor':sym('actor',aid),'occurredMs':ms,'subjectType':stype,'subject':sym('message',subject),'data':data,'policyMatchesChannel':policy==ch})
   search=[{'message':sym('message',mid),'channel':sym('channel',ch),'terms':terms,'updatedMs':ms} for mid,ch,terms,ms in q('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id')]
-  receipts=q('SELECT actor_id,operation,idempotency_key FROM idempotency WHERE workspace_id=?');assert not receipts,'unexpected idempotency data in selected task fixture'
+  receipts=[]
+  expected_digest=hashlib.sha256(json.dumps(['task.create','new','f14-live','F14 task lifecycle','[]','null',''],separators=(',',':')).encode()).hexdigest()
+  for aid,op,key,dg,ref in q('SELECT actor_id,operation,idempotency_key,request_digest,result_ref FROM idempotency WHERE workspace_id=?'):
+   assert browser and op=='post.create' and dg==expected_digest and key in maps['key'],'unexpected task request digest/key'
+   receipts.append({'actor':sym('actor',aid),'operation':op,'key':sym('key',key),'digest':dg,'result':sym('message',ref)})
   migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
   assert all(re.fullmatch(r'(?:t[0-9a-f]+(?: t[0-9a-f]+)*)?',d['terms']) for d in search)
   assert [e['seq'] for e in events]==list(range(floor+1,head+1))
- return {'scope':'privileged independent task snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'owner':{'principal':1,'actor':11,'role':'owner','active':True},'channels':channels,'messages':messages,'tasks':tasks,'dependencies':dependencies,'eventLog':events,'searchProjection':search,'receiptCount':len(receipts),'migrations':migrations,**({'pgReadback':provenance} if reader else {})}
+ return {'scope':'privileged independent task snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'owner':{'principal':1,'actor':11,'role':'owner','active':True},'channels':channels,'messages':messages,'tasks':tasks,'dependencies':dependencies,'eventLog':events,'searchProjection':search,'receiptCount':len(receipts),**({'receipts':receipts} if browser else {}),'migrations':migrations,**({'pgReadback':provenance} if reader else {})}
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--backend',choices=('sqlite','postgres'),required=True);p.add_argument('--pg-native',type=P);p.add_argument('--build-dir',type=P);p.add_argument('--binary',type=P);p.add_argument('--binary-sha256');p.add_argument('--timeout',type=int,default=120);a=p.parse_args()
