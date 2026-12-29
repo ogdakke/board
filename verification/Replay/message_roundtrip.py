@@ -70,7 +70,10 @@ def message(m,channel,sql=False):
  else:require(m['channel']==channel['path'],'HTTP channel mismatch')
  out={k:m[k] for k in MSG_FIELDS};out['channel']=channel['id'];return out
 
-def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite'):
+def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite',reply_fingerprints=None):
+ # Browser-only exact keyed-reply commitment. Legacy HTTP captures require
+ # independent normalized channel/text digest and never pass this override.
+ reply_fingerprints={} if reply_fingerprints is None else reply_fingerprints
  require(backend in ('sqlite','postgres'),'unsupported database backend')
  pg=backend=='postgres'
  fields(s,SNAP_FIELDS|({'pgReadback'} if pg else set()),'durable snapshot fields mismatch')
@@ -104,7 +107,7 @@ def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite'):
  for r in s['receipts']:
   fields(r,{'actor','operation','key','digestSymbol','result','syntheticRequestSha256'},'receipt fields mismatch')
   k=r['key'];require(r['operation']=='post.create' and same(r['actor'],11) and pos(k) and k not in keys and pos(r['digestSymbol']) and pos(r['result']) and r['result'] in byid and hexsha(r['syntheticRequestSha256']),'receipt identity invalid')
-  keys.add(k);require(k in receipts_by_key and channel is not None and r['syntheticRequestSha256']==receipt_digest(channel['path'],receipts_by_key[k]),'receipt digest not bound to observed normalized request')
+  keys.add(k);require(k in receipts_by_key and channel is not None and r['syntheticRequestSha256']==(reply_fingerprints[k] if k in reply_fingerprints else receipt_digest(channel['path'],receipts_by_key[k])),'receipt digest not bound to observed normalized request')
   receipt.append({'actor':11,'key':k,'result':r['result']})
  receipt.sort(key=lambda r:r['key']);projection=[]
  for q in s['searchProjection']:

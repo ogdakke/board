@@ -15,3 +15,5 @@ import Spec.Protocol
 
 import Spec.Messages
 import Spec.CurrentLeaseReplay
+
+import Spec.BrowserMessages

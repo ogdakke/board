@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 lean --version | grep -q 'version 4\.19\.0, .*commit 6caaee842e94, Release'
 lake --version | grep -q 'Lake version 5\.0\.0-6caaee8 (Lean version 4\.19\.0)'
 python3 check-source.py
-lake --wfail build Spec Spec.Leases.Examples Spec.Leases.SealedExpiryExamples Spec.Delivery.Examples Spec.Progress.Examples Spec.Protocol.Examples History Challenge F2 F3Fixtures F9Fixtures lease-replay lease-explore sealed-lease-replay disposition-replay message-replay current-lease-replay current-disposition-replay
+lake --wfail build Spec Spec.Leases.Examples Spec.Leases.SealedExpiryExamples Spec.Delivery.Examples Spec.Progress.Examples Spec.Protocol.Examples History Challenge F2 F3Fixtures F9Fixtures lease-replay lease-explore sealed-lease-replay disposition-replay message-replay browser-message-replay current-lease-replay current-disposition-replay
 lake env lean -DwarningAsError=true tests/f0/examples.lean
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -68,6 +68,7 @@ python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/task_lifecycle.py --oracle .lake/build/bin/current-lease-replay
+python3 tests/f14-message/browser.py --oracle .lake/build/bin/browser-message-replay
 python3 tests/f16-fresh/check.py
 python3 tests/fresh/test_producers.py
 audit="$work/axioms.txt"
