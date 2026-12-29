@@ -223,3 +223,89 @@ Test commands:
   A2 signed provider fixture, actual native A4 grant, Authlib code/PKCE flow,
   native credential verification and locked A4 domain permit; no seeded
   bearer. Root still owns actual H2/M2 HTTP dispatch and deployment.
+
+## Stage 4: HTTP consent adapter and M2 authentication port
+
+board.api.mcp_auth.routes, owns and handle are the native HTTP adapter;
+root R2 must register it on a bounded worker, not reactor. Exact route IDs:
+430101 GET AS metadata, 430102 GET resource metadata, 430103 GET authorize,
+430104 POST authorize, 430105 POST token, 430106 POST revoke, 430107 GET
+static consent JS. No collision with M2 /mcp 420101..420104. Config holds
+actual admin config, trusted installed MCP helper, canonical OAuth Config
+and a canonical 32-byte URL-safe review key. Startup must independently
+preflight MCP helper/dependency subtree via A0, and keep metadata unadvertised
+if provider is not installed or durable migration unavailable.
+
+Browser GET runs actual A2 session verification, Authlib exact query
+validation and current D1/A4 consent choices. It shows client, resource,
+requested scopes, actor/workspace and grant channel constraint (bounded to
+32 current eligible grants). No raw token, session/CSRF, authorization code,
+state, verifier or query is embedded in HTML. Static same-origin JS obtains
+synchronizer proof from actual /api/session on explicit button press,
+copies original location.query into a form and performs ordinary same-origin
+POST navigation. Strict-origin referrer policy prevents original query
+leakage while preserving Origin; callback response is no-referrer. CSP
+blocks framing, arbitrary resources and forms, permits same-origin form
+and the actual Authlib-validated registered redirect origin for browsers
+that check form redirects. Existing admin's authenticate_form uses the
+exact same cookie parser, exact Origin, Sec-Fetch-Site and actual A2
+unsafe synchronizer verification as header-authenticated JSON routes. A
+signed-out account must sign in separately and reload authorization; no
+unchecked return-to redirect.
+
+Sealed AEAD review purpose board-mcp-consent-v1 binds exact session
+credential, issuer, request digest, displayed choice digest, and five-minute
+expiry. Use a configured distinct review key if available; the payload
+has explicit purpose and cannot be accepted as an event/list cursor.
+Review is not authority: POST re-renders authoritative choices, compares
+digest, validates selected index, and authorize_reviewed compares the
+selected current grant snapshot and Authlib request digest again in the
+native writer. Existing DB one-use approval and UNIQUE session/request/client
+reject identical approval/denial replay. Operators register client ID,
+exact redirect(s), current actor and scope ceiling via existing native
+register_client; create the actor/grant through reviewed native operator/A4
+paths. NO HTTP registration, no DCR, no auto-grant, no client ID metadata
+URL, no refresh. Disabled client retains immutable historical linkage and
+revokes actual credential rows. Do not register an arbitrary redirect or
+grant from consent user input.
+
+Token/revoke are exact application/x-www-form-urlencoded POST, max 16 KiB,
+optional UTF-8 charset only, no query parameters/compression, no duplicate
+Content-Type/Origin, no cross-origin browser CORS. Public clients with no
+Origin (native/CLI) are accepted. OAuth responses preserve Authlib status,
+fixed safe body and validated Location/WWW-Authenticate; no raw credential
+logging and no-store throughout. Metadata routes are public and disclose
+no private account or client listing.
+
+### M2 backend integration
+
+Root real producer must pass actual registry Vec<board.mcp.protocol.Method>
+to authenticate_mcp(Config,bearer,audience,methods,deadline_ns) and
+revalidate_mcp(Config,Verified,audience,methods,deadline_ns). Initial
+bearer MUST traverse Authlib authenticate_durable; thereafter only
+internal opaque credential reference (not a raw bearer) is retained.
+Native D1 checks exact linked code/client/issuer/resource/credential/grant
+scope and expiry on every reference use, then A4 native proof validates.
+Principal key is derived from actual workspace+actor, not a caller ID;
+allowed methods are only actual registry descriptors whose required scope
+is present. No fabricated methods, no token ref public endpoint. A valid
+method projection is not permission for a specific object/action.
+
+Before actual invoked domain handler, use invocation_proof(Config,Verified,
+registeredMethod,rid) returning private A4 proof, actual workspace and
+scopes, or deny. Native B1/B2/B3/B4/etc handler must then lock
+agents.auth_locks(proof) via D2 write_authorized or read snapshot,
+revalidate A4 proof in its own transaction, resolve real domain target
+and consume C3/A3 permit. Never synthesize a browser principal, expose
+internal credential ref, or cache permission. M2 producer remains
+coordinator-owned; this adapter supplies actual auth and revalidation,
+not a fake tool catalog or untested domain handler.
+
+Tests: tests/a5/http/run.sh builds actual native dispatch fixture with
+both SQLite migration and disposable PostgreSQL TLS/SCRAM non-superuser
+owner/guard, runs signed A2 browser-cookie login, actual HTTP routes,
+metadata, AEAD consent/CSRF/origin/replay, Authlib PKCE code/token,
+M2 native auth/ref permit and revocation without seeded bearer. This is
+native HTTP router dispatch using raw method/target/headers/body via
+maintained http.call; production socket listener and actual external MCP
+client Q5 remain separate integration gates. No deployment.

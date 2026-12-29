@@ -148,6 +148,15 @@ pub fn authenticate(c:Config,req:http.Request,unsafe_verb:bool) -> board.auth.ac
     }
 }
 
+// HTML form consent needs a browser navigation (303 to the registered client),
+// not a fetch that cannot follow a cross-origin redirect. Use the same cookie
+// and exact-origin verifier as JSON/header-based unsafe verbs. The proof
+// must come from the form's synchronizer token, never the CSRF cookie alone.
+pub fn authenticate_form(c:Config,req:http.Request,proof:str) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if !opaque(proof) {fail board.auth.accounts.Error.Forbidden}
+    board.auth.accounts.authenticate_unsafe(c.installation,c.google,session_token(c,req)?,proof,require_origin(c,req)?)?
+}
+
 @derive(std.Json)
 priv struct SignedOut {state:str,@std.Json(rename:"signInUrl") sign_in_url:str,csrf:str}
 @derive(std.Json)

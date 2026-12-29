@@ -86,3 +86,20 @@ pub fn oauth_revoke_access(g:GlobalScope,digest:str,client:str) needs {sql.Db} f
     let count=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND digest_or_issuer_ref=$digest AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$client)")?
     if count>0i64 {require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?}
 }
+
+// A2-authenticated consent preview. Caller still revalidates the private
+// browser principal and full current A4 grant in each selected workspace.
+// No unrestricted grant listing or cross-tenant client discovery.
+@derive(sql.Row)
+pub struct OAuthChoice {
+    pub workspace_id:str,pub workspace_name:str,pub grant_id:str,
+    pub actor_id:str,pub actor_name:str,
+}
+pub fn oauth_choices(g:GlobalScope,client:str,uid:str) -> Vec<OAuthChoice> needs {sql.Db} fails {sql.Error} {
+    let now=global_now(g)
+    global_select<OAuthChoice>(g,sql"SELECT d.workspace_id,w.display_name AS workspace_name,d.grant_id,d.actor_id,a.display_name AS actor_name FROM mcp_oauth_clients c JOIN delegations d ON d.actor_id=c.actor_id JOIN workspaces w ON w.workspace_id=d.workspace_id JOIN actors a ON a.actor_id=d.actor_id JOIN memberships m ON m.workspace_id=d.workspace_id AND m.user_id=$uid JOIN users u ON u.user_id=m.user_id WHERE c.client_id=$client AND c.active=${db_bool(true)} AND a.active=${db_bool(true)} AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND d.revoked_ms IS NULL AND d.expires_ms>$now AND ((a.kind='agent' AND d.owner_user_id=$uid AND m.role IN ('owner','admin','member')) OR (a.kind='service' AND d.owner_user_id IS NULL AND m.role IN ('owner','admin'))) ORDER BY d.workspace_id,d.grant_id LIMIT 33")?
+}
+pub fn oauth_access_ref(g:GlobalScope,id:str) -> Option<OAuthAccess> needs {sql.Db} fails {sql.Error} {
+    let digest=try {scalar<str>(g.transaction_id,sql"SELECT c.digest_or_issuer_ref FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id WHERE c.credential_id=$id AND c.kind='board-access'")?} catch {sql.Error.NotFound=>return .None,e=>fail e}
+    oauth_access(g,digest)?
+}

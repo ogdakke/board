@@ -1,0 +1,273 @@
+namespace board.api.mcp_auth
+
+pub const AS_METADATA_ROUTE:u32=430101u32
+pub const RESOURCE_METADATA_ROUTE:u32=430102u32
+pub const AUTHORIZE_GET_ROUTE:u32=430103u32
+pub const AUTHORIZE_POST_ROUTE:u32=430104u32
+pub const TOKEN_ROUTE:u32=430105u32
+pub const REVOKE_ROUTE:u32=430106u32
+pub const SCRIPT_ROUTE:u32=430107u32
+pub struct Config {
+    pub admin:board.api.admin.Config,
+    pub installation:board.auth.mcp.Installation,
+    pub oauth:board.auth.mcp.Config,
+    // Operator-configured 32-byte canonical URL-safe key. Sealed payload is
+    // purpose-bound, short-lived, and never an auth credential.
+    pub review_key:str,
+}
+pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+    b.add_with_plan(.Get,"/.well-known/oauth-authorization-server",AS_METADATA_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/.well-known/oauth-protected-resource/mcp",RESOURCE_METADATA_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/oauth/authorize",AUTHORIZE_GET_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/oauth/authorize",AUTHORIZE_POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(32768u64)})?
+    b.add_with_plan(.Post,"/oauth/token",TOKEN_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
+    b.add_with_plan(.Post,"/oauth/revoke",REVOKE_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
+    b.add_with_plan(.Get,"/oauth/consent.js",SCRIPT_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+}
+pub fn owns(route:u32) -> bool {route>=AS_METADATA_ROUTE&&route<=SCRIPT_ROUTE}
+
+@derive(Copy)
+priv enum Error {InvalidRequest,Forbidden,Unavailable}
+priv enum Header {Missing,Invalid,Value{value:str}}
+priv fn header(req:http.Request,sought:str) -> Header {
+    let bytes:[u8]=req.rx.view_of()
+    let span=req.head.headers
+    let at=span.off.to_u64()
+    let end=at+span.len.to_u64()
+    if end>bytes.len() {return .Invalid}
+    let result:Header=.Missing
+    while at<end {
+        let e=at
+        while e<end&&bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end||bytes[e+1u64]!=10u8 {return .Invalid}
+        let colon=at
+        while colon<e&&bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return .Invalid}
+        let name=std.text.from_utf8_slice(bytes[at..colon])??return .Invalid
+        if name.eq_ignore_ascii_case(sought) {
+            if !(result is .Missing) {return .Invalid}
+            let start=colon+1u64
+            let last=e
+            while start<last&&(bytes[start]==32u8||bytes[start]==9u8) {start+=1u64}
+            while last>start&&(bytes[last-1u64]==32u8||bytes[last-1u64]==9u8) {last-=1u64}
+            let value=std.text.from_utf8_slice(bytes[start..last])??return .Invalid
+            result=.Value{value}
+        }
+        at=e+2u64
+    }
+    result
+}
+priv fn form_body(req:http.Request,limit:u64) -> str fails {Error} {
+    if req.body_bytes().len()>limit||!(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
+    let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
+    let parts=value.split(";")
+    if !std.text.trim(parts.get(0u64)??"").eq_ignore_ascii_case("application/x-www-form-urlencoded")||parts.len()>2u64 {fail Error.InvalidRequest}
+    if parts.len()==2u64&&!std.text.trim(parts[1]).eq_ignore_ascii_case("charset=utf-8") {fail Error.InvalidRequest}
+    std.text.from_utf8_slice(req.body_bytes())??fail Error.InvalidRequest
+}
+priv fn request_origin(c:Config,req:http.Request) fails {Error} {
+    match header(req,"origin") {
+        .Missing=>(),
+        .Value{value}=>{if value!=c.oauth.origin {fail Error.Forbidden}},
+        .Invalid=>fail Error.Forbidden,
+    }
+}
+priv fn safe_config(c:Config) -> bool {
+    c.admin.google.public_origin==c.oauth.origin&&c.admin.google.local_development==c.oauth.local_development
+}
+priv fn safety(referrer:str="no-referrer") -> str {
+    "Cache-Control: no-store\r\nPragma: no-cache\r\nReferrer-Policy: ${referrer}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+}
+priv fn reply(status:u16,body:str="",other:str="application/json",extra:str="",referrer:str="no-referrer") -> http.Response {
+    http.Response{status,content_type:other.clone(),headers:"${safety(referrer)}${extra}",body:if body.len()==0u64 {http.Body.Empty} else {http.Body.Text(body.clone())}}
+}
+priv fn reject(e:Error) -> http.Response {
+    match e {
+        .InvalidRequest=>reply(400u16,"{\"error\":\"invalid_request\"}"),
+        .Forbidden=>reply(403u16,"{\"error\":\"access_denied\"}"),
+        .Unavailable=>reply(503u16,"{\"error\":\"temporarily_unavailable\"}"),
+    }
+}
+@derive(std.Json)
+priv struct OAuthReply {status:u16,body:std.json.Value,headers:Vec<Vec<str>>}
+priv fn safe_header(v:str) -> bool {
+    if v.len()>8192u64 {return false}
+    let b:[u8]=v
+    for ch in b {if ch<32u8||ch>=127u8 {return false}}
+    true
+}
+priv fn provider_reply(v:std.json.Value) -> http.Response fails {Error} {
+    let r=try {std.json.decode<OAuthReply>(v.encode())?} catch {_=>fail Error.Unavailable}
+    if r.status!=200u16&&r.status!=303u16&&r.status!=400u16&&r.status!=401u16&&r.status!=403u16&&r.status!=429u16&&r.status!=503u16 {fail Error.Unavailable}
+    let extra=""
+    let located=false
+    let challenged=false
+    for h in r.headers {
+        if h.len()!=2u64||!safe_header(h[0])||!safe_header(h[1]) {fail Error.Unavailable}
+        let name=h[0]
+        if name.eq_ignore_ascii_case("Location") {
+            if located||r.status!=303u16||h[1].len()==0u64 {fail Error.Unavailable}
+            located=true
+            extra.push("Location: ${h[1]}\r\n")
+        } else if name.eq_ignore_ascii_case("WWW-Authenticate") {
+            if challenged {fail Error.Unavailable}
+            challenged=true
+            extra.push("WWW-Authenticate: ${h[1]}\r\n")
+        } else if name.eq_ignore_ascii_case("Content-Type")||name.eq_ignore_ascii_case("Cache-Control")||name.eq_ignore_ascii_case("Pragma")||name.eq_ignore_ascii_case("Referrer-Policy")||name.eq_ignore_ascii_case("X-Content-Type-Options") {
+            // Fixed transport safety defaults are set independently below.
+        } else {fail Error.Unavailable}
+    }
+    if r.status==303u16&&!located {fail Error.Unavailable}
+    let body=if r.body is std.json.Value.Null {""} else if r.body.is_object() {r.body.encode()} else if r.body.as_str()==.Some("") {""} else {fail Error.Unavailable}
+    if r.status==303u16&&body!="" {fail Error.Unavailable}
+    reply(r.status,body,"application/json",extra)
+}
+priv fn escaped(s:str) -> str {
+    let buf=std.bytes.Bytes.new()
+    let b:[u8]=s
+    for ch in b {
+        match ch {
+            38u8=>buf.push_str("&amp;"),60u8=>buf.push_str("&lt;"),62u8=>buf.push_str("&gt;"),34u8=>buf.push_str("&quot;"),39u8=>buf.push_str("&#39;"),
+            _=>{if ch<32u8||ch==127u8 {buf.push_byte(32u8)} else {buf.push_byte(ch)}},
+        }
+    }
+    buf.into_str()??""
+}
+priv fn html(status:u16,body:str,redirect_origin:str="") -> http.Response {
+    let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Board authorization</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:5vh auto;padding:1.2rem;color:#20242a;background:#fafafa}main{background:white;border:1px solid #dedfe4;border-radius:12px;padding:1.5rem}h1{font-size:1.45rem}p,li{line-height:1.5}label{display:block;margin:1rem 0}select{width:100%;padding:.55rem;border:1px solid #aaa;border-radius:6px}button{padding:.65rem 1rem;margin:.5rem .3rem .5rem 0;border-radius:6px;border:1px solid #888;background:white}button[value=approve]{background:#20242a;color:white}button:disabled{opacity:.5}small{overflow-wrap:anywhere;display:block}</style></head><body><main>${body}</main></body></html>"
+    reply(status,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self' ${redirect_origin}; base-uri 'none'; frame-ancestors 'none'\r\n","strict-origin")
+}
+priv const script:str="(()=>{'use strict';const f=document.querySelector('#consent'),e=document.querySelector('#status');if(!f)return;for(const b of f.querySelectorAll('button'))b.disabled=false;f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;for(const b of f.querySelectorAll('button'))b.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'});const s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';for(const b of f.querySelectorAll('button'))b.disabled=false}})})();"
+
+@derive(std.Json)
+priv struct Seal {purpose:str,issuer:str,session_credential_id:str,request_digest:str,choices_digest:str,expires_ms:i64}
+@derive(std.Json)
+priv struct DisplaySnapshot {client_id:str,client_name:str,resource:str,requested_scopes:Vec<str>,choices:Vec<board.auth.mcp.ReviewChoice>}
+priv fn digest(review:board.auth.mcp.Review) -> str needs {board.auth.trust.Native} fails {Error} {
+    let raw=std.json.encode(DisplaySnapshot{client_id:review.client_id.clone(),client_name:review.client_name.clone(),resource:review.resource.clone(),requested_scopes:review.requested_scopes.clone(),choices:review.choices.clone()})
+    try {board.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
+}
+priv fn new_review(c:Config,review:board.auth.mcp.Review,p:board.auth.accounts.Principal) -> str needs {board.auth.trust.Native} fails {Error} {
+    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v1",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
+    try {board.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
+}
+priv fn open_review(c:Config,raw:str) -> Seal needs {board.auth.trust.Native} fails {Error} {
+    if raw.len()==0u64||raw.len()>5500u64 {fail Error.InvalidRequest}
+    try {
+        let plain=board.auth.trust.open_cursor(c.review_key,raw)?
+        std.json.decode_bytes<Seal>(plain.view_of())?
+    } catch {_=>fail Error.Forbidden}
+}
+// OAuth consent's fixed same-origin form returns a 303 to the exact
+// registered client. Browsers differ on CSP checks across form redirects;
+// permit that validated callback's origin (not arbitrary submitted hosts).
+priv fn callback_origin(query:str) -> str fails {Error} {
+    let params=try {http.parse_query_pairs(query)?} catch {_=>fail Error.InvalidRequest}
+    let redirect:Option<str>=.None
+    for (k,v) in params {
+        if k=="redirect_uri" {
+            if redirect is .Some(_) {fail Error.InvalidRequest}
+            redirect=.Some(v.clone())
+        }
+    }
+    let .Some(raw)=redirect else {fail Error.InvalidRequest}
+    let url=try {std.url.parse(raw)?} catch {_=>fail Error.InvalidRequest}
+    let origin=url.origin()
+    if !(origin.starts_with("https://")||origin.starts_with("http://127.0.0.1:"))||origin.len()==0u64||origin.len()>512u64 {fail Error.InvalidRequest}
+    let b:[u8]=origin
+    for ch in b {
+        if !((ch>=65u8&&ch<=90u8)||(ch>=97u8&&ch<=122u8)||(ch>=48u8&&ch<=57u8)||ch==45u8||ch==46u8||ch==58u8||ch==47u8) {fail Error.InvalidRequest}
+    }
+    origin
+}
+priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if req.query().len()==0u64||req.query().len()>16384u64 {fail Error.InvalidRequest}
+    let query=std.text.from_utf8_slice(req.query())??fail Error.InvalidRequest
+    let p=try {board.api.admin.authenticate(c.admin,req,false)?} catch {
+        board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.ExpiredCredential=>return html(401u16,"<h1>Sign in to Board</h1><p>Sign in to your invited Board account in a separate tab, then reload this authorization page.</p><p><a href=\"/board/sign-in\" target=\"_blank\" rel=\"noopener noreferrer\">Sign in to Board</a></p>"),
+        _=>fail Error.Unavailable,
+    }
+    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,query,rid)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    if review.choices.len()==0u64 {
+        return html(403u16,"<h1>No eligible delegation</h1><p>This client is not linked to an active grant that your account can authorize. Ask the Board operator to configure a grant.</p>")
+    }
+    let proof=new_review(c,review,p)?
+    let body="<h1>Authorize ${escaped(review.client_name)}</h1><p>Client: <strong>${escaped(review.client_id)}</strong></p><p>Resource: <small>${escaped(review.resource)}</small></p><p>Requested permissions:</p><ul>"
+    for scope in review.requested_scopes {body.push("<li>${escaped(scope)}</li>")}
+    body.push("</ul><p>Choose the existing delegated identity and workspace:</p><form id=\"consent\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><label>Delegated grant<select name=\"choice\" required>")
+    for i in 0u64..review.choices.len() {
+        let choice=review.choices[i]
+        let constraint=if choice.channel_ids is .Some(ids) {"${ids.len()} restricted channels"} else {"all otherwise accessible channels"}
+        body.push("<option value=\"${i}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)} (${constraint})</option>")
+    }
+    body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Access expires within one hour or sooner if the grant ends.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form><script src=\"/oauth/consent.js\" defer></script>")
+    html(200u16,body,callback_origin(query)?)
+}
+priv struct Form {review:str,query:str,choice:str,decision:str,csrf:str}
+priv fn consent_form(req:http.Request) -> Form fails {Error} {
+    let raw=form_body(req,32768u64)?
+    let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
+    if pairs.len()!=5u64 {fail Error.InvalidRequest}
+    let seen:Vec<str>=[]
+    let f=Form{review:"",query:"",choice:"",decision:"",csrf:""}
+    for (k,v) in pairs {
+        if v.len()==0u64 {fail Error.InvalidRequest}
+        for old in seen {if old==k {fail Error.InvalidRequest}}
+        seen.push(k.clone())
+        match k {
+            "review"=>f.review=v.clone(),"query"=>f.query=v.clone(),"choice"=>f.choice=v.clone(),"decision"=>f.decision=v.clone(),"csrf"=>f.csrf=v.clone(),_=>fail Error.InvalidRequest,
+        }
+    }
+    if f.query.len()>16384u64||f.choice.len()>3u64||(f.decision!="approve"&&f.decision!="deny") {fail Error.InvalidRequest}
+    f
+}
+priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if req.query().len()!=0u64 {fail Error.InvalidRequest}
+    let f=consent_form(req)?
+    let p=board.api.admin.authenticate_form(c.admin,req,f.csrf)?
+    let proof=open_review(c,f.review)?
+    let now=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> i64 {board.db.sqlite.global_now(g)})?
+    if proof.purpose!="board-mcp-consent-v1"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
+    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
+    let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
+    if index>=review.choices.len() {fail Error.Forbidden}
+    let response=try {board.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?} catch {board.auth.mcp.Error.InvalidInput | sql.Error.Constraint=>fail Error.Forbidden,_=>fail Error.Unavailable}
+    provider_reply(response)?
+}
+priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if !safe_config(c) {fail Error.Unavailable}
+    match req.route_id {
+        AS_METADATA_ROUTE|RESOURCE_METADATA_ROUTE=>{
+            let op=if req.route_id==AS_METADATA_ROUTE {board.auth.mcp.Operation.AuthorizationMetadata} else {board.auth.mcp.Operation.ResourceMetadata}
+            let v=try {
+                provide {board.auth.mcp.Store.Unavailable} {board.auth.mcp.invoke(c.installation,c.oauth,op,std.json.object().finish())?}
+            } catch {_=>fail Error.Unavailable}
+            if !v.is_object() {fail Error.Unavailable}
+            reply(200u16,v.encode())
+        },
+        SCRIPT_ROUTE=>reply(200u16,script,"application/javascript; charset=utf-8"),
+        AUTHORIZE_GET_ROUTE=>show(c,req,rid)?,
+        AUTHORIZE_POST_ROUTE=>approve(c,req,rid)?,
+        TOKEN_ROUTE|REVOKE_ROUTE=>{
+            request_origin(c,req)?
+            if req.query().len()!=0u64 {fail Error.InvalidRequest}
+            let raw=form_body(req,16384u64)?
+            let response=try {
+                if req.route_id==TOKEN_ROUTE {board.auth.mcp.token_durable(c.installation,c.oauth,raw)?}
+                else {board.auth.mcp.revoke_durable(c.installation,c.oauth,raw)?}
+            } catch {_=>fail Error.Unavailable}
+            provider_reply(response)?
+        },
+        _=>http.Response.status(404u16),
+    }
+}
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    let rid=try {board.auth.trust.new_token()?} catch {_=>return reject(.Unavailable)}
+    try {execute(c,req,rid)?} catch {
+        Error.InvalidRequest=>reject(.InvalidRequest),
+        Error.Forbidden=>reject(.Forbidden),
+        board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.ExpiredCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.Forbidden=>reject(.Forbidden),
+        _=>reject(.Unavailable),
+    }
+}

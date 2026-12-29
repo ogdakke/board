@@ -223,7 +223,7 @@ pub fn preview_durable(inst:Installation,config:Config,raw_query:str) -> std.jso
         invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
     })?
 }
-pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,workspace_id:str,grant_id:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn authorize_durable_impl(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,workspace_id:str,grant_id:str,approved:bool,rid:str,reviewed:Option<ReviewChoice>,expected_request:Option<str>) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     // Caller H2 MUST authenticate unsafe verb with actual Origin + CSRF first.
     // Revalidate the actual private A2 session and active membership in this
     // transaction; this authority is narrower than admin impersonation:
@@ -236,6 +236,7 @@ pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.P
         // The helper may return a protocol error response instead of preview.
         if (try {field(v,"status")?}).is_ok() {return v}
         let p=decode<PreviewWire>(v)?
+        if expected_request is .Some(d) {if p.request_digest!=d {fail Error.InvalidInput}}
         let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
         if !c.active||p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
         board.db.sqlite.oauth_lock_human(g,board.auth.accounts.auth_locks(h))?
@@ -244,6 +245,9 @@ pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.P
                 let ctx=board.workspaces.browser_context(s,h,rid)?
                 let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
                 let grant=board.auth.agents.current_grant(s,grant_id)?
+                if reviewed is .Some(confirmed) {
+                    if confirmed.workspace_id!=grant.workspace_id||confirmed.grant_id!=grant.grant_id||confirmed.actor_id!=grant.actor_id||confirmed.expires_ms!=grant.expires_ms||confirmed.scopes!=grant.scopes||confirmed.channel_ids!=grant.channel_ids {fail Error.InvalidInput}
+                }
                 let .Some(m)=ctx.membership else {fail Error.InvalidInput}
                 if c.actor_id!=grant.actor_id||!subset(p.scopes,grant.scopes)||!subset(p.scopes,string_list(c.scopes_json)?)||m.role=="viewer" {fail Error.InvalidInput}
                 if grant.kind=="agent" {
@@ -257,6 +261,14 @@ pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.P
         board.db.sqlite.oauth_save_consent(g,board.db.sqlite.OAuthConsent{approval_digest:approval.clone(),session_digest:session.clone(),session_credential_id:h.credential_id.clone(),request_digest:p.request_digest.clone(),client_id:p.client_id.clone(),workspace_id:workspace_id.clone(),grant_id:grant_id.clone(),scopes_json:std.json.encode(p.scopes),resource:p.audience.clone(),approved,expires_ms:expiry})?
         invoke_in_transaction(g,inst,config,.Authorize,json(AuthorizeArg{raw_query:raw_query.clone(),session_digest:session.clone(),approval_digest:approval.clone()})?)?
     })?
+}
+pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,workspace_id:str,grant_id:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    authorize_durable_impl(inst,config,h,raw_query,workspace_id,grant_id,approved,rid,.None,.None)?
+}
+// Browser-facing consent must use this stricter path: reject even harmless
+// selected-grant snapshot drift between the displayed review and writer.
+pub fn authorize_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:ReviewChoice,request_digest:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    authorize_durable_impl(inst,config,h,raw_query,choice.workspace_id,choice.grant_id,approved,rid,.Some(choice.clone()),.Some(request_digest.clone()))?
 }
 pub fn token_durable(inst:Installation,config:Config,raw_form:str) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
