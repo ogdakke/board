@@ -18,6 +18,8 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/delete",22008u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/posts/{id}",22009u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/threads",22010u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/actors",22011u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/reactions",22012u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
 }
 
 priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
@@ -100,6 +102,10 @@ priv fn optional(v:std.json.Value,k:str) -> Option<str> fails {Error} {
 }
 priv fn required(v:std.json.Value,k:str) -> str fails {Error} {
     optional(v,k)? ?? fail Error.InvalidRequest
+}
+priv fn remove_flag(v:std.json.Value) -> bool fails {Error} {
+    let x=(try v.get("remove")).ok() ?? return false
+    x.as_bool() ?? fail Error.InvalidRequest
 }
 priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
     let x=(try v.get("revision")).ok() ?? return .None
@@ -193,6 +199,22 @@ priv fn seal_before(c:Config,b:str,key:Option<board.messages.ThreadCursor>) -> O
     let .Some(k)=key else {return .None}
     .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)
 }
+// The actor cursor is not an event cursor. Bind the exact channel/prefix
+// query using canonical positional JSON, plus existing session/workspace/op
+// binding. Every page revalidates current channel access in B1/A3/D1.
+@derive(std.Json)
+priv struct SignedActorCursor {binding:str,handle_key:str,id:str}
+priv fn actor_cursor(c:Config,b:str,key:Option<str>) -> Option<board.interactions.ActorCursor> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let data=try {std.json.decode_bytes<SignedActorCursor>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
+    if data.binding!=b || !valid_key(data.id,256u64) || !valid_key(data.handle_key,1200u64) {fail Error.InvalidCursor}
+    .Some(board.interactions.ActorCursor{handle_key:data.handle_key.clone(),id:data.id.clone()})
+}
+priv fn seal_actor(c:Config,b:str,key:Option<board.interactions.ActorCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let .Some(k)=key else {return .None}
+    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActorCursor{binding:b.clone(),handle_key:k.handle_key.clone(),id:k.id.clone()}))?)
+}
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
     std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
@@ -222,9 +244,24 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.field_bool("deleted",m.deleted)
     w.field_i64("revision",m.revision)
     w.field_i64("version",m.version)
-    // These are empty in the actual supported first slice; no mutation can
-    // add attachments, labels, reactions or sync metadata yet.
-    for key in ["labels","reactions","undelivered"] {w.key(key);w.begin_object();w.end_object()}
+    // Actual persisted reactions are sorted by canonical emoji and exact
+    // actor ID in the B2 bounded projection. Group to C2's wire map.
+    w.key("reactions");w.begin_object()
+    let last=""
+    for r in m.reactions {
+        if r.emoji!=last {
+            if last!="" {w.end_array()}
+            w.key(r.emoji);w.begin_array()
+            last=r.emoji.clone()
+        }
+        w.str(r.actor_id)
+    }
+    if last!="" {w.end_array()}
+    w.end_object()
+    // B2 message text is the canonical mention wire: settled selected
+    // actors appear as @[id], unresolved prose remains literal.
+    // Remaining optional projections are empty because no write is advertised.
+    for key in ["labels","undelivered"] {w.key(key);w.begin_object();w.end_object()}
     for key in ["attachments","links","blocks"] {w.key(key);w.begin_array();w.end_array()}
     w.field_bool("noSync",true)
     w.field_null("origin")
@@ -241,7 +278,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
@@ -335,18 +372,44 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             w.end_array();w.field("older",seal_before(c,b,data.next_before)?);w.end_object()
             reply(200u16,w.finish())
         },
+        22011u32=>{
+            let qs=query(req,["channel","prefix","id","limit","after"],["handle","bare"])?
+            let path=q(qs,"channel") ?? fail Error.InvalidRequest
+            if q(qs,"id") is .Some(id) {
+                if q(qs,"prefix").is_some() || q(qs,"limit").is_some() || q(qs,"after").is_some() {fail Error.InvalidRequest}
+                let a=board.interactions.read_actor(p,rid,ws,path,id)?
+                let rows:Vec<board.interactions.ActorView>=[]
+                if a is .Some(row) {rows.push(row.clone())}
+                w.begin_object();w.field("actors",rows);w.field_null("next");w.end_object()
+                return reply(200u16,w.finish())
+            }
+            let prefix=q(qs,"prefix") ?? ""
+            let filters:Vec<str>=[path.clone(),prefix.clone()]
+            let b=binding(p,ws,"actors",std.json.encode(filters))?
+            let data=board.interactions.list_actors(p,rid,ws,path,prefix,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            w.begin_object();w.field("actors",data.actors);w.field("next",seal_actor(c,b,data.next)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22012u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["emoji","remove"],[],8192u64)?
+            let id=path_arg(req,1u64,128u64)?
+            let emoji=required(v,"emoji")?
+            let _=if remove_flag(v)? {board.interactions.remove_reaction(p,rid,ws,id,emoji)?} else {board.interactions.add_reaction(p,rid,ws,id,emoji)?}
+            reply(200u16,"{\"ok\":true}")
+        },
         _=>err(404u16,"not_found"),
     }
 }
 
 priv fn missing(req:http.Request) -> http.Response {
     match req.route_id {
-        22002u32 | 22003u32 | 22004u32 | 22010u32=>err(404u16,"channel_not_found"),
+        22002u32 | 22003u32 | 22004u32 | 22010u32 | 22011u32=>err(404u16,"channel_not_found"),
         22005u32=>{
             let v=(try std.json.decode_value_bytes(req.body_bytes(),8u64)).ok() ?? return err(404u16,"not_found")
             if v.get_view("channel") is .Some(_) {err(404u16,"channel_not_found")} else {err(404u16,"message_not_found")}
         },
-        22006u32 | 22007u32 | 22008u32=>err(404u16,"message_not_found"),
+        22006u32 | 22007u32 | 22008u32 | 22012u32=>err(404u16,"message_not_found"),
         22009u32=>err(404u16,"post_not_found"),
         _=>err(404u16,"not_found"),
     }
@@ -354,16 +417,18 @@ priv fn missing(req:http.Request) -> http.Response {
 
 pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
     try {handle_inner(c,req)?} catch {
-        Error.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
+        board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
         board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
         board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
         board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        board.messages.Error.MessageDeleted=>err(409u16,"message_deleted"),
-        board.messages.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
         board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
         board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
@@ -372,7 +437,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
         board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
         board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
-        Error.Internal | board.messages.Error.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
         board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
         board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.CursorExpired | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
