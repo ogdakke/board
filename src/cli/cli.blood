@@ -1,0 +1,99 @@
+namespace board.cli
+
+// Early client dispatch intentionally precedes operational server config and
+// DB/provider construction. The only client helper is the reviewed installed
+// official MCP SDK bundle. No token on argv, child environment, or stderr.
+const frame_cap:u64=1_048_576u64
+priv fn usage(code:u8,message:str)->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let e=std.json.object();e.push("code",.Str{value:if code==64u8 {"usage"} else if code==78u8 {"invalid_config"} else {"unavailable"}});e.push("message",.Str{value:message.clone()})
+    let b=std.json.object();b.push("error",e.finish())
+    let out=std.json.encode(b.finish());out.push("\n");std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.write_err_bytes("client: request failed\n")?
+    code
+}
+pub fn is_client()->bool needs {std.sys.Env} {
+    let .Some(a)=std.sys.Env.arg_bytes(0u64) else {return false}
+    ((try std.bytes.to_str(a.view_of())).ok()??"")=="client"
+}
+priv fn arguments()->Option<Vec<str>> needs {std.sys.Env} {
+    let args:Vec<str>=[];let i=1u64;let total=0u64
+    while std.sys.Env.arg_bytes(i) is .Some(bytes) {
+        if i>64u64 {return .None}
+        let .Some(a)=(try std.bytes.to_str(bytes.view_of())).ok() else {return .None}
+        total+=a.len;if total>65_536u64 {return .None}
+        args.push(a);i+=1u64
+    }
+    .Some(args)
+}
+priv fn loopback(s:str)->bool {
+    let .Some(port)=(try std.text.strip_prefix(s,"http://127.0.0.1:")).ok() else {return false}
+    if port.len==0u64 || port.len>5u64 {return false}
+    let v=0u64;for i in 0u64..port.len {let c=std.text.byte(port,i);if c<48u8||c>57u8{return false};v=v*10u64+(c-48u8).to_u64()}
+    v>0u64&&v<=65535u64
+}
+priv fn reply_code(v:std.json.Value)->Option<u8> {
+    if !v.is_object() || v.len()!=3u64 {return .None}
+    let version=(try v.get("version")).ok()?.as_i64()?
+    if version!=1i64 {return .None}
+    let c=(try v.get("code")).ok()?.as_i64()?
+    if c==0i64{return .Some(0u8)}
+    if c==1i64{return .Some(1u8)}
+    if c==64i64{return .Some(64u8)}
+    if c==66i64{return .Some(66u8)}
+    if c==69i64{return .Some(69u8)}
+    if c==73i64{return .Some(73u8)}
+    if c==75i64{return .Some(75u8)}
+    if c==77i64{return .Some(77u8)}
+    if c==78i64{return .Some(78u8)}
+    .None
+}
+priv fn call(node:str,helper:str,payload:str)->Option<std.json.Value> needs {std.sys.Process} {
+    let cmd=std.sys.command(node)
+    std.sys.arg(mut cmd,"--no-warnings");std.sys.arg(mut cmd,helper)
+    cmd.env=.Some(Vec.new<str>());cmd.stderr=std.sys.Stream.Null
+    std.sys.timeout(mut cmd,45_000_000_000u64)
+    let child=match try std.sys.spawn_stdin(cmd) {.Ok(c)=>move c,.Err(_)=>return .None}
+    let out=std.bytes.Bytes.new()
+    let read_ok:bool=try {child.write_all(payload)?;child.close_stdin();loop {let n=child.read_some(mut out)?;if out.len()>frame_cap {break false};if n==0u64 {break true}}} catch {_=>false}
+    if !read_ok {child.abort();return .None}
+    let status=try {child.close_exit()?} catch {_=>return .None}
+    if !(status is std.sys.Exit.Code{code:0u8}) {return .None}
+    let decoded=(try std.json.decode_bytes<std.json.Value>(out.view_of())).ok()
+    decoded
+}
+pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.trust.Native} fails {std.sys.IoError} {
+    let .Some(args)=arguments() else {return usage(64u8,"Invalid client arguments.")?}
+    if args.len()==0u64 || (args.len()==1u64 && (args[0]=="--help"||args[0]=="help")) {
+        std.sys.Stdio.write_out("{\"commands\":[\"status\",\"workspace list\",\"workspace use\",\"channel list\",\"channel messages\",\"thread list\",\"thread show\",\"post\",\"reply\",\"task show\"],\"credential\":\"--credential-file PATH\",\"transport\":\"HTTPS MCP 2026-07-28\"}\n")?
+        return 0u8
+    }
+    let root="/usr/local/lib/board-client"
+    let root_seen=false;let dev=false;let server="";let server_seen=false;let i=0u64
+    while i<args.len() {
+        let a=args[i]
+        if a=="--client-root" {
+            if root_seen||i+1u64>=args.len(){return usage(64u8,"Invalid client bundle path.")?}
+            root_seen=true;i+=1u64;root=args[i].clone()
+        } else if a=="--local-development" {
+            if dev {return usage(64u8,"Duplicate development flag.")?};dev=true
+        } else if a=="--server" {
+            if server_seen||i+1u64>=args.len(){return usage(64u8,"Invalid server selector.")?};server_seen=true;i+=1u64;server=args[i].clone()
+        } else if a=="--credential-file"||a=="--workspace"||a=="--channel"||a=="--root"||a=="--parent"||a=="--after"||a=="--text"||a=="--file-text"||a=="--id"||a=="--limit"||a=="--cursor"||a=="--lease-seconds"||a=="--result"||a=="--reason"||a=="--kind"||a=="--proof-file" {if i+1u64>=args.len(){return usage(64u8,"Missing option value.")?};i+=1u64}
+        i+=1u64
+    }
+    if dev && !loopback(server) {return usage(78u8,"Development transport requires explicit literal HTTP loopback server.")?}
+    let mode=if dev {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
+    let node="${root}/bin/node";let helper="${root}/client.mjs"
+    let ok:bool=try {board.auth.trust.verify_package_tree(root,mode)?;board.auth.trust.verify_installation(node,helper,mode)?;true} catch {_=>false}
+    if !ok {return usage(78u8,"Client SDK bundle missing or unsafe; install the reviewed package.")?}
+    let b=std.json.object();b.push("version",try {std.json.Value.parse("1")?} catch {_=>return usage(69u8,"Client encoding unavailable.")?})
+    let a=std.buf.new<std.json.Value>();for arg in args {a.push(.Str{value:arg.clone()})};b.push("arguments",.List{items:a})
+    let payload=std.json.encode(b.finish())
+    let .Some(result)=call(node,helper,payload) else {return usage(75u8,"Client transport unavailable; verify mutation outcome before retry.")?}
+    let .Some(code)=reply_code(result) else {return usage(75u8,"Client returned invalid result; verify outcome before retry.")?}
+    let .Some(output)=(try result.get("output")).ok() else {return usage(75u8,"Client response missing; verify outcome before retry.")?}
+    if !output.is_object() {return usage(75u8,"Client returned invalid output.")?}
+    let out=std.json.encode(output);out.push("\n");std.sys.Stdio.write_out(out)?
+    if code!=0u8 {std.sys.Stdio.write_err_bytes("client: request failed\n")?}
+    code
+}
