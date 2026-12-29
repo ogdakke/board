@@ -64,6 +64,26 @@ jobs:
           python3 -m unittest discover -s tests/c5 -p test_local_blob_contract.py -v
           (cd tests/c5/native && blood --frozen check && blood --frozen lint && blood --frozen build -o "$RUNNER_TEMP/c5-native")
           C5_NATIVE_PROBE="$RUNNER_TEMP/c5-native" python3 -m unittest discover -s tests/c5 -p test_native_probe.py -v
+      - name: Runtime config and root CLI regression
+        run: |
+          sh tests/r1/run.sh
+          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/board"
+      - name: Design acceptance contract
+        run: node --test tests/c9/contract.test.mjs
+  frontend-feasibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Pinned frontend fixture build
+        working-directory: tests/c9/frontend-probe
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+          npm run build
   s3-feasibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

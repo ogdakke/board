@@ -1,0 +1,27 @@
+"""Actual root CLI regression gate, no provider or network use."""
+import base64
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).absolute()
+base = json.loads((Path(__file__).parents[1] / "c7/config-cases.json").read_text())["base_env"]
+base["BOARD_AUTH_SESSION_KEY"] = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+base["BOARD_AUTH_CURSOR_KEY"] = base64.urlsafe_b64encode(bytes(range(32,64))).decode().rstrip("=")
+with tempfile.TemporaryDirectory() as root:
+    def run(args, expected, env=base):
+        res = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=5)
+        assert res.returncode == expected, (args, res.returncode, res.stderr)
+        text = (res.stdout + res.stderr).decode()
+        for key in ("BOARD_AUTH_SESSION_KEY", "BOARD_AUTH_CURSOR_KEY", "BOARD_GOOGLE_CLIENT_SECRET"):
+            assert base[key] not in text, "credential disclosed"
+        assert not (Path(root)/"data").exists(), "configuration unexpectedly mutated state"
+        return text
+    assert "sqlite" in run(["check-config"], 0).lower()
+    assert "not integrated" in run(["serve"], 70)
+    assert "not integrated" in run(["migrate"], 70, {})
+    run(["check-config"], 78, {})
+    run(["invalid-command"], 64)
+print("root CLI: 5/5 check-config and fail-closed gates passed")

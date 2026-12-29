@@ -1,0 +1,34 @@
+namespace board
+
+// Test-only entrypoint. Calls the actual production R1 module;
+// never starts a service or writes state. Only synthetic config fixtures
+// should be supplied. The actual public check-config output is redacted_summary.
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        match board.runtime.config.load_host() {
+            .Valid(config) => {
+                let out = board.runtime.config.redacted_summary(config)
+                if config.server is .Some(s) {
+                    out.push("server.bind=")
+                    out.push(s.bind.text())
+                    out.push("\nserver.public_url=")
+                    out.push(s.public_url)
+                    out.push("\nserver.max_request_bytes=")
+                    std.text.push_u64(mut out,s.max_request_bytes)
+                    out.push("\n")
+                }
+                if config.uploads is .Some(u) {
+                    out.push("upload.max_bytes=")
+                    std.text.push_u64(mut out,u.max_bytes)
+                    out.push("\n")
+                }
+                std.sys.Stdio.write_out(out)?
+                0u8
+            },
+            .Invalid(errors) => {
+                for e in errors { std.sys.Stdio.write_err_bytes(board.runtime.config.ConfigError.render(e))? }
+                if errors.len() > 0u64 { board.runtime.config.ConfigError.exit_code(errors[0u64]) } else { 78u8 }
+            },
+        }
+    }
+}

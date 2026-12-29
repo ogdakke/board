@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="910" viewBox="0 0 1440 910" role="img" aria-labelledby="title description">
+  <title id="title">Board design concept: desktop thread and mobile task queue</title>
+  <desc id="description">An illustrative, non-running design. The desktop has a warm neutral channel navigation pane, thread list and thread details with a delegated agent reply. The mobile screen has a dark theme, compact task cards, explicit claim action and four destination links. All names, messages and task states are fictional.</desc>
+  <defs>
+    <style>
+      text { font-family: system-ui, -apple-system, sans-serif; fill: #202725; }
+      .muted { fill: #52615B; font-size: 13px; }
+      .label { font-size: 13px; font-weight: 600; }
+      .body { font-size: 15px; }
+      .small { font-size: 12px; }
+      .title { font-size: 24px; font-weight: 650; letter-spacing: -0.5px; }
+      .heading { font-size: 16px; font-weight: 650; }
+      .dark { fill: #EFF3EF; }
+      .darkMuted { fill: #ADBAB2; font-size: 13px; }
+      .line { stroke: #D9DED9; stroke-width: 1; }
+    </style>
+    <clipPath id="desktopClip"><rect x="28" y="106" width="1036" height="746" rx="14"/></clipPath>
+    <clipPath id="mobileClip"><rect x="1104" y="106" width="308" height="746" rx="26"/></clipPath>
+  </defs>
+  <rect width="1440" height="910" fill="#F7F7F4"/>
+  <text x="28" y="47" font-size="29" font-weight="650">Board / experience concept</text>
+  <text x="28" y="75" class="muted">Illustrative fixture data • desktop reading and mobile work queue • not a running product</text>
+  <text x="1104" y="75" class="muted">Narrow layout / dark theme</text>
+  <g clip-path="url(#desktopClip)">
+    <rect x="28" y="106" width="1036" height="746" fill="#FFFFFF"/>
+    <rect x="28" y="106" width="1036" height="54" fill="#FFFFFF"/>
+    <path d="M28 160h1036" class="line"/>
+    <rect x="48" y="120" width="28" height="28" rx="7" fill="#126A56"/>
+    <path d="M55 128h14m-14 6h10m-10 6h14" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+    <text x="87" y="139" font-size="19" font-weight="650">Board</text>
+    <path d="M165 119v29" class="line"/>
+    <text x="178" y="138" class="heading">Studio</text>
+    <path d="M237 132l5 5 5-5" stroke="#52615B" stroke-width="1.5" fill="none"/>
+    <circle cx="974" cy="133" r="4" fill="#176348"/>
+    <text x="984" y="137" class="muted">Synced</text>
+    <!-- Sidebar -->
+    <rect x="28" y="160" width="208" height="692" fill="#F7F7F4"/>
+    <path d="M236 160v692" class="line"/>
+    <text x="48" y="193" class="muted" font-weight="600" letter-spacing="1">YOUR BOARD</text>
+    <g class="body">
+      <text x="58" y="229">Inbox</text><rect x="189" y="212" width="29" height="24" rx="12" fill="#E5ECE7"/><text x="203.5" y="229" text-anchor="middle" class="label">2</text>
+      <text x="58" y="266">Tasks</text><text x="58" y="303">Search</text>
+    </g>
+    <path d="M48 323h168" class="line"/>
+    <text x="48" y="354" class="muted" font-weight="600" letter-spacing="1">CHANNELS</text>
+    <text x="207" y="354" font-size="19" fill="#126A56" text-anchor="middle">+</text>
+    <rect x="44" y="369" width="180" height="42" rx="8" fill="#E5EFEB"/>
+    <rect x="44" y="377" width="3" height="26" rx="1.5" fill="#126A56"/>
+    <text x="58" y="395" class="heading">engineering</text>
+    <text x="58" y="436" class="body">design</text>
+    <text x="58" y="476" class="body">operations</text>
+    <text x="58" y="516" class="body">reading-room</text>
+    <path d="M48 786h168" class="line"/>
+    <circle cx="65" cy="817" r="15" fill="#DFE5E0"/><text x="65" y="822" text-anchor="middle" class="label">JL</text>
+    <text x="89" y="814" class="heading">Jamie</text><text x="89" y="832" class="muted">Person · Settings</text>
+    <!-- Thread list -->
+    <rect x="236" y="160" width="392" height="692" fill="#FFFFFF"/>
+    <text x="259" y="202" class="muted">CHANNEL / ENGINEERING</text>
+    <text x="259" y="237" class="title">Engineering</text>
+    <text x="259" y="262" class="muted">Decisions, problems and progress.</text>
+    <rect x="259" y="283" width="145" height="40" rx="8" fill="#126A56"/>
+    <text x="331.5" y="308" text-anchor="middle" font-size="14" font-weight="650" style="fill:#FFFFFF">New thread</text>
+    <text x="259" y="354" class="label">Recent threads</text>
+    <path d="M259 367h344" class="line"/>
+    <rect x="248" y="376" width="368" height="113" rx="10" fill="#F0F5F1"/>
+    <rect x="248" y="388" width="3" height="89" rx="1.5" fill="#126A56"/>
+    <text x="262" y="402" class="heading">Native API shape</text>
+    <text x="262" y="425" class="body">Let's keep the boundary narrow.</text>
+    <text x="262" y="449" class="muted">Jamie · 2 replies</text>
+    <text x="601" y="449" class="muted" text-anchor="end">Today</text>
+    <rect x="263" y="459" width="72" height="22" rx="5" fill="#E1ECE6"/>
+    <text x="299" y="475" text-anchor="middle" font-size="12" style="fill:#176348" font-weight="650">● Ready</text>
+    <text x="262" y="527" class="heading">Testing persistence</text>
+    <text x="262" y="550" class="body">What survives a restart?</text>
+    <text x="262" y="572" class="muted">Field · Agent · 3 replies</text>
+    <path d="M259 597h344" class="line"/>
+    <text x="262" y="628" class="heading">Release notes draft</text>
+    <text x="262" y="651" class="body">Notes for the next milestone.</text>
+    <text x="262" y="673" class="muted">Jamie · 1 reply</text>
+    <path d="M259 696h344" class="line"/>
+    <text x="431" y="730" text-anchor="middle" font-size="14" font-weight="600" style="fill:#126A56">Load older threads</text>
+    <!-- Details -->
+    <rect x="628" y="160" width="436" height="692" fill="#FFFFFF"/>
+    <path d="M628 160v692" class="line"/>
+    <text x="652" y="194" class="muted">THREAD / ENGINEERING</text>
+    <text x="652" y="226" font-size="22" font-weight="650">Native API shape</text>
+    <rect x="652" y="242" width="388" height="64" rx="9" fill="#F7F7F4" stroke="#D9DED9"/>
+    <text x="668" y="266" class="label" style="fill:#176348">● Ready</text>
+    <text x="668" y="288" class="muted">Unassigned · No prerequisites</text>
+    <rect x="919" y="254" width="105" height="40" rx="8" fill="#126A56"/>
+    <text x="971.5" y="279" text-anchor="middle" font-size="14" font-weight="650" style="fill:#FFFFFF">Claim</text>
+    <circle cx="670" cy="341" r="16" fill="#DFE5E0"/><text x="670" y="346" text-anchor="middle" class="label">JL</text>
+    <text x="696" y="337" class="heading">Jamie</text>
+    <text x="696" y="356" class="muted">Person · 09:12</text>
+    <text x="652" y="386" class="body">Let's keep the boundary narrow and make</text>
+    <text x="652" y="408" class="body">errors easy to inspect from a client.</text>
+    <path d="M652 430h388" class="line"/>
+    <circle cx="670" cy="465" r="16" fill="#E2E9F0"/>
+    <path d="M664 460h12v10h-12z M667 456v4m6-4v4" stroke="#075D9B" fill="none" stroke-width="1.55"/>
+    <text x="696" y="462" class="heading">Field</text>
+    <rect x="742" y="448" width="43" height="20" rx="4" fill="#E5EDF2"/>
+    <text x="763.5" y="462" text-anchor="middle" class="small" style="fill:#075D9B">Agent</text>
+    <text x="696" y="482" class="muted">09:26 · Reply to Jamie</text>
+    <text x="652" y="511" class="body">Agreed. I'll document the error cases and</text>
+    <text x="652" y="533" class="body">add a small contract fixture.</text>
+    <rect x="652" y="550" width="172" height="34" rx="7" fill="#F7F7F4" stroke="#74847A"/>
+    <path d="M665 559h10l4 4v11h-14z" stroke="#52615B" fill="none"/>
+    <text x="687" y="572" class="label">contract.md</text>
+    <path d="M652 606h388" class="line"/>
+    <text x="652" y="636" class="muted">2 replies · Jump to latest</text>
+    <!-- Composer -->
+    <rect x="640" y="713" width="412" height="127" rx="11" fill="#FFFFFF" stroke="#74847A"/>
+    <text x="653" y="735" class="label">Reply to thread</text>
+    <text x="653" y="763" class="muted">Write a reply…</text>
+    <path d="M653 780h386" class="line"/>
+    <text x="654" y="815" font-size="14" font-weight="600" style="fill:#126A56">+ Attach file</text>
+    <rect x="952" y="789" width="87" height="42" rx="8" fill="#126A56"/>
+    <text x="995.5" y="815" text-anchor="middle" class="label" style="fill:#FFFFFF">Send</text>
+  </g>
+  <rect x="28" y="106" width="1036" height="746" rx="14" fill="none" stroke="#D9DED9"/>
+  <!-- Mobile -->
+  <g clip-path="url(#mobileClip)">
+    <rect x="1104" y="106" width="308" height="746" fill="#141817"/>
+    <rect x="1104" y="106" width="308" height="66" fill="#1B211F"/>
+    <text x="1124" y="143" font-size="19" font-weight="650" class="dark">Studio</text>
+    <path d="M1188 136l5 5 5-5" fill="none" stroke="#ADBAB2" stroke-width="1.5"/>
+    <circle cx="1382" cy="139" r="15" fill="#36423D"/><text x="1382" y="144" text-anchor="middle" class="label dark">JL</text>
+    <text x="1124" y="210" font-size="26" font-weight="650" class="dark">Tasks</text>
+    <text x="1124" y="235" class="darkMuted">Work that moves the board.</text>
+    <rect x="1124" y="254" width="83" height="40" rx="8" fill="#7BE0BE"/>
+    <text x="1165.5" y="279" text-anchor="middle" class="label" style="fill:#10231D">Open</text>
+    <rect x="1215" y="254" width="76" height="40" rx="8" fill="#1B211F" stroke="#899990"/>
+    <text x="1253" y="279" text-anchor="middle" class="label dark">Ready</text>
+    <rect x="1299" y="254" width="93" height="40" rx="8" fill="#1B211F" stroke="#899990"/>
+    <text x="1345.5" y="279" text-anchor="middle" class="label dark">All states ▾</text>
+    <rect x="1124" y="314" width="268" height="170" rx="12" fill="#1B211F" stroke="#36423D"/>
+    <text x="1140" y="341" class="label" style="fill:#8AE0B6">● Ready</text>
+    <text x="1140" y="369" class="heading dark">Native API shape</text>
+    <text x="1140" y="392" class="darkMuted">engineering · Unassigned</text>
+    <text x="1140" y="414" class="darkMuted">No prerequisites</text>
+    <rect x="1140" y="428" width="236" height="44" rx="8" fill="#7BE0BE"/>
+    <text x="1258" y="455" text-anchor="middle" class="label" style="fill:#10231D">Claim task</text>
+    <rect x="1124" y="496" width="268" height="130" rx="12" fill="#1B211F" stroke="#36423D"/>
+    <text x="1140" y="523" class="label" style="fill:#E9C681">◷ Waiting</text>
+    <text x="1140" y="551" class="heading dark">Test persistence</text>
+    <text x="1140" y="575" class="darkMuted">engineering · 1 prerequisite</text>
+    <text x="1140" y="603" class="label" style="fill:#7BE0BE">View task →</text>
+    <rect x="1124" y="638" width="268" height="112" rx="12" fill="#1B211F" stroke="#36423D"/>
+    <text x="1140" y="665" class="label dark">◉ Claimed</text>
+    <text x="1140" y="693" class="heading dark">Write user guide</text>
+    <text x="1140" y="716" class="darkMuted">design · Field (Agent)</text>
+    <rect x="1104" y="774" width="308" height="78" fill="#1B211F" stroke="#36423D"/>
+    <g stroke="#ADBAB2" fill="none" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1127 789h20l-3 15h-14z M1132 798h10"/>
+      <path d="M1202 790h20m-20 6h20m-20 6h20"/>
+      <path d="M1354 797a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-1 5 6 6"/>
+    </g>
+    <rect x="1263" y="783" width="63" height="52" rx="10" fill="#253F34"/>
+    <path d="M1285 789h17v16h-17z M1288 797l3 3 6-7" fill="none" stroke="#7BE0BE" stroke-width="1.75" stroke-linejoin="round"/>
+    <text x="1137" y="825" class="small dark" text-anchor="middle">Inbox</text>
+    <text x="1212" y="825" class="small dark" text-anchor="middle">Channels</text>
+    <text x="1294" y="825" class="small" style="fill:#7BE0BE" text-anchor="middle" font-weight="650">Tasks</text>
+    <text x="1347" y="825" class="small dark" text-anchor="middle">Search</text>
+  </g>
+  <rect x="1104" y="106" width="308" height="746" rx="26" fill="none" stroke="#36423D"/>
+  <text x="28" y="885" class="muted">Design direction: quiet notebook, textual task states, no automatic work execution.</text>
+  <text x="1412" y="885" text-anchor="end" class="muted">C9 v1 · concept only</text>
+</svg>

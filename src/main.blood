@@ -1,14 +1,27 @@
 namespace board
 
-// Coordinator-owned entry point. Until the real runtime is integrated,
-// fail closed rather than starting an unauthenticated or fake Board server.
-fn unavailable_exit_code() -> u8 { 78 }
+fn not_integrated() -> u8 { 70 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("Board is under construction; runtime is not yet integrated.\n")?
-    unavailable_exit_code()
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        match board.runtime.config.load_host() {
+            .Valid(config) => {
+                if config.command == board.runtime.config.Command.CheckConfig {
+                    std.sys.Stdio.write_out(board.runtime.config.redacted_summary(config))?
+                    0u8
+                } else {
+                    std.sys.Stdio.write_err_bytes("Board runtime not integrated; refusing startup or migration.\n")?
+                    not_integrated()
+                }
+            },
+            .Invalid(errors) => {
+                for e in errors { std.sys.Stdio.write_err_bytes(board.runtime.config.ConfigError.render(e))? }
+                if errors.len() > 0u64 { board.runtime.config.ConfigError.exit_code(errors[0u64]) } else { 78u8 }
+            }
+        }
+    }
 }
 
 test "unintegrated runtime fails closed" {
-    assert unavailable_exit_code() == 78
+    assert not_integrated() == 70
 }

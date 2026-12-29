@@ -1,0 +1,4 @@
+body { margin: 0; background: #f7f7f4; color: #202725; font: 16px/1.5 system-ui; }
+main { max-width: 60ch; margin: auto; padding: 24px; }
+button { min-height: 44px; padding: 8px 16px; }
+button:focus-visible { outline: 3px solid #075d9b; outline-offset: 2px; }

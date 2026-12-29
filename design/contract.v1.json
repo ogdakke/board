@@ -1,0 +1,79 @@
+{
+  "contract": "1.0.0",
+  "status": "proposal",
+  "implementationClaim": false,
+  "uiPrefix": "/board",
+  "routeParameters": {"opaque": ["workspace", "root", "reply"], "serverValidated": ["path", "state"], "ephemeralSensitive": ["searchText", "cursor", "credential", "invitationProof", "claimToken"], "encoding": "URLSearchParams"},
+  "owners": {
+    "coordinator": ["shell", "globalRouting", "build", "capabilityRegistry"],
+    "U1": ["account", "workspace", "settings"],
+    "U2": ["channel", "thread", "inbox", "files", "search"],
+    "U3": ["tasks", "taskDetail"],
+    "U4": ["cli"]
+  },
+  "requiredStates": ["loading", "success", "empty", "filteredEmpty", "unsupported", "invalidInput", "hiddenOrMissing", "signedOut", "disconnected", "conflict", "unknownCommit", "confirmDestructive"],
+  "routes": [
+    {"id":"signIn","path":"/board/sign-in","owner":"U1","params":[],"api":[],"pending":["H2:session","H2:googleStart","H2:googleFinish"]},
+    {"id":"workspaces","path":"/board/workspaces","owner":"U1","params":[],"api":[],"pending":["H2:workspaceList","H2:workspaceCreate","H2:inviteAccept","H2:bootstrap"],"authorization":["workspace.list","workspace.create"]},
+    {"id":"channel","path":"/board/channel","owner":"U2","params":["workspace","path"],"api":["channels","threads","channelMessages","post","posted","events"],"authorization":["channel.list","channel.read","thread.read","message.create"]},
+    {"id":"thread","path":"/board/thread","owner":"U2","params":["workspace","root","reply"],"api":["message","post","posted","edit","delete","react","label","upload","attachment","events"],"authorization":["thread.read","message.reply","message.edit_self","message.delete_self","message.moderate","reaction.write","label.write","attachment.upload","attachment.read"]},
+    {"id":"inbox","path":"/board/inbox","owner":"U2","params":["workspace"],"api":["inboxItems","inboxEvents","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows"],"authorization":["inbox.read_self","inbox.update_self"]},
+    {"id":"search","path":"/board/search","owner":"U2","params":["workspace"],"api":["threads"],"authorization":["search"]},
+    {"id":"tasks","path":"/board/tasks","owner":"U3","params":["workspace","state"],"api":["tasks","createTask","claimReadyTask","events"],"authorization":["task.read","task.create","task.claim"]},
+    {"id":"taskDetail","path":"/board/task","owner":"U3","params":["workspace","root"],"api":["message","claimTask","renewTask","releaseTask","completeTask","assignTask","setTaskNeeds","cancelTask","events"],"conditionalApi":["failTask","blockTask","unblockTask","reopenTask"],"authorization":["task.read","task.claim","task.renew","task.release","task.complete","task.assign","task.dependency.edit","task.cancel"],"pending":["C3:task.fail","C3:task.block_claimed","C3:task.block","C3:task.unblock","C3:task.reopen"]},
+    {"id":"settings","path":"/board/settings","owner":"U1","params":["workspace"],"api":["channels","createChannel","renameChannel"],"pending":["H2:membershipList","H2:membershipChange","H2:inviteCreate","H2:channelAccess","H2:grantCreate","H2:credentialIssue","H2:sessionRevoke"],"authorization":["membership.list","membership.change_role","invite.create","channel.access.update","grant.create","credential.issue","session.revoke_self"]}
+  ],
+  "taskStates": {
+    "waiting": {"work": [],"manage": ["setTaskNeeds","assignTask","cancelTask"],"conditional":["blockTask"]},
+    "ready": {"work": ["claimTask"],"manage": ["setTaskNeeds","assignTask","cancelTask"],"conditional":["blockTask"]},
+    "claimed": {"work": ["renewTask","releaseTask","completeTask"],"proofRequired": true,"manage": ["assignTask","cancelTask"],"conditional":["failTask","blockTask"]},
+    "blocked": {"work": [],"manage":["setTaskNeeds","assignTask","cancelTask"],"conditional":["unblockTask"]},
+    "completed": {"work":[],"manage":[]},
+    "failed": {"work":[],"manage":[],"conditional":["reopenTask"]},
+    "canceled": {"work":[],"manage":[]}
+  },
+  "layout": {
+    "wideMin": 1100, "mediumMin": 720, "minimumTestWidth": 320, "wideMaxColumns": 3, "mediumMaxColumns": 2, "narrowMaxColumns": 1,
+    "targetCssPx":44,"minTargetCssPx":24,"focusPx":3,"focusOffsetPx":2,"bodyPx":16,"metadataPx":14,
+    "testWidths":[320,390,768,1280],"zoomPercent":[100,200],"themes":["light","dark","forced-colors"],"reducedMotion":true
+  },
+  "themes":{
+    "light":{"canvas":"#F7F7F4","surface":"#FFFFFF","text":"#202725","muted":"#52615B","borderQuiet":"#D9DED9","borderControl":"#74847A","accent":"#126A56","onAccent":"#FFFFFF","focus":"#075D9B","danger":"#A23836","warning":"#77520C","success":"#176348"},
+    "dark":{"canvas":"#141817","surface":"#1B211F","text":"#EFF3EF","muted":"#ADBAB2","borderQuiet":"#36423D","borderControl":"#899990","accent":"#7BE0BE","onAccent":"#10231D","focus":"#87C5FF","danger":"#FFACA5","warning":"#E9C681","success":"#8AE0B6"}
+  },
+  "contrastChecks": {
+    "text":{"foregrounds":["text","muted","accent","danger","warning","success"],"backgrounds":["canvas","surface"],"ratio":4.5},
+    "action":{"foregrounds":["onAccent"],"backgrounds":["accent"],"ratio":4.5},
+    "ui":{"foregrounds":["borderControl","focus"],"backgrounds":["canvas","surface"],"ratio":3}
+  },
+  "cli": {
+    "prefix":"board client",
+    "commands":[
+      {"command":"status","api":["discovery","me"],"pending":["H2:session"]},
+      {"command":"login","api":[],"pending":["C3/C7:secureCliCredential","C1/C3:trustedTlsTransport"]},
+      {"command":"workspace list","api":[],"pending":["H2:workspaceList"]},
+      {"command":"workspace use","api":[],"pending":["H2:workspaceRead"]},
+      {"command":"channel list","api":["channels"]},
+      {"command":"thread list","api":["threads"]},
+      {"command":"post","api":["post","posted"]},
+      {"command":"reply","api":["post","posted"]},
+      {"command":"thread show","api":["message"]},
+      {"command":"search","api":["threads"]},
+      {"command":"inbox list","api":["inboxItems"]},
+      {"command":"inbox read","api":["markInboxItem"]},
+      {"command":"file upload","api":["upload"]},
+      {"command":"file download","api":["attachment"]},
+      {"command":"task list","api":["tasks"]},
+      {"command":"task claim","api":["claimTask"],"secretResult":"protectedProofChannel"},
+      {"command":"task renew","api":["renewTask"],"proofRequired":true},
+      {"command":"task release","api":["releaseTask"],"proofRequired":true},
+      {"command":"task complete","api":["completeTask"],"proofRequired":true},
+      {"command":"logout","api":[],"pending":["H2:credentialRevoke","C3/C7:secureCliCredential"]}
+    ],
+    "exitCodes":{"success":0,"usage":64,"hiddenOrMissing":66,"unsupported":69,"outputFailure":73,"temporaryOrUnknownCommit":75,"authForbidden":77,"invalidConfig":78,"domainError":1},
+    "jsonStdout":"exactlyOneJsonValue",
+    "rawProofInOrdinaryOutput":false,
+    "credentialArgv":false,
+    "blindRetry":false
+  }
+}
