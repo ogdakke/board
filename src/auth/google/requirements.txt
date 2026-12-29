@@ -1,0 +1,12 @@
+# Locked dependency versions tested with C3 probe and A1 helper.
+Authlib==1.10.0
+joserfc==1.8.0
+cryptography==51.0.1
+requests==2.34.2
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+idna==3.22
+pycparser==3.12
+typing_extensions==4.16.0
+urllib3==2.8.1

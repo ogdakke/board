@@ -1,0 +1,17 @@
+Package {
+    name: "board"
+    src: "src"
+    entry: "board.probe.main"
+    toolchain: "0.0.26"
+    ffi: Ffi {
+        symbols: [
+            "board_s1_root", "board_s1_lock", "board_s1_dir", "board_s1_stage",
+            "board_s1_open","board_s1_size","board_s1_read","board_s1_write",
+            "board_s1_sync","board_s1_publish","board_s1_remove","board_s1_cleanup",
+            "board_s1_close","board_s1_random","board_s1_sha_start","board_s1_sha_update",
+            "board_s1_sha_finish","board_s1_sha_free"
+        ]
+        common: Link { c_sources: ["src/storage/local/posix.c"] }
+        linux: Link { libs: ["crypto"] }
+    }
+}

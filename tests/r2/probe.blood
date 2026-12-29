@@ -1,0 +1,164 @@
+namespace r2_probe
+
+priv fn nap(ms: u64) {
+    let f = std.sync.WaitFlag.new()
+    defer f.close()
+    let _ = f.wait_timeout(ms * 1_000_000u64)
+}
+
+priv layer Probe(control: board.runtime.http.Control): http.Exchange {
+    let closed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/ping", 1u32)?
+        b.add_with_plan(.Post, "/echo", 2u32, http.BodyPlan.Buffer {})?
+        b.add_with_plan(.Post, "/slow", 3u32, http.BodyPlan.Worker { max_bytes: .Some(32u64) })?
+        b.add(.Get, "/stream", 4u32)?
+        b.add(.Get, "/active", 5u32)?
+        b.add(.Get, "/pending-stream", 6u32)?
+        b.add(.Get, "/stream-closed", 7u32)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return .Reply(move res) }
+        match req.route_id {
+            1u32 => .Reply(http.Response.text(200u16, "pong")),
+            2u32 => .Reply(http.Response.text(200u16, std.text.from_utf8_slice(req.body_bytes()) ?? "")),
+            4u32 => .Pull { head: http.ResponseHead.ok(), flight: http.FlightId.new(1u64) },
+            5u32 => .Reply(http.Response.text(200u16, if control.snapshot().admitted > 1u64 { "busy" } else { "idle" })),
+            6u32 => .Pull { head: http.ResponseHead.ok(), flight: http.FlightId.new(2u64) },
+            7u32 => .Reply(http.Response.text(200u16, if closed.load(.Acquire) > 0u64 { "closed" } else { "open" })),
+            _ => .Reply(http.Response.status(501u16)),
+        }
+    }
+    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if flight.raw() == 2u64 {
+            for _ in 0u64..4096u64 { out.push_str("1234567890123456") }
+            return .More
+        }
+        out.push_str("stream data")
+        .Done
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id == 6u32 { let _ = closed.fetch_add(1u64, .AcqRel) }
+    }
+}
+
+priv layer Worker: http.WorkerHandler {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let delay = std.num.parse_u64(std.text.from_utf8_slice(req.body_bytes()) ?? "") ?? 0u64
+        nap(delay)
+        .Reply(http.Response.text(200u16, "complete"))
+    }
+}
+
+priv layer Refresh(c: board.runtime.http.Control, path: str): http.Ticker needs { std.sys.Fs, std.sys.Clock } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        // Test dependency is a real independently removable tempfile; the
+        // actual Board integration must report all configured adapters.
+        let ok = (try std.sys.Fs.read_regular_bounded_nofollow(path, 8u64)) is .Ok
+        c.report(ok)
+        if ok { let _ = c.start_serving() }
+        .Continue
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.runtime.http.LimitError } {
+    provide { std.sys.Host } {
+        let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+        defer { signals.close() ?? () }
+        let args = std.os.args()
+        if args.len() != 2u64 { return 64u8 }
+        let port = std.num.parse_u64(args[0]) ?? 0u64
+        if port < 1024u64 || port > 65535u64 { return 64u8 }
+        let limits = board.runtime.http.Limits {
+            port: port.to_u16(), max_request_bytes: 1024u64,
+            max_header_bytes: 1024u64, request_ms: 1000u64,
+            shutdown_ms: 1000u64, readiness_max_age_ms: 500u64,
+            max_connections: 8u64, max_operations: 4u64,
+        }
+        let c = board.runtime.http.Control.new(limits)?
+        defer c.release()
+        provide { std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+            let pool = http.WorkerPool.new(http.WorkerConfig {
+                workers: 1u64, offload: http.OffloadOptions { max_in_flight: 2u64, retry_after_secs: .Some(1u64) },
+            })?
+            defer pool.release()
+            let (server, handle) = http.BoundServer.bind(limits.native()?)?
+            defer handle.release()
+            provide { Worker, board.runtime.http.WorkerGate(c, handle, 1_000_000_000u64) } {
+            scope {
+                let t_supervise = fork {
+                    provide { std.sys.Signals.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
+                        let own = try std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])
+                        match move own {
+                            .Ok(watcher) => {
+                                defer { watcher.close() ?? () }
+                                board.runtime.http.supervise(c, handle, watcher)
+                            },
+                            .Err(_) => { c.request_stop(handle); c.force(); std.sys.Process.exit(75u8) },
+                        }
+                    }
+                }
+                let t_pool = fork { pool.run() }
+                let result: Option<bool> = try {
+                    provide { Probe(c), board.runtime.http.Gate(c, handle, 1_000_000_000u64),
+                        Refresh(c, args[1]), http.WorkerLane.FromPool(pool) } {
+                        server.run()?
+                    }
+                    true
+                }
+                let ok = result ?? false
+                let _ = c.begin_drain()
+                pool.close()
+                t_pool.join_ok()
+                let result = c.finish_shutdown(ok && handle.is_stopping() && handle.is_done(), pool.in_flight())
+                t_supervise.join_ok()
+                result
+            }
+            }
+        }
+    }
+}
+
+test "limit validation and fail-closed control" {
+    provide { std.sys.Clock.Live } {
+        let l = board.runtime.http.Limits { max_operations: 1u64 }
+        let c = board.runtime.http.Control.new(l)?
+        defer c.release()
+        assert !c.ready()
+        assert !c.try_admit()
+        assert !c.start_serving()
+        c.report(true)
+        assert !c.ready()
+        assert c.start_serving()
+        assert c.ready()
+        assert c.try_admit()
+        assert !c.try_admit()
+        c.report(false)
+        assert !c.ready()
+        c.finish()
+        c.report(true)
+        assert c.ready()
+        assert c.begin_drain()
+        c.report(true)
+        assert !c.ready()
+        assert !c.begin_drain()
+        assert c.finish_shutdown(true, 0u64) == 0u8
+    }
+}
+
+test "readiness cannot remain fresh indefinitely and SSE options stay bounded" {
+    provide { std.sys.Clock.Live } {
+        let c = board.runtime.http.Control.new(board.runtime.http.Limits { readiness_max_age_ms: 10u64, stream_idle_ms: 5000u64 })?
+        defer c.release()
+        c.report(true)
+        assert c.start_serving()
+        let cfg = c.sse_config(http.SseConfig { max_queue_bytes: 999_999u64, heartbeat_ms: 0u64, write_timeout_ms: 999_999u64 })
+        assert cfg.max_queue_bytes == 262_144u64
+        assert cfg.heartbeat_ms == 2500u64
+        assert cfg.write_timeout_ms == 5000u64
+        nap(30u64)
+        assert !c.ready()
+        assert !c.try_admit()
+    }
+}
+
