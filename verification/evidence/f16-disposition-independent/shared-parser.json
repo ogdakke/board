@@ -1,0 +1,41 @@
+[
+  {
+    "executable": "lease-replay",
+    "binary_sha256": "3a953649d862a2e9f232b4b03773b4733b78ab8627b6f69cdccd055a11fe7f4b",
+    "witness": "evidence/f12/actual-single-claim.witness.json",
+    "witness_sha256": "09e61de92cea3250c498f935009f4a5a359728408034ce279041b262aa1fd1ff",
+    "observed": [
+      "accepted",
+      "invalid_json",
+      "invalid_json",
+      "invalid_json"
+    ],
+    "pass_": true
+  },
+  {
+    "executable": "sealed-lease-replay",
+    "binary_sha256": "ddf858b1da608031a24aa31205b89223781377653020329340122d2a8f50a700",
+    "witness": "evidence/f12-sealed/sealed-expiry.witness.json",
+    "witness_sha256": "2ab97606e3afd06cd3ab692f6cc08dfcc3aac535f98fde6bedbc50f3d0477a9e",
+    "observed": [
+      "accepted",
+      "invalid_json",
+      "invalid_json",
+      "invalid_json"
+    ],
+    "pass_": true
+  },
+  {
+    "executable": "disposition-replay",
+    "binary_sha256": "a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29",
+    "witness": "evidence/f12-sealed/sealed-expiry.disposition.witness.json",
+    "witness_sha256": "695ef0efdde324099a75f8de9c5de0100e12ce3e7e22ae4cce5aba4ead3c4641",
+    "observed": [
+      "accepted",
+      "invalid_json",
+      "invalid_json",
+      "invalid_json"
+    ],
+    "pass_": true
+  }
+]

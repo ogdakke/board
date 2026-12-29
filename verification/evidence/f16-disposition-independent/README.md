@@ -37,3 +37,27 @@ consistent with expectations. In particular:
 
 No actual native DB execution, full concurrent replay, or physical commit
 attribution is established by these synthetic exact-sequential fixtures.
+
+## Patched executable
+
+The frozen 55-case challenge was rerun unchanged on patched disposition
+binary SHA-256 a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29:
+**55/55 passed**, all seven ambiguous inputs return invalid_json and valid
+escaped key/value or independent repeated keys are still accepted.
+
+Additional parser_edges.py cases: **12/12 passed**, including a valid
+128-digit natural, rejected 129-digit natural, exponent/fraction/leading
+zero/negative-zero, decoded duplicate escaped key, and 127/129 nesting
+boundary. All synthetic numeric and nesting cases were isolated from the
+baseline corpus.
+
+The independent shared_parser.py entry-point check also accepted each
+existing unchanged actual witness and rejected its conflicting raw duplicate
+version, escaped duplicate version, and nested workspace mutation for all
+three executables. Exact binary and witness digests are recorded in
+shared-parser.json. Total **79/79** patched case outcomes (55 + 12 + 12).
+This is parser boundary and model-witness evidence, not proof of the parser
+source or of transaction execution.
+
+    python3 tests/f16-disposition-independent/parser_edges.py /path/to/disposition-replay
+    python3 tests/f16-disposition-independent/shared_parser.py /path/to/verification
