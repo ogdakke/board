@@ -1,0 +1,52 @@
+namespace a1_probe
+
+@derive(std.Json)
+priv struct Input {
+    config: board.auth.google.Config,
+    attempt: Option<board.auth.google.Attempt>,
+    @std.Json(rename: "returnedState") returned_state: Option<str>,
+    @std.Json(rename: "browserBinding") browser_binding: Option<str>,
+    consumption: Option<board.auth.google.ConsumptionProof>,
+}
+
+priv fn run_probe(args: Vec<str>, input: Input) -> str needs { std.sys.Process } fails { board.auth.google.Error } {
+    let installation = board.auth.google.Installation { python: args[0].clone(), helper: args[1].clone() }
+    let config = input.config
+    if args[2] == "binding" {
+        let first = board.auth.google.new_browser_binding(installation, config)?
+        let second = board.auth.google.new_browser_binding(installation, config)?
+        return if first.len == 43u64 && second.len == 43u64 && first != second { "OK" } else { "FAIL" }
+    }
+    if args[2] == "ready" {
+        return if board.auth.google.readiness(installation, config)? { "OK" } else { "FAIL" }
+    }
+    let .Some(attempt) = input.attempt else { fail board.auth.google.Error.InvalidInput }
+    let .Some(state) = input.returned_state else { fail board.auth.google.Error.InvalidInput }
+    let .Some(binding) = input.browser_binding else { fail board.auth.google.Error.InvalidInput }
+    if args[2] == "digest" {
+        let actual = board.auth.google.digest_state(installation, config, state)?
+        return if actual == attempt.state_digest { "OK" } else { "FAIL" }
+    }
+    if args[2] == "prepare" {
+        let prepared = board.auth.google.prepare_consume(installation, config, attempt, state, binding)?
+        return if prepared.attempt_id == attempt.attempt_id && prepared.state_digest == attempt.state_digest && prepared.intent == attempt.intent { "OK" } else { "FAIL" }
+    }
+    if args[2] == "exchange" {
+        let .Some(proof) = input.consumption else { fail board.auth.google.Error.LoginReplay }
+        let _ = board.auth.google.exchange_and_verify(installation, config, attempt, state, binding, "fixture-code", proof)?
+        return "OK"
+    }
+    "FAIL"
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3u64 { return 64u8 }
+        let data = std.sys.Stdio.read_all_bytes(131072u64)?
+        let input = std.json.decode_bytes<Input>(data.view_of())?
+        let value = try { run_probe(args, input)? } catch { e => board.auth.google.error_code(e) }
+        std.sys.Stdio.write_out(value)?
+        0u8
+    }
+}
