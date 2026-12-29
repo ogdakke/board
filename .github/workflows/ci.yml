@@ -1,7 +1,7 @@
 name: Board checks
 on:
   push:
-    branches: [main]
+    branches: [main, swarm/integration]
   pull_request:
 permissions:
   contents: read
@@ -66,6 +66,14 @@ jobs:
           python3 -m unittest discover -s tests/c5 -p test_local_blob_contract.py -v
           (cd tests/c5/native && blood --frozen check && blood --frozen lint && blood --frozen build -o "$RUNNER_TEMP/c5-native")
           C5_NATIVE_PROBE="$RUNNER_TEMP/c5-native" python3 -m unittest discover -s tests/c5 -p test_native_probe.py -v
+      - name: Native HTTP lifecycle and forced shutdown
+        run: sh tests/r2/run.sh
+      - name: Google OIDC helper and native IPC
+        run: |
+          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt
+          A1_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a1/run.sh
+      - name: Native local blob storage
+        run: sh tests/s1/run.sh
       - name: Runtime config and root CLI regression
         run: |
           sh tests/r1/run.sh

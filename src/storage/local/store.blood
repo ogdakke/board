@@ -1,0 +1,507 @@
+namespace board.storage.local
+
+// The bridge has only filesystem primitives and platform-maintained SHA-256/CSPRNG.
+// No application paths or raw errno values are returned to callers.
+shareable extern service Native {
+    fn root(path: [u8], mut fd: i32) -> i32 = "board_s1_root"
+    fn lock(root: i32, mut fd: i32) -> i32 = "board_s1_lock"
+    fn dir(parent: i32, name: [u8], create: i32, mut fd: i32) -> i32 = "board_s1_dir"
+    fn stage(dir: i32, name: [u8], mut fd: i32) -> i32 = "board_s1_stage"
+    fn open_file(dir: i32, name: [u8], mut fd: i32) -> i32 = "board_s1_open"
+    fn size(fd: i32, mut size: u64) -> i32 = "board_s1_size"
+    fn read(fd: i32, at: u64, mut data: [u8], mut got: u64) -> i32 = "board_s1_read"
+    fn write(fd: i32, at: u64, data: [u8]) -> i32 = "board_s1_write"
+    fn sync(fd: i32) -> i32 = "board_s1_sync"
+    fn publish(stage: i32, stage_name: [u8], dir: i32, name: [u8]) -> i32 = "board_s1_publish"
+    fn remove(dir: i32, name: [u8]) -> i32 = "board_s1_remove"
+    fn cleanup(dir: i32) -> i32 = "board_s1_cleanup"
+    fn close(fd: i32) -> () = "board_s1_close"
+    fn random(mut data: [u8]) -> i32 = "board_s1_random"
+    fn sha_start(mut handle: u64) -> i32 = "board_s1_sha_start"
+    fn sha_update(handle: u64, data: [u8]) -> i32 = "board_s1_sha_update"
+    fn sha_finish(handle: u64, mut data: [u8]) -> i32 = "board_s1_sha_finish"
+    fn sha_free(handle: u64) -> () = "board_s1_sha_free"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidKey, InvalidRange, LimitExceeded, InvalidContent, AlreadyExists,
+    NotFound, Corrupt, Forbidden, ResourceExhausted, Unavailable,
+    UnknownCommit, Cancelled, Unsupported,
+}
+pub fn error_code(e: Error) -> str {
+    match e {
+        .InvalidKey => "INVALID_KEY", .InvalidRange => "INVALID_RANGE",
+        .LimitExceeded => "LIMIT_EXCEEDED", .InvalidContent => "INVALID_CONTENT",
+        .AlreadyExists => "ALREADY_EXISTS", .NotFound => "NOT_FOUND",
+        .Corrupt => "CORRUPT", .Forbidden => "FORBIDDEN",
+        .ResourceExhausted => "RESOURCE_EXHAUSTED", .Unavailable => "UNAVAILABLE",
+        .UnknownCommit => "UNKNOWN_COMMIT", .Cancelled => "CANCELLED",
+        .Unsupported => "UNSUPPORTED",
+    }
+}
+priv fn check(code: i32) fails { Error } {
+    match code {
+        0 => (),
+        1 => { fail .InvalidKey }, 2 => { fail .InvalidRange },
+        3 => { fail .LimitExceeded }, 4 => { fail .InvalidContent },
+        5 => { fail .AlreadyExists }, 6 => { fail .NotFound },
+        7 => { fail .Corrupt }, 8 => { fail .Forbidden },
+        9 => { fail .ResourceExhausted }, 10 => { fail .Unavailable },
+        11 => { fail .UnknownCommit }, 12 => { fail .Cancelled },
+        13 => { fail .Unsupported }, _ => { fail .Unavailable },
+    }
+}
+pub struct Config {
+    pub root_path: str,
+    pub max_bytes: u64,
+    pub staging_quota_bytes: u64,
+    pub max_concurrent: u64,
+    pub chunk_bytes: u64,
+    pub operation_timeout_seconds: u64,
+}
+@derive(Copy)
+struct Budget { active: u64, reserved: u64, poisoned: bool }
+pub linear struct Store {
+    priv root: i32, priv lock_fd: i32, priv staging: i32, priv version_dir: i32,
+    priv config: Config, priv budget: std.sync.Mutex<Budget>,
+}
+// Worker-facing view: the rooted owner and lock cannot outlive or be closed
+// while an access view is held. Mutations of shared staging budget are serialized.
+@derive(Copy)
+pub struct StoreAccess {
+    priv staging: i32, priv version_dir: i32,
+    priv max_bytes: u64, priv staging_quota_bytes: u64, priv max_concurrent: u64,
+    priv chunk_bytes: u64, priv operation_timeout_seconds: u64,
+    priv budget: view std.sync.Mutex<Budget>,
+}
+pub fn borrow_store(store: view Store) -> StoreAccess from { store } {
+    StoreAccess {
+        staging: store.staging, version_dir: store.version_dir,
+        max_bytes: store.config.max_bytes, staging_quota_bytes: store.config.staging_quota_bytes,
+        max_concurrent: store.config.max_concurrent, chunk_bytes: store.config.chunk_bytes,
+        operation_timeout_seconds: store.config.operation_timeout_seconds, budget: store.budget,
+    }
+}
+pub struct ObjectInfo {
+    pub key: str, pub size: u64, pub sha256: str,
+}
+pub struct PutRequest {
+    pub key: str, pub size: Option<u64>, pub expected_sha256: Option<str>, pub limit: u64,
+}
+@derive(Copy)
+pub struct ByteRange { pub offset: u64, pub length: u64 }
+pub enum Chunk { Data(std.bytes.Bytes), Eof }
+pub linear struct Reader {
+    priv info: ObjectInfo, priv offset: u64, priv length: u64,
+    priv fd: i32, priv sha: u64, priv read_bytes: u64, priv deadline: u64,
+    priv chunk_bytes: u64, priv full: bool, priv done: bool,
+}
+const MAX_OBJECT: u64 = 67108864
+const HEADER: u64 = 48
+
+priv fn hex_digit(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+}
+priv fn all_hex(s: [u8]) -> bool {
+    for c in s { if !hex_digit(c) { return false } }
+    true
+}
+pub fn valid_key(key: str) -> bool {
+    let b: [u8] = key
+    if b.len() != 46 { return false }
+    if std.bytes.cmp(b[..11], b"objects/v1/") != .Equal || b[13] != 47 { return false }
+    all_hex(b[11..13]) && all_hex(b[14..46]) &&
+        b[11] == b[14] && b[12] == b[15]
+}
+pub fn valid_sha256(s: str) -> bool {
+    let b: [u8] = s
+    b.len() == 64 && all_hex(b)
+}
+priv fn to_hex(data: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for c in data { b.push_hex(c.to_u64(), 2, .Lower) }
+    b.into_str() ?? ""
+}
+priv fn random_hex() -> str needs { Native } fails { Error } {
+    let raw = [0u8; 16]
+    check(Native.random(mut raw))?
+    to_hex(raw)
+}
+pub fn allocate_key() -> str needs { Native } fails { Error } {
+    let id = random_hex()?
+    "objects/v1/${id[..2]}/$id"
+}
+priv fn open_dir(parent: i32, name: [u8], create: bool) -> i32 needs { Native } fails { Error } {
+    let fd = -1
+    check(Native.dir(parent, name, if create { 1 } else { 0 }, mut fd))?
+    fd
+}
+pub fn open_store(move config: Config) -> Store needs { Native } fails { Error } {
+    if config.max_bytes == 0 || config.max_bytes > MAX_OBJECT ||
+       config.staging_quota_bytes < config.max_bytes ||
+       config.staging_quota_bytes > 1099511627776 ||
+       config.max_concurrent == 0 || config.max_concurrent > 128 ||
+       config.chunk_bytes < 1024 || config.chunk_bytes > 1048576 ||
+       config.operation_timeout_seconds == 0 || config.operation_timeout_seconds > 600 {
+        fail .Unsupported
+    }
+    let root = -1
+    check(Native.root(config.root_path, mut root))?
+    errdefer Native.close(root)
+    let lock_fd = -1
+    check(Native.lock(root, mut lock_fd))?
+    errdefer Native.close(lock_fd)
+    let staging = open_dir(root, b".staging", true)?
+    errdefer Native.close(staging)
+    // Stable single-instance lock held before removing obsolete stages.
+    check(Native.cleanup(staging))?
+    let objects = open_dir(root, b"objects", true)?
+    defer Native.close(objects)
+    let version_dir = open_dir(objects, b"v1", true)?
+    Store {
+        root, lock_fd, staging, version_dir, config: move config,
+        budget: std.sync.Mutex.new(Budget { active: 0, reserved: 0, poisoned: false }),
+    }
+}
+pub fn close_store(move store: Store) needs { Native } {
+    let Store { version_dir, staging, lock_fd, root, budget, .. } = move store
+    Native.close(version_dir)
+    Native.close(staging)
+    Native.close(lock_fd)
+    Native.close(root)
+    let _ = std.sync.Mutex.into_inner(move budget)
+}
+priv fn reserve(store: StoreAccess, amount: u64) fails { Error } {
+    let status = store.budget.with { mut budget =>
+        if budget.poisoned { 10 }
+        else if budget.active >= store.max_concurrent ||
+            amount > store.staging_quota_bytes - budget.reserved { 9 }
+        else {
+            budget.active += 1
+            budget.reserved += amount
+            0
+        }
+    }
+    check(status)?
+}
+// An unsuccessful stage unlink/sync is not allowed to leak unaccounted space
+// across future uploads; readiness/admission must fail until lock-owning recovery.
+priv fn poison(store: StoreAccess) {
+    store.budget.with { mut budget => budget.poisoned = true }
+}
+pub fn admission_ok(store: StoreAccess) -> bool {
+    store.budget.with { state => !state.poisoned }
+}
+priv fn release(store: StoreAccess, amount: u64) {
+    store.budget.with { mut budget =>
+        budget.active -= 1
+        budget.reserved -= amount
+    }
+}
+// Maximum caller-supplied absolute monotonic deadline; 0 means no shorter caller deadline.
+priv fn deadline(store: StoreAccess, requested: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let dur = store.operation_timeout_seconds * 1000000000
+    let end = if now > 18446744073709551615 - dur { 18446744073709551615 } else { now + dur }
+    if requested == 0 || requested > end { end } else { requested }
+}
+priv fn guard(until: u64, cancelled: () -> bool from { cancelled }) needs { std.sys.Clock } fails { Error } {
+    if cancelled() { fail .Cancelled }
+    if std.sys.Clock.now() >= until { fail .Unavailable }
+}
+priv fn start_sha() -> u64 needs { Native } fails { Error } {
+    let h = 0u64
+    check(Native.sha_start(mut h))?
+    if h == 0 { fail .Unavailable }
+    h
+}
+priv fn finish_sha(handle: u64) -> [u8; 32] needs { Native } fails { Error } {
+    let digest = [0u8; 32]
+    check(Native.sha_finish(handle, mut digest))?
+    digest
+}
+priv fn encode_header(size: u64, raw_sha: [u8]) -> std.bytes.Bytes {
+    let header = std.bytes.Bytes.with_capacity(HEADER)
+    header.push_bytes(b"BOARDv1\n")
+    header.push_u64_be(size)
+    header.push_bytes(raw_sha)
+    header
+}
+priv fn exact_read(fd: i32, at: u64, mut data: [u8]) needs { Native } fails { Error } {
+    let count = 0u64
+    while count < data.len() {
+        let got = 0u64
+        check(Native.read(fd, at + count, mut data[count..], mut got))?
+        if got == 0 || got > data.len() - count { fail .Corrupt }
+        count += got
+    }
+}
+priv fn inspect(fd: i32, key: str) -> ObjectInfo needs { Native } fails { Error } {
+    let size = 0u64
+    check(Native.size(fd, mut size))?
+    if size < HEADER || size > HEADER + MAX_OBJECT { fail .Corrupt }
+    let bytes = [0u8; 48]
+    exact_read(fd, 0, mut bytes)?
+    let frame = std.bytes.Reader.new(bytes)
+    let magic = frame.take(8) ?? b""
+    if std.bytes.cmp(magic, b"BOARDv1\n") != .Equal { fail .Corrupt }
+    let declared = frame.u64_be() ?? 18446744073709551615
+    if declared != size - HEADER { fail .Corrupt }
+    let raw = frame.take(32) ?? b""
+    if raw.len() != 32 || frame.remaining() != 0 { fail .Corrupt }
+    ObjectInfo { key: key.clone(), size: declared, sha256: to_hex(raw) }
+}
+priv fn remove_stage(store: StoreAccess, name: str) needs { Native } fails { Error } {
+    check(Native.remove(store.staging, name))?
+    check(Native.sync(store.staging))?
+}
+pub fn put_new(
+    store: StoreAccess, req: PutRequest, requested_deadline: u64,
+    source: u64 -> Result<Chunk, Error> from { source },
+    cancelled: () -> bool from { cancelled },
+) -> ObjectInfo needs { Native, std.sys.Clock } fails { Error } {
+    if !valid_key(req.key) { fail .InvalidKey }
+    if req.limit == 0 || req.limit > store.max_bytes { fail .LimitExceeded }
+    if req.size is .Some(declared) { if declared > req.limit { fail .LimitExceeded } }
+    if req.expected_sha256 is .Some(digest) { if !valid_sha256(digest) { fail .InvalidContent } }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    // Reserve the maximum possible *payload* capacity, irrespective of Content-Length.
+    reserve(store, req.limit)?
+    defer release(store, req.limit)
+    let rand = random_hex()?
+    let name = "s-$rand"
+    let fd = -1
+    let stage_code = Native.stage(store.staging, name, mut fd)
+    // An independent temporary-name collision does not imply the object key exists.
+    if stage_code == 5 { fail .Unavailable }
+    check(stage_code)?
+    defer Native.close(fd)
+    // Stage disposal happens after commit or any error. A failed cleanup poisons further
+    // admission; the next lock-owning startup recovers verified obsolete stages.
+    errdefer {
+        if (try remove_stage(store, name)) is .Err(_) { poison(store) }
+    }
+    let sha = start_sha()?
+    defer Native.sha_free(sha)
+    check(Native.write(fd, 0, [0u8; 48]))?
+    let count = 0u64
+    while true {
+        guard(until, cancelled)?
+        // Probe at cap to distinguish genuine EOF from one extra byte.
+        let remaining = req.limit - count
+        let want = if remaining < store.chunk_bytes { remaining + 1 } else { store.chunk_bytes }
+        let piece = source(want)?
+        guard(until, cancelled)?
+        match move piece {
+            .Eof => { break },
+            .Data(data) => {
+                if data.len() == 0 { fail .InvalidContent }
+                if data.len() > remaining { fail .LimitExceeded }
+                if data.len() > want { fail .InvalidContent }
+                check(Native.sha_update(sha, data))?
+                check(Native.write(fd, HEADER + count, data))?
+                count += data.len()
+            },
+        }
+    }
+    if req.size is .Some(expected) { if expected != count { fail .InvalidContent } }
+    let digest_raw = finish_sha(sha)?
+    let digest = to_hex(digest_raw)
+    if req.expected_sha256 is .Some(expected) { if expected != digest { fail .InvalidContent } }
+    let frame = encode_header(count, digest_raw)
+    check(Native.write(fd, 0, frame))?
+    check(Native.sync(fd))?
+    guard(until, cancelled)?
+    let b: [u8] = req.key
+    let dest = open_dir(store.version_dir, b[11..13], true)?
+    defer Native.close(dest)
+    guard(until, cancelled)?
+    let published = Native.publish(store.staging, name, dest, b[14..])
+    if published == 5 {
+        let existing = try { open_committed(store, req.key)? } catch {
+            Error.NotFound => { fail .AlreadyExists },
+            _ => ?,
+        }
+        defer Native.close(existing)
+        let _ = inspect(existing, req.key)?
+        fail .AlreadyExists
+    }
+    check(published)?
+    // Once linked, all later failure paths report ambiguity; reconcile this exact key.
+    if Native.sync(dest) != 0 { fail .UnknownCommit }
+    try { remove_stage(store, name)? } catch { _ => { poison(store); fail .UnknownCommit } }
+    if cancelled() || std.sys.Clock.now() >= until { fail .UnknownCommit }
+    ObjectInfo { key: req.key.clone(), size: count, sha256: move digest }
+}
+
+priv fn open_committed(store: StoreAccess, key: str) -> i32 needs { Native } fails { Error } {
+    if !valid_key(key) { fail .InvalidKey }
+    let b: [u8] = key
+    let dir = open_dir(store.version_dir, b[11..13], false)?
+    defer Native.close(dir)
+    let fd = -1
+    check(Native.open_file(dir, b[14..], mut fd))?
+    fd
+}
+pub fn stat(store: StoreAccess, key: str, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled },
+) -> ObjectInfo needs { Native, std.sys.Clock } fails { Error } {
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    let fd = open_committed(store, key)?
+    defer Native.close(fd)
+    let info = inspect(fd, key)?
+    guard(until, cancelled)?
+    info
+}
+pub fn open(store: StoreAccess, key: str, expected: ObjectInfo, range: Option<ByteRange>,
+    requested_deadline: u64, cancelled: () -> bool from { cancelled },
+) -> Reader needs { Native, std.sys.Clock } fails { Error } {
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    let fd = open_committed(store, key)?
+    errdefer Native.close(fd)
+    let info = inspect(fd, key)?
+    if expected.key != key || expected.size != info.size || expected.sha256 != info.sha256 { fail .Corrupt }
+    let (offset, length, full) = match range {
+        .None => (0u64, info.size, true),
+        .Some(r) => {
+            if r.length == 0 || r.offset >= info.size || r.length > info.size - r.offset { fail .InvalidRange }
+            (r.offset, r.length, false)
+        },
+    }
+    guard(until, cancelled)?
+    let sha = if full { start_sha()? } else { 0 }
+    Reader {
+        info: move info, offset, length, fd, sha, full, deadline: until,
+        read_bytes: 0, chunk_bytes: store.chunk_bytes, done: false,
+    }
+}
+pub fn reader_info(r: Reader) -> ObjectInfo { r.info.clone() }
+pub fn reader_range(r: Reader) -> ByteRange { ByteRange { offset: r.offset, length: r.length } }
+priv fn close_parts(mut r: Reader) needs { Native } {
+    if r.fd >= 0 { Native.close(r.fd); r.fd = -1 }
+    if r.sha != 0 { Native.sha_free(r.sha); r.sha = 0 }
+}
+pub fn close_reader(move r: Reader) needs { Native } {
+    let Reader { fd, sha, .. } = move r
+    Native.close(fd)
+    if sha != 0 { Native.sha_free(sha) }
+}
+priv fn verify_end(mut r: Reader) needs { Native } fails { Error } {
+    let actual = 0u64
+    check(Native.size(r.fd, mut actual))?
+    if actual != r.info.size + HEADER { fail .Corrupt }
+    if r.full {
+        let digest = finish_sha(r.sha)?
+        if to_hex(digest) != r.info.sha256 { fail .Corrupt }
+    }
+    close_parts(mut r)
+    r.done = true
+}
+pub fn read(mut r: Reader, max_bytes: u64, cancelled: () -> bool from { cancelled })
+    -> Chunk needs { Native, std.sys.Clock } fails { Error } {
+    if r.done { return .Eof }
+    if r.fd < 0 { fail .Cancelled }
+    errdefer {
+        close_parts(mut r)
+        r.done = false
+    }
+    guard(r.deadline, cancelled)?
+    if max_bytes == 0 { fail .InvalidRange }
+    if r.read_bytes == r.length {
+        verify_end(mut r)?
+        guard(r.deadline, cancelled)?
+        return .Eof
+    }
+    let n = r.length - r.read_bytes
+    if n > max_bytes { n = max_bytes }
+    if n > r.chunk_bytes { n = r.chunk_bytes }
+    let data = std.bytes.Bytes.zeroed(n)
+    exact_read(r.fd, HEADER + r.offset + r.read_bytes, mut data.slice_mut(0, n))?
+    if r.full { check(Native.sha_update(r.sha, data))? }
+    r.read_bytes += n
+    // Verify *before* yielding the final chunk to avoid advertising success on corrupt data.
+    guard(r.deadline, cancelled)?
+    if r.read_bytes == r.length { verify_end(mut r)? }
+    guard(r.deadline, cancelled)?
+    .Data(data)
+}
+pub fn delete(store: StoreAccess, key: str, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled },
+) needs { Native, std.sys.Clock } fails { Error } {
+    if !valid_key(key) { fail .InvalidKey }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    let b: [u8] = key
+    let dir = try { open_dir(store.version_dir, b[11..13], false)? } catch {
+        Error.NotFound => { return },
+        _ => ?,
+    }
+    defer Native.close(dir)
+    guard(until, cancelled)?
+    let fd = -1
+    let open_code = Native.open_file(dir, b[14..], mut fd)
+    if open_code == 6 { return }
+    check(open_code)?
+    defer Native.close(fd)
+    let _ = inspect(fd, key)?
+    guard(until, cancelled)?
+    check(Native.remove(dir, b[14..]))?
+    if Native.sync(dir) != 0 { fail .UnknownCommit }
+    if cancelled() || std.sys.Clock.now() >= until { fail .UnknownCommit }
+}
+
+// Real bounded startup probe; invoke once before serving, not on HTTP health calls.
+pub fn check_ready(store: StoreAccess, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled },
+) needs { Native, std.sys.Clock } fails { Error } {
+    let until = deadline(store, requested_deadline)
+    let key = allocate_key()?
+    let req = PutRequest {
+        key: key.clone(), size: .Some(1),
+        expected_sha256: .Some("2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"),
+        limit: 1,
+    }
+    let sent = false
+    let info = put_new(store, req, until,
+        { want =>
+            if sent { .Ok(.Eof) } else {
+                if want == 0 { .Err(.InvalidContent) } else {
+                    sent = true
+                    let b = std.bytes.Bytes.with_capacity(1)
+                    b.push_byte(120)
+                    .Ok(.Data(move b))
+                }
+            }
+        },
+        cancelled,
+    )?
+    // The independently random probe is known committed, never a user attachment.
+    // Retry best effort cleanup only on an error, never silently mark ready.
+    errdefer {
+        if (try delete(store, key, 0, { => false })) is .Err(_) { poison(store) }
+    }
+    let actual = stat(store, key, until, cancelled)?
+    if actual.size != 1 || actual.sha256 != info.sha256 { fail .Corrupt }
+    for i in 0..2 {
+        let range: Option<ByteRange> = if i == 0 { .Some(ByteRange { offset: 0, length: 1 }) } else { .None }
+        let reader = open(store, key, actual, range, until, cancelled)?
+        defer close_reader(move reader)
+        let chunk = read(mut reader, 1, cancelled)?
+        match move chunk {
+            .Eof => { fail .Corrupt },
+            .Data(data) => { if data.len() != 1 || data.byte(0) != 120 { fail .Corrupt } },
+        }
+        if !(read(mut reader, 1, cancelled)? is .Eof) { fail .Corrupt }
+    }
+    delete(store, key, until, cancelled)?
+    let missing = try stat(store, key, until, cancelled)
+    match missing {
+        .Err(Error.NotFound) => (),
+        .Err(e) => { fail e },
+        .Ok(_) => { fail .Corrupt },
+    }
+}

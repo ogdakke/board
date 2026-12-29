@@ -1,0 +1,236 @@
+namespace board.auth.google
+
+// Server-only typed IPC. These types contain secrets or trusted proof and MUST
+// never be accepted directly as an HTTP request or serialized into its response.
+@derive(std.Json)
+pub struct Config {
+    @std.Json(rename: "clientId") client_id: str,
+    @std.Json(rename: "clientSecret") client_secret: str,
+    @std.Json(rename: "publicOrigin") public_origin: str,
+    @std.Json(rename: "localDevelopment") local_development: bool,
+    @std.Json(rename: "sessionKey") session_key: str,
+}
+
+// Trusted operator-owned installation paths, never taken from an HTTP request.
+// A coordinator should construct once from the packaged application paths.
+pub struct Installation {
+    python: str,
+    helper: str,
+}
+
+@derive(std.Json)
+pub struct Attempt {
+    @std.Json(rename: "attemptId") attempt_id: str,
+    @std.Json(rename: "stateDigest") state_digest: str,
+    @std.Json(rename: "nonceDigest") nonce_digest: str,
+    @std.Json(rename: "browserBindingDigest") browser_binding_digest: str,
+    @std.Json(rename: "pkceVerifierEncrypted") pkce_verifier_encrypted: str,
+    @std.Json(rename: "expiresAt") expires_at: u64,
+    @std.Json(rename: "redirectUri") redirect_uri: str,
+    intent: str,
+    @std.Json(rename: "initiatingUserId") initiating_user_id: Option<str>,
+}
+
+@derive(std.Json)
+pub struct StartResult {
+    @std.Json(rename: "authorizationUrl") authorization_url: str,
+    attempt: Attempt,
+}
+
+@derive(std.Json)
+pub struct Consume {
+    @std.Json(rename: "attemptId") attempt_id: str,
+    @std.Json(rename: "stateDigest") state_digest: str,
+    @std.Json(rename: "browserBindingDigest") browser_binding_digest: str,
+    intent: str,
+    @std.Json(rename: "initiatingUserId") initiating_user_id: Option<str>,
+    @std.Json(rename: "expiresAt") expires_at: u64,
+}
+
+// A2 creates this only AFTER authoritative transaction CAS consumed the attempt.
+// It is not a bearer token. A2 must never accept it from a request, never retry
+// exchange after uncertain outcome, and invoke exchange at most once per CAS.
+@derive(std.Json)
+pub struct ConsumptionProof {
+    @std.Json(rename: "attemptId") attempt_id: str,
+    @std.Json(rename: "stateDigest") state_digest: str,
+    @std.Json(rename: "browserBindingDigest") browser_binding_digest: str,
+    intent: str,
+    @std.Json(rename: "initiatingUserId") initiating_user_id: Option<str>,
+    @std.Json(rename: "expiresAt") expires_at: u64,
+    @std.Json(rename: "consumedAt") consumed_at: u64,
+}
+
+@derive(std.Json)
+pub struct Identity {
+    issuer: str,
+    subject: str,
+    @std.Json(rename: "verifiedEmail") verified_email: Option<str>,
+    @std.Json(rename: "displayName") display_name: Option<str>,
+}
+
+@derive(Copy)
+pub enum Error {
+    InvalidInput,
+    InvalidCredential,
+    ExpiredCredential,
+    LoginReplay,
+    AuthUnavailable,
+}
+
+@derive(std.Json)
+priv struct StartArgs {
+    @std.Json(rename: "browserBinding") browser_binding: str,
+    intent: str,
+    @std.Json(rename: "initiatingUserId") initiating_user_id: Option<str>,
+}
+
+@derive(std.Json)
+priv struct PrepareArgs {
+    attempt: Attempt,
+    @std.Json(rename: "returnedState") returned_state: str,
+    @std.Json(rename: "browserBinding") browser_binding: str,
+}
+
+@derive(std.Json)
+priv struct ExchangeArgs {
+    attempt: Attempt,
+    @std.Json(rename: "returnedState") returned_state: str,
+    @std.Json(rename: "browserBinding") browser_binding: str,
+    @std.Json(rename: "authorizationCode") authorization_code: str,
+    consumption: ConsumptionProof,
+}
+
+@derive(std.Json, Copy)
+priv struct EmptyArgs {}
+@derive(std.Json, Copy)
+priv struct Ready { ready: bool }
+@derive(std.Json)
+priv struct Binding { @std.Json(rename: "browserBinding") browser_binding: str }
+@derive(std.Json)
+priv struct Prepared { consume: Consume }
+@derive(std.Json)
+priv struct StateArgs { @std.Json(rename: "returnedState") returned_state: str }
+@derive(std.Json)
+priv struct StateDigest { @std.Json(rename: "stateDigest") state_digest: str }
+
+@derive(std.Json)
+priv struct Request<A> {
+    version: u64,
+    operation: str,
+    config: Config,
+    arguments: A,
+}
+
+@derive(std.Json)
+priv struct Reply<R> {
+    ok: bool,
+    result: Option<R>,
+    error: Option<str>,
+}
+
+priv const max_frame: u64 = 131072u64;
+priv const timeout_ns: u64 = 20_000_000_000u64;
+
+pub fn error_code(error: Error) -> str {
+    match error {
+        .InvalidInput => "INVALID_INPUT",
+        .InvalidCredential => "INVALID_CREDENTIAL",
+        .ExpiredCredential => "EXPIRED_CREDENTIAL",
+        .LoginReplay => "LOGIN_REPLAY",
+        .AuthUnavailable => "AUTH_UNAVAILABLE",
+    }
+}
+
+priv fn from_error(code: str) -> Error {
+    match code {
+        "INVALID_INPUT" => .InvalidInput,
+        "INVALID_CREDENTIAL" => .InvalidCredential,
+        "EXPIRED_CREDENTIAL" => .ExpiredCredential,
+        "LOGIN_REPLAY" => .LoginReplay,
+        _ => .AuthUnavailable,
+    }
+}
+
+// Fixed executable, fixed Python isolated-mode flag, trusted packaged script.
+// No shell, no request-derived argv, no inherited environment (PYTHONPATH,
+// proxy, unrelated credential variables), no filesystem token files. The
+// subprocess reads one bounded stdin frame and produces one bounded JSON reply.
+priv fn call_helper(installation: Installation, payload: str) -> std.bytes.Bytes needs { std.sys.Process } fails { Error } {
+    if payload.len > max_frame || !installation.python.starts_with("/") || !installation.helper.starts_with("/") {
+        fail Error.InvalidInput
+    }
+    let cmd = std.sys.command(installation.python)
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, installation.helper)
+    cmd.env = .Some(Vec.new<str>())
+    cmd.stderr = std.sys.Stream.Null
+    std.sys.timeout(mut cmd, timeout_ns)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { _ => fail Error.AuthUnavailable }
+    let out = std.bytes.Bytes.new()
+    let err: Option<Error> = try {
+        child.write_all(payload)?
+        child.close_stdin()
+        loop {
+            let n = child.read_some(mut out)?
+            // Include the single terminating newline in the maximum response.
+            if out.len() > max_frame + 1u64 { break .Some(Error.AuthUnavailable) }
+            if n == 0u64 { break .None }
+        }
+    } catch { _ => .Some(Error.AuthUnavailable) }
+    if err is .Some(value) {
+        child.abort()
+        fail value
+    }
+    let status = try { child.close_exit()? } catch { _ => fail Error.AuthUnavailable }
+    if !(status is std.sys.Exit.Code { code: 0u8 }) || out.len() == 0u64 {
+        fail Error.AuthUnavailable
+    }
+    out
+}
+
+priv fn invoke<A: std.Json + std.Clone, R: std.Json>(installation: Installation, config: Config, operation: str, arguments: A) -> R needs { std.sys.Process } fails { Error } {
+    let payload = std.json.encode(Request<A> { version: 1u64, operation: operation.clone(), config: config.clone(), arguments: arguments.clone() })
+    let response = call_helper(installation, payload)?
+    let reply: Reply<R> = try { std.json.decode_bytes<Reply<R>>(response.view_of())? } catch { _ => fail Error.AuthUnavailable }
+    if reply.ok {
+        if reply.error is .Some { fail Error.AuthUnavailable }
+        match reply.result {
+            .Some(value) => value,
+            .None => fail Error.AuthUnavailable,
+        }
+    } else {
+        if reply.result is .Some { fail Error.AuthUnavailable }
+        fail from_error(reply.error ?? "AUTH_UNAVAILABLE")
+    }
+}
+
+pub fn readiness(installation: Installation, config: Config) -> bool needs { std.sys.Process } fails { Error } {
+    let result: Ready = invoke<EmptyArgs, Ready>(installation, config, "ready", EmptyArgs {})?
+    result.ready
+}
+
+pub fn new_browser_binding(installation: Installation, config: Config) -> str needs { std.sys.Process } fails { Error } {
+    let result: Binding = invoke<EmptyArgs, Binding>(installation, config, "newBrowserBinding", EmptyArgs {})?
+    result.browser_binding
+}
+
+// Digest a high-entropy callback state for A2's indexed lookup; repeats state
+// validation during prepare/finish. This is not a general-purpose hash oracle.
+pub fn digest_state(installation: Installation, config: Config, returned_state: str) -> str needs { std.sys.Process } fails { Error } {
+    let result: StateDigest = invoke<StateArgs, StateDigest>(installation, config, "digestState", StateArgs { returned_state: returned_state.clone() })?
+    result.state_digest
+}
+
+pub fn start_login(installation: Installation, config: Config, browser_binding: str, intent: str, initiating_user_id: Option<str>) -> StartResult needs { std.sys.Process } fails { Error } {
+    invoke<StartArgs, StartResult>(installation, config, "startLogin", StartArgs { browser_binding: browser_binding.clone(), intent: intent.clone(), initiating_user_id: initiating_user_id.clone() })?
+}
+
+pub fn prepare_consume(installation: Installation, config: Config, attempt: Attempt, returned_state: str, browser_binding: str) -> Consume needs { std.sys.Process } fails { Error } {
+    let result: Prepared = invoke<PrepareArgs, Prepared>(installation, config, "prepareConsume", PrepareArgs { attempt: attempt.clone(), returned_state: returned_state.clone(), browser_binding: browser_binding.clone() })?
+    result.consume
+}
+
+pub fn exchange_and_verify(installation: Installation, config: Config, attempt: Attempt, returned_state: str, browser_binding: str, authorization_code: str, consumption: ConsumptionProof) -> Identity needs { std.sys.Process } fails { Error } {
+    invoke<ExchangeArgs, Identity>(installation, config, "exchangeAndVerify", ExchangeArgs { attempt: attempt.clone(), returned_state: returned_state.clone(), browser_binding: browser_binding.clone(), authorization_code: authorization_code.clone(), consumption: consumption.clone() })?
+}
