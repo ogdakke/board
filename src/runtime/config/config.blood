@@ -1,0 +1,549 @@
+namespace board.runtime.config
+
+// R1 ownership: parse and validate only. Never open providers or create data paths.
+@derive(std.Eq, std.Show, Copy)
+pub enum Command { Serve, CheckConfig, Migrate }
+
+@derive(std.Show, Copy, std.Eq)
+pub enum Mode { Single, Shared }
+@derive(std.Show, Copy, std.Eq)
+pub enum MigrationMode { Auto, Check }
+@derive(std.Show, Copy, std.Eq)
+pub enum Addressing { Path, Virtual }
+
+pub struct ServerConfig {
+    pub bind: std.sys.Ipv4Addr,
+    pub port: u16,
+    pub public_url: str,
+    pub shutdown_seconds: u64,
+    pub max_request_bytes: u64,
+    pub max_header_bytes: u64,
+    pub request_timeout_seconds: u64,
+    pub stream_idle_seconds: u64,
+}
+pub enum DatabaseConfig {
+    Sqlite { path: str },
+    Postgres { dsn: std.Redacted<str> },
+}
+pub enum StorageConfig {
+    Local { path: str },
+    S3 {
+        endpoint: str,
+        r#region: str,
+        bucket: str,
+        addressing: Addressing,
+        prefix: Option<str>,
+        access_key_id: std.Redacted<str>,
+        secret_access_key: std.Redacted<str>,
+        session_token: Option<std.Redacted<str>>,
+    },
+}
+pub struct GoogleConfig {
+    pub client_id: str,
+    pub client_secret: std.Redacted<str>,
+    pub session_key: std.Redacted<str>,
+    pub cursor_key: std.Redacted<str>,
+}
+@derive(Copy)
+pub struct UploadConfig {
+    pub max_bytes: u64,
+    pub staging_quota_bytes: u64,
+    pub max_concurrent: u64,
+    pub chunk_bytes: u64,
+    pub operation_timeout_seconds: u64,
+}
+pub struct ValidatedConfig {
+    pub command: Command,
+    pub mode: Mode,
+    pub data_dir: str,
+    pub migrations: MigrationMode,
+    pub server: Option<ServerConfig>,
+    pub database: DatabaseConfig,
+    pub storage: Option<StorageConfig>,
+    pub google: Option<GoogleConfig>,
+    pub uploads: Option<UploadConfig>,
+}
+@derive(std.Show, std.Eq)
+pub struct ConfigError {
+    pub phase: str,
+    pub code: str,
+    pub key: str,
+    pub retryable: bool,
+}
+pub fn ConfigError.exit_code(e: ConfigError) -> u8 {
+    if e.code == "CLI_USAGE" { 64u8 } else { 78u8 }
+}
+pub fn ConfigError.render(e: ConfigError) -> str {
+    let line: str = "config: "
+    line.push(e.code)
+    line.push(" ")
+    line.push(e.key)
+    line.push("\n")
+    line
+}
+priv fn err(code: str, key: str) -> ConfigError {
+    ConfigError { phase: "config", code: code.clone(), key: key.clone(), retryable: false }
+}
+pub enum LoadResult {
+    Valid(ValidatedConfig),
+    Invalid(Vec<ConfigError>),
+}
+
+priv struct Field {
+    key: str, env: str, low: u64, high: u64,
+}
+priv const FIELDS: [Field; 27] = [
+    Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
+    Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
+    Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
+    Field { key: "server.shutdown_seconds", env: "BOARD_SHUTDOWN_SECONDS", low: 1, high: 120 },
+    Field { key: "server.max_request_bytes", env: "BOARD_MAX_REQUEST_BYTES", low: 1024, high: 67108864 },
+    Field { key: "server.max_header_bytes", env: "BOARD_MAX_HEADER_BYTES", low: 1024, high: 65536 },
+    Field { key: "server.request_timeout_seconds", env: "BOARD_REQUEST_TIMEOUT_SECONDS", low: 1, high: 300 },
+    Field { key: "server.stream_idle_seconds", env: "BOARD_STREAM_IDLE_SECONDS", low: 5, high: 3600 },
+    Field { key: "runtime.mode", env: "BOARD_MODE", low: 0, high: 0 },
+    Field { key: "runtime.data_dir", env: "BOARD_DATA_DIR", low: 0, high: 0 },
+    Field { key: "runtime.migrations", env: "BOARD_MIGRATIONS", low: 0, high: 0 },
+    Field { key: "database.driver", env: "BOARD_DB_DRIVER", low: 0, high: 0 },
+    Field { key: "database.sqlite_path", env: "BOARD_SQLITE_PATH", low: 0, high: 0 },
+    Field { key: "storage.driver", env: "BOARD_STORAGE_DRIVER", low: 0, high: 0 },
+    Field { key: "storage.local_path", env: "BOARD_LOCAL_BLOB_PATH", low: 0, high: 0 },
+    Field { key: "storage.s3_endpoint", env: "BOARD_S3_ENDPOINT", low: 0, high: 0 },
+    Field { key: "storage.s3_region", env: "BOARD_S3_REGION", low: 0, high: 0 },
+    Field { key: "storage.s3_bucket", env: "BOARD_S3_BUCKET", low: 0, high: 0 },
+    Field { key: "storage.s3_addressing", env: "BOARD_S3_ADDRESSING", low: 0, high: 0 },
+    Field { key: "storage.s3_prefix", env: "BOARD_S3_PREFIX", low: 0, high: 0 },
+    Field { key: "storage.chunk_bytes", env: "BOARD_STORAGE_CHUNK_BYTES", low: 1024, high: 1048576 },
+    Field { key: "storage.operation_timeout_seconds", env: "BOARD_STORAGE_OPERATION_TIMEOUT_SECONDS", low: 1, high: 600 },
+    Field { key: "upload.max_bytes", env: "BOARD_UPLOAD_MAX_BYTES", low: 1, high: 67108864 },
+    Field { key: "upload.staging_quota_bytes", env: "BOARD_UPLOAD_STAGING_QUOTA_BYTES", low: 1, high: 1099511627776 },
+    Field { key: "upload.max_concurrent", env: "BOARD_UPLOAD_MAX_CONCURRENT", low: 1, high: 128 },
+    Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
+    Field { key: "auth.provider", env: "BOARD_AUTH_PROVIDER", low: 0, high: 0 },
+]
+
+priv const SECRET_NAMES: [str; 7] = [
+    "BOARD_DB_URL", "BOARD_S3_ACCESS_KEY_ID", "BOARD_S3_SECRET_ACCESS_KEY",
+    "BOARD_S3_SESSION_TOKEN", "BOARD_GOOGLE_CLIENT_SECRET", "BOARD_AUTH_SESSION_KEY",
+    "BOARD_AUTH_CURSOR_KEY",
+]
+priv const TABLES: [str; 6] = ["server", "runtime", "database", "storage", "auth", "upload"]
+priv const MAX_FILE_BYTES: u64 = 65536
+priv const MAX_CONFIG_BYTES: u64 = 1048576
+
+priv fn contains_str(xs: [str], value: str) -> bool {
+    for x in xs { if x == value { return true } }
+    false
+}
+priv fn lookup_field(key: str) -> Option<Field> {
+    for f in FIELDS { if f.key == key { return .Some(f.clone()) } }
+    .None
+}
+priv fn canonical_key(key: str) -> str {
+    if key == "BOARD_CONFIG" { return "config" }
+    for f in FIELDS { if f.env == key { return f.key.clone() } }
+    let secret_keys: [str;7] = ["database.url","storage.s3_access_key_id","storage.s3_secret_access_key","storage.s3_session_token","auth.google_client_secret","auth.session_key","auth.cursor_key"]
+    for i in 0u64..7u64 {
+        if key == SECRET_NAMES[i] || key == std.text.concat(SECRET_NAMES[i],"_FILE") { return secret_keys[i].clone() }
+    }
+    "BOARD_*"
+}
+priv fn known_env(key: str) -> bool {
+    if key == "BOARD_CONFIG" { return true }
+    for f in FIELDS { if f.env == key { return true } }
+    for name in SECRET_NAMES {
+        if key == name || key == std.text.concat(name, "_FILE") { return true }
+    }
+    false
+}
+priv fn nonempty(v: str, key: str) -> str fails { ConfigError } {
+    if v.len == 0 { fail err("CONFIG_INVALID", key) }
+    let vb: [u8] = v
+    for byte in vb {
+        if byte == 0u8 || byte == 10u8 || byte == 13u8 { fail err("CONFIG_INVALID", key) }
+    }
+    v.clone()
+}
+priv fn uint(v: str, f: Field) -> u64 fails { ConfigError } {
+    let vb: [u8] = v
+    for byte in vb {
+        if byte < 48u8 || byte > 57u8 { fail err("CONFIG_INVALID", f.key) }
+    }
+    let n = try { std.num.parse_u64(v)? } catch { _ => fail err("CONFIG_INVALID", f.key) }
+    if n < f.low || n > f.high { fail err("CONFIG_INVALID", f.key) }
+    n
+}
+priv fn string_value(v: str, f: Field) -> str fails { ConfigError } {
+    let value = nonempty(v, f.key)?
+    if f.high > 0 { let _ = uint(value, f)? }
+    value
+}
+priv fn toml_scalar(v: toml.Value, f: Field) -> str fails { ConfigError } {
+    if f.high > 0 {
+        let toml.Value.Int { v: number } = v else { fail err("CONFIG_INVALID", f.key) }
+        if number < 0i64 { fail err("CONFIG_INVALID", f.key) }
+        let s: str = ""
+        std.text.push_i64(mut s, number)
+        return string_value(s, f)?
+    }
+    let toml.Value.Str { v: value } = v else { fail err("CONFIG_INVALID", f.key) }
+    string_value(value, f)?
+}
+priv fn parse_config(path: str) -> Map<str, str> needs { std.sys.Fs } fails { ConfigError } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MAX_CONFIG_BYTES)? }
+        catch { _ => fail err("CONFIG_IO", "config") }
+    let doc = try { toml.parse_bytes_with(bytes.view_of(), toml.Spec.V1_0)? }
+        catch { _ => fail err("CONFIG_INVALID", "config") }
+    let toml.Value.Table { entries } = doc else { fail err("CONFIG_INVALID", "config") }
+    let values: Map<str,str> = Map.new()
+    for entry in entries {
+        let table = entry.key
+        if !contains_str(TABLES, table) { fail err("CONFIG_UNKNOWN", "config") }
+        let toml.Value.Table { entries: members } = entry.value else { fail err("CONFIG_INVALID", table) }
+        for member in members {
+            let key = std.text.concat(std.text.concat(table, "."), member.key)
+            let .Some(f) = lookup_field(key) else { fail err("CONFIG_UNKNOWN", table) }
+            let value = toml_scalar(member.value, f)?
+            values.insert(key, value)
+        }
+    }
+    values
+}
+priv fn env_map(entries: Vec<std.sys.EnvEntryBytes>) -> Map<str,str> fails { ConfigError } {
+    let values: Map<str,str> = Map.new()
+    // Deterministic known-key failures regardless of the ordering of environ.
+    let sorted: Vec<std.sys.EnvEntryBytes> = Vec.new()
+    // Copy only Board entries, not unrelated environment values.
+    for entry in entries {
+        let bytes = entry.key.view_of()
+        if bytes.len >= 6u64 && std.bytes.eq(bytes[0u64..6u64],"BOARD_") { sorted.push(entry.clone()) }
+    }
+    sorted.sort_unstable_by({ a: std.sys.EnvEntryBytes, b: std.sys.EnvEntryBytes => std.bytes.cmp(a.key.view_of(), b.key.view_of()) })
+    for entry in sorted {
+        let keybytes = entry.key.view_of()
+        if keybytes.len < 6u64 || !std.bytes.eq(keybytes[0u64..6u64], "BOARD_") { continue }
+        let key = try { std.bytes.to_str(keybytes)? } catch { _ => fail err("CONFIG_UNKNOWN", "BOARD_*") }
+        if !known_env(key) { fail err("CONFIG_UNKNOWN", "BOARD_*") }
+        if values.contains_str(key) { fail err("CONFIG_CONFLICT", canonical_key(key)) }
+        let value = try { std.bytes.to_str(entry.value.view_of())? } catch { _ => fail err("CONFIG_INVALID", canonical_key(key)) }
+        let checked = nonempty(value, canonical_key(key))?
+        values.insert(key, checked)
+    }
+    values
+}
+priv fn option_value(m: Map<str,str>, key: str) -> Option<str> { m.lookup_str(key) }
+priv fn value(m: Map<str,str>, key: str, default: str) -> str { m.lookup_str(key) ?? default.clone() }
+priv fn required(m: Map<str,str>, key: str) -> str fails { ConfigError } {
+    let .Some(v) = m.lookup_str(key) else { fail err("CONFIG_REQUIRED", key) }
+    v
+}
+priv fn number(m: Map<str,str>, key: str, default: u64) -> u64 fails { ConfigError } {
+    if m.lookup_str(key) is .Some(v) {
+        let .Some(f) = lookup_field(key) else { fail err("CONFIG_INVALID", key) }
+        return uint(v, f)?
+    }
+    default
+}
+priv fn enum_value(m: Map<str,str>, key: str, default: str, choices: [str]) -> str fails { ConfigError } {
+    let v = value(m, key, default)
+    if !contains_str(choices, v) { fail err("CONFIG_INVALID", key) }
+    v
+}
+priv fn reject(m: Map<str,str>, key: str) fails { ConfigError } {
+    if m.contains_str(key) { fail err("CONFIG_CONFLICT", key) }
+}
+priv fn reject_secret(e: Map<str,str>, key: str) fails { ConfigError } {
+    if e.contains_str(key) || e.contains_str(std.text.concat(key,"_FILE")) {
+        fail err("CONFIG_CONFLICT",canonical_key(key))
+    }
+}
+priv fn absolute_path(cwd: str, path: str) -> str {
+    if std.path.is_abs(path) { std.path.normalize(path) } else { std.path.normalize(std.path.join(cwd,path)) }
+}
+priv fn data_path(cwd: str, path: str, key: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    // Resolve existing symbolic-link prefixes before comparing configured paths.
+    let p = if std.path.is_abs(path) { path.clone() } else { std.path.join(cwd,path) }
+    try { std.sys.Fs.resolve(p)? } catch { _ => fail err("CONFIG_IO", key) }
+}
+priv fn overlap(a: str, b: str) -> bool {
+    a == b || a == "/" || b == "/" ||
+      std.text.starts_with(a,std.text.concat(b,"/")) || std.text.starts_with(b,std.text.concat(a,"/"))
+}
+priv fn secret_file(cwd: str, path: str, key: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    let normalized = absolute_path(cwd,path)
+    // Nonblocking nofollow, then descriptor metadata and bounded read on the same descriptor.
+    let fd = try { std.sys.Fs.open(normalized, std.sys.OpenHow.ReadNonBlockNoFollow)? }
+        catch { _ => fail err("CONFIG_IO", key) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch { _ => fail err("CONFIG_IO", key) }
+    if st.kind != std.sys.FileKind.File || st.len > MAX_FILE_BYTES { fail err("CONFIG_INVALID", key) }
+    // Fail closed on group/other-readable/writable/executable mount or unknown mode.
+    if st.mode == 0u16 || (st.mode & 63u16) != 0u16 { fail err("CONFIG_INVALID", key) }
+    let bytes = try { std.sys.Fs.read_regular_bounded_fd(fd, MAX_FILE_BYTES)? }
+        catch { _ => fail err("CONFIG_IO", key) }
+    let raw = bytes.view_of()
+    let end = raw.len
+    if end > 0 && raw[end-1u64] == 10u8 {
+        end -= 1u64
+        if end > 0 && raw[end-1u64] == 13u8 { end -= 1u64 }
+    }
+    let text = try { std.bytes.to_str(raw[0u64..end])? } catch { _ => fail err("CONFIG_INVALID", key) }
+    nonempty(text,key)?
+}
+priv fn secret(e: Map<str,str>, cwd: str, key: str, needed: bool) -> Option<str> needs { std.sys.Fs } fails { ConfigError } {
+    let filekey = std.text.concat(key,"_FILE")
+    let direct = e.lookup_str(key)
+    let file = e.lookup_str(filekey)
+    if direct is .Some(v) {
+        if file is .Some(_) { fail err("CONFIG_CONFLICT", canonical_key(key)) }
+        if v.len > MAX_FILE_BYTES { fail err("CONFIG_INVALID", canonical_key(key)) }
+        return .Some(nonempty(v,canonical_key(key))?)
+    }
+    if file is .Some(path) { return .Some(secret_file(cwd,path,canonical_key(key))?) }
+    if needed { fail err("CONFIG_REQUIRED", canonical_key(key)) }
+    .None
+}
+priv fn require_secret(e: Map<str,str>, cwd: str, key: str) -> str needs { std.sys.Fs } fails { ConfigError } {
+    let .Some(v) = secret(e,cwd,key,true)? else { fail err("CONFIG_REQUIRED", canonical_key(key)) }
+    v
+}
+priv fn valid_auth_key(s: str) -> bool {
+    let bytes: [u8] = s
+    if bytes.len != 43u64 { return false }
+    for b in bytes {
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    let final_chars: [u8] = "AEIMQUYcgkosw048"
+    for c in final_chars { if c == bytes[42u64] { return true } }
+    false
+}
+
+priv fn loopback_v4(ip: std.sys.Ipv4Addr) -> bool { ip.octets()[0u64] == 127u8 }
+priv fn loopback_host(host: str) -> bool {
+    if std.text.eq_ignore_ascii_case(host,"localhost") || host == "[::1]" { return true }
+    try { loopback_v4(std.sys.Ipv4Addr.parse(host)?) } catch { std.Malformed { .. } => false }
+}
+priv fn parse_origin(raw: str, key: str, allow_http: bool, required_port: Option<u16>, origin_only: bool) -> str fails { ConfigError } {
+    let v = try { std.url.parse_view(raw)? } catch { _ => fail err("CONFIG_INVALID", key) }
+    if !std.text.eq_ignore_ascii_case(v.scheme,"http") && !std.text.eq_ignore_ascii_case(v.scheme,"https") { fail err("CONFIG_INVALID", key) }
+    if v.host.len == 0 || v.userinfo.len != 0 || std.text.contains(raw,"@") || v.query.is_some() || v.fragment.is_some() {
+        fail err("CONFIG_INVALID", key)
+    }
+    let rawbytes: [u8] = raw
+    let pos = v.scheme.len + 3u64
+    while pos < rawbytes.len && rawbytes[pos] != 47u8 && rawbytes[pos] != 63u8 && rawbytes[pos] != 35u8 { pos += 1u64 }
+    if pos > 0u64 && rawbytes[pos-1u64] == 58u8 { fail err("CONFIG_INVALID",key) }
+    if origin_only && v.path != "" && v.path != "/" { fail err("CONFIG_INVALID", key) }
+    let normalized = try { std.url.parse(raw)? } catch { _ => fail err("CONFIG_INVALID", key) }
+    if normalized.host.len == 0 || normalized.userinfo.len != 0 { fail err("CONFIG_INVALID", key) }
+    if v.port is .Some(p) { if p == 0u16 { fail err("CONFIG_INVALID", key) } }
+    // Reject parser normalizations that could turn shorthand numeric hosts into loopback.
+    if normalized.scheme == "http" {
+        if !allow_http || !loopback_host(v.host) || !loopback_host(normalized.host) { fail err("CONFIG_INVALID", key) }
+        let p = normalized.port ?? 80u16
+        if required_port is .Some(expected) { if p != expected { fail err("CONFIG_CONFLICT", key) } }
+    }
+    let result = normalized.text.clone()
+    if origin_only && std.text.ends_with(result,"/") {
+        return result[0u64..result.len-1u64].clone()
+    }
+    result
+}
+priv fn server(m: Map<str,str>) -> ServerConfig fails { ConfigError } {
+    let bind = try { std.sys.Ipv4Addr.parse(value(m,"server.bind","127.0.0.1"))? }
+        catch { _ => fail err("CONFIG_INVALID","server.bind") }
+    let port = number(m,"server.port",8080)?.to_u16()
+    let public_url: str = if m.lookup_str("server.public_url") is .Some(raw) {
+        parse_origin(raw,"server.public_url",loopback_v4(bind),.Some(port),true)?
+    } else {
+        if bind != std.sys.Ipv4Addr.LOCALHOST || port != 8080u16 { fail err("CONFIG_REQUIRED","server.public_url") }
+        "http://127.0.0.1:8080"
+    }
+    ServerConfig {
+        bind, port, public_url,
+        shutdown_seconds: number(m,"server.shutdown_seconds",20)?,
+        max_request_bytes: number(m,"server.max_request_bytes",33554432)?,
+        max_header_bytes: number(m,"server.max_header_bytes",32768)?,
+        request_timeout_seconds: number(m,"server.request_timeout_seconds",30)?,
+        stream_idle_seconds: number(m,"server.stream_idle_seconds",60)?,
+    }
+}
+priv fn db_config(m: Map<str,str>, e: Map<str,str>, cwd: str, dir: str, mode: Mode) -> DatabaseConfig needs { std.sys.Fs } fails { ConfigError } {
+    let driver = enum_value(m,"database.driver","sqlite",["sqlite","postgres"])?
+    if driver == "sqlite" {
+        if mode == Mode.Shared { fail err("CONFIG_CONFLICT","runtime.mode") }
+        reject_secret(e,"BOARD_DB_URL")?
+        let path = data_path(cwd,value(m,"database.sqlite_path",std.path.join(dir,"board.sqlite3")),"database.sqlite_path")?
+        return DatabaseConfig.Sqlite { path }
+    }
+    reject(m,"database.sqlite_path")?
+    let dsn = require_secret(e,cwd,"BOARD_DB_URL")?
+    let prefix = if std.text.starts_with(dsn,"postgresql://") { 13u64 }
+        else if std.text.starts_with(dsn,"postgres://") { 11u64 } else { 0u64 }
+    if prefix == 0 || dsn.len <= prefix { fail err("CONFIG_INVALID","database.url") }
+    // Only check URI scheme and raw control/space safety; the real libpq adapter must
+    // parse the full DSN and validate connection/TLS before readiness.
+    let dsnb: [u8] = dsn
+    for b in dsnb { if b <= 32u8 || b == 127u8 { fail err("CONFIG_INVALID","database.url") } }
+    DatabaseConfig.Postgres { dsn: std.Redacted.new(dsn) }
+}
+priv fn storage_config(m: Map<str,str>, e: Map<str,str>, cwd: str, dir: str, mode: Mode, db: DatabaseConfig) -> StorageConfig needs { std.sys.Fs } fails { ConfigError } {
+    let driver = enum_value(m,"storage.driver","local",["local","s3"])?
+    if driver == "local" {
+        if mode == Mode.Shared { fail err("CONFIG_CONFLICT","runtime.mode") }
+        for k in ["storage.s3_endpoint","storage.s3_region","storage.s3_bucket","storage.s3_addressing","storage.s3_prefix"] { reject(m,k)? }
+        for k in ["BOARD_S3_ACCESS_KEY_ID","BOARD_S3_SECRET_ACCESS_KEY","BOARD_S3_SESSION_TOKEN"] { reject_secret(e,k)? }
+        let path = data_path(cwd,value(m,"storage.local_path",std.path.join(dir,"objects")),"storage.local_path")?
+        if db is DatabaseConfig.Sqlite { path: dbpath } {
+            if overlap(path,dbpath) { fail err("CONFIG_CONFLICT","storage.local_path") }
+        }
+        return StorageConfig.Local { path }
+    }
+    reject(m,"storage.local_path")?
+    let endpoint = parse_origin(required(m,"storage.s3_endpoint")?,"storage.s3_endpoint",true,.None,false)?
+    let s3_region = required(m,"storage.s3_region")?
+    let bucket = required(m,"storage.s3_bucket")?
+    let addressing = if enum_value(m,"storage.s3_addressing","path",["path","virtual"])? == "path" { Addressing.Path } else { Addressing.Virtual }
+    let access = require_secret(e,cwd,"BOARD_S3_ACCESS_KEY_ID")?
+    let key = require_secret(e,cwd,"BOARD_S3_SECRET_ACCESS_KEY")?
+    let token: Option<std.Redacted<str>> = if secret(e,cwd,"BOARD_S3_SESSION_TOKEN",false)? is .Some(t) { .Some(std.Redacted.new(t)) } else { .None }
+    let prefix = option_value(m,"storage.s3_prefix")
+    if prefix is .Some(p) { if !valid_prefix(p) { fail err("CONFIG_INVALID","storage.s3_prefix") } }
+    StorageConfig.S3 {
+        endpoint, r#region: s3_region, bucket, addressing, prefix,
+        access_key_id: std.Redacted.new(access), secret_access_key: std.Redacted.new(key), session_token: token,
+    }
+}
+priv fn valid_prefix(s: str) -> bool {
+    let bs: [u8] = s
+    if bs.len == 0u64 || bs.len > 256u64 { return false }
+    let segment = false
+    for b in bs {
+        if b == 47u8 {
+            if !segment { return false }
+            segment = false
+        } else {
+            if !((b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8) { return false }
+            segment = true
+        }
+    }
+    segment
+}
+priv fn upload_config(m: Map<str,str>, request_cap: u64) -> UploadConfig fails { ConfigError } {
+    let max_bytes = number(m,"upload.max_bytes",26214400)?
+    let staging_quota_bytes = number(m,"upload.staging_quota_bytes",268435456)?
+    if max_bytes > request_cap { fail err("CONFIG_CONFLICT","upload.max_bytes") }
+    if staging_quota_bytes < max_bytes { fail err("CONFIG_CONFLICT","upload.staging_quota_bytes") }
+    UploadConfig {
+        max_bytes, staging_quota_bytes,
+        max_concurrent: number(m,"upload.max_concurrent",4)?,
+        chunk_bytes: number(m,"storage.chunk_bytes",65536)?,
+        operation_timeout_seconds: number(m,"storage.operation_timeout_seconds",60)?,
+    }
+}
+priv fn google_config(m: Map<str,str>, e: Map<str,str>, cwd: str) -> GoogleConfig needs { std.sys.Fs } fails { ConfigError } {
+    let _ = enum_value(m,"auth.provider","google",["google"])?
+    let client_id = required(m,"auth.google_client_id")?
+    let client_secret = require_secret(e,cwd,"BOARD_GOOGLE_CLIENT_SECRET")?
+    let session_key = require_secret(e,cwd,"BOARD_AUTH_SESSION_KEY")?
+    let cursor_key = require_secret(e,cwd,"BOARD_AUTH_CURSOR_KEY")?
+    if !valid_auth_key(session_key) { fail err("CONFIG_INVALID","auth.session_key") }
+    if !valid_auth_key(cursor_key) { fail err("CONFIG_INVALID","auth.cursor_key") }
+    // Canonical encoding is unique; compare for configuration equality only, not auth.
+    if session_key == cursor_key { fail err("CONFIG_CONFLICT","auth.cursor_key") }
+    GoogleConfig { client_id, client_secret: std.Redacted.new(client_secret), session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key) }
+}
+priv struct ParsedArgs { command: Command, path: Option<str> }
+priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
+    let found_cmd = false
+    let cmd = Command.Serve
+    let conf: Option<str> = .None
+    let i: u64 = 0u64
+    while i < argv.len() {
+        let a = argv[i]
+        if a == "--config" {
+            if conf.is_some() || i+1u64 >= argv.len() { fail err("CLI_USAGE","--config") }
+            i += 1u64
+            if argv[i].len == 0u64 || argv[i] == "--config" { fail err("CLI_USAGE","--config") }
+            let p = try { nonempty(argv[i],"--config")? } catch { _ => fail err("CLI_USAGE","--config") }
+            conf = .Some(p)
+        } else {
+            if found_cmd { fail err("CLI_USAGE","command") }
+            found_cmd = true
+            cmd = match a {
+                "serve" => Command.Serve,
+                "check-config" => Command.CheckConfig,
+                "migrate" => Command.Migrate,
+                _ => fail err("CLI_USAGE","command"),
+            }
+        }
+        i += 1u64
+    }
+    ParsedArgs { command: cmd, path: conf }
+}
+priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str) -> ValidatedConfig needs { std.sys.Fs } fails { ConfigError } {
+    if !std.path.is_abs(cwd) { fail err("CONFIG_INVALID","cwd") }
+    let args = parse_args(argv)?
+    let env = env_map(entries)?
+    let file: Option<str> = if args.path is .Some(p) { .Some(p) } else { env.lookup_str("BOARD_CONFIG") }
+    let m: Map<str,str> = Map.new()
+    if file is .Some(path) { m = parse_config(absolute_path(cwd,path))? }
+    for f in FIELDS {
+        if env.lookup_str(f.env) is .Some(v) { m.insert(f.key.clone(),string_value(v,f)?) }
+    }
+    let mode = if enum_value(m,"runtime.mode","single",["single","shared"])? == "single" { Mode.Single } else { Mode.Shared }
+    let migrations = if enum_value(m,"runtime.migrations","auto",["auto","check"])? == "auto" { MigrationMode.Auto } else { MigrationMode.Check }
+    let dir = data_path(cwd,value(m,"runtime.data_dir","./data"),"runtime.data_dir")?
+    let database = db_config(m,env,cwd,dir,mode)?
+    if args.command == Command.Migrate {
+        return ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
+                                 server: .None, storage: .None, google: .None, uploads: .None }
+    }
+    let s = server(m)?
+    let storage = storage_config(m,env,cwd,dir,mode,database)?
+    let uploads = upload_config(m,s.max_request_bytes)?
+    let google = google_config(m,env,cwd)?
+    ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
+                      server: .Some(s), storage: .Some(storage), google: .Some(google), uploads: .Some(uploads) }
+}
+pub fn load(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str) -> LoadResult needs { std.sys.Fs } {
+    try { LoadResult.Valid(load_impl(argv,entries,cwd)?) } catch {
+        error => { let errors: Vec<ConfigError> = Vec.new(); errors.push(error); LoadResult.Invalid(errors) }
+    }
+}
+priv fn host_args() -> Vec<str> needs { std.sys.Env } fails { ConfigError } {
+    let args: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while std.sys.Env.arg_bytes(i) is .Some(bytes) {
+        let a = try { std.bytes.to_str(bytes.view_of())? } catch { _ => fail err("CLI_USAGE","command") }
+        args.push(a)
+        i += 1u64
+    }
+    args
+}
+pub fn load_host() -> LoadResult needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let args = host_args()?
+        let cwd = try { std.sys.Fs.resolve(".")? } catch { _ => fail err("CONFIG_IO","cwd") }
+        load(args,std.sys.Env.vars_bytes(),cwd)
+    } catch { error => { let errors: Vec<ConfigError> = Vec.new(); errors.push(error); LoadResult.Invalid(errors) } }
+}
+// Public check-config output intentionally omits all paths, URLs, credential values,
+// Google client ID and provider identity strings. It never echoes user-entered raw text.
+pub fn redacted_summary(c: ValidatedConfig) -> str {
+    let result: str = "configuration valid; readiness not checked\n"
+    if c.mode == Mode.Shared { result.push("mode=shared\n") } else { result.push("mode=single\n") }
+    if c.database is DatabaseConfig.Sqlite { .. } { result.push("database=sqlite\n") } else { result.push("database=postgres\n") }
+    if c.storage is .Some(s) {
+        if s is StorageConfig.Local { .. } { result.push("storage=local\n") } else { result.push("storage=s3\n") }
+    }
+    if c.google.is_some() { result.push("auth=google; secrets=<REDACTED>\n") }
+    if c.server is .Some(s) {
+        result.push("port=")
+        std.text.push_u64(mut result,s.port.to_u64())
+        result.push("\n")
+    }
+    result
+}

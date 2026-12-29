@@ -1,0 +1,53 @@
+namespace board.runtime.config
+
+priv fn test_env() -> Vec<std.sys.EnvEntryBytes> fails { std.Malformed } {
+    std.sys.EnvMap.from([
+        ("BOARD_GOOGLE_CLIENT_ID","test-client"),
+        ("BOARD_GOOGLE_CLIENT_SECRET","test-secret"),
+        ("BOARD_AUTH_SESSION_KEY","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        ("BOARD_AUTH_CURSOR_KEY","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"),
+    ])?.entries_bytes()
+}
+test "defaults form an absolute and driver-specific snapshot without writes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],test_env()?,"/work")
+        let .Valid(c) = r else { assert false; return }
+        assert c.command == Command.CheckConfig && c.mode == Mode.Single
+        assert c.data_dir == "/work/data"
+        let .Some(s) = c.server else { assert false; return }
+        assert s.bind.bits() == 0x7f000001u32 && s.port == 8080u16
+        assert s.public_url == "http://127.0.0.1:8080"
+        assert s.max_request_bytes == 33554432u64
+        let DatabaseConfig.Sqlite { path } = c.database else { assert false; return }
+        assert path == "/work/data/board.sqlite3"
+        let .Some(StorageConfig.Local { path: root }) = c.storage else { assert false; return }
+        assert root == "/work/data/objects"
+        let .Some(u) = c.uploads else { assert false; return }
+        assert u.max_bytes == 26214400u64 && u.chunk_bytes == 65536u64
+        assert !std.sys.Fs.exists("/work/data")?
+        let redacted = redacted_summary(c)
+        assert !std.text.contains(redacted,"test-secret") && !std.text.contains(redacted,"/work")
+    }
+}
+test "migrate contains only DB-related runtime values and may omit Google" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["migrate"],Vec.new(),"/work")
+        let .Valid(c) = r else { assert false; return }
+        assert c.command == Command.Migrate && c.google.is_none() && c.server.is_none() && c.storage.is_none() && c.uploads.is_none()
+        assert c.database is DatabaseConfig.Sqlite { .. }
+    }
+}
+test "TOML selects native types and paths are relative to supplied cwd, not file directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.make_dir_all("/conf")?
+        std.sys.Fs.write("/conf/test.toml",std.bytes.of_str("[runtime]\ndata_dir='relative/data'\n[server]\nport=8181\npublic_url='http://127.0.0.1:8181/'\n"))?
+        let r = load(["--config","/conf/test.toml","check-config"],test_env()?,"/work")
+        let .Valid(c) = r else { assert false; return }
+        assert c.data_dir == "/work/relative/data"
+        let .Some(s) = c.server else { assert false; return }
+        assert s.port == 8181u16 && s.public_url == "http://127.0.0.1:8181"
+    }
+}
