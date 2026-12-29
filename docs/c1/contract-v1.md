@@ -9,9 +9,10 @@ layout. Do not copy fixture implementations into the product.
 Use [Blood v0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
 release tag commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d`. The tag was
 verified through GitHub's git/ref API; platform SHA-256 values are in
-`toolchain/blood.lock`. The binary prints `blood 0.0.26 (#9278c48e, store
-vintage #33f2e756)`; this build's internal IDs are not substitutes for the
-source release commit. Use prebuilt compiler and its accompanying std-store
+`toolchain/blood.lock`. The Linux binary prints `blood 0.0.26 (#9278c48e, store
+vintage #33f2e756)`; macOS prints `blood 0.0.26 (#26b18274, store vintage
+#33f2e756)`. These internal build IDs are not substitutes for the source
+release commit. Use prebuilt compiler and its accompanying std-store
 as a pair. This is a pre-alpha compiler with no compatibility guarantee.
 
 ```sh
@@ -107,9 +108,14 @@ PostgreSQL, S3, OAuth and MCP support require their own C lanes' evidence.
   passed: 32 independent HTTP roundtrips while another body was incomplete
   (0.019 s dev, 0.020 s release), resumed body, disconnect recovery and 404
   all pass. `ldd` on release reports libc and the Linux loader only.
+- macOS 27.3.1 arm64, Apple Clang 21.0.0: exact same pinned archive installer
+  and `sh tests/c1/run.sh` passed in an isolated temporary checkout and cache.
+  Both native tests passed 1/1, check and lint 0 each, layout build/exit 0;
+  dev and release HTTP builds passed all 32 independent roundtrips during a
+  partial body (0.031 s dev, 0.020 s release), resume, disconnect and 404.
 - Docker daemon is not available on the Dot Linux environment, Linux container
-  build/run is not verified by C1; O1/Q6 must test that separately. Other
-  platform evidence will be reported separately if available.
+  build/run is not verified by C1; O1/Q6 must test that separately. Linux
+  arm64 archive is pinned but not executed by C1.
 - Without Clang, native test fails explicitly `could not start clang`; install
   native Clang and rerun rather than switching to VM tests as build evidence.
 
