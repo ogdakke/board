@@ -11,6 +11,9 @@ cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" 
 cp -R "$ROOT/src/db/sqlite" "$TMP/src/db/"
 cp -R "$ROOT/src/workspaces" "$ROOT/src/messages" "$ROOT/src/tasks" "$ROOT/src/interactions" "$TMP/src/"; mkdir -p "$TMP/src/events"; cp -R "$ROOT/src/events/log" "$TMP/src/events/"
 cp "$ROOT/tests/b4/main.blood" "$TMP/src/main.blood"
+if [ "${B4_TEST_CLOCK:-0}" = 1 ]; then
+  "$PYTHON" "$ROOT/tests/b4/inject_clock_fixture.py" "$TMP/src/db/sqlite/transaction.blood"
+fi
 cp "$ROOT/tests/b4/package.blood" "$ROOT/tests/b4/package.lock" "$TMP/"
 cp "$ROOT/src/auth/google/helper.py" "$TMP/fixture/provider.py"
 cp "$ROOT/tests/a2/helper_fixture.py" "$TMP/fixture/helper_fixture.py"

@@ -434,17 +434,62 @@ priv fn wake_dependents(scope:board.db.sqlite.Scope,id:str,actor:str) needs {sql
         if rows.len()<100u64 {break}
     }
 }
-priv fn perform_work(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,epoch:i64,digest:str,action:Work) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+enum WorkOutcome { Done(TaskView), Expired }
+
+priv fn work_outcome(out:WorkOutcome) -> TaskView fails {Error} {
+    match out {.Done(v)=>v.clone(),.Expired=>fail Error.ClaimLost}
+}
+
+priv fn validate_work(action:Work) fails {Error} {
+    match action {
+        .Renew(ms)=>{if ms<30000 || ms>3600000 {fail Error.InvalidRequest}},
+        .Complete(res)=>{if res is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}},
+        .Fail(r)=>{if !valid_detail(r) {fail Error.InvalidRequest}},
+        .Block{reason,kind}=>{
+            if !valid_detail(reason) {fail Error.InvalidRequest}
+            if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
+        },
+        .Release=>{},
+    }
+}
+
+// A3 receives the actual latest same-transaction CAS clock, not a caller
+// timestamp. Revalidate exact proof state and use a disjoint expiry permit.
+priv fn seal_work_expiry(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,t:board.db.sqlite.Task,old:board.db.sqlite.LeaseProof,now:i64) -> WorkOutcome needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let .Some(until)=old.claim_until_ms else {fail Error.Corrupt}
+    if now<until {fail Error.ClaimLost}
+    let .Some(current)=board.db.sqlite.lease_proof(scope,m.message_id)? else {fail Error.Corrupt}
+    if current.state!="claimed" || current.epoch!=old.epoch || current.claim_actor_id!=old.claim_actor_id || current.claim_token_digest!=old.claim_token_digest || current.claim_until_ms!=old.claim_until_ms {fail Error.ClaimLost}
+    let fresh=ctx.clone()
+    fresh.now=now
+    let _=board.workspaces.consume(fresh,"task.observe_expiry",task_target(scope,fresh,m,t,true)?)?
+    if !board.db.sqlite.expire_claim(scope,m.message_id,old)? {fail Error.Corrupt}
+    emit(scope,.Expired,m.message_id,"system:expiry",true)?
+    // Only the transaction commit can turn this value into a definitive
+    // outward denial. A failed event or commit is not claim_lost.
+    .Expired
+}
+
+priv fn perform_work(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,epoch:i64,digest:str,action:Work) -> WorkOutcome needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
         let m=message(scope,id)?
         let t=task(scope,id)?
         let a=read_access(scope,ctx,m,t)?
         let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
-        if t.state!="claimed" || old.epoch!=epoch || old.claim_actor_id!=.Some(a.actor_id.clone()) || (old.claim_until_ms ?? 0i64)<=board.db.sqlite.clock_ms(scope) || !board.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {fail Error.ClaimLost}
+        if t.state!="claimed" || old.epoch!=epoch || old.claim_actor_id!=.Some(a.actor_id.clone()) || !board.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {fail Error.ClaimLost}
+        validate_work(action)?
+        let .Some(until)=old.claim_until_ms else {fail Error.Corrupt}
+        if until<=board.db.sqlite.clock_ms(scope) {
+            return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.clock_ms(scope))?
+        }
         let op=match action {.Renew(_)=>"task.renew",.Release=>"task.release",.Complete(_)=>"task.complete",.Fail(_)=>"task.fail",.Block{reason:_,kind:_}=>"task.block_claimed"}
         let _=board.workspaces.consume(ctx,op,task_target(scope,ctx,m,t,true)?)?
         if action is .Renew(ms) {
             if ms<30000 || ms>3600000 {fail Error.InvalidRequest}
-            if !board.db.sqlite.renew_claim(scope,id,old,a.actor_id,digest,ms)? {fail Error.ClaimLost}
+            if !board.db.sqlite.renew_claim(scope,id,old,a.actor_id,digest,ms)? {
+                // D1 re-samples immediately before CAS. The deadline may
+                // have crossed since the initial scope decision time.
+                return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.head(scope)?.last_wall_ms)?
+            }
             let next=task(scope,id)?
             if next.claim_until_ms!=old.claim_until_ms {emit(scope,.Renewed,id,a.actor_id,true)?}
         } else {
@@ -453,7 +498,9 @@ priv fn perform_work(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthConte
             let reason:Option<str>=match action {.Fail(msg)=>.Some(msg.clone()),.Block{reason,kind:_}=>.Some(reason.clone()),_=>.None}
             if result is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}
             if reason is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}
-            if !board.db.sqlite.finish_claim(scope,id,old,a.actor_id,digest,state,result,reason)? {fail Error.ClaimLost}
+            if !board.db.sqlite.finish_claim(scope,id,old,a.actor_id,digest,state,result,reason)? {
+                return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.head(scope)?.last_wall_ms)?
+            }
             if action is .Block{reason:_,kind} {
                 if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
                 if !board.db.sqlite.set_task_blocked_kind(scope,id,kind)? {fail Error.Corrupt}
@@ -462,16 +509,17 @@ priv fn perform_work(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthConte
             emit(scope,ev,id,a.actor_id,true)?
             if state=="completed" {wake_dependents(scope,id,a.actor_id)?}
         }
-        view(scope,ctx,id)?
+        .Done(view(scope,ctx,id)?)
 }
 
 pub fn work(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,epoch:i64,token:str,action:Work) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     if epoch<1 {fail Error.ClaimLost}
     let digest=try {board.auth.trust.token_digest(token)?} catch {_=>fail Error.ClaimLost}
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> TaskView {
+    let outcome=board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> WorkOutcome {
         let ctx=board.workspaces.browser_context(scope,p,request_id)?
         perform_work(scope,ctx,id,epoch,digest,action)?
     })?
+    work_outcome(outcome)?
 }
 
 pub fn manage(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,action:Manage) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
@@ -703,10 +751,11 @@ pub fn claim_delegated(v:board.auth.agents.VerifiedAccess,rid:str,ws:str,id:str,
 pub fn work_delegated(v:board.auth.agents.VerifiedAccess,rid:str,ws:str,id:str,epoch:i64,token:str,action:Work) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     if epoch<1 {fail Error.ClaimLost}
     let digest=try {board.auth.trust.token_digest(token)?} catch {_=>fail Error.ClaimLost}
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> TaskView {
+    let outcome=board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> WorkOutcome {
         let ctx=board.auth.agents.revalidate(scope,v,rid)?
         perform_work(scope,ctx,id,epoch,digest,action)?
     })?
+    work_outcome(outcome)?
 }
 
 // Same-snapshot projection for B2. Missing task or absence of task.read

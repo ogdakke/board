@@ -341,6 +341,7 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error} {
                 board.tasks.Error.TaskAssigned => error_output("TASK_ASSIGNED"),
                 board.tasks.Error.ClaimLost => error_output("CLAIM_LOST"),
                 board.tasks.Error.Corrupt => error_output("CORRUPT"),
+                board.db.sqlite.Error.CommitUnknown => error_output("COMMIT_UNKNOWN"),
                 board.messages.Error.InvalidRequest => error_output("INVALID_REQUEST"),
                 board.messages.Error.TextTooLong => error_output("TEXT_TOO_LONG"),
                 board.messages.Error.MessageNotFound => error_output("NOT_FOUND"),

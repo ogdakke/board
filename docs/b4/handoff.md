@@ -34,7 +34,10 @@ principal, permit, state, task owner or epoch override.
   Requires exact live actor/epoch/digest, verified by constant-time A0 before
   fresh A3 permit and exact D1 CAS. Renew uses max(current until, DB now +
   requested lease), no new event/version if unchanged. At now >= until
-  return claim_lost, without mutating. Successful finish clears proof.
+  an exact authorized current proof seals expiry and returns claim_lost only
+  after known commit (state, floor and one task.expired event atomically).
+  Wrong actor/epoch/token and invalid request do not mutate; commit unknown
+  returns unavailable. Successful finish clears proof.
 - `manage(...,id,Manage.Assign(actor?)|Needs(ids)|Cancel(reason)|Block{reason,kind}|Unblock|Reopen)`.
   Requires actual human task owner or current authorized admin, uses
   current scope. Nonterminal assignment does not transfer a live lease.
@@ -98,3 +101,5 @@ builds actual module sources with pinned Blood 0.0.26 and native SQLite,
 signed A2 synthetic Google transport. Python subprocesses run real native
 processes; SQL is only fixture setup/negative race/failure assertions. No
 mocked authorization or simulated database state.
+
+The optional test-only isolated clock fixture (B4_TEST_CLOCK=1 sh tests/b4/run.sh) rewrites only the workspace wall-time sample in a temporary copied repository; the DB transaction, committed monotonic floor, CAS and actual signed authorization remain native. It does not expose a production clock override. It verifies backwards samples, invalid/wrong proof nonmutation, rollback on event failure, deferred-FK COMMIT failure surfaced as uncertainty, exact once expiry and stale old generation.
