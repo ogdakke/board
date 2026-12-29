@@ -1,7 +1,7 @@
 import { useEffect,useMemo,useState,useRef,useCallback } from "react"
 import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson,IconPlus } from "@pierre/icons/beta"
 import { BoardApi,ApiError,getSession,signOut,type Session,type Workspace,type Channels } from "./lib/api"
-import { href,navigate,useRoute,type Route } from "./lib/routes"
+import { clearGrantReturn,consumeGrantReturn,href,navigate,useRoute,type Route } from "./lib/routes"
 import { useAction,useView } from "./lib/hooks"
 import { useTheme,type Theme } from "./lib/theme"
 import { Button,buttonVariants } from "./components/ui/button"
@@ -82,7 +82,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   else if(route.page==="thread"&&route.root&&allowed("message"))page=<ThreadView ctx={ctx} id={route.root} onChannel={onDetailChannel}/>
   else if(route.page==="tasks"&&allowed("tasks"))page=<TasksView ctx={ctx} state={route.state} channels={channels}/>
   else if(route.page==="task"&&route.root&&allowed("message")&&allowed("tasks"))page=<TaskView ctx={ctx} id={route.root}/>
-  else if(route.page==="settings")page=<Settings session={session} workspace={workspace.id}/>
+  else if(route.page==="settings")page=<Settings session={session} workspace={workspace.id} grantActor={route.grantActor} channels={chan.view.kind==="value"?[...chan.view.data.channels,...extra]:[]} channelsLoading={chan.view.kind==="loading"} onSessionEnd={onSessionEnd}/>
   else page=<Empty title="View unavailable" description="This operation is not enabled on the connected Plasma." icon={<IconCircleInfo size={24} aria-hidden="true"/>}/>
   return <div className={"app-frame "+(collapsed?"sidebar-is-collapsed":"")}><a href="#main-content" className="skip-link">Skip to content</a><Sidebar session={session} workspace={workspace} route={navRoute} channels={channels} loadingChannels={chan.view.kind==="loading"} channelError={chan.view.kind==="error"?chan.view.error:null} loadMore={more?()=>pagination.run(s=>api.channels(s,more),r=>{setExtra(v=>[...v,...r.channels]);setNext(r.next)}):undefined} onReload={chan.reload} onCreateChannel={api.canWrite("createChannel")?openChannelCreator:undefined} theme={theme} collapsed={collapsed} onSignOut={logout}/>
     <dialog ref={drawer} className="mobile-drawer" aria-label="Workspace menu" onClose={()=>{if(!drawerRouteClose.current)drawerTrigger.current?.focus({preventScroll:true});drawerRouteClose.current=false}}><div className="drawer-heading"><strong>Menu</strong><Button variant="ghost" onClick={()=>drawer.current?.close()} aria-label="Close workspace menu"><IconSidebarLeft aria-hidden="true"/></Button></div><Sidebar session={session} workspace={workspace} route={navRoute} channels={channels} loadingChannels={chan.view.kind==="loading"} channelError={chan.view.kind==="error"?chan.view.error:null} loadMore={more?()=>pagination.run(s=>api.channels(s,more),r=>{setExtra(v=>[...v,...r.channels]);setNext(r.next)}):undefined} onReload={chan.reload} onCreateChannel={api.canWrite("createChannel")?openChannelCreator:undefined} theme={theme} collapsed={false} onSignOut={logout}/></dialog>
@@ -105,14 +105,15 @@ export function App(){
   const workspace=signed?.workspaces.find(w=>w.id===route.workspace)
   useEffect(()=>{
     if(!signed)return
-    if(route.page==="sign-in")navigate({page:"workspaces"},true)
+    if(route.page==="workspaces"){const resume=consumeGrantReturn(signed.workspaces.map(w=>w.id));if(resume)navigate(resume,true)}
+    else{clearGrantReturn();if(route.page==="sign-in")navigate({page:"workspaces"},true)}
   },[signed,route.page])
   if(session.view.kind==="loading")return <main className="gate"><section className="gate-card" role="status"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><h1>Loading Plasma…</h1><p>Checking your session.</p></section></main>
   if(session.view.kind==="error"){
     const missing=session.view.error instanceof ApiError&&session.view.error.kind==="unsupported"
     return <main className="gate"><section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Plasma · Workspace</div><h1>{missing?"Plasma is not connected yet.":"Connection unavailable."}</h1><p>{missing?"The native server hasn’t supplied its session endpoint. No workspace data is available.":"The session could not be verified. Your private workspace remains closed."}</p><Button variant="outline" onClick={reset}><IconArrowsClockwise aria-hidden="true"/>Check connection</Button><Mode {...theme}/></section></main>
   }
-  if(session.view.data.state==="signedOut")return <main className="gate"><SignIn session={session.view.data}/></main>
+  if(session.view.data.state==="signedOut")return <main className="gate"><SignIn session={session.view.data} route={route}/></main>
   if(!signed)return null
   if(route.page==="workspaces"||!route.workspace||route.page==="sign-in")return <AccountShell key={"account:"+revision} session={signed} theme={theme} onSessionEnd={reset}/>
   if(!workspace)return <main className="gate"><section className="gate-card"><Empty title="Workspace unavailable" description="Not found or no longer available."/><RouteLink className={buttonVariants({})} data-slot="button" to={{page:"workspaces"}}><IconArrowLeft aria-hidden="true"/> Workspaces</RouteLink></section></main>

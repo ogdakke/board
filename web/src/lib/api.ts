@@ -72,6 +72,29 @@ export async function getSession(signal:AbortSignal) {
   if(!v) throw new ApiError("unsupported")
   return parseSession(await request(localPath(v),signal))
 }
+// Operator-provisioned identities only. The server independently checks current
+// session, exact origin/CSRF, first-binding role, owner and channel scope.
+// A deep link is merely a locator, never authorization or a verified label.
+export const readGrantTtlMs=30*24*60*60*1000
+export const grantActorId=(s:unknown):s is string=>typeof s==="string"&&/^[A-Za-z0-9._~:-]{1,128}$/.test(s)
+export type ReadGrant={grantId:string;actorId:string;workspaceId:string;channelIds:string[];expiresMs:number}
+function grantSession(session:Extract<Session,{state:"signedIn"}>,workspaceId:string){
+  if(session.actor.kind!=="person"||!session.csrf||!session.workspaces.some(w=>w.id===workspaceId))throw new ApiError("denied")
+  return session.csrf
+}
+export async function createReadGrant(session:Extract<Session,{state:"signedIn"}>,workspaceId:string,actorId:string,channelIds:string[],signal:AbortSignal):Promise<ReadGrant>{
+  const csrf=grantSession(session,workspaceId)
+  if(!grantActorId(actorId)||!channelIds.length||channelIds.length>100||!channelIds.every(grantActorId)||new Set(channelIds).size!==channelIds.length)throw new ApiError("invalid")
+  const r=await request("/api/grants/create",signal,{workspaceId,actorId,scopes:["board:read"],channelIds,ttlMs:readGrantTtlMs},csrf)
+  if(!obj(r)||!grantActorId(r.grantId)||r.actorId!==actorId||r.workspaceId!==workspaceId||r.kind!=="agent"||!strings(r.scopes)||r.scopes.length!==1||r.scopes[0]!=="board:read"||!strings(r.channelIds)||r.channelIds.length!==channelIds.length||new Set(r.channelIds).size!==channelIds.length||!r.channelIds.every(c=>channelIds.includes(c))||!integer(r.expiresMs)||r.expiresMs===0)throw new ApiError("unknownCommit")
+  return {grantId:r.grantId,actorId,workspaceId,channelIds:[...channelIds],expiresMs:r.expiresMs}
+}
+export async function revokeReadGrant(session:Extract<Session,{state:"signedIn"}>,workspaceId:string,grantId:string,signal:AbortSignal){
+  const csrf=grantSession(session,workspaceId)
+  if(!grantActorId(grantId))throw new ApiError("invalid")
+  const r=await request("/api/grants/revoke",signal,{workspaceId,grantId},csrf)
+  if(r!==null)throw new ApiError("unknownCommit")
+}
 export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
 export async function startGoogle(session:Extract<Session,{state:"signedOut"}>,enrollment:Enrollment,signal:AbortSignal){
   if(!session.signInUrl||!session.csrf)throw new ApiError("unsupported")

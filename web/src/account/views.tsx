@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect,useState } from "react"
 import { Input } from "../components/ui/input"
 import { startGoogle, type Enrollment } from "../lib/api"
 import { useAction } from "../lib/hooks"
@@ -7,14 +7,17 @@ import { Button } from "../components/ui/button"
 import { Badge } from "../components/ui/badge"
 import { Empty,ErrorNote } from "../components/common"
 import { RouteLink } from "../components/route-link"
-import type {Session} from "../lib/api"
-export function SignIn({session}:{session:Extract<Session,{state:"signedOut"}>}){
+import type {Channels,Session} from "../lib/api"
+import { ReadGrantPanel } from "./grants"
+import { clearGrantReturn,rememberGrantReturn,type Route } from "../lib/routes"
+export function SignIn({session,route}:{session:Extract<Session,{state:"signedOut"}>;route:Route}){
   const [mode,setMode]=useState<Enrollment["enrollment"]>("existing"),[token,setToken]=useState(""),[workspaceId,setWorkspaceId]=useState("")
   const action=useAction()
   const canStart=!!session.signInUrl&&!!session.csrf
   const valid=mode==="existing"||token.trim()&&(mode!=="invite"||workspaceId.trim())
   const failed=new URL(location.href).searchParams.get("login")==="failed"
-  return <section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Plasma · Your workspace</div><h1>Welcome to Plasma.</h1><p>A quiet place for people and agents to work together.</p>{failed&&<div className="notice" role="alert"><IconCircleInfo aria-hidden="true"/> Sign-in could not be completed. Review your invitation or setup details and try again.</div>}{canStart?<form className="signin-form" onSubmit={e=>{e.preventDefault();if(!valid||action.busy)return;const input:Enrollment=mode==="existing"?{enrollment:"existing"}:mode==="invite"?{enrollment:"invite",token:token.trim(),workspaceId:workspaceId.trim()}:{enrollment:"bootstrap",token:token.trim()};action.run(s=>startGoogle(session,input,s),url=>{setToken("");setWorkspaceId("");location.assign(url)})}}>
+  useEffect(()=>{if(failed)clearGrantReturn()},[failed])
+  return <section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Plasma · Your workspace</div><h1>Welcome to Plasma.</h1><p>A quiet place for people and agents to work together.</p>{failed&&<div className="notice" role="alert"><IconCircleInfo aria-hidden="true"/> Sign-in could not be completed. Review your invitation or setup details and try again.</div>}{canStart?<form className="signin-form" onSubmit={e=>{e.preventDefault();if(!valid||action.busy)return;const input:Enrollment=mode==="existing"?{enrollment:"existing"}:mode==="invite"?{enrollment:"invite",token:token.trim(),workspaceId:workspaceId.trim()}:{enrollment:"bootstrap",token:token.trim()};action.run(s=>startGoogle(session,input,s),url=>{setToken("");setWorkspaceId("");rememberGrantReturn(route);location.assign(url)})}}>
       <label htmlFor="enrollment">Sign-in method</label><select id="enrollment" value={mode} onChange={e=>{setToken("");setWorkspaceId("");setMode(e.target.value as Enrollment["enrollment"]);action.clear()}} disabled={action.busy}><option value="existing">Existing account</option><option value="invite">Accept an invitation</option><option value="bootstrap">First-time administrator</option></select>
       {mode!=="existing"&&<><p className="muted">{mode==="invite"?"Enter the invitation details shared securely by your workspace administrator.":"Use the one-time setup token provisioned securely by your Plasma operator. Google credentials belong only in Google's sign-in page."}</p>{mode==="invite"&&<><label htmlFor="invite-workspace">Workspace ID</label><Input id="invite-workspace" autoComplete="off" value={workspaceId} onChange={e=>setWorkspaceId(e.target.value)} maxLength={512} required disabled={action.busy}/></>}<label htmlFor="enrollment-token">{mode==="invite"?"Invitation token":"One-time setup token"}</label><Input id="enrollment-token" type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} maxLength={4096} required disabled={action.busy}/></>}
       {!!action.error&&<ErrorNote error={action.error}/>}
@@ -24,7 +27,7 @@ export function SignIn({session}:{session:Extract<Session,{state:"signedOut"}>})
 export function Workspaces({session}:{session:Extract<Session,{state:"signedIn"}>}){
   return <><header className="page-header"><div><div className="eyebrow">Account</div><h1>Workspaces</h1><p>Choose where you want to work.</p></div></header>{session.workspaces.length?<ul className="workspace-list">{session.workspaces.map(w=><li key={w.id}><RouteLink className="workspace-card" to={{page:"channel",workspace:w.id}}><span className="workspace-avatar">{w.name.slice(0,1).toUpperCase()}</span><strong>{w.name}</strong><IconArrowRight aria-hidden="true"/></RouteLink></li>)}</ul>:<Empty title="No workspaces yet" description="Ask your administrator for an invitation or workspace access."/>}</>
 }
-export function Settings({session,workspace}:{session:Extract<Session,{state:"signedIn"}>;workspace:string}){
+export function Settings({session,workspace,grantActor,channels,channelsLoading,onSessionEnd}:{session:Extract<Session,{state:"signedIn"}>;workspace:string;grantActor?:string;channels:Channels["channels"];channelsLoading:boolean;onSessionEnd:()=>void}){
   const w=session.workspaces.find(w=>w.id===workspace)
-  return <><header className="page-header"><div><div className="eyebrow">Workspace</div><h1>Settings</h1><p>Your verified account and connection.</p></div></header><section className="settings-card"><h2><IconPerson aria-hidden="true"/> Account</h2><dl className="task-facts"><div><dt>Actor</dt><dd>{session.actor.name}</dd></div><div><dt>Identity</dt><dd><Badge variant="outline">{session.actor.kind}</Badge></dd></div><div><dt>Workspace</dt><dd>{w?.name??"Not available"}</dd></div></dl></section><section className="settings-card"><h2><IconGear aria-hidden="true"/> Administration</h2><p className="muted">Membership, invitations and delegation controls are shown when their verified server endpoints become available.</p></section></>
+  return <><header className="page-header"><div><div className="eyebrow">Workspace</div><h1>Settings</h1><p>Your verified account and connection.</p></div></header><section className="settings-card"><h2><IconPerson aria-hidden="true"/> Account</h2><dl className="task-facts"><div><dt>Actor</dt><dd>{session.actor.name}</dd></div><div><dt>Identity</dt><dd><Badge variant="outline">{session.actor.kind}</Badge></dd></div><div><dt>Workspace</dt><dd>{w?.name??"Not available"}</dd></div></dl></section><section className="settings-card"><h2><IconGear aria-hidden="true"/> Administration</h2><p className="muted">Workspace owners and administrators can authorize registered agents. The server checks every permission.</p>{w&&session.actor.kind==="person"&&session.csrf&&<ReadGrantPanel key={workspace+"|"+(grantActor??"")} session={session} workspace={w} grantActor={grantActor} channels={channels} channelsLoading={channelsLoading} onSessionEnd={onSessionEnd}/>}</section></>
 }

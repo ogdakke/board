@@ -583,3 +583,18 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .channel-dialog-actions [data-slot=button]{height:32px;min-height:32px}
 .channel-dialog-actions [data-variant=default]:not(:disabled):hover,.channel-empty-action[data-variant=default]:not(:disabled):hover{background:color-mix(in srgb,var(--primary) 88%,#000)}
 @media(max-width:900px){.channel-overview-page .channel-overview{padding-bottom:20px}.channel-empty-action,.channel-dialog-actions [data-slot=button]{height:44px;min-height:44px}.mobile-drawer .channel-add{width:44px;height:44px;min-width:44px;min-height:44px}.channel-dialog{padding:16px}.channel-dialog-description{margin-bottom:15px}}
+/* Explicit, compact delegation panel; no visually hidden permission choices. */
+.grant-panel{max-width:560px;display:grid;gap:12px;padding:4px 0 16px;min-width:0}
+.grant-panel h3{margin:0;font-size:15px;font-weight:650}
+.grant-form,.grant-result{display:grid;gap:12px;min-width:0}
+.grant-form>label{font-weight:550}
+.grant-identifier{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;min-width:0;max-width:100%}
+.grant-facts{margin:0}
+.grant-channels{border:1px solid var(--border);border-radius:8px;padding:8px 12px;display:grid;gap:4px;min-width:0}
+.grant-channels legend{font-weight:600;padding:0 4px}
+.grant-checkbox{display:flex;gap:10px;align-items:flex-start;padding:8px 0;min-height:44px;font-weight:400!important;overflow-wrap:anywhere;cursor:pointer}
+.grant-checkbox input{flex:0 0 auto;inline-size:17px;block-size:17px;margin-top:3px;accent-color:currentColor}
+.grant-confirm{border-top:1px solid var(--border)}
+.grant-success{font-weight:650}
+.grant-form>button,.grant-result>button{justify-self:start;max-width:100%}
+@media (max-width:480px){.grant-form>button,.grant-result>button{width:100%}.grant-panel{padding-bottom:12px}}
