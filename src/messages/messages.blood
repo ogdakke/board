@@ -1,0 +1,400 @@
+namespace board.messages
+
+// Browser-human slice only. A2 must authenticate unsafe requests (including
+// origin + CSRF) before this service; B1 revalidates the principal in D1.
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature }
+
+pub enum PostTarget {
+    Channel(str),
+    Reply { parent_id:str, after:Option<str> },
+}
+
+@derive(std.Json)
+pub struct ActorView {
+    pub id:str,
+    pub kind:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+}
+
+@derive(std.Json)
+pub struct AuthorView {
+    pub actor:str,
+    pub principal:Option<str>,
+    pub profile:ActorView,
+}
+
+@derive(std.Json)
+pub struct MessageView {
+    pub id:str,
+    pub channel:str,
+    pub channel_id:str,
+    pub thread_id:str,
+    pub root_id:Option<str>,
+    pub reply_to_id:Option<str>,
+    pub actor_id:str,
+    pub author:AuthorView,
+    pub text:str,
+    pub created_ms:i64,
+    pub edited_ms:Option<i64>,
+    pub deleted:bool,
+    pub revision:i64,
+    pub version:i64,
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub messages:Vec<MessageView>,
+    // Internal message-ID key. H1 must bind/seal to workspace, actor and
+    // requested channel/thread; never use this as a user-supplied DB key.
+    pub next_after:Option<str>,
+    pub event_head:i64,
+}
+
+@derive(std.Json)
+pub struct ThreadPage {
+    pub root:MessageView,
+    pub page:Page,
+}
+
+priv fn valid_id(s:str) -> bool {
+    let bs:[u8]=s
+    if bs.len==0u64 || bs.len>128u64 { return false }
+    for b in bs { if b==0u8 { return false } }
+    true
+}
+
+priv fn valid_text(s:str) fails {Error} {
+    let bs:[u8]=s
+    let units=0u64
+    let content=false
+    // Valid UTF-8 by Blood str. Count UTF-16 code units, not bytes.
+    // Unicode White_Space by code point, with exact whitespace preserved.
+    let cp=0u32
+    let left=0u8
+    for b in bs {
+        if b==0u8 { fail Error.InvalidRequest }
+        if b<128u8 { cp=b.to_u32(); left=0u8; units+=1u64 }
+        else if b>=240u8 {cp=(b&7u8).to_u32();left=3u8;units+=2u64}
+        else if b>=224u8 {cp=(b&15u8).to_u32();left=2u8;units+=1u64}
+        else if b>=192u8 {cp=(b&31u8).to_u32();left=1u8;units+=1u64}
+        else { cp=cp*64u32+(b&63u8).to_u32();left-=1u8 }
+        if units>10000u64 { fail Error.TextTooLong }
+        if left==0u8 {
+            let white=cp==32u32 || (cp>=9u32 && cp<=13u32) || cp==133u32 || cp==160u32 || cp==5760u32 || (cp>=8192u32 && cp<=8202u32) || cp==8232u32 || cp==8233u32 || cp==8239u32 || cp==8287u32 || cp==12288u32 || cp==65279u32
+            if !white { content=true }
+        }
+    }
+    if !content { fail Error.InvalidRequest }
+}
+
+// Portable literal-token encoding: ASCII word characters case-folded;
+// non-ASCII UTF-8 bytes preserved exactly. This is intentionally a bounded
+// literal baseline, not a Unicode semantic search or raw FTS syntax. B5
+// must use the same normalized-term encoder before advertising search.
+pub fn literal_terms(s:str) -> str fails {Error} {
+    let bs:[u8]=s
+    let digits:[u8]="0123456789abcdef"
+    let out=std.bytes.Bytes.with_capacity(bs.len*2u64+2u64)
+    let inside=false
+    for byte in bs {
+        let b=if byte>=65u8 && byte<=90u8 {byte+32u8} else {byte}
+        if (b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b>=128u8 {
+            if !inside {
+                if out.len()>0u64 {out.push_bytes(" ")}
+                out.push_bytes("t")
+                inside=true
+            }
+            out.push_bytes([digits[(b/16u8).to_u64()],digits[(b%16u8).to_u64()]])
+        } else { inside=false }
+    }
+    try {out.into_str()?} catch { _=>fail Error.Corrupt }
+}
+
+priv fn find_message(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,sql.Error} {
+    if !valid_id(id) {fail Error.InvalidRequest}
+    let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.MessageNotFound}
+    m
+}
+
+priv fn message_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else { fail Error.Corrupt }
+    let t=board.workspaces.channel_target(scope,ctx,ch)?
+    t.object_id=.Some(m.message_id.clone())
+    t.owner_actor_id=.Some(m.actor_id.clone())
+    t
+}
+
+priv fn ref_of(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+    let t=message_target(scope,ctx,m)?
+    board.auth.policy.ScopedReference {object_id:m.message_id.clone(),exists:true,visible:true,workspace_id:board.db.sqlite.workspace(scope),channel_id:t.channel_id.clone(),channel:t.channel}
+}
+
+priv fn root_of(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> board.db.sqlite.Message needs {sql.Db} fails {Error,sql.Error} {
+    if m.root_id is .Some(id) {
+        let root=find_message(scope,id)?
+        if root.root_id is .Some(_) || root.thread_id!=m.thread_id || root.channel_id!=m.channel_id {fail Error.Corrupt}
+        return root
+    }
+    m.clone()
+}
+
+priv fn authorize_message(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,m:board.db.sqlite.Message,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let t=message_target(scope,ctx,m)?
+    board.workspaces.consume(ctx,op,t)?
+}
+
+priv struct PostBinding {
+    channel_id:str,
+    root_id:Option<str>,
+    reply_to_id:Option<str>,
+    thread_id:str,
+    actor:board.auth.policy.ActorAttribution,
+}
+
+// Resolve actual root and exact parent in the current write Scope. A3 binds
+// both references, not just a user-supplied parent or channel string.
+priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    match target {
+        .Channel(path)=>{
+            let a=board.workspaces.authorize_channel(scope,p,request_id,path,"message.create")?
+            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
+        },
+        .Reply{parent_id,after:_}=>{
+            let ctx=board.workspaces.browser_context(scope,p,request_id)?
+            let parent=find_message(scope,parent_id)?
+            let root=root_of(scope,parent)?
+            let t=message_target(scope,ctx,parent)?
+            t.references.push(ref_of(scope,ctx,root)?)
+            if parent.message_id!=root.message_id { t.references.push(ref_of(scope,ctx,parent)?) }
+            let a=board.workspaces.consume(ctx,"message.reply",t)?
+            PostBinding {channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
+        },
+    }
+}
+
+// Digest normalized semantic fields via fixed positional JSON. No raw request
+// JSON formatting, transport headers or client-provided actor identity.
+priv fn digest(target:PostTarget,text:str) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let fields:Vec<str>=match target {
+        .Channel(path)=>["post.create","channel",path.clone(),text.clone()],
+        .Reply{parent_id,after}=>["post.create","reply",parent_id.clone(),(after??"").clone(),text.clone()],
+    }
+    board.auth.trust.sha256(std.json.encode(fields))?
+}
+
+// E1 owns the transaction, replay record and event, including rollback.
+pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostTarget,text:str,key:Option<str>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    valid_text(text)?
+    if target is .Reply{parent_id,after} {
+        if !valid_id(parent_id) {fail Error.InvalidRequest}
+        if after is .Some(a) {if !valid_id(a) {fail Error.InvalidAfter}}
+    }
+    let id=board.auth.trust.new_token()?
+    let thread_id=board.auth.trust.new_token()?
+    let event_id=board.auth.trust.new_token()?
+    let idem:Option<board.events.log.IdempotencyKey>=match key {
+        .Some(k)=>.Some(board.events.log.IdempotencyKey {key:k.clone(),digest:digest(target,text)?}),
+        .None=>.None,
+    }
+    let terms=literal_terms(text)?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+        let b=bind_post(scope,p,request_id,target,thread_id)?
+        match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
+            .Replay(result)=>{
+                let m=find_message(scope,result.result_ref)?
+                let a=authorize_message(scope,p,request_id,m,"message.read")?
+                if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
+                result
+            },
+            .Proceed(plan)=>{
+                if target is .Reply{parent_id,after} {
+                    let parent=find_message(scope,parent_id)?
+                    if parent.deleted { fail Error.MessageDeleted }
+                    let root=root_of(scope,parent)?
+                    if root.deleted { fail Error.MessageDeleted }
+                    if after is .Some(observed) {
+                        let .Some(anchor)=board.db.sqlite.message(scope,observed)? else {fail Error.InvalidAfter}
+                        if anchor.thread_id!=root.thread_id || anchor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+                        let latest=board.db.sqlite.latest_thread_messages(scope,root.message_id,1i64)?
+                        if latest.len()!=1u64 {fail Error.Corrupt}
+                        if latest[0].message_id!=observed {fail Error.NewerMessage}
+                    }
+                }
+                board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {
+                    message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
+                    actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:text.clone(),
+                })?
+                board.db.sqlite.put_search(scope,id,terms)?
+                board.events.log.finish_message(scope,plan,true,event_id)?
+            },
+        }
+    })?
+}
+
+priv fn authorize_change(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,id:str,deleting:bool) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let m=find_message(scope,id)?
+    // Compare only exact verified actor, never the displayed author or user.
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let .Some(principal)=ctx.principal else {fail Error.Corrupt}
+    let op=if m.actor_id==principal.actor_id {
+        if deleting {"message.delete_self"} else {"message.edit_self"}
+    } else {"message.moderate"}
+    board.workspaces.consume(ctx,op,message_target(scope,ctx,m)?)?
+}
+
+priv fn revision_check(m:board.db.sqlite.Message,rev:Option<i64>) -> i64 fails {Error} {
+    if m.deleted {fail Error.MessageDeleted}
+    if rev is .Some(r) {if r!=m.revision {fail Error.RevisionConflict}}
+    m.revision
+}
+
+pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:str,revision:Option<i64>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    valid_text(text)?
+    let terms=literal_terms(text)?
+    let event_id=board.auth.trust.new_token()?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+        let a=authorize_change(scope,p,request_id,id,false)?
+        let .Proceed(plan)=board.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
+        let r=revision_check(find_message(scope,id)?,revision)?
+            if !board.db.sqlite.update_message(scope,id,r,text)? {fail Error.RevisionConflict}
+            board.db.sqlite.put_search(scope,id,terms)?
+        board.events.log.finish_message(scope,plan,true,event_id)?
+    })?
+}
+
+pub fn delete(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,revision:Option<i64>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let event_id=board.auth.trust.new_token()?
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+        let a=authorize_change(scope,p,request_id,id,true)?
+        let .Proceed(plan)=board.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
+        let r=revision_check(find_message(scope,id)?,revision)?
+            if !board.db.sqlite.tombstone_message(scope,id,r)? {fail Error.RevisionConflict}
+        board.events.log.finish_message(scope,plan,true,event_id)?
+    })?
+}
+
+priv fn view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> MessageView needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+    let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
+    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone()}}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+}
+
+priv fn page(scope:board.db.sqlite.Scope,rows:Vec<board.db.sqlite.Message>) -> Page needs {sql.Db} fails {Error,sql.Error} {
+    let messages:Vec<MessageView>=[]
+    let next:Option<str>=.None
+    for m in rows {
+        messages.push(view(scope,m)?)
+        next=.Some(m.message_id.clone())
+    }
+    Page{messages:messages,next_after:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+}
+
+pub fn list_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,after:Option<str>,limit:i64) -> Page needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Page {
+        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+        let rows=if after is .Some(id) {
+            let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.InvalidAfter}
+            if m.channel_id!=auth.channel.channel_id {fail Error.InvalidAfter}
+            board.db.sqlite.list_channel_messages(scope,auth.channel.channel_id,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},limit)?
+        } else {board.db.sqlite.latest_channel_messages(scope,auth.channel.channel_id,limit)?}
+        for m in rows {let _=authorize_message(scope,p,request_id,m,"message.read")?}
+        page(scope,rows)?
+    })?
+}
+
+pub fn read_thread(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,after:Option<str>,limit:i64) -> ThreadPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadPage {
+        let m=find_message(scope,id)?
+        let _=authorize_message(scope,p,request_id,m,"thread.read")?
+        let root=root_of(scope,m)?
+        let _=authorize_message(scope,p,request_id,root,"thread.read")?
+        let rows=if after is .Some(a) {
+            let .Some(cursor)=board.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
+            if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+            board.db.sqlite.list_thread_messages(scope,root.message_id,board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()},limit)?
+        } else {board.db.sqlite.latest_thread_messages(scope,root.message_id,limit)?}
+        for row in rows {let _=authorize_message(scope,p,request_id,row,"message.read")?}
+        ThreadPage{root:view(scope,root)?,page:page(scope,rows)?}
+    })?
+}
+
+// C2 GET /posts/:id resolves the authenticated actor's creation key only,
+// using current A2/A3 visibility. A key is not a message ID or credential.
+pub fn read_post(p:board.auth.accounts.Principal,request_id:str,ws:str,key:str) -> MessageView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let bs:[u8]=key
+    let chars=0u64
+    for b in bs {if b==0u8 {fail Error.InvalidRequest};if b<128u8 || b>=192u8 {chars+=1u64}}
+    if chars==0u64 || chars>200u64 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> MessageView {
+        let a=board.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
+        let .Some(old)=board.db.sqlite.idempotency(scope,a.actor_id,"post.create",key)? else {fail Error.MessageNotFound}
+        let m=find_message(scope,old.result_ref)?
+        let _=authorize_message(scope,p,request_id,m,"message.read")?
+        if m.actor_id!=a.actor_id {fail Error.Corrupt}
+        view(scope,m)?
+    })?
+}
+
+pub fn read_message(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str) -> MessageView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> MessageView {
+        let m=find_message(scope,id)?
+        let _=authorize_message(scope,p,request_id,m,"message.read")?
+        view(scope,m)?
+    })?
+}
+
+// Initial C2 thread-summary slice: exact authorized channel and backward
+// activity pages only. Global/multi-channel filters/search need B5/D1 ports.
+@derive(std.Json)
+pub struct ThreadSummary {
+    pub message:MessageView,
+    pub replies:i64,
+    pub last:MessageView,
+}
+
+@derive(std.Json)
+pub struct ThreadCursor {
+    pub ms:i64,
+    pub id:str,
+}
+
+@derive(std.Json)
+pub struct ThreadSummaryPage {
+    pub threads:Vec<ThreadSummary>,
+    pub next_before:Option<ThreadCursor>,
+    pub event_head:i64,
+}
+
+pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
+        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+        let key=match before {
+            .Some(k)=>{
+                if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
+                board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()}
+            },
+            .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
+        }
+        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,key,limit)?
+        let summaries:Vec<ThreadSummary>=[]
+        let next:Option<ThreadCursor>=.None
+        for row in rows {
+            let root=find_message(scope,row.root_id)?
+            let last=find_message(scope,row.last_id)?
+            if root.channel_id!=auth.channel.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) {fail Error.Corrupt}
+            let _=authorize_message(scope,p,request_id,root,"thread.read")?
+            let _=authorize_message(scope,p,request_id,last,"message.read")?
+            summaries.push(ThreadSummary{message:view(scope,root)?,replies:row.replies,last:view(scope,last)?})
+            next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
+        }
+        ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+    })?
+}
