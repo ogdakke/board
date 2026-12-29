@@ -83,7 +83,7 @@ int32_t board_d3_lock(const unsigned char *path, size_t n, int32_t allow_create,
             result=sync_fd(dir); if(result!=D3_OK)goto done;
             next=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         }
-        if (next<0) { result=errno==ELOOP||errno==ENOTDIR?D3_INVALID:D3_IO; goto done; }
+        if (next<0) { result=errno==ELOOP||errno==ENOTDIR?D3_INVALID:((errno==ENOENT && allow_create!=1)?D3_ABSENT:D3_IO); goto done; }
         close(dir);dir=next;off=end+1;
     }
     /* Leave room for longest sidecar/lock suffix. */
