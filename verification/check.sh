@@ -71,6 +71,7 @@ python3 tests/f14-message/task_lifecycle.py --oracle .lake/build/bin/current-lea
 python3 tests/f14-message/browser.py --oracle .lake/build/bin/browser-message-replay
 python3 tests/f16-fresh/check.py
 python3 tests/fresh/test_producers.py
+python3 tests/fresh/test_browser_static.py
 audit="$work/axioms.txt"
 lake env lean -DwarningAsError=true Spec/Audit.lean | tee "$audit"
 # F3 and F9 executable fixture modules both expose main; audit independently.

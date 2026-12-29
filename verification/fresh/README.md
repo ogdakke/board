@@ -238,3 +238,7 @@ Both scripts require a clean exact checkout and main CI environment for
 release-format output. Explicit `--diagnostic` runs local actual model work but
 writes only diagnostic results or diagnostic product fragments, not release
 manifests. The join must still independently authenticate provider artifacts.
+
+### Independent browser-static build fragment
+
+`python3 verification/fresh/browser_static.py --checkout "$PWD" --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/browser-products"` requires an exact clean main CI checkout and Node 24. It installs the checked-in npm lock once with scripts disabled, typechecks/builds Vite once, installs and launches the exact pinned Playwright Chromium runtime, and packs only the resulting regular static files into deterministic USTAR `web.tar`. `browser-products.json` is `kind: browser-build-fragment`, with common exact S/run/attempt/contracts/pins/toolchain metadata, a single browser-static product row, and actual browserRuntime receipt (runtime versions, source hashes, tree digest, count/bytes). `verify_fragment` checks the downloaded archive digest, deterministic metadata and independent static tree against that receipt. The coordinator must authenticate the fragment's producer and artifact with same-run direct needs and provider metadata; this fragment is not a full build manifest. `--diagnostic --diagnostic-chromium <path>` emits a separately named local-only fragment and accepts a different actual Chromium executable, never release evidence. No user data, browser session or raw traces are included.
