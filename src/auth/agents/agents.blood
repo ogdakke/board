@@ -354,3 +354,64 @@ pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id
 // Verified capability is workspace-bound by A4/A5; this routing reference is
 // not an authority grant and is never supplied by MCP request arguments.
 pub fn verified_workspace(v:VerifiedAccess) -> str {v.workspace_id.clone()}
+
+// C3 owner-facing management is a read-only projection of registered OAuth
+// identities and own grants. Member/admin self-revocation under existing C3
+// remains unchanged; only an active workspace owner may enumerate this view.
+@derive(std.Json)
+pub struct ManagedClient {
+    @std.Json(rename:"clientId") client_id:str,
+    @std.Json(rename:"actorId") actor_id:str,
+    @std.Json(rename:"displayName") display_name:str,
+    scopes:Vec<str>,active:bool,
+}
+@derive(std.Json)
+pub struct ManagedGrant {
+    @std.Json(rename:"grantId") grant_id:str,
+    @std.Json(rename:"actorId") actor_id:str,
+    scopes:Vec<str>,
+    @std.Json(rename:"channelCount") channel_count:Option<i64>,
+    @std.Json(rename:"expiresMs") expires_ms:i64,
+    state:str,
+}
+@derive(std.Json)
+pub struct OwnerGrantManagement {
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    clients:Vec<ManagedClient>,grants:Vec<ManagedGrant>,
+    @std.Json(rename:"moreClients") more_clients:bool,
+    @std.Json(rename:"moreGrants") more_grants:bool,
+}
+priv fn management_locator(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len()==0u64||bs.len()>128u64 {return false}
+    for b in bs {if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==46u8||b==95u8||b==126u8||b==58u8||b==45u8) {return false}}
+    true
+}
+pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str,locator:Option<str>)->OwnerGrantManagement needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    if !management_locator(ws) {fail Error.InvalidInput}
+    if locator is .Some(id) {if !management_locator(id) {fail Error.InvalidInput}}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> OwnerGrantManagement {
+        let ctx=board.workspaces.browser_context(scope,h,rid)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        let .Some(m)=ctx.membership else {fail Error.NotFound}
+        if !m.active||m.role!="owner"||m.user_id!=h.user_id {fail Error.Forbidden}
+        let cc=board.db.sqlite.owner_oauth_clients(scope,h.user_id,locator??"")?
+        let gg=board.db.sqlite.owner_oauth_grants(scope,h.user_id)?
+        let clients:Vec<ManagedClient>=[]
+        let grants:Vec<ManagedGrant>=[]
+        for c in cc {
+            if clients.len()==100u64 {break}
+            if !management_locator(c.actor_id)||c.client_id==""||c.display_name==""||c.display_name.len()>256u64 {fail Error.AuthUnavailable}
+            clients.push(ManagedClient{client_id:c.client_id.clone(),actor_id:c.actor_id.clone(),display_name:c.display_name.clone(),scopes:parse_scopes(c.scopes_json)?,active:c.active&&c.actor_active})
+        }
+        let now=board.db.sqlite.clock_ms(scope)
+        for g in gg {
+            if grants.len()==100u64 {break}
+            if g.owner_user_id!=.Some(h.user_id.clone())||g.service_actor_id is .Some(_) {fail Error.AuthUnavailable}
+            let count:Option<i64>=if g.restricted_channels {.Some(board.db.sqlite.delegated_channel_ids(scope,g.grant_id)?.len().to_i64())} else {.None}
+            let state=if g.revoked_ms is .Some(_) {"revoked"} else if g.expires_ms<=now {"expired"} else {"active"}
+            grants.push(ManagedGrant{grant_id:g.grant_id.clone(),actor_id:g.actor_id.clone(),scopes:parse_scopes(g.scopes_json)?,channel_count:count,expires_ms:g.expires_ms,state})
+        }
+        OwnerGrantManagement{workspace_id:ws.clone(),clients,grants,more_clients:cc.len()>100u64,more_grants:gg.len()>100u64}
+    })?
+}

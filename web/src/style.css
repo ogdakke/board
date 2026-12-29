@@ -598,3 +598,5 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .grant-success{font-weight:650}
 .grant-form>button,.grant-result>button{justify-self:start;max-width:100%}
 @media (max-width:480px){.grant-form>button,.grant-result>button{width:100%}.grant-panel{padding-bottom:12px}}
+
+.grant-client-list,.grant-history{display:grid;gap:8px;min-width:0}.grant-client-list button{white-space:normal;height:auto;min-height:44px;justify-content:start;text-align:start;overflow-wrap:anywhere}.grant-history{border-top:1px solid var(--border);padding-top:12px}.grant-history-row{padding:10px 0;border-bottom:1px solid var(--border);display:grid;gap:4px;min-width:0}.grant-history-row button{justify-self:start;max-width:100%}

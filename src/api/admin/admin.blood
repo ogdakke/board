@@ -19,6 +19,8 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/api/grants/revoke",21009u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/credentials/issue-local",21010u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/credentials/revoke",21011u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Get,"/api/grants/manage/{workspace}",21012u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Get,"/api/grants/manage/{workspace}/{actor}",21013u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
 }
 
 priv enum SingleHeader { Missing, Invalid, Value { value:str } }
@@ -342,9 +344,26 @@ priv fn grant_action(c:Config,req:http.Request)->http.Response needs {std.sys.Pr
         _=>fail board.auth.accounts.Error.AuthUnavailable,
     }
 }
+priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let p=authenticate(c,req,false)?
+    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput|board.auth.trust.Error.UnsafeInstallation|board.auth.trust.Error.Unavailable=>fail board.auth.accounts.Error.AuthUnavailable}
+    let ws=need(req.param(0u64))?
+    let actor:Option<str>=if req.route_id==21013u32 {.Some(need(req.param(1u64))?)} else {.None}
+    let out=try {board.auth.agents.owner_grant_management(p,rid,ws,actor)?} catch {
+        board.auth.accounts.Error.InvalidCredential=>fail board.auth.accounts.Error.InvalidCredential,
+        board.auth.accounts.Error.RevokedCredential=>fail board.auth.accounts.Error.RevokedCredential,
+        board.auth.accounts.Error.ExpiredCredential=>fail board.auth.accounts.Error.ExpiredCredential,
+        board.auth.accounts.Error.AuthRequired=>fail board.auth.accounts.Error.AuthRequired,
+        board.auth.agents.Error.InvalidInput|board.auth.accounts.Error.InvalidInput|board.auth.policy.AuthError.InvalidInput=>fail board.auth.accounts.Error.InvalidInput,
+        board.auth.agents.Error.NotFound|board.auth.accounts.Error.NotFound|board.auth.policy.AuthError.NotFound|board.workspaces.Error.WorkspaceNotFound|sql.Error.NotFound=>fail board.auth.accounts.Error.NotFound,
+        board.auth.agents.Error.Forbidden|board.auth.accounts.Error.Forbidden|board.auth.policy.AuthError.Forbidden|board.workspaces.Error.Forbidden=>fail board.auth.accounts.Error.Forbidden,
+        _=>fail board.auth.accounts.Error.AuthUnavailable,
+    }
+    reply(200u16,std.json.encode(out))
+}
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
-    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 {
+    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 || req.route_id==21013u32 {
         if req.body_bytes().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
     }
     match req.route_id {
@@ -379,6 +398,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(204u16)
         },
         21008u32 | 21009u32 | 21010u32 | 21011u32=>grant_action(c,req)?,
+        21012u32 | 21013u32=>manage_grants(c,req)?,
         _=>reply(404u16),
     }
 }

@@ -146,7 +146,7 @@ priv enum BlobAccess {
 }
 priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
-    if req.route_id>=21001u32 && req.route_id<=21011u32 {return .Reply(board.api.admin.handle(config.admin,req))}
+    if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
     if req.route_id>=22001u32 && req.route_id<=22026u32 {return .Reply(board.api.board.handle(config,req))}
     if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
         let now=std.sys.Clock.now()

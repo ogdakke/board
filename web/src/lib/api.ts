@@ -82,6 +82,19 @@ function grantSession(session:Extract<Session,{state:"signedIn"}>,workspaceId:st
   if(session.actor.kind!=="person"||!session.csrf||!session.workspaces.some(w=>w.id===workspaceId))throw new ApiError("denied")
   return session.csrf
 }
+export type ManagedClient={clientId:string;actorId:string;displayName:string;scopes:string[];active:boolean}
+export type ManagedGrant={grantId:string;actorId:string;scopes:string[];channelCount:number|null;expiresMs:number;state:"active"|"expired"|"revoked"}
+export type OwnerGrantManagement={workspaceId:string;clients:ManagedClient[];grants:ManagedGrant[];moreClients:boolean;moreGrants:boolean}
+export async function getOwnerGrantManagement(session:Extract<Session,{state:"signedIn"}>,workspaceId:string,locator:string,signal:AbortSignal):Promise<OwnerGrantManagement>{
+  grantSession(session,workspaceId)
+  if(!grantActorId(workspaceId)||(locator!==""&&!grantActorId(locator)))throw new ApiError("invalid")
+  const r=await request("/api/grants/manage/"+encodeURIComponent(workspaceId)+(locator?"/"+encodeURIComponent(locator):""),signal)
+  if(!obj(r)||r.workspaceId!==workspaceId||typeof r.moreClients!=="boolean"||typeof r.moreGrants!=="boolean"||!Array.isArray(r.clients)||r.clients.length>100||!Array.isArray(r.grants)||r.grants.length>100)return bad()
+  const clients:ManagedClient[]=r.clients.map(c=>{if(!obj(c)||!grantActorId(c.clientId)||!grantActorId(c.actorId)||!nonempty(c.displayName)||c.displayName.length>256||!strings(c.scopes)||!c.scopes.length||c.scopes.length>16||typeof c.active!=="boolean")return bad();return {clientId:c.clientId,actorId:c.actorId,displayName:c.displayName,scopes:[...c.scopes],active:c.active}})
+  const grants:ManagedGrant[]=r.grants.map(g=>{if(!obj(g)||!grantActorId(g.grantId)||!grantActorId(g.actorId)||!strings(g.scopes)||!g.scopes.length||g.scopes.length>16||!(g.channelCount===null||integer(g.channelCount)&&g.channelCount<=500)||!integer(g.expiresMs)||g.expiresMs===0||!(g.state==="active"||g.state==="expired"||g.state==="revoked"))return bad();return {grantId:g.grantId,actorId:g.actorId,scopes:[...g.scopes],channelCount:g.channelCount,expiresMs:g.expiresMs,state:g.state}})
+  if(new Set(clients.map(c=>c.clientId)).size!==clients.length||new Set(grants.map(g=>g.grantId)).size!==grants.length)return bad()
+  return {workspaceId,clients,grants,moreClients:r.moreClients,moreGrants:r.moreGrants}
+}
 export async function createReadGrant(session:Extract<Session,{state:"signedIn"}>,workspaceId:string,actorId:string,channelIds:string[],signal:AbortSignal):Promise<ReadGrant>{
   const csrf=grantSession(session,workspaceId)
   if(!grantActorId(actorId)||!channelIds.length||channelIds.length>100||!channelIds.every(grantActorId)||new Set(channelIds).size!==channelIds.length)throw new ApiError("invalid")

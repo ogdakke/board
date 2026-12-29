@@ -70,6 +70,8 @@ def main():
    op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(payload).encode(),capture_output=True,timeout=60)
    observe('actual operator provision',op.returncode==0,exit=op.returncode)
    actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
+   foreign_op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':'fixture-foreign-client','displayName':'Foreign synthetic registered client','redirectUris':[REDIRECT],'scopes':['board:read']}).encode(),capture_output=True,timeout=60)
+   observe('actual second unbound operator provision',foreign_op.returncode==0,exit=foreign_op.returncode);foreign_actor=json.loads(foreign_op.stdout)['actorId']
    db=root/'data/board.sqlite3'
    if a.backend=='sqlite':require(db.is_file(),'actual SQLite DB missing')
    else:require(not db.exists(),'unexpected SQLite fallback')
@@ -97,6 +99,16 @@ def main():
     # upstream Google transport is synthetic but signatures and app policy real.
     def raw_request(method,path,body=None,headers=None):
      return bench.request(port,path,method,body,headers or {},30)
+    management='/api/grants/manage/'+ws
+    m=browser.json_call(management);observe('owner management never enumerates unbound clients',m=={'workspaceId':ws,'clients':[],'grants':[],'moreClients':False,'moreGrants':False})
+    m=browser.json_call(management+'/'+actor);observe('owner exact unbound client locator verified',m['grants']==[] and len(m['clients'])==1 and m['clients'][0]=={'clientId':CLIENT,'actorId':actor,'displayName':'Fixture MCP client','scopes':['board:read','message:write'],'active':True})
+    observe('owner locator excludes other unbound registrations',foreign_actor not in json.dumps(m))
+    m=browser.json_call(management+'/unregistered-opaque');observe('unknown exact locator does not enumerate clients',m['clients']==[] and m['grants']==[])
+    for path in (management,management+'/'+actor):
+     st,raw,_=raw_request('GET',path);observe('anonymous management denied',st==401 and actor.encode() not in raw and owner.encode() not in raw,status=st)
+    st,_,_=browser.call(management+'/!');observe('malformed locator denied',st==400,status=st)
+    st,_,_=browser.call(management+'?unexpected=1');observe('management rejects query',st==400,status=st)
+    observe('management reads create no grants or access credentials',fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
     def fresh_login(payload,code,wanted):
      other=bench.Browser(port);first=other.json_call('/api/session')
      require(first.get('state')=='signedOut' and 'workspaces' not in first,'anonymous session leaked workspaces')
@@ -184,6 +196,20 @@ def main():
     invitation=browser.json_call('/api/invitations/issue','POST',{'workspaceId':ws,'role':'member','email':'member@example.invalid'})
     fresh_login({'enrollment':'invite','workspaceId':ws,'token':invitation['token']},'intruder',False)
     member=fresh_login({'enrollment':'invite','workspaceId':ws,'token':invitation['token']},'member',True)
+    st,raw,_=member.call(management+'/'+actor);observe('member exact locator cannot enumerate owner clients',st==403 and actor.encode() not in raw,status=st)
+    st,raw,_=member.call(management);observe('member management list denied',st==403 and owner.encode() not in raw,status=st)
+    # Isolated fixture establishes a second workspace and a second active owner;
+    # its actual registered agent grant is made through native signed browser API.
+    foreign_ws='fixture-unrelated';foreign_channel='fixture-foreign-channel'
+    member_id=fetch('SELECT user_id FROM users WHERE user_id<>?',(owner,))[0][0]
+    fixture_write("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('fixture-unrelated','fixture-unrelated','Unrelated synthetic workspace',1)")
+    fixture_write("INSERT INTO stream_heads(workspace_id,last_seq) VALUES('fixture-unrelated',0)")
+    fixture_write("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES('fixture-unrelated','fixture-foreign-channel','secret-synthetic-channel',1,'workspace')")
+    fixture_write("INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,'fixture-foreign-membership','owner',TRUE)",(foreign_ws,member_id))
+    foreign_grant=member.json_call('/api/grants/create','POST',{'workspaceId':foreign_ws,'actorId':foreign_actor,'scopes':['board:read'],'channelIds':[foreign_channel],'ttlMs':600000})['grantId']
+    foreign_view=member.json_call('/api/grants/manage/'+foreign_ws);observe('foreign owner sees only own registered client and restricted grant metadata',len(foreign_view['clients'])==1 and foreign_view['clients'][0]['actorId']==foreign_actor and len(foreign_view['grants'])==1 and foreign_view['grants'][0]['grantId']==foreign_grant and foreign_view['grants'][0]['channelCount']==1 and foreign_view['grants'][0]['state']=='active' and foreign_channel not in json.dumps(foreign_view) and member_id not in json.dumps(foreign_view))
+    m=browser.json_call(management+'/'+foreign_actor);observe('owner exact foreign-bound client locator indistinguishable from unknown',m['clients']==[] and m['grants']==[] and foreign_actor not in json.dumps(m))
+    st,raw,_=browser.call('/api/grants/manage/'+foreign_ws+'/'+foreign_actor);observe('owner cross-workspace management denied',st in (403,404) and foreign_actor.encode() not in raw and foreign_grant.encode() not in raw,status=st)
     fresh_login({'enrollment':'invite','workspaceId':ws,'token':invitation['token']},'member',False)
     observe('invite exact recipient one-use',fetch('SELECT count(*) FROM users')==[(2,)] and fetch('SELECT count(*) FROM invitations WHERE accepted_ms IS NOT NULL')==[(1,)])
     revoked=browser.json_call('/api/invitations/issue','POST',{'workspaceId':ws,'role':'member','email':'intruder@example.invalid'})
@@ -205,9 +231,7 @@ def main():
     st,_,_=raw_request('GET',base+'/channels',headers=stale_cookie)
     observe('inactive user stale cookie denied',st==401,status=st)
     fresh_login({'enrollment':'existing'},'member',False)
-    fixture_write("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('fixture-unrelated','fixture-unrelated','Unrelated synthetic workspace',1)")
-    fixture_write("INSERT INTO stream_heads(workspace_id,last_seq) VALUES('fixture-unrelated',0)")
-    fixture_write("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES('fixture-unrelated','fixture-foreign-channel','secret-synthetic-channel',1,'workspace')")
+    st,_,_=raw_request('GET','/api/grants/manage/'+foreign_ws,headers=stale_cookie);observe('inactive owner stale cookie management denied',st==401,status=st)
     st,raw,_=browser.call('/workspaces/fixture-unrelated/channels')
     observe('signed owner cannot read unrelated tenant',st==404 and b'secret-synthetic-channel' not in raw,status=st)
     meta=browser.json_call('/.well-known/oauth-authorization-server');rm=browser.json_call('/.well-known/oauth-protected-resource/mcp')
@@ -220,6 +244,7 @@ def main():
     if safe_error not in ['not_found','forbidden','invalid_request','unavailable','conflict','invalid_input']:safe_error=None
     observe('actual owner grant create',sc==201,status=sc,preconditions=before,domainError=safe_error,grantRowsAfter=fetch('SELECT count(*) FROM delegations')[0][0])
     grant=json.loads(raw)['grantId'];require(isinstance(grant,str) and grant,'grant missing')
+    m=browser.json_call(management);observe('owner durable management lists only own bound client and grant',len(m['clients'])==1 and m['clients'][0]['actorId']==actor and len(m['grants'])==1 and m['grants'][0]['grantId']==grant and m['grants'][0]['channelCount'] is None and m['grants'][0]['state']=='active' and foreign_actor not in json.dumps(m) and foreign_grant not in json.dumps(m) and owner not in json.dumps(m))
     ch=browser.json_call(base+'/channels','POST',{'path':'integration'});observe('actual owner channel create',ch['channel']['path']=='integration')
     def request(method,target,body=None,headers=None):return bench.request(port,target,method,body,headers or {},30)
     def form(path,data,auth=False):
@@ -309,6 +334,7 @@ def main():
     s,out,_,_=rpc(initial_full,'tools/list');observe('MCP revoked initial bearer denied',s==401 and 'result' not in out,status=s)
     s,b,_=renew_form(refresh_by_access[full]);observe('explicitly revoked refresh denied',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
     s,_,_=browser.call('/api/grants/revoke','POST',{'workspaceId':ws,'grantId':grant});observe('actual owner grant revoke',s==204,status=s)
+    m=browser.json_call(management);observe('owner management durable revoked grant persists after reload',len(m['grants'])==1 and m['grants'][0]['grantId']==grant and m['grants'][0]['state']=='revoked' and m['grants'][0]['scopes']==['board:read','message:write'])
     s,out,_,_=rpc(read,'tools/list');observe('MCP grant-revoked bearer denied',s==401 and 'result' not in out,status=s)
     observe('no additional mutation after revocation',fetch("SELECT count(*) FROM events WHERE kind='message.created'")==[(1,)] and fetch('SELECT count(*) FROM messages')==[(1,)])
    observe('native graceful shutdown',proc.returncode==0,exit=proc.returncode)
