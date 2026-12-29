@@ -1,0 +1,7 @@
+# Explicit versions verified in A5; no AS HTTP server dependency.
+Authlib==1.10.0
+joserfc==1.8.0
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+typing_extensions==4.16.0

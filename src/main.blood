@@ -1,9 +1,7 @@
 namespace board
 
-fn not_integrated() -> u8 { 70 }
-
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native } {
         match board.runtime.config.load_host() {
             .Valid(config) => {
                 if config.server is .Some(server) {
@@ -43,9 +41,14 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                             70u8
                         },
                     }
+                } else if config.command==board.runtime.config.Command.BootstrapOwner {
+                    board.runtime.server.bootstrap(config)?
                 } else {
-                    std.sys.Stdio.write_err_bytes("Board runtime not integrated; refusing startup.\n")?
-                    not_integrated()
+                    let signals=std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
+                    defer {signals.close() ?? ()}
+                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,board.runtime.server.Routes} {
+                        board.runtime.server.serve(config)?
+                    }
                 }
             },
             .Invalid(errors) => {
@@ -56,6 +59,3 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     }
 }
 
-test "unintegrated runtime fails closed" {
-    assert not_integrated() == 70
-}

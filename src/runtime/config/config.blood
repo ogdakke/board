@@ -2,7 +2,7 @@ namespace board.runtime.config
 
 // R1 ownership: parse and validate only. Never open providers or create data paths.
 @derive(std.Eq, std.Show, Copy)
-pub enum Command { Serve, CheckConfig, Migrate }
+pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner }
 
 @derive(std.Show, Copy, std.Eq)
 pub enum Mode { Single, Shared }
@@ -43,6 +43,7 @@ pub struct GoogleConfig {
     pub client_secret: std.Redacted<str>,
     pub session_key: std.Redacted<str>,
     pub cursor_key: std.Redacted<str>,
+    pub provider_root: str,
 }
 @derive(Copy)
 pub struct UploadConfig {
@@ -92,7 +93,7 @@ pub enum LoadResult {
 priv struct Field {
     key: str, env: str, low: u64, high: u64,
 }
-priv const FIELDS: [Field; 27] = [
+priv const FIELDS: [Field; 28] = [
     Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
@@ -120,6 +121,7 @@ priv const FIELDS: [Field; 27] = [
     Field { key: "upload.max_concurrent", env: "BOARD_UPLOAD_MAX_CONCURRENT", low: 1, high: 128 },
     Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
     Field { key: "auth.provider", env: "BOARD_AUTH_PROVIDER", low: 0, high: 0 },
+    Field { key: "auth.provider_root", env: "BOARD_AUTH_PROVIDER_ROOT", low: 0, high: 0 },
 ]
 
 priv const SECRET_NAMES: [str; 7] = [
@@ -453,7 +455,9 @@ priv fn google_config(m: Map<str,str>, e: Map<str,str>, cwd: str) -> GoogleConfi
     if !valid_auth_key(cursor_key) { fail err("CONFIG_INVALID","auth.cursor_key") }
     // Canonical encoding is unique; compare for configuration equality only, not auth.
     if session_key == cursor_key { fail err("CONFIG_CONFLICT","auth.cursor_key") }
-    GoogleConfig { client_id, client_secret: std.Redacted.new(client_secret), session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key) }
+    let provider_root = value(m,"auth.provider_root","/opt/board/providers")
+    if !std.path.is_abs(provider_root) || std.path.normalize(provider_root)!=provider_root || provider_root=="/" { fail err("CONFIG_INVALID","auth.provider_root") }
+    GoogleConfig { client_id, client_secret: std.Redacted.new(client_secret), session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key), provider_root }
 }
 priv struct ParsedArgs { command: Command, path: Option<str> }
 priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
@@ -476,6 +480,7 @@ priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
                 "serve" => Command.Serve,
                 "check-config" => Command.CheckConfig,
                 "migrate" => Command.Migrate,
+                "bootstrap-owner" => Command.BootstrapOwner,
                 _ => fail err("CLI_USAGE","command"),
             }
         }

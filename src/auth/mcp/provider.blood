@@ -1,0 +1,155 @@
+namespace board.auth.mcp
+
+// Private worker boundary only. The coordinator supplies a transaction-bound
+// store layer implementing authoritative C3/C4/A2/A4 checks, not HTTP inputs.
+// This port never receives raw bearer/code/consent handles or generic SQL.
+// `call` only receives fixed commands from the packaged trusted helper.
+pub service Store default Store.Unavailable {
+    fn call(operation: str, arguments: std.json.Value) -> Option<std.json.Value>;
+    fn abort();
+}
+pub layer Store.Unavailable: Store {
+    fn call(_operation: str, _arguments: std.json.Value) -> Option<std.json.Value> { .None }
+    fn abort() {}
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub origin: str,
+    pub local_development: bool,
+    pub token_ttl: u64,
+}
+// Absolute trusted installed executable/script paths. No caller-supplied path.
+pub struct Installation { pub python: str, pub helper: str }
+@derive(Copy)
+pub enum Operation { AuthorizationMetadata, ResourceMetadata, Preview, Authorize, Token, Revoke, Authenticate }
+@derive(Copy)
+pub enum Error { InvalidInput, AuthUnavailable }
+@derive(std.Json)
+priv struct Command {
+    version: u64,
+    operation: str,
+    config: Config,
+    arguments: std.json.Value,
+}
+@derive(std.Json)
+priv struct StoreReply { ok: bool, value: std.json.Value }
+priv const cap: u64 = 131072u64;
+priv const timeout: u64 = 20_000_000_000u64;
+
+pub fn Operation.wire(op: Operation) -> str {
+    match op {
+        .AuthorizationMetadata => "as_metadata", .ResourceMetadata => "resource_metadata",
+        .Preview => "preview", .Authorize => "authorize", .Token => "token",
+        .Revoke => "revoke", .Authenticate => "authenticate",
+    }
+}
+priv fn allowed(op: str) -> bool {
+    match op {
+        "begin" | "commit" | "rollback" | "clock" | "client" | "current_grant" |
+        "consume_consent" | "save_code" | "code" | "consume_code_and_issue" |
+        "revoke_code_tokens" | "credential" | "revoke_credential" => true,
+        _ => false,
+    }
+}
+priv fn str_field(v: std.json.Value, key: str) -> str fails { Error } {
+    let x = try { v.get(key)? } catch { _ => fail Error.AuthUnavailable }
+    match x.as_str() { .Some(s) => s, .None => fail Error.AuthUnavailable }
+}
+priv fn field(v: std.json.Value, key: str) -> std.json.Value fails { Error } {
+    try { v.get(key)? } catch { _ => fail Error.AuthUnavailable }
+}
+priv fn frame(mut child: std.sys.PipeChild) -> std.json.Value needs { std.sys.Process } fails { Error } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        let count = try { child.read_some(mut data)? } catch { _ => fail Error.AuthUnavailable }
+        if count == 0u64 || data.len() > cap { fail Error.AuthUnavailable }
+        // Child waits after every store frame. Reject trailing/surplus frames.
+        for i in 0u64..data.len() {
+            if data.byte(i) == 10u8 {
+                if i + 1u64 != data.len() { fail Error.AuthUnavailable }
+                return try { std.json.Value.parse_bytes(data.view_of())? } catch { _ => fail Error.AuthUnavailable }
+            }
+        }
+    }
+}
+priv fn reply(mut child: std.sys.PipeChild, value: std.json.Value) needs { std.sys.Process } fails { Error } {
+    let s = std.json.encode(StoreReply { ok: true, value: value.clone() })
+    s.push("\n")
+    if s.len() > cap { fail Error.AuthUnavailable }
+    try { child.write_all(s)? } catch { _ => fail Error.AuthUnavailable }
+}
+
+// Native caller runs in a bounded worker, not reactor. The layer must commit
+// durable transaction before acknowledging commit, and roll back on abort.
+// Any malformed frame, unexpected tx order, helper crash, or timeout kills and
+// reaps the helper and invokes idempotent abort; never return token on unknown
+// commit. Config and opaque provider arguments originate only from trusted H2/M2.
+pub fn invoke(installation: Installation, config: Config, operation: Operation, arguments: std.json.Value) -> std.json.Value needs { std.sys.Process, Store } fails { Error } {
+    if !installation.python.starts_with("/") || !installation.helper.starts_with("/") || !arguments.is_object() {
+        fail Error.InvalidInput
+    }
+    let payload = std.json.encode(Command { version: 1u64, operation: operation.wire(), config: config.clone(), arguments: arguments.clone() })
+    payload.push("\n")
+    if payload.len() > cap { fail Error.InvalidInput }
+    let cmd = std.sys.command(installation.python)
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, installation.helper)
+    cmd.env = .Some(Vec.new<str>())
+    cmd.stderr = std.sys.Stream.Null
+    std.sys.timeout(mut cmd, timeout)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { _ => fail Error.AuthUnavailable }
+    let active = false
+    let began = false
+    let count = 0u64
+    let handled: Result<std.json.Value,Error> = try {
+        try { child.write_all(payload)? } catch { _ => fail Error.AuthUnavailable }
+        let value: std.json.Value = loop {
+            let msg = frame(mut child)?
+            count += 1u64
+            if count > 97u64 { fail Error.AuthUnavailable }
+            if !msg.is_object() || msg.len() != 3u64 { fail Error.AuthUnavailable }
+            let kind = str_field(msg,"kind")?
+            if kind == "result" {
+                if active || !(field(msg,"ok")?.as_bool() ?? false) { fail Error.AuthUnavailable }
+                break field(msg,"value")?
+            }
+            if kind != "store" { fail Error.AuthUnavailable }
+            let op = str_field(msg,"operation")?
+            let args = field(msg,"arguments")?
+            if !allowed(op) || !args.is_object() { fail Error.AuthUnavailable }
+            if op == "begin" {
+                if active || began || args.len() != 0u64 { fail Error.AuthUnavailable }
+                // Mark before dispatch so failure still invokes abort.
+                active = true
+                began = true
+            } else if !active { fail Error.AuthUnavailable }
+            let answer = match Store.call(op,args) { .Some(v) => v, .None => fail Error.AuthUnavailable }
+            if op == "commit" || op == "rollback" { active = false }
+            reply(mut child,answer)?
+        }
+        .Ok(value)
+    } catch { e => .Err(e) }
+    match handled {
+        .Err(e) => {
+            child.abort()
+            Store.abort()
+            fail e
+        },
+        .Ok(value) => {
+            child.close_stdin()
+            let extra = std.bytes.Bytes.new()
+            let more = try { child.read_some(mut extra)? } catch { _ => { child.abort(); Store.abort(); fail Error.AuthUnavailable } }
+            if more != 0u64 { child.abort(); Store.abort(); fail Error.AuthUnavailable }
+            let status = try { child.close_exit()? } catch { _ => {
+                Store.abort()
+                fail Error.AuthUnavailable
+            } }
+            if !(status is std.sys.Exit.Code { code: 0u8 }) {
+                Store.abort()
+                fail Error.AuthUnavailable
+            }
+            value
+        },
+    }
+}

@@ -1,0 +1,294 @@
+namespace board.api.admin
+
+pub struct Config {
+    pub installation: board.auth.google.Installation,
+    pub google: board.auth.google.Config,
+    // Coordinator supplies only the operations actually registered and tested.
+    pub operations: Vec<str>,
+}
+
+pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
+    b.add_with_plan(.Get,"/api/session",21001u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/auth/google/start",21002u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Get,"/auth/google/callback",21003u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/auth/logout",21004u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/auth/google/link",21005u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/api/invitations/issue",21006u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/invitations/revoke",21007u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+}
+
+priv enum SingleHeader { Missing, Invalid, Value { value:str } }
+priv fn headers(req:http.Request,sought:str) -> SingleHeader {
+    let bytes:[u8]=req.rx.view_of()
+    let span=req.head.headers
+    let at=span.off.to_u64()
+    let end=at+span.len.to_u64()
+    if end>bytes.len() {return .Invalid}
+    let result:SingleHeader=.Missing
+    while at<end {
+        let e=at
+        while e<end && bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end || bytes[e+1u64]!=10u8 {return .Invalid}
+        let colon=at
+        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return .Invalid}
+        let name=std.text.from_utf8_slice(bytes[at..colon]) ?? return .Invalid
+        if name.eq_ignore_ascii_case(sought) {
+            if !(result is .Missing) {return .Invalid}
+            let begin=colon+1u64
+            let last=e
+            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
+            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
+            let value=std.text.from_utf8_slice(bytes[begin..last]) ?? return .Invalid
+            result=.Value {value}
+        }
+        at=e+2u64
+    }
+    result
+}
+priv fn single(req:http.Request,key:str) -> Option<str> {
+    match headers(req,key) {.Value {value}=>.Some(value.clone()),_=>.None}
+}
+priv fn need(v:Option<str>) -> str fails {board.auth.accounts.Error} {
+    let .Some(s)=v else {fail board.auth.accounts.Error.InvalidInput}
+    if s.len()==0u64 {fail board.auth.accounts.Error.InvalidInput}
+    s.clone()
+}
+priv fn opaque(s:str) -> bool {
+    if s.len()<32u64 || s.len()>256u64 {return false}
+    let bytes:[u8]=s
+    for c in bytes {
+        if !((c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||(c>=48u8 && c<=57u8)||c==45u8||c==95u8) {return false}
+    }
+    true
+}
+priv fn cookie(req:http.Request,key:str) -> Option<str> fails {board.auth.accounts.Error} {
+    match headers(req,"cookie") {
+        .Missing=>.None,
+        .Invalid=>fail board.auth.accounts.Error.InvalidInput,
+        .Value {value}=>{
+            let out:Option<str>=.None
+            let bytes:[u8]=value
+            let at=0u64
+            while at<bytes.len() {
+                let end=std.bytes.find_byte(bytes,at,bytes.len(),';')
+                let begin=at
+                while begin<end && bytes[begin]==32u8 {begin+=1u64}
+                let eq=std.bytes.find_byte(bytes,begin,end,'=')
+                let name=std.text.from_utf8_slice(bytes[begin..eq]) ?? ""
+                if name==key {
+                    if !(out is .None) || eq==end {fail board.auth.accounts.Error.InvalidInput}
+                    let raw=std.text.from_utf8_slice(bytes[eq+1u64..end]) ?? ""
+                    if !opaque(raw) {fail board.auth.accounts.Error.InvalidCredential}
+                    out=.Some(raw)
+                }
+                at=end+1u64
+            }
+            out
+        },
+    }
+}
+
+priv fn name(c:Config,kind:str) -> str {
+    // Loopback local development is a separate origin & separate cookie names.
+    // Secure production prefix and attributes are unconditional otherwise.
+    if c.google.local_development && c.google.public_origin.starts_with("http://127.0.0.1:") {
+        "board-local-${kind}"
+    } else {"__Host-board-${kind}"}
+}
+priv fn cookie_line(c:Config,kind:str,value:str,max_age:u64) -> str {
+    let secure=if c.google.local_development && c.google.public_origin.starts_with("http://127.0.0.1:") {""} else {"; Secure"}
+    "Set-Cookie: ${name(c,kind)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${max_age}${secure}\r\n"
+}
+priv fn safety() -> str {
+    "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nVary: Origin\r\n"
+}
+priv fn cat(a:str,b:str) -> str {let out=a.clone();out.push(b);out}
+priv fn reply(status:u16,body:str="",extra:str="") -> http.Response {
+    http.Response {status,content_type:"application/json",headers:cat(safety(),extra),body:if body.len()==0u64 {http.Body.Empty} else {http.Body.Text(body.clone())}}
+}
+priv fn error(e:board.auth.accounts.Error) -> http.Response {
+    let code=board.auth.accounts.error_code(e)
+    reply(board.auth.accounts.http_status(e),cat(cat("{\"error\":\"",code),"\"}"))
+}
+priv fn redirect(c:Config,ok:bool,extra:str="") -> http.Response {
+    let path=if ok {"/board/workspaces"} else {"/board/sign-in?login=failed"}
+    reply(303u16,"",cat(cat("Location: ${path}\r\n",cookie_line(c,"login","",0u64)),extra))
+}
+priv fn require_origin(c:Config,req:http.Request) -> str fails {board.auth.accounts.Error} {
+    let origin=single(req,"origin") ?? ""
+    if origin!=c.google.public_origin {fail board.auth.accounts.Error.Forbidden}
+    if headers(req,"sec-fetch-site") is .Value {value} {
+        if value!="same-origin" {fail board.auth.accounts.Error.Forbidden}
+    }
+    origin
+}
+priv fn json<T:std.Json>(req:http.Request) -> T fails {board.auth.accounts.Error} {
+    if single(req,"content-type")!=.Some("application/json") || req.body_bytes().len()>8192u64 || !(headers(req,"content-encoding") is .Missing) {
+        fail board.auth.accounts.Error.InvalidInput
+    }
+    try {std.json.decode_bytes<T>(req.body_bytes())?} catch {_=>fail board.auth.accounts.Error.InvalidInput}
+}
+priv fn csrf(req:http.Request) -> str fails {board.auth.accounts.Error} {
+    let token=need(single(req,"x-board-csrf"))?
+    if !opaque(token) {fail board.auth.accounts.Error.Forbidden}
+    token
+}
+priv fn session_token(c:Config,req:http.Request) -> str fails {board.auth.accounts.Error} {
+    cookie(req,name(c,"session"))? ?? ""
+}
+
+// Domain HTTP uses these exact same cookie/CSRF parsers; never use client principal.
+pub fn authenticate(c:Config,req:http.Request,unsafe_verb:bool) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let token=session_token(c,req)?
+    if unsafe_verb {
+        board.auth.accounts.authenticate_unsafe(c.installation,c.google,token,csrf(req)?,require_origin(c,req)?)?
+    } else {
+        board.auth.accounts.authenticate_browser(c.installation,c.google,token)?
+    }
+}
+
+@derive(std.Json)
+priv struct SignedOut {state:str,@std.Json(rename:"signInUrl") sign_in_url:str,csrf:str}
+@derive(std.Json)
+priv struct Actor {id:str,name:str,kind:str}
+@derive(std.Json)
+priv struct Workspace {id:str,name:str,@std.Json(rename:"apiBase") api_base:str,operations:Vec<str>}
+@derive(std.Json)
+priv struct SignedIn {state:str,actor:Actor,workspaces:Vec<Workspace>,csrf:str,@std.Json(rename:"signOutUrl") sign_out_url:str}
+@derive(std.Json)
+priv struct Start {enrollment:str,token:Option<str>,@std.Json(rename:"workspaceId") workspace_id:Option<str>}
+@derive(std.Json)
+priv struct Begin {@std.Json(rename:"authorizationUrl") authorization_url:str}
+@derive(std.Json)
+priv struct Invite {@std.Json(rename:"workspaceId") workspace_id:str,role:str,email:Option<str>,issuer:Option<str>,subject:Option<str>}
+@derive(std.Json)
+priv struct Revoke {@std.Json(rename:"workspaceId") workspace_id:str,@std.Json(rename:"invitationId") invitation_id:str}
+@derive(std.Json)
+priv struct InviteResult {@std.Json(rename:"invitationId") invitation_id:str,token:str,@std.Json(rename:"expiresMs") expires_ms:i64}
+
+priv fn signed_out(c:Config) -> http.Response needs {std.sys.Process,board.auth.trust.Native} fails {board.auth.accounts.Error} {
+    let binding=try {board.auth.trust.new_token()?} catch {_=>fail board.auth.accounts.Error.AuthUnavailable}
+    if !opaque(binding) {fail board.auth.accounts.Error.AuthUnavailable}
+    reply(200u16,std.json.encode(SignedOut {state:"signedOut",sign_in_url:"/auth/google/start",csrf:binding.clone()}),cookie_line(c,"preauth",binding,600u64))
+}
+
+priv fn session(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    // Cross-site JS cannot read the response (no CORS); reject even if an Origin
+    // is supplied, so same-origin is mandatory for exposing synchronizer tokens.
+    if headers(req,"origin") is .Value {value} {if value!=c.google.public_origin {fail board.auth.accounts.Error.Forbidden}}
+    if headers(req,"origin") is .Invalid {fail board.auth.accounts.Error.Forbidden}
+    if headers(req,"sec-fetch-site") is .Value {value} {if value!="same-origin" && value!="none" {fail board.auth.accounts.Error.Forbidden}}
+    let token=session_token(c,req)?
+    let .Some(proof)=cookie(req,name(c,"csrf"))? else {return signed_out(c)?}
+    let p=try {board.auth.accounts.authenticate_unsafe(c.installation,c.google,token,proof,c.google.public_origin)?} catch {
+                board.auth.accounts.Error.AuthRequired=>return signed_out(c)?,
+        board.auth.accounts.Error.InvalidCredential=>return signed_out(c)?,
+        board.auth.accounts.Error.ExpiredCredential=>return signed_out(c)?,
+        board.auth.accounts.Error.RevokedCredential=>return signed_out(c)?,
+        board.auth.accounts.Error.Forbidden=>fail board.auth.accounts.Error.Forbidden,
+        _=>fail board.auth.accounts.Error.AuthUnavailable,
+    }
+    let actor=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Actor {
+        let .Some(actor)=board.db.sqlite.global_actor(g,p.actor_id)? else {fail board.auth.accounts.Error.InvalidCredential}
+        if !actor.active || actor.kind!="human" || actor.user_id!=.Some(p.user_id.clone()) {fail board.auth.accounts.Error.RevokedCredential}
+        Actor {id:actor.actor_id.clone(),name:actor.display_name.clone(),kind:"person"}
+    })?
+    let ws:Vec<Workspace>=Vec.new()
+    let after=""
+    for _ in 0u64..10u64 {
+        let page=board.auth.accounts.list_user_workspaces(p,after,100i64)?
+        for w in page.view_of() {
+            ws.push(Workspace {id:w.workspace_id.clone(),name:w.display_name.clone(),api_base:"/workspaces/${w.workspace_id}",operations:c.operations.clone()})
+            after=w.workspace_id.clone()
+        }
+        if page.len()<100u64 {break}
+        if ws.len()>=1000u64 {fail board.auth.accounts.Error.AuthUnavailable}
+    }
+    let data=SignedIn {state:"signedIn",actor,workspaces:ws,csrf:proof.clone(),sign_out_url:"/auth/logout"}
+    reply(200u16,std.json.encode(data))
+}
+
+priv fn begin(c:Config,b:board.auth.accounts.BeginLogin) -> http.Response fails {board.auth.accounts.Error} {
+    if !opaque(b.browser_binding) {fail board.auth.accounts.Error.AuthUnavailable}
+    reply(200u16,std.json.encode(Begin {authorization_url:b.authorization_url.clone()}),cat(cookie_line(c,"login",b.browser_binding,600u64),cookie_line(c,"preauth","",0u64)))
+}
+
+priv fn callback(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if req.query().len()>8192u64 {fail board.auth.accounts.Error.InvalidInput}
+    let raw=std.text.from_utf8_slice(req.query()) ?? ""
+    let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail board.auth.accounts.Error.InvalidInput}
+    let returned_state:Option<str>=.None
+    let code:Option<str>=.None
+    for (k,v) in pairs {
+        if k=="error" {fail board.auth.accounts.Error.InvalidCredential}
+        if k=="state" {
+            if !(returned_state is .None) {fail board.auth.accounts.Error.InvalidInput}
+            returned_state=.Some(v.clone())
+        }
+        if k=="code" {
+            if !(code is .None) {fail board.auth.accounts.Error.InvalidInput}
+            code=.Some(v.clone())
+        }
+    }
+    let binding=need(cookie(req,name(c,"login"))?)?
+    let s=board.auth.accounts.finish_login(c.installation,c.google,need(returned_state)?,binding,need(code)?,cookie(req,name(c,"session"))?)?
+    if !opaque(s.session_handle) || !opaque(s.csrf_token) {fail board.auth.accounts.Error.AuthUnavailable}
+    redirect(c,true,cat(cookie_line(c,"session",s.session_handle,86400u64),cookie_line(c,"csrf",s.csrf_token,86400u64)))
+}
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
+    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 {
+        if req.body_bytes().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
+    }
+    match req.route_id {
+        21001u32=>session(c,req)?,
+        21002u32=>{
+            let _=require_origin(c,req)?
+            let token=csrf(req)?
+            if cookie(req,name(c,"preauth"))?!=.Some(token) {fail board.auth.accounts.Error.Forbidden}
+            let input=json<Start>(req)?
+            let enrollment:board.auth.accounts.Enrollment=match input.enrollment {
+                "existing"=>{if !(input.token is .None) || !(input.workspace_id is .None) {fail board.auth.accounts.Error.InvalidInput};.ExistingOnly},
+                "invite"=>.Invite {workspace_id:need(input.workspace_id)?,token:need(input.token)?},
+                "bootstrap"=>{if !(input.workspace_id is .None) {fail board.auth.accounts.Error.InvalidInput};.Bootstrap {token:need(input.token)?}},
+                _=>fail board.auth.accounts.Error.InvalidInput,
+            }
+            begin(c,board.auth.accounts.start_sign_in(c.installation,c.google,enrollment)?)?
+        },
+        21003u32=>callback(c,req)?,
+        21004u32=>{
+            board.auth.accounts.revoke_session(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?)?
+            reply(204u16,"",cat(cat(cookie_line(c,"session","",0u64),cookie_line(c,"csrf","",0u64)),cookie_line(c,"login","",0u64)))
+        },
+        21005u32=>begin(c,board.auth.accounts.start_link(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?)?)?,
+        21006u32=>{
+            let i=json<Invite>(req)?
+            let issued=board.auth.accounts.issue_invitation(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?,i.workspace_id,i.role,board.db.sqlite.InvitationTarget {issuer:i.issuer,subject:i.subject,verified_email:i.email})?
+            reply(201u16,std.json.encode(InviteResult {invitation_id:issued.invitation_id,token:issued.token,expires_ms:issued.expires_ms}))
+        },
+        21007u32=>{
+            let i=json<Revoke>(req)?
+            board.auth.accounts.revoke_invitation(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?,i.workspace_id,i.invitation_id)?
+            reply(204u16)
+        },
+        _=>reply(404u16),
+    }
+}
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    // All callback failures (including provider error/DB failure) clear
+    // binding and immediately redirect to a clean same-origin target.
+    try {handle_inner(c,req)?} catch {
+        board.auth.accounts.Error.AuthRequired=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.AuthRequired)},
+        board.auth.accounts.Error.InvalidCredential=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.InvalidCredential)},
+        board.auth.accounts.Error.ExpiredCredential=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.ExpiredCredential)},
+        board.auth.accounts.Error.RevokedCredential=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.RevokedCredential)},
+        board.auth.accounts.Error.LoginReplay=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.LoginReplay)},
+        board.auth.accounts.Error.NotFound=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.NotFound)},
+        board.auth.accounts.Error.Forbidden=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.Forbidden)},
+        board.auth.accounts.Error.Conflict=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.Conflict)},
+        board.auth.accounts.Error.InvalidInput=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.InvalidInput)},
+        board.auth.accounts.Error.AuthUnavailable=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.AuthUnavailable)},
+        _=>if req.route_id==21003u32 {redirect(c,false)} else {error(board.auth.accounts.Error.AuthUnavailable)},
+    }
+}

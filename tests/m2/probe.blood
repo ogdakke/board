@@ -1,0 +1,198 @@
+namespace m2_probe
+
+// This executable is test-only. Never register the synthetic backend in Board.
+fn obj(raw: str) -> std.json.Value { std.json.decode<std.json.Value>(raw) ?? .Null }
+fn valid_object(v: std.json.Value) -> bool { v.is_object() }
+fn descriptor(name: str) -> board.mcp.protocol.Method {
+    board.mcp.protocol.Method {
+        name:name.clone(), handler_key:name.clone(), required_scope:"fixture",
+        request_schema:obj("{}"), result_schema:obj("{}"), required_capabilities:obj("{}"),
+        validate_params:valid_object, validate_result:valid_object,
+    }
+}
+fn access(key: str, all: bool) -> board.mcp.http.Verified {
+    let names: Vec<str> = if all { ["tools/list","tools/call","resources/list","resources/templates/list","resources/read","events/list","events/poll","events/stream"] } else { [] }
+    board.mcp.http.Verified {
+        credential_ref:key.clone(),
+        access:board.mcp.protocol.AccessView { principal_key:key.clone(), allowed_methods:names },
+    }
+}
+fn name_for(p: board.mcp.protocol.Request) -> str {
+    let val = p.params.get("name") ?? .Null
+    val.as_str() ?? ""
+}
+
+priv struct Entry {
+    ref: str,
+    count: u64,
+    kind: str,
+}
+priv struct FixtureState {
+    entries: Vec<Entry> = [],
+    opened: u64 = 0u64,
+    closed: u64 = 0u64,
+    invokes: u64 = 0u64,
+    revoked: bool = false,
+}
+pub struct Fixture {
+    inner: std.sync.Shared<std.sync.Mutex<FixtureState>>,
+}
+fn Fixture.new() -> Fixture {
+    Fixture { inner:std.sync.Shared.new(std.sync.Mutex.new(FixtureState {})) }
+}
+fn Fixture.release(move f: Fixture) {
+    let Fixture { inner } = move f
+    std.sync.Shared.release_with(move inner, |move m: std.sync.Mutex<FixtureState>| {
+        let _ = std.sync.Mutex.into_inner(move m)
+    })
+}
+priv layer FixtureBackend(f: Fixture): board.mcp.http.Backend {
+    fn registry() -> Option<board.mcp.protocol.Registry> {
+        try {
+            .Some(board.mcp.protocol.registry([
+                descriptor("tools/list"),descriptor("tools/call"),
+                descriptor("resources/list"),descriptor("resources/templates/list"),descriptor("resources/read"),
+                descriptor("events/list"),descriptor("events/poll"),descriptor("events/stream"),
+            ])?)
+        } catch { board.mcp.protocol.InvalidRegistry { .. } => .None }
+    }
+
+    fn authenticate(token: str, audience: str, _deadline_ns: u64) -> board.mcp.http.Auth {
+        if audience != "https://board.example.test/mcp" { return .Unavailable }
+        if token == "fixture-a" || token == "fixture-b" || token == "fixture-revoke" {
+            return .Valid { principal:access(token,true) }
+        }
+        if token == "fixture-limited" { return .Valid { principal:access(token,false) } }
+        if token == "fixture-insufficient" { return .Insufficient { required_scope:"board:read events:read" } }
+        if token == "fixture-down" { return .Unavailable }
+        .Invalid
+    }
+    fn revalidate(principal: board.mcp.http.Verified, audience: str, _deadline_ns: u64) -> board.mcp.http.Auth {
+        if audience != "https://board.example.test/mcp" { return .Unavailable }
+        if principal.credential_ref == "fixture-revoke" {
+            let revoked = std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| -> bool { s.revoked })
+            if revoked { return .Invalid }
+        }
+        .Valid { principal:access(principal.credential_ref,principal.credential_ref != "fixture-limited") }
+    }
+    fn invoke(principal: board.mcp.http.Verified, req: board.mcp.protocol.Request, _method: board.mcp.protocol.Method, _deadline_ns: u64) -> board.mcp.http.Invocation {
+        std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| { s.invokes += 1u64 })
+        if req.method == "events/stream" {
+            let ref = principal.credential_ref.clone()
+            ref.push(":")
+            match req.id {
+                .Text { value } => ref.push(value),
+                .Integer { value } => ref.push(value),
+            }
+            std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| {
+                s.entries.push(Entry { ref:ref.clone(),count:0u64,kind:name_for(req) })
+                s.opened += 1u64
+            })
+            return .Stream { producer_ref:ref }
+        }
+        if req.method == "tools/call" && name_for(req) == "oversize" {
+            let item = std.json.object()
+            item.push("text",.Str { value:std.text.repeat("x",20_000u64) })
+            return .Result { value:item.finish() }
+        }
+        .Result { value:obj("{\"content\":[{\"type\":\"text\",\"text\":\"fixture\"}]}") }
+    }
+    fn next(_principal: board.mcp.http.Verified, ref: str, req: board.mcp.protocol.Request, _deadline_ns: u64) -> board.mcp.http.StreamItem {
+        let n = std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| -> u64 {
+            for i in 0u64..s.entries.len() {
+                let entry = s.entries.get(i) ?? return 999u64
+                if entry.ref == ref {
+                    let replacement = Entry { ref:entry.ref.clone(), count:entry.count+1u64, kind:entry.kind.clone() }
+                    let prior = entry.count
+                    s.entries.set(i,replacement) ?? return 999u64
+                    return prior
+                }
+            }
+            999u64
+        })
+        if n == 0u64 {
+            return .Notification { name:"notifications/events/active", params:obj("{\"cursor\":\"fixture\",\"truncated\":false,\"heartbeatMs\":1000}") }
+        }
+        if name_for(req) == "waiting" { return .Wait }
+        if name_for(req) == "oversize" {
+            let item = std.json.object()
+            item.push("cursor",.Str { value:std.text.repeat("x",50_000u64) })
+            return .Notification { name:"notifications/events/heartbeat", params:item.finish() }
+        }
+        if name_for(req) == "revoke" {
+            std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| { s.revoked = true })
+            return .Notification { name:"notifications/events/event", params:obj("{\"eventId\":\"secret-event-not-to-leak\",\"name\":\"fixture\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":{},\"cursor\":\"x\"}") }
+        }
+        if n == 1u64 {
+            return .Notification { name:"notifications/events/heartbeat", params:obj("{\"cursor\":\"fixture-2\"}") }
+        }
+        .Complete { result:obj("{}") }
+    }
+    fn close(ref: str) {
+        std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| {
+            for i in 0u64..s.entries.len() {
+                let entry = s.entries.get(i) ?? return
+                if entry.ref == ref {
+                    let _ = s.entries.try_remove(i)
+                    s.closed += 1u64
+                    return
+                }
+            }
+        })
+    }
+}
+priv layer ProbeStats(f: Fixture, state: board.mcp.http.TransportState): http.Exchange needs { http.Exchange } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut b)?
+        b.add(.Get,"/test-stats",40001u32)?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if req.route_id == 40001u32 {
+            let counts = std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| -> Vec<u64> {
+                [s.opened,s.closed,s.invokes,s.entries.len()]
+            })
+            counts.push(state.active_count())
+            return .Reply(http.Response.json(200u16,counts))
+        }
+        http.Exchange.handle(meta,mut req,body)
+    }
+    ..
+}
+
+pub fn main() -> u8 fails { std.sys.IoError,http.RouteConflict,board.mcp.http.InvalidSettings } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        let args = std.os.args()
+        if args.len() < 1u64 || args.len() > 2u64 { return 64u8 }
+        let port = std.num.parse_u64(args[0]) ?? 0u64
+        if port < 1024u64 || port > 65535u64 { return 64u8 }
+        let config = board.mcp.http.Config.new(board.mcp.http.Settings {
+            public_origin:"https://board.example.test",trusted_origins:["https://agent.example.test"],
+            max_body_bytes:8192u64,max_response_bytes:8192u64,
+            max_rate_subjects:16u64,requests_per_minute:40u64,max_streams:4u64,max_streams_per_subject:1u64,
+            heartbeat_ms:200u64,request_ms:2000u64,stream_ms:5000u64,
+        })?
+        let state = board.mcp.http.TransportState.new()
+        defer state.release()
+        let f = Fixture.new()
+        defer f.release()
+        let sig = std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
+        defer { sig.close() ?? () }
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+            port:port.to_u16(),drain_ms:500u64,tick_ms:.Some(20u64),
+            config:http.Config { max_body:8192u64,max_head:8192u64,idle_ms:2000u64,write_ms:3000u64 },
+        })?
+        defer handle.release()
+        if args.len() == 2u64 && args[1] == "deny" {
+            provide { board.mcp.http.Backend.Unavailable, board.mcp.http.ExchangeLayer(config,state) } {
+                defer state.shutdown()
+                server.run_on_signals(sig)?
+            }
+        } else {
+            provide { FixtureBackend(f),board.mcp.http.ExchangeLayer(config,state),ProbeStats(f,state) } {
+                defer state.shutdown()
+                server.run_on_signals(sig)?
+            }
+        }
+        0u8
+    }
+}

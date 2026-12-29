@@ -127,14 +127,17 @@ priv fn google_error(e: board.auth.google.Error) -> Error {
     }
 }
 
-priv fn random(installation: board.auth.google.Installation, config: board.auth.google.Config) -> str needs { std.sys.Process } fails { Error } {
-    try { board.auth.google.new_browser_binding(installation,config)? } catch { e => fail google_error(e) }
+// A0 uses maintained OpenSSL CSPRNG and SHA-256 over exactly the
+// canonical 43-character token ASCII as A1. Keep all existing digests,
+// expiry, audience, session and CSRF transaction checks unchanged.
+priv fn random(_installation: board.auth.google.Installation, _config: board.auth.google.Config) -> str needs { board.auth.trust.Native } fails { Error } {
+    try { board.auth.trust.new_token()? } catch { _=>fail Error.AuthUnavailable }
 }
 
-priv fn digest(installation: board.auth.google.Installation, config: board.auth.google.Config, token: str) -> str needs { std.sys.Process } fails { Error } {
-    try { board.auth.google.digest_state(installation,config,token)? } catch { e => match e {
-        .AuthUnavailable => fail Error.AuthUnavailable,
-        _ => fail Error.InvalidCredential,
+priv fn digest(_installation: board.auth.google.Installation, _config: board.auth.google.Config, token: str) -> str needs { board.auth.trust.Native } fails { Error } {
+    try { board.auth.trust.token_digest(token)? } catch { e=>match e {
+        .InvalidInput=>fail Error.InvalidCredential,
+        _=>fail Error.AuthUnavailable,
     } }
 }
 
@@ -143,7 +146,7 @@ priv fn valid_id(id:str) -> bool {
     true
 }
 
-priv fn session_tokens(installation:board.auth.google.Installation,config:board.auth.google.Config) -> SessionTokens needs {std.sys.Process} fails {Error} {
+priv fn session_tokens(installation:board.auth.google.Installation,config:board.auth.google.Config) -> SessionTokens needs {std.sys.Process,board.auth.trust.Native} fails {Error} {
     let token=random(installation,config)?
     let csrf=random(installation,config)?
     SessionTokens {
@@ -155,7 +158,7 @@ priv fn session_tokens(installation:board.auth.google.Installation,config:board.
     }
 }
 
-priv fn account_ids(installation:board.auth.google.Installation,config:board.auth.google.Config) -> AccountIds needs {std.sys.Process} fails {Error} {
+priv fn account_ids(installation:board.auth.google.Installation,config:board.auth.google.Config) -> AccountIds needs {std.sys.Process,board.auth.trust.Native} fails {Error} {
     AccountIds { user_id:random(installation,config)?,actor_id:random(installation,config)?,membership_id:random(installation,config)?,workspace_id:random(installation,config)? }
 }
 
@@ -193,16 +196,16 @@ priv fn require_recent(scope:board.db.sqlite.GlobalScope, v:Validated) fails {Er
     if v.session.issued_ms>now || now-v.session.issued_ms>=reauth_ms { fail Error.Forbidden }
 }
 
-priv fn require_csrf(v:Validated,csrf_digest:str) fails {Error} {
+priv fn require_csrf(v:Validated,csrf_digest:str) needs {board.auth.trust.Native} fails {Error} {
     // SHA-256 digest of a 256-bit opaque handle; raw CSRF bytes never in DB.
     // The D1 session snapshot and exact stored digest are authoritative.
-    if v.session.csrf_digest!=csrf_digest { fail Error.Forbidden }
+    if !board.auth.trust.same_digest(v.session.csrf_digest,csrf_digest) { fail Error.Forbidden }
 }
 
 // Browser request authentication may advance idle expiry but never absolute
 // expiry, credential roles or issued-at. All access-control writes must use
 // revalidate_workspace within the *same* subsequent domain write transaction.
-pub fn authenticate_browser(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str) -> Principal needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn authenticate_browser(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str) -> Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if session_handle.len==0u64 { fail Error.AuthRequired }
     let h=digest(installation,config,session_handle)?
     let audience=session_audience(config)
@@ -220,7 +223,7 @@ pub fn authenticate_browser(installation:board.auth.google.Installation,config:b
 
 // H2 calls this for any cookie-authenticated unsafe verb. Origin comes from
 // HTTP transport header, expected origin only from server configuration.
-pub fn authenticate_unsafe(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> Principal needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn authenticate_unsafe(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if origin!=config.public_origin { fail Error.Forbidden }
     if session_handle.len==0u64 { fail Error.AuthRequired }
     let h=digest(installation,config,session_handle)?
@@ -249,7 +252,7 @@ pub fn revalidate_workspace(scope:board.db.sqlite.Scope, principal:Principal) ->
     })?
 }
 
-pub fn revoke_session(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn revoke_session(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if origin!=config.public_origin { fail Error.Forbidden }
     let handle_digest=digest(installation,config,session_handle)?
     let csrf=digest(installation,config,csrf_token)?
@@ -271,7 +274,7 @@ priv fn issue(scope:board.db.sqlite.GlobalScope,config:board.auth.google.Config,
     IssuedSession { principal:Principal { user_id:uid.clone(),actor_id:actor_id.clone(),credential_id:t.credential_id.clone(),audience:audience,scopes_json:browser_scopes,expires_ms:exp,credential_digest:t.session_digest.clone() },session_handle:t.session_handle.clone(),csrf_token:t.csrf_token.clone() }
 }
 
-priv fn enrollment_ref(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> EnrollmentRef needs {std.sys.Process} fails {Error} {
+priv fn enrollment_ref(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> EnrollmentRef needs {std.sys.Process,board.auth.trust.Native} fails {Error} {
     match enrollment {
         .ExistingOnly => EnrollmentRef { kind:.None,digest:.None,workspace_id:.None },
         .Invite { workspace_id,token } => {
@@ -295,7 +298,7 @@ priv fn provider_attempt(a:board.db.sqlite.LoginAttempt) -> board.auth.google.At
     board.auth.google.Attempt { attempt_id:a.attempt_id.clone(),state_digest:a.state_digest.clone(),nonce_digest:a.nonce_digest.clone(),browser_binding_digest:a.browser_binding_digest.clone(),pkce_verifier_encrypted:a.encrypted_verifier.clone(),expires_at:(a.expires_ms/1000).to_u64(),redirect_uri:a.redirect_uri.clone(),intent:a.intent.clone(),initiating_user_id:a.initiating_user_id.clone() }
 }
 
-pub fn start_sign_in(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> BeginLogin needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn start_sign_in(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> BeginLogin needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     let e=enrollment_ref(installation,config,enrollment)?
     let binding=random(installation,config)?
     let start=try {board.auth.google.start_login(installation,config,binding,"signIn",.None)?} catch {err=>fail google_error(err)}
@@ -306,7 +309,7 @@ pub fn start_sign_in(installation:board.auth.google.Installation,config:board.au
     BeginLogin {authorization_url:start.authorization_url.clone(),browser_binding:binding}
 }
 
-pub fn start_link(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> BeginLogin needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn start_link(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> BeginLogin needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if origin!=config.public_origin { fail Error.Forbidden }
     let h=digest(installation,config,session_handle)?
     let csrf=digest(installation,config,csrf_token)?
@@ -338,7 +341,7 @@ priv fn checked_link(scope:board.db.sqlite.GlobalScope,a:board.db.sqlite.LoginAt
     v.principal
 }
 
-priv fn consume(installation:board.auth.google.Installation,config:board.auth.google.Config,row:board.db.sqlite.LoginAttempt,state:str,binding:str,link_hash:Option<str>) -> board.auth.google.ConsumptionProof needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn consume(installation:board.auth.google.Installation,config:board.auth.google.Config,row:board.db.sqlite.LoginAttempt,state:str,binding:str,link_hash:Option<str>) -> board.auth.google.ConsumptionProof needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if row.consumed_ms is .Some(_) { fail Error.LoginReplay }
     let a=provider_attempt(row)?
     let prep=try {board.auth.google.prepare_consume(installation,config,a,state,binding)?} catch {e=>fail google_error(e)}
@@ -451,7 +454,7 @@ priv fn linked_sign_in(config:board.auth.google.Config,id:board.auth.google.Iden
 
 // Called once by the trusted callback route with state/code and bound cookie;
 // enrollment proof was supplied on pre-redirect POST, never a URL parameter.
-pub fn finish_login(installation:board.auth.google.Installation,config:board.auth.google.Config,state:str,binding:str,authorization_code:str,link_session:Option<str>) -> IssuedSession needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn finish_login(installation:board.auth.google.Installation,config:board.auth.google.Config,state:str,binding:str,authorization_code:str,link_session:Option<str>) -> IssuedSession needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     let key=try {board.auth.google.digest_state(installation,config,state)?} catch {e=>fail google_error(e)}
     let row=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> board.db.sqlite.LoginAttempt {
         let .Some(r)=board.db.sqlite.login_attempt(g,key)? else { fail Error.LoginReplay }
@@ -489,7 +492,7 @@ pub fn finish_login(installation:board.auth.google.Installation,config:board.aut
 
 // OPERATOR ONLY. Invoke only from trusted local setup tooling, never an
 // HTTP/MCP endpoint. Return proof once through a secure operator channel.
-pub fn seed_bootstrap(installation:board.auth.google.Installation,config:board.auth.google.Config) -> BootstrapProof needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn seed_bootstrap(installation:board.auth.google.Installation,config:board.auth.google.Config) -> BootstrapProof needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     let token=random(installation,config)?
     let h=digest(installation,config,token)?
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> BootstrapProof {
@@ -508,7 +511,7 @@ priv fn check_admin(scope:board.db.sqlite.Scope,p:Principal,role:str) needs {sql
     if role!="member" && role!="viewer" && role!="admin" { fail Error.InvalidInput }
 }
 
-pub fn issue_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,role:str,target:board.db.sqlite.InvitationTarget) -> IssuedInvite needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn issue_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,role:str,target:board.db.sqlite.InvitationTarget) -> IssuedInvite needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     let p=authenticate_unsafe(installation,config,session_handle,csrf_token,origin)?
     let token=random(installation,config)?
     let h=digest(installation,config,token)?
@@ -522,7 +525,7 @@ pub fn issue_invitation(installation:board.auth.google.Installation,config:board
 }
 
 // Revocation is workspace-scoped; no credential or invitation secret returned.
-pub fn revoke_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,invitation_id:str) needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn revoke_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,invitation_id:str) needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if !valid_id(invitation_id) { fail Error.InvalidInput }
     let p=authenticate_unsafe(installation,config,session_handle,csrf_token,origin)?
     board.db.sqlite.write(workspace_id,|scope:board.db.sqlite.Scope| -> () {
