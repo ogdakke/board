@@ -206,7 +206,7 @@ pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostT
         .None=>.None,
     }
     let prepared=board.interactions.prepare_mentions(text)?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),prepared.tokens.len()>0u64,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let b=bind_post(scope,p,request_id,target,thread_id)?
         match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
             .Replay(result)=>{
@@ -267,7 +267,7 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
     valid_text(text)?
     let prepared=board.interactions.prepare_mentions(text)?
     let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),prepared.tokens.len()>0u64,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let a=authorize_change(scope,p,request_id,id,false)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let msg=find_message(scope,id)?
@@ -291,7 +291,7 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
 
 pub fn delete(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,revision:Option<i64>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let a=authorize_change(scope,p,request_id,id,true)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let r=revision_check(find_message(scope,id)?,revision)?

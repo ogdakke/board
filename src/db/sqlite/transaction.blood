@@ -23,13 +23,18 @@ pub linear struct Scope {
     priv transaction_id: u64,
     priv now_ms: i64,
     priv writable: bool,
+    // True only when SQLite already owns its single writer or PG acquired
+    // the global enrollment/auth-clock lock before the workspace.
+    priv global_writable: bool,
+    // SQLite single writer or PG global auth-clock read/write barrier.
+    priv global_identity_stable: bool,
 }
 
 pub fn workspace(scope: Scope) -> str { scope.workspace_id.clone() }
 pub fn clock_ms(scope: Scope) -> i64 { scope.now_ms }
 
 priv fn rows(id: u64, q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
-    let (s,p) = q.build(.Sqlite)?
+    let (s,p) = q.build(repository_dialect()?)?
     match sql.Db.run(sql.TxScope.In(id), .Query,s,p.view_of(),0u64)? {
         sql.BatchOut.Rows { rows } => move rows,
         _ => fail sql.Error.Internal,
@@ -62,7 +67,7 @@ priv fn scalar<T: sql.FromVal>(id: u64,q: sql.Query) -> T needs { sql.Db } fails
 }
 
 priv fn statement(id:u64,q:sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
-    let (s,p) = q.build(.Sqlite)?
+    let (s,p) = q.build(repository_dialect()?)?
     match sql.Db.run(sql.TxScope.In(id), .Exec,s,p.view_of(),0u64)? {
         sql.BatchOut.Exec { changes } => changes,
         _ => fail sql.Error.Internal,
@@ -74,7 +79,29 @@ priv fn execute(scope: Scope,q: sql.Query) -> i64 needs { sql.Db } fails { sql.E
     statement(scope.transaction_id,q)?
 }
 
+// Shared logical repository façade; original namespace retained to avoid wire,
+// service type and migration changes. Engine choice is trusted sql.Db only.
+priv fn repository_dialect() -> sql.Dialect needs {sql.Db} fails {sql.Error} {
+    match sql.Db.dialect() {
+        .Sqlite=>.Sqlite,
+        .Postgres=>.Postgres,
+        _=>fail sql.Error.Usage,
+    }
+}
+priv fn is_pg() -> bool needs {sql.Db} {sql.Db.dialect()==.Postgres}
+priv fn null_eq() -> sql.Query needs {sql.Db} {sql.frag(if is_pg() {"IS NOT DISTINCT FROM"} else {"IS"})}
+priv fn db_bool(v:bool) -> sql.Query needs {sql.Db} {
+    sql.frag(if is_pg() {if v {"TRUE"} else {"FALSE"}} else {if v {"1"} else {"0"}})
+}
+priv fn require_global_write(scope:Scope) needs {sql.Db} fails {sql.Error} {
+    if is_pg() && !scope.global_writable {fail sql.Error.Usage}
+}
+
+// For PostgreSQL the D2 Open enforces the verified writer configuration and
+// native lock/transaction deadlines. No unrelated domain read may precede
+// credential/user/actor + workspace locks.
 priv fn check_writer(id: u64) needs { sql.Db } fails { sql.Error } {
+    if repository_dialect()?==.Postgres {return}
     if scalar<i64>(id,sql"PRAGMA foreign_keys")? != 1 { fail sql.Error.Transaction }
     if scalar<i64>(id,sql"PRAGMA synchronous")? != 2 { fail sql.Error.Transaction }
     if scalar<str>(id,sql"PRAGMA journal_mode")? != "wal" { fail sql.Error.Transaction }
@@ -102,7 +129,11 @@ priv fn previous_clock(id: u64,ws: str) -> i64 needs { sql.Db } fails { sql.Erro
 }
 
 priv fn sampled_clock(id: u64, previous: i64) -> i64 needs { sql.Db } fails { sql.Error } {
-    let now = scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
+    let now = if repository_dialect()?==.Postgres {
+        scalar<i64>(id,sql"SELECT floor(extract(epoch from clock_timestamp())*1000)::BIGINT")?
+    } else {
+        scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
+    }
     if now < 0 { fail sql.Error.Internal }
     if previous > now { previous } else { now }
 }
@@ -113,45 +144,144 @@ pub fn read<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { s
     let closed = false
     defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
     let now=sampled_clock(id,previous_clock(id,ws)?)?
-    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:false }
-    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:false,global_writable:false,global_identity_stable:false }
+    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_ }=move scope }
     let result=body(scope)?
     sql.Db.commit(id)?
     closed=true
     result
 }
 
+// These are trusted server-side identity references from an already verified
+// principal, never caller IDs/permissions. Authorize and revalidate each row
+// and operation inside the same Scope after locking.
+pub struct AuthLocks {
+    pub credential_ids:Vec<str>,
+    pub actor_ids:Vec<str>,
+    pub user_ids:Vec<str>,
+}
+priv enum WriteMode {Legacy,Authorized {locks:AuthLocks,identity_barrier:bool},Enrollment,Maintenance}
+priv fn lock_auth(id:u64,locks:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
+    if locks.credential_ids.len()==0u64 || locks.actor_ids.len()==0u64 ||
+       locks.credential_ids.len()>32u64 || locks.actor_ids.len()>32u64 || locks.user_ids.len()>32u64 {
+        fail Error.InvalidInput
+    }
+    // C4 table order + stable PK order. Missing/duplicate references fail
+    // closed; full actor and membership policy follows inside callback.
+    let c=rows(id,sql"SELECT credential_id FROM credentials WHERE credential_id IN ${sql.list(locks.credential_ids)} ORDER BY credential_id FOR SHARE")?
+    if c.items.len()!=locks.credential_ids.len() {fail sql.Error.NotFound}
+    let a=rows(id,sql"SELECT actor_id FROM actors WHERE actor_id IN ${sql.list(locks.actor_ids)} ORDER BY actor_id FOR SHARE")?
+    if a.items.len()!=locks.actor_ids.len() {fail sql.Error.NotFound}
+    if locks.user_ids.len()>0u64 {
+        let u=rows(id,sql"SELECT user_id FROM users WHERE user_id IN ${sql.list(locks.user_ids)} ORDER BY user_id FOR SHARE")?
+        if u.items.len()!=locks.user_ids.len() {fail sql.Error.NotFound}
+    }
+}
+priv fn lock_global_clock(id:u64) needs {sql.Db} fails {sql.Error} {
+    if is_pg() {
+        if scalar<i64>(id,sql"SELECT singleton FROM auth_clock WHERE singleton=1 FOR UPDATE")?!=1i64 {fail sql.Error.Transaction}
+    }
+}
+// Mention resolution can depend on recipient active-state rows not known
+// until current channel/workspace lookup. All global identity mutators lock
+// auth_clock FOR UPDATE first, so a prior shared barrier stabilizes recipient
+// identity state without inverse row-lock order or caller-supplied actor IDs.
+priv fn lock_global_identity_read(id:u64) needs {sql.Db} fails {sql.Error} {
+    if is_pg() {
+        if scalar<i64>(id,sql"SELECT singleton FROM auth_clock WHERE singleton=1 FOR SHARE")?!=1i64 {fail sql.Error.Transaction}
+    }
+}
+pub fn require_global_identity_stability(scope:Scope) needs {sql.Db} fails {sql.Error} {
+    if !scope.writable || (is_pg() && !scope.global_identity_stable) {fail sql.Error.Usage}
+}
+priv fn lock_workspace(id:u64,ws:str) needs {sql.Db} fails {sql.Error,Error} {
+    if is_pg() {
+        let r=rows(id,sql"SELECT workspace_id FROM stream_heads WHERE workspace_id=$ws FOR UPDATE")?
+        if r.items.len()==0u64 {
+            if scalar<i64>(id,sql"SELECT count(*) FROM workspaces WHERE workspace_id=$ws")?!=0i64 {fail Error.Corrupt}
+            fail sql.Error.NotFound
+        }
+        if r.items.len()!=1u64 {fail Error.Corrupt}
+    }
+}
+
 // No automatic mutation retry. Body failure rolls back; a failed commit is
 // separately surfaced as unknown regardless of driver's classification.
+// Legacy write remains SQLite-only. PG must choose explicit lock mode.
 @inline
-pub fn write<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    let pg=repository_dialect()?==.Postgres
+    if pg && mode is .Legacy {fail sql.Error.Usage}
     let id=sql.Db.begin(.Immediate)?
-    let closed = false
-    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
     check_writer(id)?
+    let global_writable=!pg
+    let global_identity_stable=!pg
+    if pg {
+        match mode {
+            .Authorized {locks,identity_barrier}=>{
+                if identity_barrier {lock_global_identity_read(id)?;global_identity_stable=true}
+                lock_auth(id,locks)?
+            },
+            .Enrollment=>{lock_global_clock(id)?;global_writable=true;global_identity_stable=true},
+            .Maintenance=>{lock_global_identity_read(id)?;global_identity_stable=true},
+            .Legacy=>fail sql.Error.Usage,
+        }
+        lock_workspace(id,ws)?
+    }
     let now=sampled_clock(id,previous_clock(id,ws)?)?
-    if statement(id,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")? != 1 { fail sql.Error.Transaction }
-    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true }
-    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    if statement(id,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?!=1 {fail sql.Error.Transaction}
+    let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true,global_writable,global_identity_stable}
+    defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move scope}
     let result=body(scope)?
-    if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
+    if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true
     result
 }
+@inline
+pub fn write<T>(ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Legacy,body)?
+}
+@inline
+pub fn write_authorized<T>(ws:str,locks:AuthLocks,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:false},body)?
+}
+// B3 prepared mention tokens are server parsed. No new tokens means ordinary
+// authorized writer; only recipient resolution/notification takes the barrier.
+@inline
+pub fn write_authorized_mentions<T>(ws:str,locks:AuthLocks,has_tokens:bool,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:has_tokens},body)?
+}
+// Internal runtime-only due-task cleanup. No credential-less HTTP/MCP
+// entry can select this mode. Stabilize recipient identities (inbox) before
+// the workspace mutex. No global identity writes or enrollment authority.
+@inline
+pub fn write_maintenance<T>(ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Maintenance,body)?
+}
+// A2 verified, one-use invitation redemption is a global auth + workspace
+// enrollment transaction, before principal/new user has been created. This is
+// not an alternative to write_authorized for ordinary requests.
+@inline
+pub fn write_enrollment<T>(ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Enrollment,body)?
+}
 
 @inline
-pub fn create_workspace<T>(ws: str, slug: str, display: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+pub fn create_workspace<T>(ws:str,slug:str,display:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
     let id=sql.Db.begin(.Immediate)?
-    let closed = false
-    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
     check_writer(id)?
+    lock_global_clock(id)?
     let now=global_clock(id)?
     let _=statement(id,sql"INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES($ws,$slug,$display,$now)")?
     let _=statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?
-    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true }
-    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true,global_writable:true,global_identity_stable:true}
+    defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move scope}
     let result=body(scope)?
-    if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
+    if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true
     result
 }
