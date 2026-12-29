@@ -17,7 +17,7 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runt
             client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
             public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
         },
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react"],
     }
 }
 
@@ -64,6 +64,7 @@ pub layer Routes: http.Exchange {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.board.routes(mut b)?
+        board.runtime.web.routes(mut b)?
     }
     fn handle(_meta:http.RequestMeta, mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(res) {return .Reply(move res)}
@@ -71,15 +72,16 @@ pub layer Routes: http.Exchange {
         .Reply(http.Response.status(503u16))
     }
 }
-priv layer Worker(config:board.api.board.Config,path:str,host:str):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native} {
+priv layer Worker(config:board.api.board.Config,path:str,host:str,web_root:Option<str>):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native} {
     fn handle(_meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
+        if req.route_id>=board.runtime.web.FIRST && req.route_id<=board.runtime.web.LAST {return .Reply(board.runtime.web.handle(web_root,req))}
         let ans=try {
             provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                 board.db.sqlite.configure()?
                 if req.route_id>=21001u32 && req.route_id<=21007u32 {
                     board.api.admin.handle(config.admin,req)
-                } else if req.route_id>=22001u32 && req.route_id<=22010u32 {
+                } else if req.route_id>=22001u32 && req.route_id<=22012u32 {
                     board.api.board.handle(config,req)
                 } else {http.Response.status(404u16)}
             }
@@ -122,10 +124,10 @@ priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,path:
 }
 
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
-    config:board.api.board.Config,path:str,host:str,store:board.storage.local.StoreAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool)
+    config:board.api.board.Config,path:str,host:str,store:board.storage.local.StoreAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>)
     -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
     let timeout=limits.request_ms*1_000_000u64
-    provide {Worker(config,path,host),board.runtime.http.WorkerGate(c,handle,timeout)} {
+    provide {Worker(config,path,host,web_root),board.runtime.http.WorkerGate(c,handle,timeout)} {
         scope {
             let checker=fork {monitor(c,config.admin,path,store)}
             let t_pool=fork {pool.run()}
@@ -154,6 +156,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,
     let .Sqlite {path}=config.database else {fail board.db.migrate.Error.Unsupported}
     let .Some(.Local {path:blob_path})=config.storage else {fail board.storage.local.Error.Unsupported}
     let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
+    if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.storage.local.Error.Unavailable}
     let auto=config.migrations==.Auto
     let lock=board.db.migrate.acquire_sqlite(path,auto)?
     errdefer board.db.migrate.release_sqlite(move lock)
@@ -185,7 +188,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,
                 }
             }
         }
-        let clean=run_workers(move server,handle,c,api,db_path,authority(api.admin.google.public_origin),board.storage.local.borrow_store(store),limits,pool)
+        let clean=run_workers(move server,handle,c,api,db_path,authority(api.admin.google.public_origin),board.storage.local.borrow_store(store),limits,pool,config.web_root)
         if !handle.is_stopping() {c.request_stop(handle)}
         // Provider owners close only after all request/checker workers join.
         board.storage.local.close_store(move store)

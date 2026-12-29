@@ -9,15 +9,3 @@ Additional real mobile touch emulation (390 CSS px, deviceScaleFactor 2) found r
 
 Reproduction: after build, CHROMIUM_PATH=/path/to/chromium node tests/q6-ui/adversarial.mjs / tests/q6-ui/functional.mjs. Adversarial script intentionally nonzero while residual defects persist. 
 
-## Measured performance
-Five fresh Chromium contexts per desktop 1280x850 and emulated mobile 390x844 DPR 2, same worker/browser, local HTTP synthetic fixture, no CPU/network throttling. Timings are Playwright observation wall time including click/wait overhead, not field Web Vitals.
-| metric (ms) | desktop median [min,max] | mobile median [min,max] |
-|---|---:|---:|
-| Channel data visible | 108 [87,142] | 95 [77,201] |
-| Open composer | 46 [33,52] | 37 [30,66] |
-| Thread header visible | 81 [73,82] | 76 [63,77] |
-| Lazy syntax + diff attached | 876 [388,1122] | 869 [852,873] |
-| FCP | 48 [44,60] | 44 [32,56] |
-| DCL | 24 [21,29] | 22 [21,32] |
-
-Technical thread: 366 document elements and ~7.58 MB CDP used JS heap median (not browser process RSS). CDP Nodes includes a broader set of nodes, median 1583 desktop/1582 mobile. Long-task observer sampled one 218ms long task desktop, none mobile; only ten trials, not proof of no jank. Local uncompressed resource transfer reported 1,601,154 bytes after technical route. Entry JS 354,766 bytes raw / 110,512 bytes gzip, CSS 46,860 raw / 9,685 gzip; gzipSync default compression differs from Vite reporting. Perf script tests/q6-ui/performance.mjs, run after build with CHROMIUM_PATH as above. Production network, devices, server and workload may differ.

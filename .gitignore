@@ -10,3 +10,9 @@
 .env
 .env.*
 !.env.example
+
+# Python test bytecode
+__pycache__/
+*.py[cod]
+
+web/node_modules

@@ -1,0 +1,32 @@
+Lean (version 4.19.0, x86_64-unknown-linux-gnu, commit 6caaee842e94, Release)
+6
+16
+true
+true
+'Plasma.Commit.stamp_sound' does not depend on any axioms
+'Plasma.Commit.consecutive_unique' depends on axioms: [propext]
+'Plasma.Commit.stamp_length' depends on axioms: [propext]
+'Plasma.Commit.stamp_index' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.apply_sound' does not depend on any axioms
+'Plasma.Commit.applies_unique' depends on axioms: [propext]
+'Plasma.Commit.step_sound' depends on axioms: [propext]
+'Plasma.Commit.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.initial_coherent' does not depend on any axioms
+'Plasma.Commit.coherent_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_coherent' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.genesis_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.apply_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.numbering_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.event_prefix' depends on axioms: [propext]
+'Plasma.Commit.trace_prefix' depends on axioms: [propext]
+'Plasma.Commit.noncommit_unchanged' does not depend on any axioms
+'Plasma.Commit.read_durable' depends on axioms: [propext]
+'Plasma.Commit.crash_reopen_preserves' depends on axioms: [propext]
+'Plasma.Commit.loss_is_ambiguous' depends on axioms: [propext]
+'Plasma.Commit.initial_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.valid_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.replay_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.replay_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.checkedRun_safe' depends on axioms: [propext, Quot.sound]

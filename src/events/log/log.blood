@@ -259,3 +259,24 @@ pub fn replay_sqlite(scope:board.db.sqlite.Scope,after:i64,limit:i64) -> board.d
 pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> () { board.db.sqlite.retain_through(scope,through)? })?
 }
+
+// C8 recipient-only inbox.changed producer. No public catalog entry until
+// E2 can revalidate exact recipient AND channel visibility on every delivery.
+// subject is the persisted recipient-local item ID; policy_ref is immutable
+// recipient actor ID (NOT author or caller-provided filter). Channel is
+// the actual root message channel. Payload contains positive version only.
+pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(item_id,128u64) || version<1 {fail Error.InvalidInput}
+    let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
+    if !author.active {fail Error.PermissionDenied}
+    let .Some(item)=board.db.sqlite.inbox_item(scope,recipient,item_id)? else {fail Error.Integrity}
+    if item.actor_id!=recipient || item.item_id!=item_id || item.version!=version {fail Error.Integrity}
+    let .Some(root)=board.db.sqlite.message(scope,item.root_id)? else {fail Error.Integrity}
+    if root.root_id is .Some(_) || !safe_id(root.channel_id,128u64) {fail Error.Integrity}
+    let visible=board.db.sqlite.visible_actors(scope,root.channel_id,"id",recipient,"","",2i64)?
+    if visible.len()!=1u64 {fail Error.PermissionDenied}
+    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+        event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
+        subject_type:"inbox",subject_id:item_id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),
+    })?
+}

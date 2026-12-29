@@ -1,0 +1,250 @@
+namespace board.interactions
+
+@derive(Copy, Eq, Show)
+pub enum MentionError { TooManyMentions, Corrupt }
+
+pub struct MentionToken {
+    pub start:u64,
+    pub end:u64,
+    pub exact:bool,
+    pub value:str,
+}
+
+pub struct PreparedMentions {
+    pub tokens:Vec<MentionToken>,
+    pub event_ids:Vec<str>,
+}
+
+pub struct ResolvedMentions {
+    pub text:str,
+    pub recipients:Vec<str>,
+}
+
+pub struct InboxChange {
+    pub recipient:str,
+    pub item_id:str,
+    pub version:i64,
+}
+
+priv fn alphanumeric(b:u8) -> bool {
+    (b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)
+}
+
+priv fn handle_byte(b:u8) -> bool {
+    alphanumeric(b)||b==95u8||b==45u8||b==46u8||b==47u8
+}
+
+priv fn boundary(b:u8) -> bool {
+    // Don't infer mentions within emails, path segments, longer words,
+    // escapes or an adjacent non-ASCII word.
+    !(handle_byte(b)||b==64u8||b==92u8||b>=128u8)
+}
+
+priv fn whitespace(b:u8) -> bool {
+    b==32u8 || b==9u8 || b==10u8 || b==13u8
+}
+
+// Native prose scanner. Exact selected atom is @[actor-id], as pinned
+// upstream mentions.ts. A typed @handle resolves uniquely inside the
+// authorized channel, case-insensitive ASCII. Skip inline/fenced code and
+// escaped @, emails or longer tokens. An unmatched fence is conservative:
+// treat remainder as code (never notify from uncertain code data).
+pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {MentionError} {
+    let bs:[u8]=text
+    let tokens:Vec<MentionToken>=[]
+    let i=0u64
+    let fence=0u64
+    let marker=0u8
+    while i<bs.len {
+        let c=bs[i]
+        if c==96u8 || c==126u8 {
+            let at=i
+            while i<bs.len && bs[i]==c {i+=1u64}
+            let run=i-at
+            if fence==0u64 && (c==96u8 || run>=3u64) {
+                fence=run;marker=c
+            } else if marker==c && run>=fence {
+                fence=0u64;marker=0u8
+            }
+            continue
+        }
+        if fence!=0u64 {
+            // Inline code doesn't cross a newline. Triple-or-longer fence
+            // remains code until matching closing fence.
+            if c==10u8 && fence<3u64 {fence=0u64;marker=0u8}
+            i+=1u64
+            continue
+        }
+        if c!=64u8 || (i>0u64 && !boundary(bs[i-1u64])) {
+            i+=1u64
+            continue
+        }
+        let start=i
+        i+=1u64
+        if i>=bs.len {break}
+        if bs[i]==91u8 {
+            // Consume malformed/unclosed exact opener as text; don't
+            // interpret any embedded @ as a separate mention.
+            i+=1u64
+            let begin=i
+            let valid=true
+            while i<bs.len && bs[i]!=93u8 && !whitespace(bs[i]) {
+                let b=bs[i]
+                if b==64u8 || b==91u8 || b==0u8 || b>=128u8 {valid=false}
+                i+=1u64
+            }
+            if i<bs.len && bs[i]==93u8 {
+                if valid && i>begin && i-begin<=256u64 {
+                    let value=try {std.text.from_utf8_slice(bs[begin..i])?} catch {_=>fail MentionError.Corrupt}
+                    if tokens.len()>=128u64 {fail MentionError.TooManyMentions}
+                    tokens.push(MentionToken{start:start,end:i+1u64,exact:true,value:value.clone()})
+                }
+                i+=1u64
+            }
+            continue
+        }
+        if !handle_byte(bs[i]) || bs[i]==46u8 || bs[i]==47u8 {continue}
+        let begin=i
+        while i<bs.len && handle_byte(bs[i]) {i+=1u64}
+        let end=i
+        // Trailing sentence punctuation is not part of a handle.
+        while end>begin && bs[end-1u64]==46u8 {end-=1u64}
+        if end==begin || end-begin>256u64 {continue}
+        if i<bs.len && ((bs[i]==58u8 && i+1u64<bs.len && !whitespace(bs[i+1u64])) || bs[i]==64u8 || bs[i]>=128u8) {continue}
+        let value=try {std.text.from_utf8_slice(bs[begin..end])?} catch {_=>fail MentionError.Corrupt}
+        if tokens.len()>=128u64 {fail MentionError.TooManyMentions}
+        tokens.push(MentionToken{start:start,end:end,exact:false,value:value.clone()})
+    }
+    tokens
+}
+
+// Prepare bounded random event IDs before entering the SQL callback. IDs are
+// consumed only for new authorized recipients after transaction state changes.
+pub fn prepare_mentions(text:str) -> PreparedMentions needs {board.auth.trust.Native} fails {MentionError,board.auth.trust.Error} {
+    let tokens=mention_tokens(text)?
+    let event_ids:Vec<str>=[]
+    let count=if tokens.len()>50u64 {50u64} else {tokens.len()}
+    for i in 0u64..count {event_ids.push(board.auth.trust.new_token()?)}
+    PreparedMentions{tokens:tokens,event_ids:event_ids}
+}
+
+priv fn has_actor(ids:Vec<str>,id:str) -> bool {
+    for old in ids {if old==id {return true}}
+    false
+}
+
+// Only callable in the message's already-authorized writer Scope. Resolve
+// against current visible recipients, not arbitrary global actor identities.
+// Text is preserved if no unique visible match. A known handle is converted
+// to the exact stable actor-ID wire atom, preserving surrounding prose.
+pub fn resolve_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,channel_id:str,text:str,prepared:PreparedMentions) -> ResolvedMentions needs {sql.Db} fails {MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let recipients:Vec<str>=[]
+    if prepared.tokens.len()==0u64 {return ResolvedMentions{text:text.clone(),recipients:recipients}}
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let .Some(ch)=board.db.sqlite.channel(scope,channel_id)? else {fail MentionError.Corrupt}
+    let _=board.workspaces.consume(ctx,"actor.list",board.workspaces.channel_target(scope,ctx,ch)?)?
+    let bytes:[u8]=text
+    let out=std.bytes.Bytes.with_capacity(bytes.len)
+    let at=0u64
+    for tok in prepared.tokens {
+        if tok.start<at || tok.end>bytes.len || tok.end<=tok.start {fail MentionError.Corrupt}
+        out.push_bytes(bytes[at..tok.start])
+        let mode=if tok.exact {"id"} else {"handle"}
+        let matches=board.db.sqlite.visible_actors(scope,channel_id,mode,tok.value,"","",2i64)?
+        if matches.len()==1u64 {
+            let actor=matches[0].actor_id.clone()
+            if !has_actor(recipients,actor) {
+                if recipients.len()>=50u64 {fail MentionError.TooManyMentions}
+                recipients.push(actor.clone())
+            }
+            out.push_bytes("@[$actor]")
+        } else {
+            out.push_bytes(bytes[tok.start..tok.end])
+        }
+        at=tok.end
+    }
+    out.push_bytes(bytes[at..bytes.len])
+    let result=try {out.into_str()?} catch { _=>fail MentionError.Corrupt }
+    ResolvedMentions{text:result,recipients:recipients}
+}
+
+// New mention in a thread: add historical mention reason, clear snooze,
+// increment unread for this newly mentioned message and resume follow.
+// One inbox item per recipient+root. Existing read/unread state preserved
+// except new notification. Removed textual mentions do not retract past
+// delivered notifications; relation is still removed to avoid search leaks.
+priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:str) -> InboxChange needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
+    let root=(m.root_id??m.message_id).clone()
+    let now=board.db.sqlite.clock_ms(scope)
+    let at=if m.created_ms>now {m.created_ms} else {now}
+    let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false)?
+    let version=1i64
+    if board.db.sqlite.inbox_item(scope,recipient,root)? is .Some(item) {
+        if item.root_id!=root || item.reply_id is .Some(_) || item.unread_count<0 || item.unread_count==9223372036854775807 || item.version>=9223372036854775807 {fail MentionError.Corrupt}
+        let reasons=try {std.json.decode<Vec<str>>(item.reasons_json)?} catch {_=>fail MentionError.Corrupt}
+        let has=false
+        for reason in reasons {
+            if reason=="mention" {has=true}
+            else if reason!="task" && reason!="channel" && reason!="thread" && reason!="added" {fail MentionError.Corrupt}
+        }
+        if !has {reasons.push("mention")}
+        if item.unread_count==0 {item.unread_from=.Some(m.message_id.clone())}
+        else if item.unread_from is .None {fail MentionError.Corrupt}
+        item.unread_count+=1
+        item.reasons_json=std.json.encode(reasons)
+        item.snoozed_until_ms=.None
+        if at>item.at_ms {item.at_ms=at}
+        if !board.db.sqlite.update_inbox(scope,item)? {fail MentionError.Corrupt}
+        version=item.version+1
+    } else {
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem {
+            actor_id:recipient.clone(),item_id:root.clone(),root_id:root.clone(),reply_id:.None,
+            reasons_json:"[\"mention\"]",unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
+            snoozed_until_ms:.None,at_ms:at,version:1,
+        })?
+    }
+    InboxChange{recipient:recipient.clone(),item_id:root,version:version}
+}
+
+// Called after the actual message insert/update, before finish_message. A3
+// mention.write is checked on the actual stored object, in the same scope.
+// Return the newly changed recipient inboxes for event emission after message
+// event, within the same SQL transaction. No arbitrary recipient parameter.
+pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,id:str,resolved:ResolvedMentions) -> Vec<InboxChange> needs {sql.Db} fails {MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let changes:Vec<InboxChange>=[]
+    let .Some(m)=board.db.sqlite.message(scope,id)? else {fail MentionError.Corrupt}
+    if m.deleted {fail MentionError.Corrupt}
+    let old=board.db.sqlite.mentions_for_message(scope,id,51i64)?
+    if old.len()>50u64 {fail MentionError.Corrupt}
+    if old.len()==0u64 && resolved.recipients.len()==0u64 {return changes}
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail MentionError.Corrupt}
+    let t=board.workspaces.channel_target(scope,ctx,ch)?
+    t.object_id=.Some(m.message_id.clone())
+    t.owner_actor_id=.Some(m.actor_id.clone())
+    let a=board.workspaces.consume(ctx,"mention.write",t)?
+    for item in old {
+        if !has_actor(resolved.recipients,item.actor_id) {
+            if !board.db.sqlite.remove_mention(scope,id,item.actor_id)? {fail MentionError.Corrupt}
+        }
+    }
+    for recipient in resolved.recipients {
+        // Recheck exact recipient visibility under the same authoritative
+        // writer lock (no caller-fabricated target or cross-tenant relation).
+        let rows=board.db.sqlite.visible_actors(scope,m.channel_id,"id",recipient,"","",2i64)?
+        if rows.len()!=1u64 {fail MentionError.Corrupt}
+        if board.db.sqlite.add_mention(scope,id,recipient)? {
+            if recipient!=a.actor_id {changes.push(notify(scope,m,recipient)?)}
+        }
+    }
+    changes
+}
+
+pub fn append_mention_events(scope:board.db.sqlite.Scope,author_actor:str,changes:Vec<InboxChange>,prepared:PreparedMentions) needs {sql.Db} fails {MentionError,board.db.sqlite.Error,board.events.log.Error,sql.Error} {
+    if changes.len()>prepared.event_ids.len() {fail MentionError.Corrupt}
+    let i=0u64
+    for c in changes {
+        let _=board.events.log.append_inbox_change(scope,c.recipient,c.item_id,c.version,author_actor,prepared.event_ids[i])?
+        i+=1u64
+    }
+}

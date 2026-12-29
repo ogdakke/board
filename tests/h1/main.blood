@@ -15,7 +15,7 @@ priv layer Probe(c:board.api.board.Config):http.App needs {std.sys.Process,sql.D
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {board.api.admin.routes(mut b)?;board.api.board.routes(mut b)?}
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
-        if req.route_id>=22001u32 && req.route_id<=22010u32 {board.api.board.handle(c,req)} else {board.api.admin.handle(c.admin,req)}
+        if req.route_id>=22001u32 && req.route_id<=22012u32 {board.api.board.handle(c,req)} else {board.api.admin.handle(c.admin,req)}
     }
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
@@ -29,7 +29,7 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlit
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
-        let conf=board.api.admin.Config {google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:[]}
+        let conf=board.api.admin.Config {google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react"]}
         let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
             board.db.sqlite.configure()?
             match input.action {

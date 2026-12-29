@@ -1,0 +1,50 @@
+{
+  "status": "local combined gate passed; model and exact stored native-adapter evidence only",
+  "baseline": "be92f53b30857519d9de415345e25e149340851f",
+  "componentCommits": {
+    "F0": "d30973cacf739a988a46752901c72ffba738fb76",
+    "F1": "2c88ebd15174c29c41a8f57eda2eb01111000bed",
+    "F5": "a8a25a68ad39efdf5c443b906dd502bae76366c3",
+    "F12": "f4c95a791b65db4c1c712e8e6a41313920a56402"
+  },
+  "toolchain": "Lean 4.19.0 (6caaee842e94)",
+  "sourceSha256": {
+    "Spec/Core.lean": "958a1411c4610710e231452e40069905b209cbe2dfde739b1f6629e4aed3e5b6",
+    "Spec/Trace.lean": "0bff9716e1434e3df7bd09157b1cc827fa5e23cad87b8e13d9fa08c2b1b5c36d",
+    "Spec/Leases.lean": "f87161332832e15f38307a2e1a4efec928e5a80a474b7cc9d58af1f5447cf260",
+    "Spec/Commit.lean": "5381dcc15e107d0f581b9066ef037bd5a013d439c8e143ef6e564a47eb4505be",
+    "Spec/LeaseReplay.lean": "1e948c4d07836159eeead17c74de067db59c99bda18c1f56181e5471b9dfce23",
+    "Spec/LeaseExplore.lean": "fb0710e3aa1a2e383e946a135216f0e7dd7aa1fe5cd8959170b1c3f2c40b4be7",
+    "LeaseReplayMain.lean": "ffdcd5e3ff84d6abf2999c8ebcf1921a071b13f162e1807563c9f1c4eb910215",
+    "LeaseExploreMain.lean": "979c5cb0942c3e8b47fb57209862caae06fef6d2d3700b961dd9b64802c2a0ad",
+    "check.sh": "c8f7d194e31f57c2de07b1b3ebbb70aa3b0afafc44804adecb907635ec5ec449",
+    "proof-inventory.tsv": "18ac660d615353d5f8fd4ce0fb803d2cdef6c907ebed2eff6b4e005d0a3f164e"
+  },
+  "binarySha256": {
+    "lease-replay": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
+    "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e"
+  },
+  "namedAxiomReports": 90,
+  "approvedFoundationalAxioms": [
+    "propext",
+    "Quot.sound"
+  ],
+  "syntheticSequentialControls": 10,
+  "syntheticExploration": {
+    "alphabet": 13,
+    "depth": 4,
+    "transitions": 30940,
+    "leaves": 28561,
+    "accepted": 10252,
+    "denied": 20688,
+    "firstFailure": null
+  },
+  "actualAdapter": {
+    "productSha": "5f94f840567eaa707cb8a77bafe9c2dd691086bb",
+    "traceCount": 6,
+    "records": 97,
+    "actualSingleClaim": "accepted",
+    "nativeExpiryMutant": "rejected",
+    "scope": "stored witness replay against final F1 model; not live service, causal history search or full event/authorization contract"
+  }
+}

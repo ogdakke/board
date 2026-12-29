@@ -58,7 +58,7 @@ try {
  await p.unroute("**/fixture/w1/threads?**");await p.getByRole("button",{name:"Retry"}).click();await p.getByText("Release notes · Winter build",{exact:true}).waitFor();
  await p.getByRole("link",{name:"ops",exact:true}).click();await p.getByText("No threads yet",{exact:true}).waitFor();
  check("Empty state on authorized empty channel",true);
- fixture.setSigned(false);await p.getByRole("button",{name:"Refresh",exact:true}).click();await p.getByRole("heading",{name:"Welcome to Board."}).waitFor();
+ fixture.setSigned(false);await p.getByRole("button",{name:"Refresh",exact:true}).click();await p.getByRole("heading",{name:"Welcome to Plasma."}).waitFor();
  check("401 resets entire authenticated view",await p.getByRole("navigation",{name:"Workspace navigation"}).count()===0);
  await axe(p,"signed-out axe");await shot(p,"signed-out");
  await p.getByLabel("Sign-in method").selectOption("invite");check("Invitation required",await p.getByRole("button",{name:"Continue with Google"}).isDisabled());

@@ -85,7 +85,7 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
     })?
 }
 
-priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,board.messages.Error,board.events.log.Error,board.auth.trust.Error,sql.Error,board.db.sqlite.Error} {
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,board.messages.Error,board.interactions.MentionError,board.events.log.Error,board.auth.trust.Error,sql.Error,board.db.sqlite.Error} {
     let c=input.config
     match input.action {
         "init" => {schema()?;empty()},

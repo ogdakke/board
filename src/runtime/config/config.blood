@@ -63,6 +63,7 @@ pub struct ValidatedConfig {
     pub storage: Option<StorageConfig>,
     pub google: Option<GoogleConfig>,
     pub uploads: Option<UploadConfig>,
+    pub web_root: Option<str>,
 }
 @derive(std.Show, std.Eq)
 pub struct ConfigError {
@@ -93,7 +94,7 @@ pub enum LoadResult {
 priv struct Field {
     key: str, env: str, low: u64, high: u64,
 }
-priv const FIELDS: [Field; 28] = [
+priv const FIELDS: [Field; 29] = [
     Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
@@ -122,6 +123,7 @@ priv const FIELDS: [Field; 28] = [
     Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
     Field { key: "auth.provider", env: "BOARD_AUTH_PROVIDER", low: 0, high: 0 },
     Field { key: "auth.provider_root", env: "BOARD_AUTH_PROVIDER_ROOT", low: 0, high: 0 },
+    Field { key: "runtime.web_root", env: "BOARD_WEB_ROOT", low: 0, high: 0 },
 ]
 
 priv const SECRET_NAMES: [str; 7] = [
@@ -504,14 +506,18 @@ priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str)
     let database = db_config(m,env,cwd,dir,mode)?
     if args.command == Command.Migrate {
         return ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
-                                 server: .None, storage: .None, google: .None, uploads: .None }
+                                 server: .None, storage: .None, google: .None, uploads: .None, web_root: .None }
     }
     let s = server(m)?
     let storage = storage_config(m,env,cwd,dir,mode,database)?
     let uploads = upload_config(m,s.max_request_bytes)?
     let google = google_config(m,env,cwd)?
+    let web_root:Option<str>=if m.lookup_str("runtime.web_root") is .Some(path) {
+        if !std.path.is_abs(path) || std.path.normalize(path)!=path || path=="/" { fail err("CONFIG_INVALID","runtime.web_root") }
+        .Some(path.clone())
+    } else {.None}
     ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
-                      server: .Some(s), storage: .Some(storage), google: .Some(google), uploads: .Some(uploads) }
+                      server: .Some(s), storage: .Some(storage), google: .Some(google), uploads: .Some(uploads), web_root }
 }
 pub fn load(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str) -> LoadResult needs { std.sys.Fs } {
     try { LoadResult.Valid(load_impl(argv,entries,cwd)?) } catch {

@@ -336,7 +336,7 @@ fn global_operation(op: str) -> bool {
 }
 fn channel_required(op: str) -> bool {
     match op {
-        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" |
+        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" |
         "message.read" | "thread.read" | "message.create" | "message.reply" | "message.edit_self" |
         "message.delete_self" | "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
         "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" |
@@ -361,6 +361,8 @@ fn rule(op: str) -> Option<Rule> {
     match op {
         "workspace.list" | "workspace.read" | "channel.list" | "channel.read" |
         "message.read" | "thread.read" | "search" | "attachment.read" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:true }),
+        // Only current verified humans for the channel-scoped autocomplete.
+        "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
         "workspace.update" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
             .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
@@ -382,7 +384,7 @@ fn rule(op: str) -> Option<Rule> {
         "skills.read" => .Some(Rule { scope:"skills:read",min_role:1u8,delegates:true }),
         "grant.create" | "grant.revoke" | "credential.issue" => .Some(Rule { scope:"delegation:manage",min_role:2u8,delegates:false }),
         "session.revoke_self" => .Some(Rule { scope:"session:manage",min_role:1u8,delegates:false }),
-        // C2 proposed actor.list/task.fail/task.block_claimed/... pending approval.
+        // C2 proposed task.fail/task.block_claimed/... pending approval.
         _ => .None,
     }
 }

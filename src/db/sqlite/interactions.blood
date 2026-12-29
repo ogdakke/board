@@ -109,3 +109,12 @@ pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> boo
     let ws=scope.workspace_id
     execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?==1
 }
+
+// B2 scoped projection: keyset over the immutable relation key. Caller
+// authorizes the exact message in the same Scope before reading. Never
+// silently truncate reactions on a client-facing message view.
+pub fn reactions_page(scope:Scope,id:str,after_emoji:str,after_actor:str,limit:i64) -> Vec<Reaction> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Reaction>(scope,sql"SELECT emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id=$id AND (emoji>$after_emoji OR (emoji=$after_emoji AND actor_id>$after_actor)) ORDER BY emoji,actor_id LIMIT $limit")?
+}

@@ -41,6 +41,18 @@ jobs:
           python3 tests/perf/test_harness.py
           python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/board" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
           python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Native optimized signed-fixture listener persistence and 50/50 HTTP requests PASS")' "$RUNNER_TEMP/service-smoke.json"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Real optimized Plasma browser
+        run: |
+          cd web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+          npm run build
+          npx playwright install --with-deps chromium
+          cd ..
+          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Design acceptance contract
         run: node --test tests/c9/contract.test.mjs
   native-contracts:
@@ -178,7 +190,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [event, workspace, messages, browser, mcp]
+        lane: [event, workspace, messages, browser, mcp, interaction, delegated]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Install pinned Blood
@@ -197,8 +209,20 @@ jobs:
             workspace) sh tests/b1/run.sh ;;
             messages) sh tests/b2/run.sh ;;
             browser) sh tests/h2/run.sh; sh tests/h1/run.sh ;;
+            interaction) sh tests/b3/run.sh; sh tests/b3-mentions/run.sh ;;
+            delegated) sh tests/a4/run.sh ;;
             mcp) sh tests/m2/run.sh; "$A2_PYTHON" -m unittest discover -s tests/a5 -p 'test_*.py' -v; sh tests/a5/run-native.sh "$A2_PYTHON" ;;
           esac
+  lean-verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify pinned Lean model and evidence controls
+        run: |
+          bash verification/bootstrap-lean.sh "$RUNNER_TEMP/lean"
+          export PATH="$RUNNER_TEMP/lean/lean-4.19.0-linux/bin:$PATH"
+          bash verification/check.sh
   frontend-feasibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -213,6 +237,18 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run check
           npm run build
+      - name: React ProseMirror UI build and fixture QA
+        run: |
+          cd web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+          npm run build
+          npx playwright install --with-deps chromium
+          cd ..
+          node tests/ui/browser.mjs
+          node tests/ui/editor.mjs
+          node tests/ui/editor-keyboard.mjs
+          node tests/ui/mutations.mjs
   s3-feasibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

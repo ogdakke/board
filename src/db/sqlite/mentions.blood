@@ -1,0 +1,14 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct Mention {
+    pub actor_id:str,
+}
+
+// Same transaction and exact authorized message. B3 caps new unique
+// recipients at 50; fetch 51 on edit to detect existing invalid state.
+pub fn mentions_for_message(scope:Scope,id:str,limit:i64) -> Vec<Mention> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Mention>(scope,sql"SELECT actor_id FROM mentions WHERE workspace_id=$ws AND message_id=$id ORDER BY actor_id LIMIT $limit")?
+}

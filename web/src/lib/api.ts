@@ -1,0 +1,158 @@
+/** C9 browser port. H2 supplies the session endpoint; no hardcoded H1/H2 base.
+ * H1 resource paths match the pinned C2 routes; capability names come from server.
+ * Never log raw responses, credentials, queries or mutation errors. */
+export type Actor = { id: string; name: string; kind: "person" | "agent" | "service" }
+export type MentionActor={id:string;name:string;handle:string;kind:"person"|"agent"}
+export type Workspace = { id:string; name:string; apiBase:string; operations:string[] }
+export type Session = { state:"signedOut"; signInUrl?:string;csrf?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
+export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
+export type Task = {state:TaskState;epoch:number;owner?:string;for?:string|null;needs:string[];claim?:{actor:string;until:string}|null;reason?:string|null;result?:string|null;blocked?:unknown}
+export type Attachment = {id:string;name:string;type:string;size:number}
+export type Message = {id:string;channel:string;text:string;re:string|null;replyTo:string|null;thread?:string;author?:{name?:string|null;handle?:string|null;kind?:string;verified?:boolean}|null;by?:unknown;createdAt?:string;editedAt?:string|null;deleted:boolean;revision:number;version:number;attachments:Attachment[];labels?:Record<string,string>;task?:Task;reactions?:Record<string,string[]>}
+export type Summary = {message:Message;replies:number;last:Message|null}
+export type Channels = {channels:{path:string;id?:string;name?:string}[];next?:string|null}
+export type Threads = {threads:Summary[];cursor?:string;older?:string|null;scanned?:number}
+export type Thread = {message:Message;replies:Message[];cursor?:string}
+export type Tasks = {tasks:Summary[];cursor?:string}
+export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];at?:string}[];unread:number;older?:string|null}
+export type ClaimProof = {epoch:number;token:string;until:string}
+export class ApiError extends Error {
+  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"unknownCommit", public code?:string) { super(kind) }
+}
+const states = new Set<TaskState>(["waiting","ready","claimed","blocked","completed","failed","canceled"])
+const obj = (x:unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+const str = (x:unknown): x is string => typeof x === "string" && x.length <= 1_000_000
+const nonempty = (x:unknown): x is string => str(x) && !!x.length
+const integer = (x:unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0
+const strings = (x:unknown): x is string[] => Array.isArray(x) && x.every(str)
+const bad = () => { throw new ApiError("unavailable") }
+export function localPath(value:unknown, base = false):string {
+  // URL origin alone is insufficient: deny protocol-relative, backslashes,
+  // encoded separators, controls, dot components and fragment/query on API base.
+  if (!nonempty(value) || !value.startsWith("/") || value.startsWith("//") || /[\\\x00-\x20\x7f]|%(?:2f|5c|00|2e)/i.test(value.split("?")[0])) throw new ApiError("unavailable")
+  const u = new URL(value, location.origin)
+  if (u.origin !== location.origin || u.hash || (base && u.search) || value.split(/[/?]/).some(s=>s==="."||s==="..")) throw new ApiError("unavailable")
+  const result = u.pathname + u.search
+  if (base && (result === "/" || result.startsWith("/board"))) throw new ApiError("unavailable")
+  return base ? result.replace(/\/$/,"") : result
+}
+function parseSession(x:unknown):Session {
+  if (!obj(x)) return bad()
+  if (x.csrf!==undefined && (!nonempty(x.csrf) || x.csrf.length>4096 || /[\r\n]/.test(String(x.csrf)))) return bad()
+  if (x.state === "signedOut") return {state:"signedOut",signInUrl:x.signInUrl===undefined?undefined:localPath(x.signInUrl),csrf:x.csrf as string|undefined}
+  if (x.state !== "signedIn" || !obj(x.actor) || !nonempty(x.actor.id) || !nonempty(x.actor.name) || !["person","agent","service"].includes(String(x.actor.kind)) || !Array.isArray(x.workspaces)) return bad()
+  const actor = x.actor as Actor
+  const workspaces:Workspace[] = x.workspaces.map(w=>{
+    if (!obj(w) || !nonempty(w.id) || !nonempty(w.name) || !strings(w.operations)) return bad()
+    return {id:w.id,name:w.name,apiBase:localPath(w.apiBase,true),operations:[...new Set(w.operations)]}
+  })
+  if (new Set(workspaces.map(w=>w.id)).size !== workspaces.length || new Set(workspaces.map(w=>w.apiBase)).size !== workspaces.length) return bad()
+  return {state:"signedIn",actor,workspaces,csrf:x.csrf as string|undefined,signOutUrl:x.signOutUrl===undefined?undefined:localPath(x.signOutUrl)}
+}
+async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:string):Promise<unknown> {
+  const post=body!==undefined
+  if (post && !csrf) throw new ApiError("unsupported")
+  const headers:Record<string,string>={Accept:"application/json"}
+  if (post) { headers["Content-Type"]="application/json";headers["X-Board-CSRF"]=csrf! }
+  let r:Response
+  try { r=await fetch(localPath(path),{method:post?"POST":"GET", credentials:"same-origin",cache:"no-store",redirect:"error",signal,headers,body:post?JSON.stringify(body):undefined}) }
+  catch(e) { if(signal.aborted) throw e; throw new ApiError(post?"unknownCommit":"unavailable") }
+  // Response errors never surface arbitrary upstream text.
+  if(!r.ok) {
+    let code:string|undefined
+    try {const x:unknown=await r.json(); if(obj(x)&&obj(x.error)&&str(x.error.code)&&/^[a-z_]{1,60}$/.test(x.error.code)) code=x.error.code}catch{}
+    throw new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===501?"unsupported":post?"unknownCommit":"unavailable",code)
+  }
+  if(r.status===204) return null
+  if(!r.headers.get("content-type")?.includes("application/json")) throw new ApiError(post?"unknownCommit":"unavailable")
+  try{return await r.json()}catch{throw new ApiError(post?"unknownCommit":"unavailable")}
+}
+export async function getSession(signal:AbortSignal) {
+  const v=document.querySelector<HTMLMetaElement>('meta[name="board-session-endpoint"]')?.content
+  if(!v) throw new ApiError("unsupported")
+  return parseSession(await request(localPath(v),signal))
+}
+export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
+export async function startGoogle(session:Extract<Session,{state:"signedOut"}>,enrollment:Enrollment,signal:AbortSignal){
+  if(!session.signInUrl||!session.csrf)throw new ApiError("unsupported")
+  const r=await request(session.signInUrl,signal,enrollment,session.csrf)
+  if(!obj(r)||!nonempty(r.authorizationUrl))throw new ApiError("unavailable")
+  let uri:URL;try{uri=new URL(r.authorizationUrl)}catch{throw new ApiError("unavailable")}
+  if(uri.origin!=="https://accounts.google.com"||uri.username||uri.password||uri.hash||uri.pathname!=="/o/oauth2/v2/auth")throw new ApiError("unavailable")
+  return uri.href
+}
+export async function signOut(session:Extract<Session,{state:"signedIn"}>, signal:AbortSignal){if(!session.signOutUrl) throw new ApiError("unsupported"); await request(session.signOutUrl,signal,{},session.csrf)}
+const idPath=(id:string)=>{if(!nonempty(id)||id==="."||id===".."||/[\\/]/.test(id))throw new ApiError("invalid");return encodeURIComponent(id)}
+function message(x:unknown):Message {
+  if(!obj(x)||!nonempty(x.id)||!str(x.channel)||!str(x.text)||(x.re!==null&&!str(x.re))||(x.replyTo!==null&&!str(x.replyTo))||typeof x.deleted!=="boolean"||!integer(x.revision)||!integer(x.version))return bad()
+  const a=x.attachments??[]
+  if(!Array.isArray(a)||!a.every(v=>obj(v)&&nonempty(v.id)&&str(v.name)&&str(v.type)&&integer(v.size)))return bad()
+  if(x.task!==undefined){const t=x.task;if(!obj(t)||!states.has(t.state as TaskState)||!integer(t.epoch)||!strings(t.needs))return bad()}
+  const m={...x,attachments:a} as Message
+  // Tombstones never carry old private content even if the producer is buggy.
+  return m.deleted ? {...m,text:"",attachments:[],labels:{},reactions:{},task:undefined} : m
+}
+function summary(x:unknown):Summary {if(!obj(x)||!integer(x.replies))return bad();return {message:message(x.message),replies:x.replies,last:x.last===null?null:message(x.last)}}
+function list<T>(x:unknown, key:string, parse:(a:unknown)=>T) {if(!obj(x)||!Array.isArray(x[key]))return bad();return {list:x[key].map(parse),raw:x}}
+function query(args:Record<string,string|number|undefined>){const q=new URLSearchParams();for(const [k,v] of Object.entries(args))if(v!==undefined&&v!=="")q.set(k,String(v));return q.size?"?"+q.toString():""}
+/** Authorization is checked by the actual server per request. Capability hints only gate UI. */
+export class BoardApi {
+  constructor(readonly workspace:Workspace,private readonly csrf?:string){}
+  can(op:string){return this.workspace.operations.includes(op)}
+  canWrite(op:string){return !!this.csrf&&this.can(op)}
+  private call(op:string,path:string,signal:AbortSignal,body?:unknown){
+    if(!this.can(op))throw new ApiError("unsupported")
+    return request(this.workspace.apiBase+path,signal,body,this.csrf)
+  }
+  async channels(signal:AbortSignal,next?:string,prefix?:string):Promise<Channels>{const r=list(await this.call("channels","/channels"+query({limit:100,after:next,prefix}),signal),"channels",x=>{if(!obj(x)||!nonempty(x.path))return bad();return x as Channels["channels"][number]});return {channels:r.list,next:typeof r.raw.next==="string"?r.raw.next:null}}
+  async createChannel(signal:AbortSignal,path:string){const r=await this.call("createChannel","/channels",signal,{path});if(!obj(r)||!obj(r.channel)||r.channel.path!==path)throw new ApiError("unknownCommit");return path}
+  async react(signal:AbortSignal,id:string,emoji:string,remove:boolean){const r=await this.call("react","/messages/"+idPath(id)+"/reactions",signal,{emoji,remove});if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
+  async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({...opts,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined}}
+  async tasks(signal:AbortSignal,state:string,after?:string):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state,after,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async inbox(signal:AbortSignal,before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
+    const r=await this.call("actors","/actors"+query({channel,prefix,id,limit:20}),signal)
+    if(!obj(r)||!Array.isArray(r.actors))return bad()
+    const candidates=r.actors.flatMap(a=>{if(!obj(a)||!nonempty(a.id)||!(/^[a-zA-Z0-9._:-]{1,256}$/).test(a.id)||!nonempty(a.name)||!nonempty(a.handle)||!(/^[a-zA-Z0-9._-]{1,256}$/).test(a.handle)||a.verified!==true||!["person","human","agent","profile"].includes(String(a.kind)))return [];return [{id:a.id,name:a.name,handle:a.handle,kind:(a.kind==="person"||a.kind==="human"?"person":"agent") as MentionActor["kind"]}]})
+    const counts=new Map<string,number>();for(const a of candidates)counts.set(a.handle,(counts.get(a.handle)??0)+1)
+    return candidates.filter((a,i)=>(!id||a.id===id)&&counts.get(a.handle)===1&&candidates.findIndex(b=>b.id===a.id)===i).slice(0,20)
+  }
+  async posted(signal:AbortSignal,key:string):Promise<Message|null>{
+    // C2 own creation-key lookup. Absence can also mean no longer readable;
+    // it does not prove a mutation did not commit. Same-key retry is safe.
+    let r:unknown;try{r=await this.call("posted","/posts/"+idPath(key),signal)}catch(e){if(e instanceof ApiError&&e.kind==="missing")return null;throw e}
+    if(!obj(r))return bad();return message(r.message)
+  }
+  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[]}){return this.call("post","/messages",signal,body)}
+  edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
+  delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
+  markInbox(signal:AbortSignal,id:string){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread:false})}
+  async claim(signal:AbortSignal,id:string):Promise<ClaimProof>{const r=await this.call("claimTask","/tasks/"+idPath(id)+"/claim",signal,{});if(!obj(r)||!obj(r.claim)||!integer(r.claim.epoch)||!nonempty(r.claim.token)||!str(r.claim.until)||!Number.isFinite(Date.parse(r.claim.until)))throw new ApiError("unknownCommit");return r.claim as ClaimProof}
+  async renew(signal:AbortSignal,id:string,proof:ClaimProof,actor:string):Promise<ClaimProof>{
+    const r=await this.taskAction(signal,id,"renewTask",proof)
+    if(!obj(r)||!obj(r.message))throw new ApiError("unknownCommit")
+    let m:Message;try{m=message(r.message)}catch{throw new ApiError("unknownCommit")}
+    const task=m.task,claim=task?.claim
+    if(m.id!==id||task?.state!=="claimed"||task.epoch!==proof.epoch||claim?.actor!==actor||typeof claim.until!=="string"||!Number.isFinite(Date.parse(claim.until))||Date.parse(claim.until)<=Date.now())throw new ApiError("unknownCommit")
+    // C2: renewal changes only expiry; epoch and caller's proof token unchanged.
+    return {epoch:proof.epoch,token:proof.token,until:claim.until}
+  }
+  taskAction(signal:AbortSignal,id:string,op:"renewTask"|"completeTask"|"releaseTask",proof:ClaimProof,result?:string){const path={renewTask:"renew",completeTask:"complete",releaseTask:"release"}[op];return this.call(op,"/tasks/"+idPath(id)+"/"+path,signal,{epoch:proof.epoch,token:proof.token,...(result?{result}:{})})}
+  createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
+  attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
+}
+export const requiresReview=(error:unknown)=>error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="conflict"||error.kind==="denied")
+export function explain(error:unknown):string {
+  if(!(error instanceof ApiError))return "Could not load this view. Try again."
+  switch(error.kind){
+    case "unsupported":return "This operation is not available on the connected Plasma yet."
+    case "signedOut":return "Your session has ended. Sign in again."
+    case "denied":return "You do not have permission for this operation."
+    case "missing":return "Not found or no longer available."
+    case "conflict":return "This item changed. Refresh and review it before trying again."
+    case "invalid":return "The server rejected the input. Check your entry."
+    case "unknownCommit":return "The result is uncertain. Refresh and inspect the current state before sending again."
+    default:return "Plasma could not respond. Check the connection and try again."
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "leanToolchain": "leanprover/lean4:v4.19.0",
+  "leanKernelCommit": "6caaee842e94",
+  "lakeVersion": "5.0.0-6caaee8",
+  "platform": "x86_64-unknown-linux-gnu",
+  "release": "https://github.com/leanprover/lean4/releases/tag/v4.19.0",
+  "assetId": 250981932,
+  "asset": "https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst",
+  "assetBytes": 343842845,
+  "observedAssetSha256": "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe",
+  "provenance": "Official Lean GitHub release over TLS. The release API at retrieval did not publish an asset digest/signature; SHA-256 is an observed content pin, not independently signed provenance. Reproduction checks the observed pin and exact compiler version. Non-Linux toolchain artifact hash is not established.",
+  "externalLakeDependencies": []
+}

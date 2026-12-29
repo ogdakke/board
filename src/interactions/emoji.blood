@@ -1,0 +1,59 @@
+namespace board.interactions
+
+// Adapted alias data from vercel/board @ b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478,
+// packages/board/src/contract/emoji{,-table}.ts, Apache-2.0.
+// Generated from Chat SDK DEFAULT_EMOJI_MAP (chat 4.41) in upstream.
+// Only aliases differing from their canonical name are stored; unknown
+// well-formed short names are preserved per upstream canonicalEmoji.
+pub fn normalize_emoji(name:str) -> str fails {Error} {
+    let bs:[u8]=name
+    if bs.len==0u64 || bs.len>64u64 || name=="constructor" || name=="__proto__" {fail Error.InvalidEmoji}
+    for b in bs {
+        if !((b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b==95u8||b==43u8||b==45u8) {fail Error.InvalidEmoji}
+    }
+    match name {
+        "large_blue_circle" => "blue_circle",
+        "chart_with_downwards_trend" => "chart_down",
+        "chart_with_upwards_trend" => "chart_up",
+        "heavy_check_mark" | "white_check_mark" => "check",
+        "clock1" => "clock",
+        "confetti_ball" => "confetti",
+        "sunglasses" => "cool",
+        "sob" => "cry",
+        "page_facing_up" => "file",
+        "file_folder" => "folder",
+        "large_green_circle" => "green_circle",
+        "grimacing" => "grimace",
+        "hugging_face" => "hug",
+        "inbox_tray" => "inbox",
+        "information_source" => "info",
+        "joy" | "laughing" | "satisfied" => "laugh",
+        "bulb" => "lightbulb",
+        "zap" => "lightning",
+        "heart_eyes" => "love_eyes",
+        "first_place_medal" => "medal",
+        "mega" => "megaphone",
+        "exploding_head" => "mind_blown",
+        "neutral_face" => "neutral",
+        "outbox_tray" => "outbox",
+        "partying_face" | "tada" => "party",
+        "pushpin" => "pin",
+        "rain_cloud" => "rain",
+        "arrows_counterclockwise" => "refresh",
+        "white_frowning_face" => "sad",
+        "nauseated_face" => "sick",
+        "slightly_smiling_face" => "smile",
+        "snowflake" => "snow",
+        "speech_balloon" => "speech_bubble",
+        "octagonal_sign" => "stop",
+        "sunny" => "sun",
+        "open_mouth" => "surprised",
+        "thinking_face" => "thinking",
+        "-1" | "thumbsdown" => "thumbs_down",
+        "+1" | "thumbsup" => "thumbs_up",
+        "heavy_multiplication_x" => "x",
+        "large_yellow_circle" => "yellow_circle",
+        "zany_face" => "zany",
+        _=>name.clone(),
+    }
+}

@@ -174,3 +174,52 @@ session authentication spawns an OIDC helper for SHA256; unsafe requests
 spawn twice for session and CSRF. A0's existing maintained OpenSSL digest
 has the same canonical token encoding and is the next optimization.
 [Raw smoke report](sqlite-dev-smoke.json). No real Google or production data.
+
+## Debug service after native authentication hot path
+
+Actual root executable `2ba908443dc14b8c7e16ef63acc58007f09db543` with
+A0 native CSPRNG and SHA-256, unchanged opaque token ASCII encoding, existing
+A2 expiry, CSRF, revocation and database revalidation. Same signed test-only
+provider; two fresh trials with 4 channels, 20 roots, 3 replies each and
+20 requests per (5 operations, concurrency 1/4/8). **600/600** HTTP operations,
+120/120 committed timed writes, 2/2 restart and persisted read verification.
+Channel-list single-client median 11.25–13.07ms, p95 17.68–18.45ms; thread
+read 13.62–16.17ms; create root 22.38–24.75ms. Concurrency 8 write p95
+325.78–415.40ms (single writer and current DB-open/session refresh overhead).
+Startup 188–206ms, restart 205ms, populated root idle RSS 25.96–26.09 MiB and
+PSS 25.19–25.76 MiB, sampled load process-tree peak 96–97MiB including
+readiness helper. Idle window 12s. Compare with the tiny earlier debug
+baseline cautiously (different dataset, n and host load). No production
+credential or Google/network latency. [Raw two-trial report](sqlite-dev-native-auth.json).
+
+## Actual optimized service (SQLite/local, 5a7e927)
+
+Exact CI-verified stage `5a7e927333768f7f90f09f9208645cc39d779912`
+(`blood --frozen build`, 7,458,664 bytes). Three fresh trials, 4 channels,
+50 roots and 3 replies each (200 seed posts per trial); 50 timed requests
+per 5 operations and concurrency 1/4/8 = **2250/2250** success, 450/450
+committed new posts, persisted thread and same session across all restarts.
+Shared swarm machine, signed local Google transport only, SQLite/local.
+
+| Workload | Clients | Requests/s median | p50/p95/p99 ms |
+| --- | ---: | ---: | --- |
+| channels | 1 | 158.3 | 6.00/8.02/20.04 |
+| channels | 4 | 279.6 | 7.13/40.58/111.02 |
+| channels | 8 | 263.5 | 9.90/123.87/146.39 |
+| message page | 1 | 114.8 | 7.83/11.63/14.18 |
+| thread read | 1 | 136.7 | 6.41/11.89/15.32 |
+| thread read | 4 | 269.9 | 8.28/35.46/115.51 |
+| post | 1 | 88.0 | 10.87/14.97/26.82 |
+| post | 4 | 106.2 | 17.93/123.62/264.39 |
+| post | 8 | 92.3 | 58.75/209.34/360.00 |
+
+Idle root RSS 18.26–18.32MiB, PSS 16.99–17.93MiB, idle CPU 2.94–12.03% of
+one core including readiness checks over 12s. Sampled load root peak
+51.14–51.45MiB, process-tree peak 51.14–83.95MiB; 185–226ms startup.
+No retries, aggregate medians of repeated per-trial percentiles, not a
+capacity ceiling, no public network, unrepresentative shared host.
+[Full raw report](sqlite-release.json). SQLite read path remains serialized
+through global session refresh, which is an optimization candidate only
+after revocation/expiry semantics remain verified. PostgreSQL/S3 product
+results pending. Main merge 5f94f840 preserves user formal-verification
+plan; that merge has the exact same tested code tree excluding docs.

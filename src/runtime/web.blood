@@ -1,0 +1,99 @@
+namespace board.runtime.web
+
+// Immutable Vite output only. No path prefix catch-all or request-selected
+// root, no public draft privacy policy, no source maps or directory listing.
+// The public homepage contains no private workspace data.
+pub const FIRST:u32=23001u32
+pub const LAST:u32=23016u32
+
+pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+    let empty=http.BodyPlan.Worker{max_bytes:.Some(0u64)}
+    b.add_with_plan(.Get,"/",23001u32,empty)?
+    b.add_with_plan(.Get,"/board/assets/{asset}",23002u32,empty)?
+    b.add_with_plan(.Get,"/board/board-logo.svg",23003u32,empty)?
+    b.add_with_plan(.Get,"/board/board-logo.png",23004u32,empty)?
+    b.add_with_plan(.Get,"/board/brand.css",23005u32,empty)?
+    b.add_with_plan(.Get,"/board",23006u32,empty)?
+    b.add_with_plan(.Get,"/board/",23007u32,empty)?
+    b.add_with_plan(.Get,"/board/sign-in",23008u32,empty)?
+    b.add_with_plan(.Get,"/board/workspaces",23009u32,empty)?
+    b.add_with_plan(.Get,"/board/channel",23010u32,empty)?
+    b.add_with_plan(.Get,"/board/thread",23011u32,empty)?
+    b.add_with_plan(.Get,"/board/tasks",23012u32,empty)?
+    b.add_with_plan(.Get,"/board/task",23013u32,empty)?
+    b.add_with_plan(.Get,"/board/inbox",23014u32,empty)?
+    b.add_with_plan(.Get,"/board/search",23015u32,empty)?
+    b.add_with_plan(.Get,"/board/settings",23016u32,empty)?
+}
+
+priv fn safe_asset(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len()==0u64 || bs.len()>192u64 || bs[0u64]==46u8 || std.text.contains(s,"..") {return false}
+    for c in bs {
+        if !((c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||(c>=48u8 && c<=57u8)||c==45u8||c==95u8||c==46u8) {return false}
+    }
+    true
+}
+priv fn mime(s:str)->Option<str> {
+    if std.text.ends_with(s,".js") || std.text.ends_with(s,".mjs") {return .Some("text/javascript; charset=utf-8")}
+    if std.text.ends_with(s,".css") {return .Some("text/css; charset=utf-8")}
+    if std.text.ends_with(s,".wasm") {return .Some("application/wasm")}
+    if std.text.ends_with(s,".svg") {return .Some("image/svg+xml")}
+    if std.text.ends_with(s,".png") {return .Some("image/png")}
+    if std.text.ends_with(s,".woff2") {return .Some("font/woff2")}
+    .None
+}
+priv fn headers(move r:http.Response,media:str,cache:str)->http.Response {
+    r.with_header("Content-Type",media)
+     .with_header("Cache-Control",cache)
+     .with_header("X-Content-Type-Options","nosniff")
+     .with_header("Referrer-Policy","no-referrer")
+     .with_header("X-Frame-Options","DENY")
+     .with_header("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+     .with_header("Content-Security-Policy","default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+}
+priv fn file(root:str,path:str,media:str,cache:str)->http.Response needs {std.sys.Fs} {
+    let bytes=(try std.sys.Fs.read_regular_bounded_nofollow("${root}/${path}",16_777_216u64)).ok() ?? return http.Response.status(404u16)
+    headers(http.Response.bytes(200u16,bytes.into_vec()),media,cache)
+}
+priv fn index(root:str)->Option<str> needs {std.sys.Fs} {
+    let bytes=(try std.sys.Fs.read_regular_bounded_nofollow("${root}/index.html",524288u64)).ok() ?? return .None
+    let html=std.text.from_utf8_slice(bytes.view_of()) ?? return .None
+    if std.text.contains(html,"name=\"board-session-endpoint\"") || !std.text.contains(html,"</head>") || !std.text.contains(html,"/board/assets/") {return .None}
+    .Some(std.text.replace(html,"</head>","<meta name=\"board-session-endpoint\" content=\"/api/session\" />\n</head>"))
+}
+pub fn ready(root:Option<str>,local:bool)->bool needs {std.sys.Fs,board.auth.trust.Native} {
+    let .Some(path)=root else {return true}
+    let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
+    if (try board.auth.trust.verify_package_tree(path,mode)).is_err() {return false}
+    if index(path).is_none() {return false}
+    (try std.sys.Fs.read_regular_bounded_nofollow("${path}/landing.html",524288u64)).is_ok()
+}
+pub fn handle(root:Option<str>,req:http.Request)->http.Response needs {std.sys.Fs} {
+    let .Some(path)=root else {return http.Response.status(404u16)}
+    match req.route_id {
+        23001u32=>file(path,"landing.html","text/html; charset=utf-8","no-store"),
+        23002u32=>{
+            let name=req.param(0u64) ?? return http.Response.status(404u16)
+            if !safe_asset(name) {return http.Response.status(404u16)}
+            let t=mime(name) ?? return http.Response.status(404u16)
+            file(path,"assets/${name}",t,"public, max-age=31536000, immutable")
+        },
+        23003u32=>file(path,"board-logo.svg","image/svg+xml","no-cache"),
+        23004u32=>file(path,"board-logo.png","image/png","no-cache"),
+        23005u32=>file(path,"brand.css","text/css; charset=utf-8","no-cache"),
+        _=>{
+            if req.route_id<23006u32 || req.route_id>23016u32 {return http.Response.status(404u16)}
+            let html=index(path) ?? return http.Response.status(503u16)
+            headers(http.Response.text(200u16,html),"text/html; charset=utf-8","no-store")
+        },
+    }
+}
+test "asset path and MIME are strict" {
+    assert safe_asset("index-T1.js")
+    assert !safe_asset("../private.key")
+    assert !safe_asset("x%2fsecret")
+    assert !safe_asset("x/y.js")
+    assert !safe_asset(".vite")
+    assert mime("script.js.map").is_none()
+}

@@ -1,0 +1,78 @@
+namespace board.interactions
+
+@derive(Copy, Eq, Show)
+pub enum ActorError { InvalidRequest, Corrupt }
+
+@derive(std.Json)
+pub struct ActorView {
+    pub id:str,
+    pub kind:str,
+    pub name:str,
+    pub handle:str,
+    pub avatar:Option<str>,
+    pub verified:bool,
+}
+
+@derive(std.Json)
+pub struct ActorCursor {
+    pub handle_key:str,
+    pub id:str,
+}
+
+@derive(std.Json)
+pub struct ActorPage {
+    pub actors:Vec<ActorView>,
+    pub next:Option<ActorCursor>,
+    pub event_head:i64,
+}
+
+priv fn actor_view(a:board.db.sqlite.VisibleActor) -> ActorView {
+    ActorView{id:a.actor_id.clone(),kind:"person",name:a.display_name.clone(),handle:a.handle.clone(),avatar:a.avatar.clone(),verified:true}
+}
+
+priv fn valid_filter(value:str,allow_empty:bool) -> bool {
+    let bs:[u8]=value
+    if bs.len>1200u64 || (!allow_empty && bs.len==0u64) {return false}
+    let chars=0u64
+    for b in bs {if b==0u8 || b<32u8 || b==127u8 {return false};if b<128u8 || b>=192u8 {chars+=1u64}}
+    if chars>300u64 {return false}
+    true
+}
+
+// Prefix matches safe name or handle, SQLite ASCII case-folding with exact
+// Unicode bytes outside ASCII. Cursor key is lower(handle), stable ID tie-break.
+// H1 seals the cursor bound to actor, channel, workspace and exact prefix.
+pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64) -> ActorPage needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if !valid_filter(prefix,true) || limit<1 || limit>500 {fail ActorError.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ActorPage {
+        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
+        let key=after??ActorCursor{handle_key:"",id:""}
+        if !valid_filter(key.handle_key,true) || !valid_filter(key.id,true) {fail ActorError.InvalidRequest}
+        let channel=auth.channel.channel_id
+        let rows=board.db.sqlite.visible_actors(scope,channel,"prefix",prefix,key.handle_key,key.id,limit)?
+        let views:Vec<ActorView>=[]
+        let next:Option<ActorCursor>=.None
+        for row in rows {
+            views.push(actor_view(row))
+            next=.Some(ActorCursor{handle_key:row.handle_key.clone(),id:row.actor_id.clone()})
+        }
+        if rows.len()<limit.to_u64() {next=.None}
+        else if next is .Some(k) {
+            if board.db.sqlite.visible_actors(scope,channel,"prefix",prefix,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
+        }
+        ActorPage{actors:views,next:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+    })?
+}
+
+// Exact ID lookup for rendering selected actor mentions. Hidden, inactive,
+// absent and foreign IDs all produce None. Never use global actor lookup.
+pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,id:str) -> Option<ActorView> needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if !valid_filter(id,false) || id.len>256u64 {fail ActorError.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Option<ActorView> {
+        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
+        let rows=board.db.sqlite.visible_actors(scope,auth.channel.channel_id,"id",id,"","",2i64)?
+        if rows.len()==0u64 {return .None}
+        if rows.len()!=1u64 {fail ActorError.Corrupt}
+        .Some(actor_view(rows[0]))
+    })?
+}

@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "rule": "reset",
+  "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1",
+  "initial": {
+    "workspace": 1,
+    "task": 1,
+    "status": "ready",
+    "epoch": 0,
+    "claim": null,
+    "assigned": null,
+    "workers": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      },
+      {
+        "principal": 2,
+        "actor": 12,
+        "authEpoch": 0
+      }
+    ],
+    "managers": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      }
+    ],
+    "deleters": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      }
+    ],
+    "lastWall": 1700000000000
+  },
+  "steps": [
+    {
+      "sample": 1700000000000,
+      "operation": {
+        "claim": {
+          "token": 501,
+          "lease": 30000,
+          "caller": {
+            "principal": 1,
+            "actor": 11,
+            "authEpoch": 0
+          }
+        }
+      },
+      "observed": {
+        "after": {
+          "workspace": 1,
+          "task": 1,
+          "status": "claimed",
+          "epoch": 1,
+          "claim": {
+            "actor": 11,
+            "epoch": 1,
+            "token": 501,
+            "until": 1700000030000
+          },
+          "assigned": null,
+          "workers": [
+            {
+              "principal": 1,
+              "actor": 11,
+              "authEpoch": 0
+            },
+            {
+              "principal": 2,
+              "actor": 12,
+              "authEpoch": 0
+            }
+          ],
+          "managers": [
+            {
+              "principal": 1,
+              "actor": 11,
+              "authEpoch": 0
+            }
+          ],
+          "deleters": [
+            {
+              "principal": 1,
+              "actor": 11,
+              "authEpoch": 0
+            }
+          ],
+          "lastWall": 1700000000000
+        },
+        "observation": {
+          "accepted": {
+            "value": {
+              "acquired": {
+                "claim": {
+                  "actor": 11,
+                  "epoch": 1,
+                  "token": 501,
+                  "until": 1700000030000
+                }
+              }
+            }
+          }
+        },
+        "events": [
+          "taskClaimed"
+        ]
+      }
+    }
+  ],
+  "final": {
+    "workspace": 1,
+    "task": 1,
+    "status": "claimed",
+    "epoch": 1,
+    "claim": {
+      "actor": 11,
+      "epoch": 1,
+      "token": 501,
+      "until": 1700000030000
+    },
+    "assigned": null,
+    "workers": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      },
+      {
+        "principal": 2,
+        "actor": 12,
+        "authEpoch": 0
+      }
+    ],
+    "managers": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      }
+    ],
+    "deleters": [
+      {
+        "principal": 1,
+        "actor": 11,
+        "authEpoch": 0
+      }
+    ],
+    "lastWall": 1700000000000
+  }
+}
