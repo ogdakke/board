@@ -1,5 +1,5 @@
 import { useEffect,useState,useRef } from "react"
-import { IconArrowsClockwise,IconArrowLeft,IconListCheck,IconCircleClock,IconArrowRight } from "@pierre/icons/beta"
+import { IconArrowsClockwise,IconArrowLeft,IconListCheck,IconCircleClock,IconArrowRight,IconPlus } from "@pierre/icons/beta"
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
 import { Empty,ErrorNote,StateBadge,Time,ViewState } from "../components/common"
@@ -13,14 +13,13 @@ export function TasksView({ctx,state="open",channels}:{ctx:Context;state?:string
   const filter=filters.includes(state as typeof filters[number])?state:"open"
   const {view,reload}=useView("tasks:"+filter,s=>ctx.api.tasks(s,filter),ctx.onSessionEnd)
   const [extra,setExtra]=useState<Summary[]>([]),[cursor,setCursor]=useState<string|undefined>()
-  const [channel,setChannel]=useState("")
+  const [channel,setChannel]=useState(""),[creating,setCreating]=useState(false)
   const load=useAction(ctx.onSessionEnd)
   useEffect(()=>{setExtra([]);setCursor(undefined)},[filter,view.kind,view.kind==="value"?view.data.cursor:undefined])
-  return <><header className="page-header"><div><div className="eyebrow">Workspace</div><h1>Tasks</h1><p>Durable work, clear ownership and dependencies.</p></div><Button variant="ghost" onClick={reload} aria-label="Refresh tasks"><IconArrowsClockwise aria-hidden="true"/></Button></header>
-  {ctx.api.canWrite("createTask")&&channels.length>0&&<div className="new-post task-new"><label htmlFor="task-channel">New task in channel</label><select id="task-channel" value={channel} onChange={e=>setChannel(e.target.value)}><option value="">Select a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select>{channel&&<Composer key={channel} ctx={ctx} task channel={channel} onSent={reload}/>}</div>}
-  <nav className="task-filters" aria-label="Task state">{filters.map(f=><RouteLink key={f} to={{page:"tasks",workspace:ctx.api.workspace.id,state:f}} aria-current={f===filter?"page":undefined} className={f===filter?"filter active":"filter"}>{f}</RouteLink>)}</nav>
-  <ViewState view={view} retry={reload}>{d=>{const rows=[...d.tasks,...extra.filter(e=>!d.tasks.some(x=>x.message.id===e.message.id))];const next=cursor??d.cursor;return <><div className="section-head"><h2>Work queue</h2><span className="muted">{rows.length} shown</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} compact/>:<Empty title={filter==="open"?"No open tasks":"No tasks in this state"} description="Tasks will appear when created or when their state changes." icon={<IconListCheck size={24} aria-hidden="true"/>}/>}
-  {next&&d.tasks.length>0&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.tasks(s,filter,next),r=>{setExtra(e=>[...e,...r.tasks]);setCursor(r.tasks.length?r.cursor:"")})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState></>
+  return <><header className="tasks-toolbar"><h1>Tasks</h1><label className="task-state-select"><span className="sr-only">Task state</span><select aria-label="Task state" value={filter} onChange={e=>navigate({page:"tasks",workspace:ctx.api.workspace.id,state:e.target.value})}>{filters.map(f=><option key={f} value={f}>{f[0].toUpperCase()+f.slice(1)}</option>)}</select></label>{ctx.api.canWrite("createTask")&&channels.length>0&&<Button className="compose-trigger" onClick={()=>setCreating(true)} disabled={creating} aria-expanded={creating}><IconPlus aria-hidden="true"/><span>New task</span></Button>}<Button className="toolbar-refresh" variant="ghost" onClick={reload} aria-label="Refresh tasks"><IconArrowsClockwise aria-hidden="true"/></Button></header>
+  {creating&&<div className="task-new"><label htmlFor="task-channel">Channel</label><select id="task-channel" disabled={!!channel} value={channel} onChange={e=>setChannel(e.target.value)}><option value="">Select a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select>{!channel&&<Button variant="ghost" onClick={()=>setCreating(false)}>Cancel</Button>}{channel&&<Composer key={channel} ctx={ctx} task initialOpen channel={channel} onSent={reload} onClose={()=>{setCreating(false);setChannel("")}}/>}</div>}
+  <ViewState view={view} retry={reload}>{d=>{const rows=[...d.tasks,...extra.filter(e=>!d.tasks.some(x=>x.message.id===e.message.id))];const next=cursor??(d.tasks.length>=30?d.cursor:undefined);return <><div className="section-head list-heading"><h2>Work queue</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} compact/>:<Empty title={filter==="open"?"No open tasks":"No tasks in this state"} description="Tasks will appear when created or when their state changes." icon={<IconListCheck size={24} aria-hidden="true"/>}/>}
+  {next&&d.tasks.length>0&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.tasks(s,filter,next),r=>{setExtra(e=>[...e,...r.tasks]);setCursor(r.tasks.length>=30?r.cursor:"")})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState></>
 }
 export function TaskView({ctx,id}:{ctx:Context;id:string}){
   const {view,reload}=useView("task:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
@@ -43,15 +42,16 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
     function perform(op:"renewTask"|"completeTask"|"releaseTask"){
       if(!owned||!proof)return
       const current=proof
-      action.run(s=>ctx.api.taskAction(s,id,op,current,op==="completeTask"?result.trim():undefined),()=>{setProof(null);reload()})
+      if(op==="renewTask")action.run(s=>ctx.api.renew(s,id,current,ctx.actorId),p=>{setProof(p);reload()})
+      else action.run(s=>ctx.api.taskAction(s,id,op,current,op==="completeTask"?result.trim():undefined),()=>{setProof(null);reload()})
     }
     return <><header className="page-header"><div><RouteLink className="breadcrumb-back" to={{page:"tasks",workspace:ctx.api.workspace.id,state:"open"}}><IconArrowLeft size={12} aria-hidden="true"/> Tasks</RouteLink><h1>{data.message.text.split("\n")[0].slice(0,120)||"Task"}</h1><p>#{data.message.channel}</p></div><Button variant="ghost" aria-label="Refresh task" onClick={reload}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     <div className="task-detail-layout"><section className="task-panel" aria-label="Task status"><div className="task-panel-top"><h2>Status</h2><StateBadge state={t.state}/></div>
-      <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until}/></dd></div></>}</dl>
+      <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
       {t.reason&&<p className="task-reason">{t.reason}</p>}{t.result&&<p className="task-reason">{t.result}</p>}
       {expired&&<div className="notice"><IconCircleClock aria-hidden="true"/> Lease may have expired. Refresh for the authoritative state.</div>}
       {t.state==="claimed"&&t.claim?.actor===ctx.actorId&&!owned&&!expired&&<p className="muted">Claimed by this actor; proof unavailable in this tab.</p>}
-      {t.state==="ready"&&ctx.api.canWrite("claimTask")&&<Button disabled={action.busy} onClick={()=>action.run(s=>ctx.api.claim(s,id),p=>{setProof(p);reload()})}>Claim task<IconArrowRight aria-hidden="true"/></Button>}
+      {t.state==="ready"&&ctx.api.canWrite("claimTask")&&<Button className="claim-button" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.claim(s,id),p=>{setProof(p);reload()})}>Claim task<IconArrowRight aria-hidden="true"/></Button>}
       {owned&&<><label htmlFor="task-result" className="muted text-sm">Completion note (optional)</label><Input id="task-result" maxLength={1000} value={result} onChange={e=>setResult(e.target.value)}/><div className="task-actions">{ctx.api.canWrite("completeTask")&&<Button disabled={action.busy} onClick={()=>perform("completeTask")}>Complete task</Button>}{ctx.api.canWrite("renewTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("renewTask")}>Renew lease</Button>}{ctx.api.canWrite("releaseTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("releaseTask")}>Release claim</Button>}</div></>}
       {!!action.error&&<ErrorNote error={action.error}/>}
     </section><div className="task-conversation"><ThreadConversation ctx={ctx} data={data} reload={reload}/></div></div></>

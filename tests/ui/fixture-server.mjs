@@ -57,6 +57,7 @@ export async function makeFixture(){
         if(taskMatch){const root=data.find(r=>r.id===taskMatch[1]);if(!root?.task)return failure(res,404,"not_found");const action=taskMatch[2];
           if(action==="claim"){const until=new Date(Date.now()+900000).toISOString();root.task={...root.task,state:"claimed",epoch:root.task.epoch+1,claim:{actor:actor.id,until}};return reply(res,{claim:{epoch:root.task.epoch,token:"fixture-secret-claim-proof",until}})}
           if(body.token!=="fixture-secret-claim-proof"||body.epoch!==root.task.epoch)return failure(res,409,"claim_lost");
+          if(action==="renew")root.task={...root.task,claim:{...root.task.claim,until:new Date(Date.parse(root.task.claim.until)+900000).toISOString()}};
           if(action==="complete"||action==="release")root.task={...root.task,state:action==="complete"?"completed":"ready",claim:null,result:body.result??null};
           return reply(res,{message:root})
         }

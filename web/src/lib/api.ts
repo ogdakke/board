@@ -113,6 +113,15 @@ export class BoardApi {
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
   markInbox(signal:AbortSignal,id:string){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread:false})}
   async claim(signal:AbortSignal,id:string):Promise<ClaimProof>{const r=await this.call("claimTask","/tasks/"+idPath(id)+"/claim",signal,{});if(!obj(r)||!obj(r.claim)||!integer(r.claim.epoch)||!nonempty(r.claim.token)||!str(r.claim.until)||!Number.isFinite(Date.parse(r.claim.until)))throw new ApiError("unknownCommit");return r.claim as ClaimProof}
+  async renew(signal:AbortSignal,id:string,proof:ClaimProof,actor:string):Promise<ClaimProof>{
+    const r=await this.taskAction(signal,id,"renewTask",proof)
+    if(!obj(r)||!obj(r.message))throw new ApiError("unknownCommit")
+    let m:Message;try{m=message(r.message)}catch{throw new ApiError("unknownCommit")}
+    const task=m.task,claim=task?.claim
+    if(m.id!==id||task?.state!=="claimed"||task.epoch!==proof.epoch||claim?.actor!==actor||typeof claim.until!=="string"||!Number.isFinite(Date.parse(claim.until))||Date.parse(claim.until)<=Date.now())throw new ApiError("unknownCommit")
+    // C2: renewal changes only expiry; epoch and caller's proof token unchanged.
+    return {epoch:proof.epoch,token:proof.token,until:claim.until}
+  }
   taskAction(signal:AbortSignal,id:string,op:"renewTask"|"completeTask"|"releaseTask",proof:ClaimProof,result?:string){const path={renewTask:"renew",completeTask:"complete",releaseTask:"release"}[op];return this.call(op,"/tasks/"+idPath(id)+"/"+path,signal,{epoch:proof.epoch,token:proof.token,...(result?{result}:{})})}
   createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}

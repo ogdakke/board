@@ -1,4 +1,4 @@
-import { useEffect,useMemo,useState } from "react"
+import { useEffect,useMemo,useState,useRef } from "react"
 import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson } from "@pierre/icons/beta"
 import { BoardApi,ApiError,getSession,signOut,type Session,type Workspace,type Channels } from "./lib/api"
 import { href,navigate,useRoute,type Route } from "./lib/routes"
@@ -20,7 +20,7 @@ const primary=[
   {page:"search" as const,label:"Search",icon:IconMagnifyingGlass,op:"threads"},
 ]
 function Mode({theme,setTheme}:ThemeControl){return <label className="theme-control"><span>Appearance</span><select aria-label="Appearance" value={theme} onChange={e=>setTheme(e.target.value as Theme)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>}
-function Brand(){return <RouteLink to={{page:"workspaces"}} className="brand"><img className="brand-mark" src="/board/board-logo.svg" alt=""/><span className="brand-text">Board<small>Workspace</small></span></RouteLink>}
+function Brand(){return <RouteLink to={{page:"workspaces"}} className="brand"><img className="brand-mark" src="/board/board-logo.svg" alt=""/><span className="brand-text">Board</span></RouteLink>}
 function WorkspaceSelect({session,current}:{session:SignedIn;current?:Workspace}){
   return <label className="workspace-select"><span className="sr-only">Choose workspace</span><select aria-label="Choose workspace" value={current?.id??""} onChange={e=>navigate(e.target.value?{page:"channel",workspace:e.target.value}:{page:"workspaces"})}>
     <option value="">All workspaces</option>{session.workspaces.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
@@ -31,7 +31,7 @@ function WorkspaceSelect({session,current}:{session:SignedIn;current?:Workspace}
 function Sidebar({session,workspace,route,channels,loadingChannels,channelError,loadMore,onReload,theme,collapsed,onSignOut}:{session:SignedIn;workspace?:Workspace;route:Route;channels:string[];loadingChannels:boolean;channelError:unknown;loadMore?:()=>void;onReload:()=>void;theme:ThemeControl;collapsed:boolean;onSignOut:()=>void}){
   const allowed=primary.filter(x=>workspace?.operations.includes(x.op))
   return <aside className={"sidebar "+(collapsed?"collapsed":"")} aria-label="Workspace sidebar"><div className="sidebar-top"><Brand/><WorkspaceSelect session={session} current={workspace}/></div>
-    {workspace&&<nav aria-label="Workspace navigation" className="sidebar-nav"><div className="nav-section-label">Workspace</div>{allowed.map(x=><RouteLink key={x.page} to={{page:x.page,workspace:workspace.id}} aria-current={route.page===x.page?"page":undefined} className={"nav-item "+(route.page===x.page?"active":"")} title={x.label}><x.icon size={16} aria-hidden="true"/><span>{x.label}</span></RouteLink>)}
+    {workspace&&<nav aria-label="Workspace navigation" className="sidebar-nav"><div className="nav-section-label">Workspace</div>{allowed.map(x=><RouteLink key={x.page} to={{page:x.page,workspace:workspace.id}} aria-current={route.page===x.page&&!(x.page==="channel"&&route.path)?"page":undefined} className={"nav-item "+(route.page===x.page&&!(x.page==="channel"&&route.path)?"active":"")} title={x.label}><x.icon size={16} aria-hidden="true"/><span>{x.label}</span></RouteLink>)}
     <Separator className="nav-separator"/>{workspace.operations.includes("channels")&&<><div className="nav-section-label nav-heading">Channels <button type="button" className="small-icon-button" aria-label="Refresh channels" onClick={onReload}><IconArrowsClockwise aria-hidden="true"/></button></div>{loadingChannels&&<p className="nav-message" role="status">Loading channels…</p>}{!!channelError&&<p className="nav-message">Channels unavailable.</p>}{!loadingChannels&&!channelError&&!channels.length&&<p className="nav-message">No channels yet</p>}
     <ul className="channel-nav-list">{channels.map(path=><li key={path}><RouteLink className={"nav-item channel-item "+(route.path===path?"active":"")} title={path} to={{page:"channel",workspace:workspace.id,path}} aria-current={route.page==="channel"&&route.path===path?"page":undefined}><IconHash aria-hidden="true"/><span>{path}</span></RouteLink></li>)}</ul>{loadMore&&<Button variant="ghost" onClick={loadMore}>Load more channels</Button>}</>}
     </nav>}
@@ -46,6 +46,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const pagination=useAction(onSessionEnd)
   const signout=useAction(onSessionEnd)
   const [collapsed,setCollapsed]=useState(false)
+  const drawer=useRef<HTMLDialogElement>(null),drawerTrigger=useRef<HTMLButtonElement>(null),drawerRouteClose=useRef(false)
   const channels=chan.view.kind==="value"?[...new Set([...chan.view.data.channels,...extra].map(c=>c.path))]:[]
   const more=chan.view.kind==="value"?(next===undefined?chan.view.data.next:next):undefined
   useEffect(()=>{setExtra([]);setNext(undefined)},[chan.view.kind])
@@ -54,12 +55,13 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const routeKey=href(route)
   useEffect(()=>{
     // Re-focus a page landmark when route changes without auto-focusing a text input.
+    if(drawer.current?.open){drawerRouteClose.current=true;drawer.current.close()}
     document.getElementById("main-content")?.focus({preventScroll:true})
   },[routeKey])
   let page:React.ReactNode
   const allowed=(op:string)=>api.can(op)
   if(route.page==="inbox"&&allowed("inboxItems"))page=<InboxView ctx={ctx}/>
-  else if(route.page==="channel"&&allowed("channels"))page=route.path&&chan.view.kind==="value"&&!channels.includes(route.path)&&!more?<Empty title="Channel not found" description="This channel is unavailable or no longer accessible."/>:<><div className="mobile-channels">{channels.length>0&&<label>Channel<select aria-label="Choose channel" value={route.path??""} onChange={e=>navigate({page:"channel",workspace:workspace.id,path:e.target.value||undefined})}><option value="">Choose a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select></label>}</div><ChannelView ctx={ctx} path={route.path}/></>
+  else if(route.page==="channel"&&allowed("channels"))page=route.path&&chan.view.kind==="value"&&!channels.includes(route.path)&&!more?<Empty title="Channel not found" description="This channel is unavailable or no longer accessible."/>:<><div className="mobile-channels">{channels.length>0&&<label><span className="sr-only">Channel</span><select aria-label="Choose channel" value={route.path??""} onChange={e=>navigate({page:"channel",workspace:workspace.id,path:e.target.value||undefined})}><option value="">Choose a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select></label>}</div><ChannelView ctx={ctx} path={route.path}/></>
   else if(route.page==="search"&&allowed("threads"))page=<SearchView ctx={ctx}/>
   else if(route.page==="thread"&&route.root&&allowed("message"))page=<ThreadView ctx={ctx} id={route.root}/>
   else if(route.page==="tasks"&&allowed("tasks"))page=<TasksView ctx={ctx} state={route.state} channels={channels}/>
@@ -67,8 +69,9 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   else if(route.page==="settings")page=<Settings session={session} workspace={workspace.id}/>
   else page=<Empty title="View unavailable" description="This operation is not enabled on the connected Board." icon={<IconCircleInfo size={24} aria-hidden="true"/>}/>
   return <div className={"app-frame "+(collapsed?"sidebar-is-collapsed":"")}><a href="#main-content" className="skip-link">Skip to content</a><Sidebar session={session} workspace={workspace} route={route} channels={channels} loadingChannels={chan.view.kind==="loading"} channelError={chan.view.kind==="error"?chan.view.error:null} loadMore={more?()=>pagination.run(s=>api.channels(s,more),r=>{setExtra(v=>[...v,...r.channels]);setNext(r.next)}):undefined} onReload={chan.reload} theme={theme} collapsed={collapsed} onSignOut={logout}/>
+    <dialog ref={drawer} className="mobile-drawer" aria-label="Workspace menu" onClose={()=>{if(!drawerRouteClose.current)drawerTrigger.current?.focus({preventScroll:true});drawerRouteClose.current=false}}><div className="drawer-heading"><strong>Workspace</strong><Button variant="ghost" onClick={()=>drawer.current?.close()} aria-label="Close workspace menu"><IconSidebarLeft aria-hidden="true"/></Button></div><Sidebar session={session} workspace={workspace} route={route} channels={channels} loadingChannels={chan.view.kind==="loading"} channelError={chan.view.kind==="error"?chan.view.error:null} loadMore={more?()=>pagination.run(s=>api.channels(s,more),r=>{setExtra(v=>[...v,...r.channels]);setNext(r.next)}):undefined} onReload={chan.reload} theme={theme} collapsed={false} onSignOut={logout}/></dialog>
     <div className="main-shell"><header className="app-header"><div className="header-desktop"><Button variant="ghost" aria-label={collapsed?"Expand sidebar":"Collapse sidebar"} aria-expanded={!collapsed} onClick={()=>setCollapsed(v=>!v)}><IconSidebarLeft aria-hidden="true"/></Button><Separator decorative orientation="vertical" className="header-separator"/><RouteLink to={{page:"workspaces"}} className="header-crumb">{workspace.name}</RouteLink><span className="breadcrumb-divider">/</span><span className="header-page">{route.page==="task"?"Task":route.page==="thread"?"Thread":route.page[0].toUpperCase()+route.page.slice(1)}</span></div>
-    <div className="header-mobile"><Brand/><WorkspaceSelect session={session} current={workspace}/></div><div className="header-end"><span className="status-dot" aria-hidden="true"/><span>Signed in</span></div></header>
+    <div className="header-mobile"><Button ref={drawerTrigger} className="drawer-trigger" variant="ghost" aria-label="Open workspace menu" aria-haspopup="dialog" onClick={()=>drawer.current?.showModal()}><IconSidebarLeft aria-hidden="true"/></Button><Brand/><WorkspaceSelect session={session} current={workspace}/></div><div className="header-end"><span className="status-dot" aria-hidden="true"/><span>Signed in</span></div></header>
     <main id="main-content" tabIndex={-1} className="main-content" key={routeKey}>{!!signout.error&&<ErrorNote error={signout.error}/>}<div className="content-inner">{page}</div>{route.page==="settings"&&<div className="mobile-settings"><Mode {...theme}/>{session.signOutUrl&&session.csrf&&<Button variant="outline" onClick={logout}>Sign out</Button>}</div>}</main></div>
     <MobileNav workspace={workspace} route={route}/>
   </div>
