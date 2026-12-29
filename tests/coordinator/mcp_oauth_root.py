@@ -72,6 +72,8 @@ def main():
    actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
    foreign_op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':'fixture-foreign-client','displayName':'Foreign synthetic registered client','redirectUris':[REDIRECT],'scopes':['board:read']}).encode(),capture_output=True,timeout=60)
    observe('actual second unbound operator provision',foreign_op.returncode==0,exit=foreign_op.returncode);foreign_actor=json.loads(foreign_op.stdout)['actorId']
+   overflow_op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':'zz-fixture-exact-locator','displayName':'Exact synthetic locator after cap','redirectUris':[REDIRECT],'scopes':['board:read']}).encode(),capture_output=True,timeout=60)
+   observe('actual third unbound operator provision',overflow_op.returncode==0,exit=overflow_op.returncode);overflow_actor=json.loads(overflow_op.stdout)['actorId']
    db=root/'data/board.sqlite3'
    if a.backend=='sqlite':require(db.is_file(),'actual SQLite DB missing')
    else:require(not db.exists(),'unexpected SQLite fallback')
@@ -335,6 +337,12 @@ def main():
     s,b,_=renew_form(refresh_by_access[full]);observe('explicitly revoked refresh denied',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
     s,_,_=browser.call('/api/grants/revoke','POST',{'workspaceId':ws,'grantId':grant});observe('actual owner grant revoke',s==204,status=s)
     m=browser.json_call(management);observe('owner management durable revoked grant persists after reload',len(m['grants'])==1 and m['grants'][0]['grantId']==grant and m['grants'][0]['state']=='revoked' and m['grants'][0]['scopes']==['board:read','message:write'])
+    # Synthetic aliases of this same known owner-bound actor test bounded
+    # result ordering without registering or enumerating foreign clients.
+    for i in range(101):
+     fixture_write('INSERT INTO mcp_oauth_clients(client_id,actor_id,display_name,redirect_uris_json,scopes_json,active) VALUES(?,?,?,?,?,TRUE)',(f'aa-fixture-alias-{i:03d}',actor,'Synthetic owned alias',json.dumps([REDIRECT]),json.dumps(['board:read'])))
+    m=browser.json_call(management);observe('owner bound listing explicitly truncated without unbound actor',m['moreClients'] is True and len(m['clients'])==100 and all(c['actorId']==actor for c in m['clients']))
+    m=browser.json_call(management+'/'+overflow_actor);observe('exact locator prioritized ahead of 100-client truncation',m['moreClients'] is True and len(m['clients'])==100 and m['clients'][0]['actorId']==overflow_actor and m['clients'][0]['clientId']=='zz-fixture-exact-locator' and foreign_actor not in json.dumps(m))
     s,out,_,_=rpc(read,'tools/list');observe('MCP grant-revoked bearer denied',s==401 and 'result' not in out,status=s)
     observe('no additional mutation after revocation',fetch("SELECT count(*) FROM events WHERE kind='message.created'")==[(1,)] and fetch('SELECT count(*) FROM messages')==[(1,)])
    observe('native graceful shutdown',proc.returncode==0,exit=proc.returncode)

@@ -178,7 +178,7 @@ pub struct OwnerOAuthClient {
 }
 pub fn owner_oauth_clients(scope:Scope,uid:str,locator:str) -> Vec<OwnerOAuthClient> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    select<OwnerOAuthClient>(scope,sql"SELECT c.client_id,c.actor_id,c.display_name,c.scopes_json,c.active,a.active AS actor_active FROM mcp_oauth_clients c JOIN actors a ON a.actor_id=c.actor_id WHERE a.kind='agent' AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND (d.workspace_id<>$ws OR d.owner_user_id IS NULL OR d.owner_user_id<>$uid OR d.service_actor_id IS NOT NULL)) AND (EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL) OR (c.actor_id=$locator AND c.active=${db_bool(true)} AND a.active=${db_bool(true)})) ORDER BY c.client_id LIMIT 101")?
+    select<OwnerOAuthClient>(scope,sql"SELECT c.client_id,c.actor_id,c.display_name,c.scopes_json,c.active,a.active AS actor_active FROM mcp_oauth_clients c JOIN actors a ON a.actor_id=c.actor_id WHERE a.kind='agent' AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND (d.workspace_id<>$ws OR d.owner_user_id IS NULL OR d.owner_user_id<>$uid OR d.service_actor_id IS NOT NULL)) AND (EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL) OR (c.actor_id=$locator AND c.active=${db_bool(true)} AND a.active=${db_bool(true)})) ORDER BY CASE WHEN c.actor_id=$locator THEN 0 ELSE 1 END,c.client_id LIMIT 101")?
 }
 pub fn owner_oauth_grants(scope:Scope,uid:str) -> Vec<Delegation> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id

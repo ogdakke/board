@@ -33,12 +33,12 @@ never a URL label. Own grants include actor/grant ID, original scopes, expiry,
 state (active/expired/revoked), and count of restricted channels, or null
 for an existing unrestricted grant. This metadata never asserts independent
 channel permission or live OAuth access; C3 and A5 enforce current auth.
-Boolean `moreClients`/`moreGrants` indicate truncation only of authorized rows.
+Boolean `moreClients`/`moreGrants` indicate truncation only of authorized rows; an exact eligible locator is prioritized before the bound-client limit.
 
 ## Explicit write and UI
 
 Settings checks owner management before rendering; no actor or grant metadata
-is shown to a denied non-owner. The user may select a known owner-bound client
+is shown to a denied non-owner; an explicit denial after refresh clears retained grant details. The user may select a known owner-bound client
 or explicitly verify the operator's exact locator. Create remains the existing
 `POST /api/grants/create`, signed cookie, exact Origin, synchronizer CSRF,
 explicit selected channel IDs, fixed `board:read`, 30-day deadline, confirmation.
