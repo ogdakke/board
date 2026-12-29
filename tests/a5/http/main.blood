@@ -95,7 +95,7 @@ priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
     s.clone()
 }
 
-priv layer Probe(c:board.api.mcp_auth.Config):http.App needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+priv layer Probe(c:board.api.mcp_auth.Config):http.App needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.mcp_auth.routes(mut b)?
@@ -110,7 +110,7 @@ priv fn empty_schema(_v:std.json.Value) -> bool {true}
 priv fn fixture_method() -> board.mcp.protocol.Method {
     board.mcp.protocol.Method{name:"tools/list",handler_key:"fixture-channel-read",required_scope:"board:read",request_schema:std.json.object().finish(),result_schema:std.json.object().finish(),required_capabilities:std.json.object().finish(),validate_params:empty_schema,validate_result:empty_schema}
 }
-priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,sql.Error,board.db.sqlite.Error} {
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,sql.Error,board.db.sqlite.Error} {
     let c=input.config
     let mcp=board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
@@ -265,7 +265,7 @@ priv fn error_output(code:str) -> Output {
     let o=empty();o.error=.Some(code.clone());o
 }
 
-priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native} {
+priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} {
             try {run(input,installation)?}
             catch {
                 board.auth.mcp.Error.InvalidInput=>error_output("INVALID_INPUT"),

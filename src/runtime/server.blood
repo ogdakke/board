@@ -145,7 +145,7 @@ priv enum BlobAccess {
     Remote {store:board.storage.s3.StoreAccess,probe:str},
 }
 priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
-    needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+    needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,std.sys.Stdio} {
     if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
     if req.route_id>=22001u32 && req.route_id<=22026u32 {return .Reply(board.api.board.handle(config,req))}
     if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
@@ -166,7 +166,7 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
     .Reply(http.Response.status(404u16))
 }
 priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native} {
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native,std.sys.Stdio} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
         // Public auth/MCP admission precedes expensive DB open/provider authentication.
@@ -316,7 +316,7 @@ priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db
 }
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
     config:board.api.board.Config,db:Db,host:str,store:SharedBlob,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,upload_limit:u64)
-    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
+    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.sys.Stdio,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
     let timeout=limits.request_ms*1000000u64
     let admission=board.runtime.http.admission.Limiter.new(std.sys.Clock.now())
     defer board.runtime.http.admission.Limiter.release(move admission)

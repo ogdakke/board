@@ -1,7 +1,7 @@
 """Actual native HTTP route dispatch + signed A2 browser cookie flow + Authlib.
 No live Google login, no seeded bearer, no fake OAuth endpoints or authority.
 """
-import base64, hashlib, json, os, secrets, sqlite3, subprocess, sys, tempfile, unittest
+import base64, hashlib, json, os, secrets, shutil, sqlite3, subprocess, sys, tempfile, unittest
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs,urlencode,urlsplit
@@ -44,8 +44,9 @@ class HttpOAuth(unittest.TestCase):
     def sql(self,s,params=()):
         with sqlite3.connect(self.db) as c:return c.execute(s,params).fetchall()
     def call(self,action="http",**kw):
-        cfg=dict(config=CONFIG,cursor_key=CURSOR,action=action,mcp_helper=MCP_HELPER,**self.extra_config(),**kw)
+        cfg=dict(config=CONFIG,cursor_key=CURSOR,action=action,mcp_helper=getattr(self,"mcp_helper",MCP_HELPER),**self.extra_config(),**kw)
         p=subprocess.run([BIN,str(self.db),PYTHON,HELPER],input=json.dumps(cfg),text=True,capture_output=True,timeout=70)
+        self.last_stderr=p.stderr
         for secret in (CONFIG["clientSecret"],CONFIG["sessionKey"],CURSOR,*self.secrets()):
             self.assertNotIn(secret,p.stdout+p.stderr)
         self.assertEqual(p.returncode,0,"native process exit "+str(p.returncode))
@@ -105,6 +106,34 @@ class HttpOAuth(unittest.TestCase):
         return self.form("/oauth/token",f,auth=False,ctype="application/x-www-form-urlencoded; charset=UTF-8")
     def m2(self,token,audience=RESOURCE):
         return self.ok(self.call("m2_auth",access=token,audience=audience,channel=self.channel))
+    def test_unavailable_diagnostics_redacted_and_commit_aware(self):
+        # Test-only isolated provider fault injection AFTER the original helper's
+        # authoritative store operations. Product helper is unchanged.
+        sentinel="synthetic-secret-sentinel-"+secrets.token_urlsafe(24)
+        q,verifier=self.query(state=sentinel);f=self.review(q)
+        helper=Path(self.temp.name)/"oauth-fixture";helper.mkdir(mode=0o700)
+        original=Path(MCP_HELPER).read_text()
+        shutil.copyfile(Path(MCP_HELPER).with_name("authorization.py"),helper/"authorization.py")
+        self.mcp_helper=str(helper/"helper.py")
+        def install(replacement):
+            target=Path(self.mcp_helper);target.write_text(original.replace("value=dispatch(read_frame())",replacement));target.chmod(0o600)
+        install("request=read_frame()\n        value=plain(dispatch(request))\n        if request['operation']=='authorize': value['headers'].append(['X-Synthetic-Invalid',"+repr(sentinel)+"])")
+        r=self.form("/oauth/authorize",f,origin=ORIGIN)
+        self.assertEqual(self.json_response(r,503),{"error":"temporarily_unavailable"})
+        self.assertEqual(self.last_stderr,"oauth route=authorize_post stage=post_transaction_response class=adapter_invalid status=503\n")
+        self.assertEqual(self.sql("SELECT count(*) FROM mcp_oauth_codes"),[(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(0,)])
+        self.assertNotIn(sentinel,self.last_stderr+r['body']+r['headers'])
+        # Fixed transaction class before successful commit (no raw helper failure).
+        install("request=read_frame()\n        if request['operation']=='token': raise RuntimeError("+repr(sentinel)+")\n        value=dispatch(request)")
+        r=self.exchange(q,sentinel,verifier)
+        self.assertEqual(self.json_response(r,503),{"error":"temporarily_unavailable"})
+        self.assertEqual(self.last_stderr,"oauth route=token stage=transaction class=unavailable status=503\n")
+        self.assertNotIn(sentinel,self.last_stderr+r['body']+r['headers']);self.assertNotIn(verifier,self.last_stderr)
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(0,)])
+        # Normal bad input remains a standards error, not logged as unavailability.
+        self.mcp_helper=MCP_HELPER
+        r=self.exchange(q,sentinel,verifier);self.assertEqual(r['status'],400);self.assertEqual(self.last_stderr,"")
     def test_metadata_signed_consent_pkce_and_m2_revocation(self):
         for path in ("/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource/mcp"):
             r=self.get(path,auth=False);v=self.json_response(r);self.assertIn("no-store",r["headers"])

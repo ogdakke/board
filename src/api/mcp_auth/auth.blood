@@ -27,7 +27,23 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
 pub fn owns(route:u32) -> bool {route>=AS_METADATA_ROUTE&&route<=SCRIPT_ROUTE}
 
 @derive(Copy)
-priv enum Error {InvalidRequest,Forbidden,Unavailable}
+priv enum Error {InvalidRequest,Forbidden,Unavailable,TransactionUnavailable,CommitUnknown,ResponseAdapterUnavailable}
+@derive(Copy)
+priv enum Diagnostic {BoundaryUnavailable,TransactionUnavailable,CommitUnknown,ResponseAdapterUnavailable,ProviderUnavailable}
+// Never accept request or provider text in diagnostic formatting. Fixed route,
+// stage, class, and status only; an unexpected sink failure cannot change OAuth.
+priv fn diagnostic_line(route:u32,d:Diagnostic)->str {
+    let name=match route {AS_METADATA_ROUTE=>"as_metadata",RESOURCE_METADATA_ROUTE=>"resource_metadata",AUTHORIZE_GET_ROUTE=>"authorize_get",AUTHORIZE_POST_ROUTE=>"authorize_post",TOKEN_ROUTE=>"token",REVOKE_ROUTE=>"revoke",SCRIPT_ROUTE=>"consent_script",_=>"unknown"}
+    let detail=match d {.BoundaryUnavailable=>"stage=boundary class=unavailable",.TransactionUnavailable=>"stage=transaction class=unavailable",.CommitUnknown=>"stage=commit class=unknown",.ResponseAdapterUnavailable=>"stage=post_transaction_response class=adapter_invalid",.ProviderUnavailable=>"stage=post_transaction_response class=provider_unavailable"}
+    "oauth route=${name} ${detail} status=503\n"
+}
+priv fn diagnostic(route:u32,d:Diagnostic) needs {std.sys.Stdio} {
+    let _=(try std.sys.Stdio.write_err_bytes(diagnostic_line(route,d))).ok()
+}
+priv fn unavailable(route:u32,d:Diagnostic)->http.Response needs {std.sys.Stdio} {
+    diagnostic(route,d)
+    reject(.Unavailable)
+}
 priv enum Header {Missing,Invalid,Value{value:str}}
 priv fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
@@ -85,7 +101,7 @@ priv fn reject(e:Error) -> http.Response {
     match e {
         .InvalidRequest=>reply(400u16,"{\"error\":\"invalid_request\"}"),
         .Forbidden=>reply(403u16,"{\"error\":\"access_denied\"}"),
-        .Unavailable=>reply(503u16,"{\"error\":\"temporarily_unavailable\"}"),
+        .Unavailable|.TransactionUnavailable|.CommitUnknown|.ResponseAdapterUnavailable=>reply(503u16,"{\"error\":\"temporarily_unavailable\"}"),
     }
 }
 @derive(std.Json)
@@ -221,7 +237,7 @@ priv fn consent_form(req:http.Request) -> Form fails {Error} {
     if f.query.len()>16384u64||f.choice.len()>3u64||(f.decision!="approve"&&f.decision!="deny") {fail Error.InvalidRequest}
     f
 }
-priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.query().len()!=0u64 {fail Error.InvalidRequest}
     let f=consent_form(req)?
     let p=board.api.admin.authenticate_form(c.admin,req,f.csrf)?
@@ -232,10 +248,15 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
     let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
     if index>=review.choices.len() {fail Error.Forbidden}
-    let response=try {board.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?} catch {board.auth.mcp.Error.InvalidInput | sql.Error.Constraint=>fail Error.Forbidden,_=>fail Error.Unavailable}
-    provider_reply(response)?
+    let response=try {board.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?} catch {board.auth.mcp.Error.InvalidInput | sql.Error.Constraint=>fail Error.Forbidden,board.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
+    committed_reply(req.route_id,response)?
 }
-priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn committed_reply(route:u32,v:std.json.Value)->http.Response needs {std.sys.Stdio} fails {Error} {
+    let response=try {provider_reply(v)?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    if response.status==503u16 {diagnostic(route,.ProviderUnavailable)}
+    response
+}
+priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if !safe_config(c) {fail Error.Unavailable}
     match req.route_id {
         AS_METADATA_ROUTE|RESOURCE_METADATA_ROUTE=>{
@@ -256,18 +277,21 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             let response=try {
                 if req.route_id==TOKEN_ROUTE {board.auth.mcp.token_durable(c.installation,c.oauth,raw)?}
                 else {board.auth.mcp.revoke_durable(c.installation,c.oauth,raw)?}
-            } catch {_=>fail Error.Unavailable}
-            provider_reply(response)?
+            } catch {board.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
+            committed_reply(req.route_id,response)?
         },
         _=>http.Response.status(404u16),
     }
 }
-pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
-    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return reject(.Unavailable)}
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} {
+    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return unavailable(req.route_id,.BoundaryUnavailable)}
     try {execute(c,req,rid)?} catch {
         Error.InvalidRequest=>reject(.InvalidRequest),
         Error.Forbidden=>reject(.Forbidden),
         board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.ExpiredCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.Forbidden=>reject(.Forbidden),
-        Error.Unavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>reject(.Unavailable),
+        Error.TransactionUnavailable=>unavailable(req.route_id,.TransactionUnavailable),
+        Error.CommitUnknown|board.db.sqlite.Error.CommitUnknown=>unavailable(req.route_id,.CommitUnknown),
+        Error.ResponseAdapterUnavailable=>unavailable(req.route_id,.ResponseAdapterUnavailable),
+        Error.Unavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>unavailable(req.route_id,.BoundaryUnavailable),
     }
 }
