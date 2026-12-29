@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as raw:
     root = Path(raw)
     db = root / "data" / "board.sqlite3"
     def run(mode, ok):
-        res = subprocess.run([exe, "migrate"], cwd=root, env={"BOARD_DATA_DIR": str(root/"data"), "BOARD_MIGRATIONS": mode}, capture_output=True, timeout=60, text=True)
+        res = subprocess.run([exe, "migrate"], cwd=root, env={"BOARD_DATA_DIR": str(root/"data"), "BOARD_MIGRATIONS": mode, "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH","")}, capture_output=True, timeout=60, text=True)
         assert (res.returncode == 0) == ok, (mode, res.returncode, res.stderr)
         assert str(root) not in res.stdout+res.stderr
         return res

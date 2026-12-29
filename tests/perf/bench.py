@@ -329,6 +329,7 @@ def migrate(args, report):
             row={"trial":trial+1,"runs":[]}
             for kind,mode in [("clean_install","auto"),("existing_check","check"),("existing_auto","auto")]:
                 env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"HOME":str(root),
+                     "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH",""),
                      "BOARD_DATA_DIR":str(data),"BOARD_MIGRATIONS":mode,
                      "BOARD_DB_DRIVER":"sqlite"}
                 previous=resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -568,6 +569,7 @@ def board(args, report):
             with tempfile.TemporaryDirectory(prefix="board-perf-board-",dir=args.scratch_dir) as raw:
                 root=Path(raw); port=free_port(); browser=Browser(port); data=root/"data"
                 env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"HOME":str(root),
+                     "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH",""),
                      "BOARD_DATA_DIR":str(data),"BOARD_DB_DRIVER":"sqlite",
                      "BOARD_STORAGE_DRIVER":"local","BOARD_BIND":"127.0.0.1",
                      "BOARD_PORT":str(port),"BOARD_PUBLIC_URL":browser.origin,

@@ -1,6 +1,7 @@
 """Actual root CLI regression gate, no provider or network use."""
 import base64
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,7 +13,7 @@ base["BOARD_AUTH_SESSION_KEY"] = base64.urlsafe_b64encode(bytes(range(32))).deco
 base["BOARD_AUTH_CURSOR_KEY"] = base64.urlsafe_b64encode(bytes(range(32,64))).decode().rstrip("=")
 with tempfile.TemporaryDirectory() as root:
     def run(args, expected, env=base):
-        res = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=5)
+        res = subprocess.run([exe, *args], cwd=root, env={**env, "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH","")}, capture_output=True, timeout=5)
         assert res.returncode == expected, (args, res.returncode, res.stderr)
         text = (res.stdout + res.stderr).decode()
         for key in ("BOARD_AUTH_SESSION_KEY", "BOARD_AUTH_CURSOR_KEY", "BOARD_GOOGLE_CLIENT_SECRET"):

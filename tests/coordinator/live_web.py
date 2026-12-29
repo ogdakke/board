@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(dir=scratch,prefix="plasma-browser-provider-") 
     port=bench.free_port()
     origin=f"http://127.0.0.1:{port}"
     env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"HOME":str(root),
+                     "LD_LIBRARY_PATH":os.environ.get("LD_LIBRARY_PATH",""),
         "BOARD_DATA_DIR":str(root/"data"),"BOARD_DB_DRIVER":"sqlite",
         "BOARD_STORAGE_DRIVER":"local","BOARD_BIND":"127.0.0.1","BOARD_PORT":str(port),
         "BOARD_PUBLIC_URL":origin,"BOARD_AUTH_PROVIDER_ROOT":str(provider),"BOARD_WEB_ROOT":str(web),

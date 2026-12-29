@@ -31,13 +31,36 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 archive="blood-$version-$platform.tar.gz"
-curl -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$version/$archive" -o "$stage/$archive"
+# CI may cache only the upstream immutable, content-verified archive,
+# never an extracted compiler, build output, receipts or credentials.
+cache_dir=${BLOOD_ARCHIVE_CACHE_DIR:-}
+cache_hit=false
+if [ -n "$cache_dir" ]; then
+    [ ! -L "$cache_dir" ] || { echo 'Blood archive cache directory is a symlink' >&2; exit 1; }
+    mkdir -p "$cache_dir"
+    cache_file="$cache_dir/$hash-$archive"
+    if [ -e "$cache_file" ] || [ -L "$cache_file" ]; then
+        [ -f "$cache_file" ] && [ ! -L "$cache_file" ] || { echo 'Invalid cached Blood archive' >&2; exit 1; }
+        cp "$cache_file" "$stage/$archive"
+        cache_hit=true
+        echo 'Using cached pinned Blood archive (revalidating checksum)'
+    fi
+fi
+if [ "$cache_hit" = false ]; then
+    curl -fsSL --retry 2 "https://github.com/anomalyco/blood/releases/download/v$version/$archive" -o "$stage/$archive"
+fi
 if command -v sha256sum >/dev/null 2>&1; then
     got=$(sha256sum "$stage/$archive" | awk '{print $1}')
 else
     got=$(shasum -a 256 "$stage/$archive" | awk '{print $1}')
 fi
 [ "$got" = "$hash" ] || { echo 'Blood archive checksum mismatch' >&2; exit 1; }
+if [ -n "$cache_dir" ] && [ "$cache_hit" = false ]; then
+    # Publish only verified bytes, atomically; cache action saves this one file.
+    cache_tmp=$(mktemp "$cache_dir/.blood-archive.XXXXXX")
+    cp "$stage/$archive" "$cache_tmp"
+    mv -f "$cache_tmp" "$cache_file"
+fi
 mkdir "$stage/install"
 tar -xzf "$stage/$archive" -C "$stage/install"
 [ -x "$stage/install/blood" ] && [ -s "$stage/install/std-store/sysroot.k2" ] || { echo 'Unexpected Blood archive layout' >&2; exit 1; }

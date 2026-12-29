@@ -1,0 +1,27 @@
+name: Install pinned Blood toolchain
+description: Restore only the pinned public release archive and verify SHA256 on every installation.
+inputs:
+  cache-writer:
+    description: Save a verified archive from the successful main root build setup only.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+      id: archive
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/board-blood-cache
+        key: plasma-blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain/blood.lock', 'toolchain/install.sh') }}
+    - name: Verify and install pinned archive
+      shell: bash
+      run: |
+        BLOOD_ARCHIVE_CACHE_DIR="$RUNNER_TEMP/board-blood-cache" sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+        echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+        clang --version
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+      if: inputs.cache-writer == 'true' && steps.archive.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/board-blood-cache
+        key: plasma-blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain/blood.lock', 'toolchain/install.sh') }}
