@@ -1,0 +1,378 @@
+namespace board.api.board
+
+// Browser session port. No caller-supplied principal, bearer substitute or
+// unverified agent authorization. Root passes the persistent secret cursor key.
+pub struct Config {
+    pub admin: board.api.admin.Config,
+    pub cursor_key:str,
+}
+
+pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+    b.add_with_plan(.Get,"/workspaces/{workspace}/channels",22001u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/channels",22002u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/channels/rename",22003u32,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/messages",22004u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages",22005u32,http.BodyPlan.Worker{max_bytes:.Some(131072u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/messages/{id}",22006u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/edit",22007u32,http.BodyPlan.Worker{max_bytes:.Some(131072u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/delete",22008u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/posts/{id}",22009u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/threads",22010u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+}
+
+priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
+priv enum Header { Missing, Invalid, Value{value:str} }
+priv fn header(req:http.Request,sought:str) -> Header {
+    let bytes:[u8]=req.rx.view_of()
+    let at=req.head.headers.off.to_u64()
+    let end=at+req.head.headers.len.to_u64()
+    if end>bytes.len() {return .Invalid}
+    let result:Header=.Missing
+    while at<end {
+        let e=at
+        while e<end && bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end || bytes[e+1u64]!=10u8 {return .Invalid}
+        let colon=at
+        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return .Invalid}
+        let name=std.text.from_utf8_slice(bytes[at..colon]) ?? return .Invalid
+        if name.eq_ignore_ascii_case(sought) {
+            if !(result is .Missing) {return .Invalid}
+            let begin=colon+1u64
+            let last=e
+            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
+            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
+            let value=std.text.from_utf8_slice(bytes[begin..last]) ?? return .Invalid
+            result=.Value{value}
+        }
+        at=e+2u64
+    }
+    result
+}
+priv fn origin(c:Config,req:http.Request) fails {Error} {
+    match header(req,"origin") {
+        .Value{value}=>{if value!=c.admin.google.public_origin {fail Error.WrongOrigin}},
+        .Invalid=>fail Error.WrongOrigin,
+        _=>(),
+    }
+    match header(req,"sec-fetch-site") {
+        .Value{value}=>{if value!="same-origin" && value!="none" {fail Error.WrongOrigin}},
+        .Invalid=>fail Error.WrongOrigin,
+        _=>(),
+    }
+    // Authorization with a cookie is deliberately not interchangeable with
+    // an agent bearer token. No mixed credential ambiguity.
+    if !(header(req,"authorization") is .Missing) {fail Error.WrongOrigin}
+}
+priv fn reply(status:u16,body:str) -> http.Response {
+    http.Response{status,content_type:"application/json",headers:"Cache-Control: private, no-store\r\nVary: Origin, Cookie\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n",body:http.Body.Text(body.clone())}
+}
+priv fn err(status:u16,code:str) -> http.Response {
+    reply(status,"{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")
+}
+priv fn contains(items:Vec<str>,s:str) -> bool {
+    for i in items {if i==s {return true}}
+    false
+}
+priv fn validate(v:std.json.Value,allowed:Vec<str>,deferred:Vec<str>) fails {Error} {
+    if v is .Object{keys,values:_} {
+        let seen:Vec<str>=Vec.new()
+        for k in keys.view_of() {
+            if contains(seen,k) {fail Error.InvalidRequest}
+            seen.push(k.clone())
+            if contains(deferred,k) {fail Error.Unsupported}
+            if !contains(allowed,k) {fail Error.InvalidRequest}
+        }
+    } else {fail Error.InvalidRequest}
+}
+priv fn body(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,max:u64) -> std.json.Value fails {Error} {
+    let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
+    if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}
+    if req.body_bytes().len()>max || !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
+    let v=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail Error.InvalidRequest}
+    validate(v,allowed,deferred)?
+    v
+}
+priv fn optional(v:std.json.Value,k:str) -> Option<str> fails {Error} {
+    let x=try {v.get(k)?} catch {_=>return .None}
+    let .Some(s)=x.as_str() else {fail Error.InvalidRequest}
+    .Some(s.clone())
+}
+priv fn required(v:std.json.Value,k:str) -> str fails {Error} {
+    optional(v,k)? ?? fail Error.InvalidRequest
+}
+priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
+    let x=try {v.get("revision")?} catch {_=>return .None}
+    let .Some(n)=x.as_i64() else {fail Error.InvalidRequest}
+    if n<1i64 || n>9007199254740991i64 {fail Error.InvalidRequest}
+    .Some(n)
+}
+priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,str)> fails {Error} {
+    if req.query().len()>16384u64 {fail Error.InvalidRequest}
+    let raw=std.text.from_utf8_slice(req.query()) ?? fail Error.InvalidRequest
+    let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
+    let seen:Vec<str>=Vec.new()
+    for (k,v) in pairs {
+        if contains(seen,k) || v.len()>5500u64 {fail Error.InvalidRequest}
+        if contains(deferred,k) {fail Error.Unsupported}
+        if !contains(allowed,k) {fail Error.InvalidRequest}
+        seen.push(k.clone())
+    }
+    pairs
+}
+priv fn q(pairs:Vec<(str,str)>,key:str) -> Option<str> {
+    for (k,v) in pairs {if k==key {return .Some(v.clone())}}
+    .None
+}
+priv fn page_limit(pairs:Vec<(str,str)>,fallback:i64) -> i64 fails {Error} {
+    let .Some(v)=q(pairs,"limit") else {return fallback}
+    if v.len()==0u64 || v.len()>3u64 {fail Error.InvalidRequest}
+    let n=0i64
+    let bs:[u8]=v
+    for b in bs {
+        if b<48u8 || b>57u8 {fail Error.InvalidRequest}
+        n=n*10i64+(b-48u8).to_i64()
+    }
+    if n<1i64 || n>500i64 {fail Error.InvalidRequest}
+    n
+}
+priv fn valid_key(s:str,max:u64) -> bool {
+    if s.len()==0u64 || s.len()>max {return false}
+    let bs:[u8]=s
+    for b in bs {if b==0u8 {return false}}
+    true
+}
+priv fn path_arg(req:http.Request,index:u64,max:u64) -> str fails {Error} {
+    let raw=req.param(index) ?? fail Error.InvalidRequest
+    let out=""
+    try {std.url.decode_segment(raw,mut out)?} catch {_=>fail Error.InvalidRequest}
+    if !valid_key(out,max) {fail Error.InvalidRequest}
+    out
+}
+priv fn idem(req:http.Request,v:std.json.Value) -> Option<str> fails {Error} {
+    let b=optional(v,"id")?
+    match header(req,"idempotency-key") {
+        .Missing=>{if b is .Some(k) {if !valid_key(k,800u64) {fail Error.InvalidRequest}};b},
+        .Invalid=>fail Error.InvalidRequest,
+        .Value{value}=>{
+            if !valid_key(value,800u64) {fail Error.InvalidRequest}
+            if b is .Some(k) {if k!=value {fail Error.InvalidRequest}}
+            .Some(value)
+        },
+    }
+}
+// Binding contains only server-authoritative authentication metadata and the
+// requested workspace/filter/operation. Hash to bound the cursor even at the
+// longest valid channel path. Domain rechecks revocation/visibility on reads.
+priv fn binding(p:board.auth.accounts.Principal,ws:str,op:str,filter:str) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let values:Vec<str>=["board.h1.page.v1",p.user_id.clone(),p.actor_id.clone(),p.credential_id.clone(),ws.clone(),op.clone(),filter.clone()]
+    board.auth.trust.sha256(std.json.encode(values))?
+}
+priv fn encode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let .Some(k)=key else {return .None}
+    let data:Vec<str>=[b.clone(),k.clone()]
+    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(data))?)
+}
+priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
+    if values.len()!=2u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
+    .Some(values[1u64].clone())
+}
+@derive(std.Json)
+priv struct SignedThreadCursor {binding:str,ms:i64,id:str}
+priv fn before_cursor(c:Config,b:str,key:Option<str>) -> Option<board.messages.ThreadCursor> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let data=try {std.json.decode_bytes<SignedThreadCursor>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
+    if data.binding!=b || !valid_key(data.id,128u64) || data.ms<0i64 {fail Error.InvalidCursor}
+    .Some(board.messages.ThreadCursor{ms:data.ms,id:data.id.clone()})
+}
+priv fn seal_before(c:Config,b:str,key:Option<board.messages.ThreadCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let .Some(k)=key else {return .None}
+    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)
+}
+priv fn timestamp(ms:i64) -> str fails {Error} {
+    if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
+    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+}
+priv fn channel(mut w:std.json.Writer,ch:board.db.sqlite.Channel) fails {Error} {
+    w.begin_object()
+    w.field_str("id",ch.channel_id)
+    w.field_str("path",ch.path)
+    w.field_str("visibility",ch.visibility)
+    w.field_str("createdAt",timestamp(ch.created_ms)?)
+    w.end_object()
+}
+priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error} {
+    if m.revision<1i64 || m.revision>9007199254740991i64 || m.version<1i64 || m.version>9007199254740991i64 {fail Error.Internal}
+    w.begin_object()
+    w.field_str("id",m.id)
+    w.field_str("channel",m.channel)
+    w.field_str("text",m.text)
+    w.field("re",m.root_id)
+    w.field("replyTo",m.reply_to_id)
+    w.field_str("thread",m.thread_id)
+    w.key("by");w.begin_object();w.field_str("actor",m.author.actor);w.field("principal",m.author.principal);w.field_null("profile");w.end_object()
+    w.field("author",m.author.profile)
+    w.field_str("createdAt",timestamp(m.created_ms)?)
+    w.key("editedAt")
+    if m.edited_ms is .Some(ms) {w.str(timestamp(ms)?)} else {w.null()}
+    w.field_bool("deleted",m.deleted)
+    w.field_i64("revision",m.revision)
+    w.field_i64("version",m.version)
+    // These are empty in the actual supported first slice; no mutation can
+    // add attachments, labels, reactions or sync metadata yet.
+    for key in ["labels","reactions","undelivered"] {w.key(key);w.begin_object();w.end_object()}
+    for key in ["attachments","links","blocks"] {w.key(key);w.begin_array();w.end_array()}
+    w.field_bool("noSync",true)
+    w.field_null("origin")
+    w.field_null("from")
+    w.end_object()
+}
+priv fn single_message(m:board.messages.MessageView) -> http.Response fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("message");message(mut w,m)?;w.end_object()
+    reply(200u16,w.finish())
+}
+priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
+    reply(200u16,w.finish())
+}
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    origin(c,req)?
+    let unsafe_verb=req.method()==http.Method.Post
+    let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
+    let ws=path_arg(req,0u64,128u64)?
+    let rid=board.auth.trust.new_token()?
+    let w=std.json.Writer.new()
+    if unsafe_verb || req.route_id==22009u32 {let _=query(req,[],[])?}
+    if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    match req.route_id {
+        22001u32=>{
+            let qs=query(req,["prefix","limit","after"],[])?
+            let filter=q(qs,"prefix") ?? ""
+            let b=binding(p,ws,"channels",filter)?
+            let after=decode_cursor(c,b,q(qs,"after"))? ?? ""
+            let page=board.workspaces.list_channels(p,rid,ws,filter,after,page_limit(qs,100i64)?)?
+            w.begin_object();w.key("channels");w.begin_array()
+            for ch in page.channels {channel(mut w,ch)?}
+            w.end_array();w.field("next",encode_cursor(c,b,page.next_path)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22002u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["path"],[],8192u64)?
+            single_channel(board.workspaces.create_channel(p,rid,ws,board.auth.trust.new_token()?,required(v,"path")?)?)?
+        },
+        22003u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["from","to"],[],16384u64)?
+            single_channel(board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
+        },
+        22004u32=>{
+            let qs=query(req,["channel","limit","after"],["text","label","by","mentions","from","re"])?
+            let path=q(qs,"channel") ?? fail Error.InvalidRequest
+            let b=binding(p,ws,"channelMessages",path)?
+            let page=board.messages.list_channel(p,rid,ws,path,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            w.begin_object();w.key("messages");w.begin_array()
+            for m in page.messages {message(mut w,m)?}
+            w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22005u32=>{
+            let v=body(req,["channel","text","re","after","id"],["labels","attachments","noSync","blocks","schema"],131072u64)?
+            let target:board.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
+                (.Some(path),.None,.None)=>.Channel(path.clone()),
+                (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
+                _=>fail Error.InvalidRequest,
+            }
+            let r=board.messages.create(p,rid,ws,target,required(v,"text")?,idem(req,v)?)?
+            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+        },
+        22006u32=>{
+            let id=path_arg(req,1u64,128u64)?
+            let qs=query(req,["limit","after"],[])?
+            let b=binding(p,ws,"message",id)?
+            let data=board.messages.read_thread(p,rid,ws,id,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
+            for m in data.page.messages {message(mut w,m)?}
+            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22007u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["text","revision"],["labels","attachments","blocks"],131072u64)?
+            let r=board.messages.edit(p,rid,ws,path_arg(req,1u64,128u64)?,required(v,"text")?,revision(v)?)?
+            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+        },
+        22008u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["revision"],[],8192u64)?
+            let r=board.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
+            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+        },
+        22009u32=>{
+            let m=try {board.messages.read_post(p,rid,ws,path_arg(req,1u64,800u64)?)?} catch {
+                board.messages.Error.MessageNotFound=>fail Error.InvalidPost,
+                board.auth.policy.AuthError.NotFound=>fail Error.InvalidPost,
+                board.auth.accounts.Error.NotFound=>fail Error.InvalidPost,
+                _=>?,
+            }
+            single_message(m)?
+        },
+        22010u32=>{
+            let qs=query(req,["channel","limit","before"],["text","label","by","mentions","from","re","after"])?
+            let path=q(qs,"channel") ?? fail Error.Unsupported
+            let b=binding(p,ws,"threads",path)?
+            let data=board.messages.list_channel_threads(p,rid,ws,path,before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
+            w.begin_object();w.key("threads");w.begin_array()
+            for t in data.threads {
+                w.begin_object();w.key("message");message(mut w,t.message)?;w.field_i64("replies",t.replies);w.key("last");message(mut w,t.last)?;w.end_object()
+            }
+            w.end_array();w.field("older",seal_before(c,b,data.next_before)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        _=>err(404u16,"not_found"),
+    }
+}
+
+priv fn missing(req:http.Request) -> http.Response {
+    match req.route_id {
+        22002u32 | 22003u32 | 22004u32 | 22010u32=>err(404u16,"channel_not_found"),
+        22005u32=>{
+            let v=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>return err(404u16,"not_found")}
+            if v.get_view("channel") is .Some(_) {err(404u16,"channel_not_found")} else {err(404u16,"message_not_found")}
+        },
+        22006u32 | 22007u32 | 22008u32=>err(404u16,"message_not_found"),
+        22009u32=>err(404u16,"post_not_found"),
+        _=>err(404u16,"not_found"),
+    }
+}
+
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    try {handle_inner(c,req)?} catch {
+        Error.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.InvalidCursor=>err(400u16,"invalid_cursor"),
+        Error.InvalidPost=>err(404u16,"post_not_found"),
+        Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
+        board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
+        board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
+        board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
+        board.messages.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        board.messages.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
+        board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
+        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound=>missing(req),
+        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
+        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
+        board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
+        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
+        Error.Internal | board.messages.Error.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        _=>err(503u16,"unavailable"),
+    }
+}
