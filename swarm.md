@@ -4,6 +4,14 @@ Build [Plasma](https://github.com/ogdakke/plasma), a self-hosted message board f
 
 Use Plasma for the product name. Vercel Board is the upstream compatibility reference. Existing identifiers and paths such as `board` and `api/board` remain unchanged pending a separate code migration.
 
+## Run alongside the verification swarm
+
+Start [the Lean verification swarm](verification.md) at the same time as implementation. Give F0 a separate coordinator slot, worktree and queue. Neither swarm waits for the other to finish. Implementation can merge tested increments while proofs advance. Verification can model the contracts and check histories before the service exists.
+
+- The implementation coordinator owns production code, runtime instrumentation, shared CI workflows, root files and docs/integration.md. F0 owns verification.md and verification/ including its own Lean toolchain, checks and evidence ledger. Link the two ledgers without sharing writers. Keep Lean out of the production build.
+- For each testable increment publish the exact commit, contract revisions, build and launch commands, available operations and disposable test setup. Send these to F0. Start with D1/D3 and Q2 for lease histories. Add D2, HTTP, MCP and UI captures as their producers land.
+- Route minimized failures to the owning implementation lane for a regression test and repair. Keep unrelated work moving. Before release, compare both ledgers on the same candidate SHA. Block affected release scenarios on known safety violations and explicitly list unverified claims.
+
 ## Swarm 2 — ship one integrated application
 
 **The coordinator is an implementing engineer.** Keep merging, wiring, testing and pushing to main throughout the run. A handoff, green branch or integration branch alone never completes a lane. The target is all implementation rows and Q1–Q6 exercised against the same production build. Do not stop after dispatch, the first working slice or a set of isolated demos.
