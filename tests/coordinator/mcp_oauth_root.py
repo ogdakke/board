@@ -42,7 +42,7 @@ def main():
  def save():a.out.write_text(json.dumps(report,indent=2)+ '\n')
  def observe(name,ok,**k):
   row={'sequence':len(report['observations'])+1,'name':name,'passed':bool(ok),**k};report['observations'].append(row);save()
-  require(ok,name)
+  require(ok,name + (f" (HTTP {k['status']})" if 'status' in k and isinstance(k['status'],int) else ''))
  try:
   if a.backend=='postgres':
    require(a.pg_native is not None,'PG native fixture path required')
@@ -119,6 +119,8 @@ def main():
     fresh_login({'enrollment':'bootstrap','token':proof},'intruder',False)
     observe('uninvited/same-email/bootstrap replay created no identity/session/workspace',fetch('SELECT count(*) FROM users')==[(1,)] and fetch('SELECT count(*) FROM external_identities')==[(1,)] and fetch('SELECT count(*) FROM browser_sessions')==[(1,)] and fetch('SELECT count(*) FROM workspaces')==[(1,)])
     # Every current browser domain route family must fail closed without a cookie.
+    mutation_counts=lambda: {t:fetch('SELECT count(*) FROM '+t)[0][0] for t in ('messages','delegations','invitations','attachments','channels','tasks','events')}
+    initial_counts=mutation_counts()
     for suffix in ('/channels','/messages','/messages/nonexistent','/posts/nonexistent','/threads','/actors','/tasks','/inbox','/attachments/nonexistent'):
      st,raw,_=raw_request('GET',base+suffix)
      observe('anonymous domain GET denied '+suffix,st in (401,403,404) and ws.encode() not in raw and owner.encode() not in raw,status=st)
@@ -134,7 +136,11 @@ def main():
      st,_,_=raw_request('POST',path,b'' if path!='/oauth/authorize' else b'decision=approve',{'Origin':browser.origin,'Content-Type':'application/x-www-form-urlencoded'})
      observe('anonymous session or OAuth consent mutation denied '+path,st in (400,401,403),status=st)
     # Syntactically valid protected bodies also fail on missing authority,
-    # not merely on validation of malformed JSON above.
+    # not merely on validation of malformed JSON or missing CSRF above. A
+    # signed-out browser has an actual preauth CSRF, never a session cookie.
+    anonymous=bench.Browser(port);anon_session=anonymous.json_call('/api/session')
+    require(anon_session.get('state')=='signedOut' and 'workspaces' not in anon_session and not any(k.endswith('-session') for k in anonymous.cookies),'fixture must be signed out')
+    anonymous.csrf=anon_session['csrf']
     for path,payload in (
       ('/api/invitations/issue',{'workspaceId':ws,'role':'member','email':'uninvited@example.invalid'}),
       ('/api/invitations/revoke',{'workspaceId':ws,'invitationId':'unknown'}),
@@ -144,8 +150,10 @@ def main():
       (base+'/messages',{'channel':'anonymous-channel','text':'unauthorized'}),
       (base+'/tasks',{'channel':'anonymous-channel','text':'unauthorized'})):
      st,_,_=raw_request('POST',path,json.dumps(payload).encode(),{'Content-Type':'application/json','Origin':browser.origin})
-     observe('valid anonymous mutation denied '+path,st in (401,403),status=st)
-    observe('anonymous mutations created no domain records',fetch('SELECT count(*) FROM messages')==[(0,)] and fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch('SELECT count(*) FROM invitations')==[(0,)] and fetch('SELECT count(*) FROM attachments')==[(0,)])
+     observe('valid body without CSRF denied '+path,st in (400,401,403),status=st)
+     st,_,_=anonymous.call(path,'POST',payload)
+     observe('valid body and signed-out CSRF do not authorize mutation '+path,st in (401,403),status=st)
+    observe('anonymous mutations created no domain records or events',mutation_counts()==initial_counts and initial_counts['invitations']==0 and initial_counts['delegations']==0 and initial_counts['messages']==0 and initial_counts['attachments']==0)
     st,_,hh=raw_request('GET','/auth/google/callback?state=x&state=y&code=invalid')
     observe('malformed callback only clean failure redirect',st==303 and {k.lower():v for k,v in hh}.get('location')=='/board/sign-in?login=failed',status=st)
     for path in ('/health/live','/health/ready'):
