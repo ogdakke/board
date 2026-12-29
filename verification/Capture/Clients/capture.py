@@ -141,7 +141,7 @@ def observer(dbfile,mark,message_v2=False,pg_reader=None):
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
  p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';message_v2=not browser and a.scenario=='message-roundtrip';assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL HTTP message-roundtrip supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=not browser and a.scenario=='restart-readback';message_v2=not browser and not task;assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL HTTP message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -163,7 +163,7 @@ def main():
  if browser:
   for f in ('package.json','package-lock.json'):assert sha(runtime/f)==sha(repo/'web'/f),'browser dependency pin mismatch'
  sys.path.insert(0,str(repo/'tests/perf'));import bench
- trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; '+('PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if a.backend=='postgres' else 'SQLite/local')+'; no production clock override';trace_toolchain+=('; message-roundtrip v2 per-operation independent DB readback' if message_v2 else '')
+ trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; '+('PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if a.backend=='postgres' else 'SQLite/local')+'; no production clock override';trace_toolchain+=('; '+a.scenario+' v2 per-operation independent DB readback' if message_v2 else '')
  verification_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  runid=f'f14-{"postgres-" if a.backend=="postgres" else ""}{a.client}-{a.scenario}-{uuid.uuid4().hex}'
  header={'version':1,'runId':runid,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verification_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':trace_toolchain}
@@ -205,11 +205,11 @@ def main():
      from http_recorder import HttpProtocol
      br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,snapshot,message_v2=message_v2);boot=br.mark();initial=snapshot(boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch']
      if message_v2:br.done.append('snapshot-initial')
-     (br.run_task if task else br.run)();pre=br.mark()
+     (br.run_task if task else br.run_restart if restart_v2 else br.run)();pre=br.mark()
     before=snapshot(pre);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
     if task:assert len(before['tasks'])==1 and before['tasks'][0]['state']=='completed'
     else:
-     assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP'),'F14 keyed message'])
+     assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP')]+([] if restart_v2 else ['F14 keyed message']))
      assert len(before['receipts'])>=1 and any(x['kind'].startswith('message.') for x in before['eventLog'])
     snapshot_record('before-restart',before,[r['opId'] for r in records if r['kind']=='response' or message_v2 and r['kind']=='durableReadback'])
    assert proc.returncode==0,'first server failed graceful shutdown'
@@ -218,7 +218,7 @@ def main():
    env['BOARD_MIGRATIONS']='check'
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser:br.send('RESUME');final=br.control('complete')
-    else:(br.resume_task if task else br.resume)();final=br.mark()
+    else:(br.resume_task if task else br.resume_restart if restart_v2 else br.resume)();final=br.mark()
     after=snapshot(final);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
     # Auth/session wall clock is allowed to advance; persisted domain/event/
     # projection/receipt identity remains exact after restart/read.

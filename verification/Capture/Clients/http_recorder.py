@@ -73,6 +73,21 @@ class HttpProtocol:
  def resume(self):
   status,read=self.call('messages.read','/messages/'+self.root['id']);assert status==200 and read['message']['text']=='F14 edited root' and any(x['text']=='F14 reply · actual HTTP' for x in read['replies'])
 
+ def run_restart(self):
+  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200 and ch['channel']['path']=='f14-live'
+  self.restart_body={'channel':'f14-live','id':str(uuid.uuid4()),'text':'F14 root · actual HTTP'}
+  status,root=self.call('message.create','/messages',self.restart_body);assert status==200;self.root=root['message']
+  status,reply=self.call('message.reply','/messages',{'re':self.root['id'],'text':'F14 reply · actual HTTP'});assert status==200 and reply['message']['re']==self.root['id']
+  status,edit=self.call('message.edit','/messages/'+self.root['id']+'/edit',{'text':'F14 edited root','revision':self.root['revision']});assert status==200 and edit['message']['revision']==self.root['revision']+1
+ def resume_restart(self):
+  # A fresh service listener has reopened the same database. Read authority and
+  # durable material edit first, then retry the original request key and body.
+  self.resume()
+  status,retry=self.call('message.create','/messages',self.restart_body);assert status==200 and retry['message']['id']==self.root['id']
+  status,conflict=self.call('message.create','/messages',{**self.restart_body,'text':'F14 conflicting keyed message'});assert status==409 and conflict['error']['code']=='duplicate_id'
+  status,stale=self.call('message.edit','/messages/'+self.root['id']+'/edit',{'text':'F14 conflicting keyed message','revision':self.root['revision']});assert status==409 and stale['error']['code']=='revision_conflict'
+  self.resume()
+
  def run_task(self):
   status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200
   status,t=self.call('task.create','/tasks',{'channel':'f14-live','text':'F14 task lifecycle'});assert status==200

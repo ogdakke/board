@@ -9,9 +9,13 @@ import argparse,hashlib,json,pathlib,re,subprocess
 P=pathlib.Path
 CASE='f14.sqlite.http.message-roundtrip'
 PG_CASE='f14.postgres.http.message-roundtrip'
+RESTART_SQLITE='f14.sqlite.http.restart-readback'
+RESTART_PG='f14.postgres.http.restart-readback'
 REASON='selected_current_owner_serial_message_roundtrip_exact_db_readback_v2'
 PG_REASON='selected_current_owner_serial_message_roundtrip_exact_pg_readback_v2'
-BACKENDS={CASE:'sqlite',PG_CASE:'postgres'}
+BACKENDS={CASE:'sqlite',PG_CASE:'postgres',RESTART_SQLITE:'sqlite',RESTART_PG:'postgres'}
+REASONS={CASE:REASON,PG_CASE:PG_REASON,RESTART_SQLITE:'selected_sqlite_restart_before_retry_exact_db_readback_v2',RESTART_PG:'selected_postgres_restart_before_retry_exact_db_readback_v2'}
+RESTART_CASES={RESTART_SQLITE,RESTART_PG}
 PG_READBACK={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
 C2='3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a'
 C8='e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'
@@ -24,6 +28,7 @@ SQL_MSG_FIELDS=MSG_FIELDS|{'thread','attribution'}
 OWNER={'principal':1,'actor':11,'role':'owner','active':True}
 ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol':1,'grantAbsent':True,'hasBrowserSession':True,'onBehalfAbsent':True,'onBehalfIsOwner':False}
 OPS=['channel.create','message.create','message.reply','message.create','message.create','message.create','message.edit','message.edit','messages.read']
+RESTART_OPS=['channel.create','message.create','message.reply','message.edit','messages.read','message.create','message.create','message.edit','messages.read']
 class Rejected(ValueError):pass
 
 def require(c,reason):
@@ -142,12 +147,12 @@ def observe(inv,res,channel,seen_keys):
  raise Rejected('unsupported operation')
 
 def load_trace(path,case=CASE):
- require(case in BACKENDS,'unsupported case');backend=BACKENDS[case]
+ require(case in BACKENDS,'unsupported case');backend=BACKENDS[case];scenario='restart-readback' if case in RESTART_CASES else 'message-roundtrip'
  data=path.read_bytes();require(0<len(data)<=1024*1024,'selected trace bound')
  lines=data.splitlines();require(len(lines)==31 and all(0<len(l)<=128*1024 for l in lines),'mandatory per-operation capture count missing')
  records=[strict(l) for l in lines];header=fields(records[0].get('header'),HEADER_FIELDS,'trace header')
- require(same(header['version'],1) and header['backend']==backend and header['layer']=='clientCapture' and hexsha(header['productSha'],40) and hexsha(header['verificationSha'],40) and hexsha(header['binarySha256']) and isinstance(header['runId'],str) and header['runId'].startswith('f14-postgres-http-message-roundtrip-' if backend=='postgres' else 'f14-http-message-roundtrip-'),'trace header invalid')
- require(isinstance(header['toolchain'],str) and 'actual Python signed HTTP client (not browser)' in header['toolchain'] and 'message-roundtrip v2 per-operation independent DB readback' in header['toolchain'],'unsupported capture adapter')
+ require(same(header['version'],1) and header['backend']==backend and header['layer']=='clientCapture' and hexsha(header['productSha'],40) and hexsha(header['verificationSha'],40) and hexsha(header['binarySha256']) and isinstance(header['runId'],str) and header['runId'].startswith(('f14-postgres-http-' if backend=='postgres' else 'f14-http-')+scenario+'-'),'trace header invalid')
+ require(isinstance(header['toolchain'],str) and 'actual Python signed HTTP client (not browser)' in header['toolchain'] and scenario+' v2 per-operation independent DB readback' in header['toolchain'],'unsupported capture adapter')
  if backend=='postgres':require('PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' in header['toolchain'],'PostgreSQL capture marker missing')
  pins=header['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(p) is list and len(p)==2 and p[0] in TRACE_PINS and hexsha(p[1]) for p in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();opids=set();waiting=None
@@ -168,8 +173,9 @@ def build_witness(trace,case=CASE):
  require(case in BACKENDS,'unsupported case');backend=BACKENDS[case];rows=load_trace(trace,case);initial=rows[0];require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==[],'missing initial readback')
  epoch=initial['observation'].get('authEpoch');require(pos(epoch),'invalid initial epoch');empty=snapshot(initial['observation'],None,epoch,{},backend=backend)
  prior=initial['observation'];seen_keys={};records=[];completed=['snapshot-initial'];idx=1;channel=None;before_state=None;raw_ops=[]
- for i,op in enumerate(OPS):
-  if i==8:
+ restarted=case in RESTART_CASES
+ for i,op in enumerate(RESTART_OPS if restarted else OPS):
+  if i==(4 if restarted else 8):
    before=rows[idx];barrier=rows[idx+1];idx+=2
    require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(completed),'missing before-restart readback or causal chain')
    before_state=snapshot(before['observation'],channel,epoch,seen_keys,prior,backend);require(same(before_state,records[-1]['readback']),'state changed before restart');prior=before['observation'];completed.append(before['opId'])
@@ -188,10 +194,20 @@ def build_witness(trace,case=CASE):
   prior=rb['observation'];completed.extend([oid,rb['opId']])
  # All required scenario operations must actually occur; an arbitrary legal
  # history is insufficient to discharge this exact case.
- a,b,c,d,e,f,g,h=raw_ops
- require(a[0]['post']['key'] is None and a[0]['post']['allocated'] is not None and b[0]['reply']['root']==a[0]['post']['allocated'],'root/direct reply case missing')
- pc,pd,pe=c[0]['post'],d[0]['post'],e[0]['post'];require(pos(pc['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text'] and pc['text']!=pe['text'] and pd['allocated'] is None and pe['allocated'] is None and isinstance(c[1],dict) and same(c[1],d[1]) and e[1]=='duplicateId','keyed retry/conflict scenario absent')
- ef,eg=f[0]['edit'],g[0]['edit'];require(ef['id']==eg['id']==a[0]['post']['allocated']==h[0]['read']['id'] and ef['revision']==eg['revision'] and ef['text']!=eg['text'] and ef['text']!=a[0]['post']['text'] and isinstance(f[1],dict) and g[1]=='revisionConflict' and isinstance(h[1],dict),'revision conflict/restart scenario absent')
+ if restarted:
+  # The distinct scenario has the material edit before restart; read, same-key
+  # recovery, conflicting key, stale revision, final read occur after restart.
+  a,b,c,d,e,f,g,h=raw_ops
+  root=a[0]['post'];reply=b[0]['reply'];edit=c[0]['edit'];r1=d[0]['read'];retry=e[0]['post'];conflict=f[0]['post'];stale=g[0]['edit'];r2=h[0]['read']
+  require(pos(root['key']) and root['allocated'] is not None and reply['root']==root['allocated'],'keyed root/direct reply missing')
+  require(edit['id']==stale['id']==r1['id']==r2['id']==root['allocated'] and edit['revision']==stale['revision'] and edit['text']!=root['text'] and stale['text']!=edit['text'] and isinstance(c[1],dict) and g[1]=='revisionConflict','material edit or stale denial missing')
+  require(root['key']==retry['key']==conflict['key'] and root['text']==retry['text'] and root['text']!=conflict['text'] and retry['allocated'] is None and conflict['allocated'] is None and same(e[1],c[1]) and f[1]=='duplicateId','post-restart exact key recovery/conflict missing')
+  require(isinstance(d[1],dict) and same(d[1],h[1]),'post-restart authoritative reads differ')
+ else:
+  a,b,c,d,e,f,g,h=raw_ops
+  require(a[0]['post']['key'] is None and a[0]['post']['allocated'] is not None and b[0]['reply']['root']==a[0]['post']['allocated'],'root/direct reply case missing')
+  pc,pd,pe=c[0]['post'],d[0]['post'],e[0]['post'];require(pos(pc['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text'] and pc['text']!=pe['text'] and pd['allocated'] is None and pe['allocated'] is None and isinstance(c[1],dict) and same(c[1],d[1]) and e[1]=='duplicateId','keyed retry/conflict scenario absent')
+  ef,eg=f[0]['edit'],g[0]['edit'];require(ef['id']==eg['id']==a[0]['post']['allocated']==h[0]['read']['id'] and ef['revision']==eg['revision'] and ef['text']!=eg['text'] and ef['text']!=a[0]['post']['text'] and isinstance(f[1],dict) and g[1]=='revisionConflict' and isinstance(h[1],dict),'revision conflict/restart scenario absent')
  last=rows[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(completed),'final independent restart readback missing')
  final=snapshot(last['observation'],channel,epoch,seen_keys,prior,backend);require(same(final,records[-1]['readback']) and same(final,before_state),'restart state differs')
  require(idx+1==len(rows),'unconsumed raw records');return {'version':1,'contractC2Sha256':C2,'contractC8Sha256':C8,'actor':11,'channel':channel['id'],'initialReadback':empty,'records':records,'restartReadback':final}
@@ -209,7 +225,7 @@ def main():
   if a.prepare:require(not a.witness.exists(),'witness already exists');a.witness.write_text(canonical(w)+'\n')
   else:
    require(a.witness.is_file() and a.witness.stat().st_size<=1024*1024,'witness missing/oversized');require(same(w,strict(a.witness.read_bytes())),'supplied witness not exact reconstruction of raw observations')
-  print(canonical({'id':a.case,'traceSha256':sha(a.trace),'witnessSha256':sha(a.witness),'verdict':'accepted','reason':PG_REASON if a.case==PG_CASE else REASON}));return 0
+  print(canonical({'id':a.case,'traceSha256':sha(a.trace),'witnessSha256':sha(a.witness),'verdict':'accepted','reason':REASONS[a.case]}));return 0
  except (Rejected,ValueError,TypeError,KeyError,AttributeError,IndexError,UnicodeError,OSError,subprocess.SubprocessError) as e:
   print(canonical({'id':a.case,'verdict':'rejected','reason':str(e)[:160] if isinstance(e,Rejected) else type(e).__name__}));return 1
 if __name__=='__main__':raise SystemExit(main())

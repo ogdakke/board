@@ -14,9 +14,11 @@ ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol'
 OWNER={'principal':1,'actor':11,'role':'owner','active':True}
 channel={'id':1,'path':'f14-live','visibility':'workspace'}
 
-def fixture():
+def fixture(restart=False):
  rows=[];done=[];state={'scope':'privileged independent query-only SQLite transaction, not public event delivery','head':0,'floor':0,'lastWall':100,'authEpoch':1,'owner':OWNER,'channels':[],'messages':[],'tasks':[],'eventLog':[],'receipts':[],'searchProjection':[],'migrations':[[1,'sqlite','4'*64]]}
- def append(kind,oid,op,args,obs,knowledge,caller,pred):rows.append({'header':copy.deepcopy(HEADER),'sequence':len(rows)+1,'kind':kind,'opId':oid,'operation':op,'args':copy.deepcopy(args),'observation':copy.deepcopy(obs),'knowledge':knowledge,'caller':caller,'decisionTime':None,'happensAfter':list(pred)})
+ header=copy.deepcopy(HEADER)
+ if restart:header['runId']='f14-http-restart-readback-SYNTHETIC-ONLY';header['toolchain']=header['toolchain'].replace('message-roundtrip','restart-readback')
+ def append(kind,oid,op,args,obs,knowledge,caller,pred):rows.append({'header':copy.deepcopy(header),'sequence':len(rows)+1,'kind':kind,'opId':oid,'operation':op,'args':copy.deepcopy(args),'observation':copy.deepcopy(obs),'knowledge':knowledge,'caller':caller,'decisionTime':None,'happensAfter':list(pred)})
  def snap(oid,pred):append('durableReadback',oid,'readback',{},state,None,None,pred);done.append(oid)
  def msg(mid,text,root=None,rev=1):return {'id':mid,'channel':1,'actor':11,'root':root,'replyTo':None,'text':text,'revision':rev,'version':rev,'deleted':False,'thread':root or mid,'attribution':ATTR}
  def wire(m):return {**{k:v for k,v in m.items() if k not in ('thread','attribution')},'channel':'f14-live'}
@@ -38,8 +40,24 @@ def fixture():
  snap('snapshot-initial',[]);call(1,'channel.create',{'workspace':1,'method':'POST','resource':'channels','channel':'f14-live'},{'channel':{'id':1,'path':'f14-live'}},bootstrap)
  common={'workspace':1,'method':'POST','resource':'messages'}
  root=msg(1,'root');reply=msg(2,'reply',1);keyed=msg(3,'keyed');edit=msg(1,'edited',rev=2)
- call(2,'message.create',dict(common,channel='f14-live',text='root'),{'message':wire(root)},lambda:add(root,'message.created'))
+ if restart:
+  orig=dict(common,channel='f14-live',text='root',symbolicRequestKey=1)
+  def keyed_root():
+   add(root,'message.created');dg=hashlib.sha256(b'["post.create","channel","f14-live","root"]').hexdigest();state['receipts']=[{'actor':11,'operation':'post.create','key':1,'digestSymbol':1,'result':1,'syntheticRequestSha256':dg}]
+  call(2,'message.create',orig,{'message':wire(root)},keyed_root)
+ else:call(2,'message.create',dict(common,channel='f14-live',text='root'),{'message':wire(root)},lambda:add(root,'message.created'))
  call(3,'message.reply',dict(common,root=1,text='reply'),{'message':wire(reply)},lambda:add(reply,'message.created'))
+ if restart:
+  ea=dict(common,id=1,action='edit',text='edited',revision=1)
+  call(4,'message.edit',ea,{'message':wire(edit)},lambda:add(edit,'message.updated'))
+  snap('snapshot-before-restart',done);append('barrier','restart','server.restart',{}, {'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},None,None,done);done.append('restart')
+  read={'workspace':1,'method':'GET','resource':'messages','id':1};view={'message':wire(edit),'replies':[wire(reply)]}
+  call(5,'messages.read',read,view)
+  call(6,'message.create',orig,{'message':wire(edit)})
+  call(7,'message.create',dict(orig,text='conflict'),{'error':{'code':'duplicate_id'}})
+  call(8,'message.edit',dict(ea,text='stale'),{'error':{'code':'revision_conflict'}})
+  call(9,'messages.read',read,view)
+  snap('snapshot-after-restart',done);assert len(rows)==31;return rows
  def keyed_mutation():
   add(keyed,'message.created');dg=hashlib.sha256(b'["post.create","channel","f14-live","keyed"]').hexdigest();state['receipts']=[{'actor':11,'operation':'post.create','key':1,'digestSymbol':1,'result':3,'syntheticRequestSha256':dg}]
  ka=dict(common,channel='f14-live',text='keyed',symbolicRequestKey=1)
