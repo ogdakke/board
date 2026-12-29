@@ -1,0 +1,20 @@
+#!/bin/sh
+# Actual integrated A1/A2/D1 native source, disposable database and signed provider fixture.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+PYTHON=${A2_PYTHON:-python3}
+PYTHON=$(command -v "$PYTHON")
+case "$PYTHON" in /*) ;; *) echo 'A2_PYTHON must be absolute' >&2; exit 64;; esac
+"$PYTHON" -I -c 'import joserfc, cryptography, requests'
+export BLOOD_JOBS=${BLOOD_JOBS:-1}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/fixture"
+cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$TMP/src/auth/"
+cp -R "$ROOT/src/db/sqlite" "$TMP/src/db/"
+cp "$ROOT/tests/a2/main.blood" "$TMP/src/main.blood"
+cp "$ROOT/tests/a2/package.blood" "$ROOT/tests/a2/package.lock" "$TMP/"
+cp "$ROOT/src/auth/google/helper.py" "$TMP/fixture/provider.py"
+cp "$ROOT/tests/a2/helper_fixture.py" "$TMP/fixture/helper_fixture.py"
+(cd "$TMP"; blood pkg fetch; blood --frozen check; blood --frozen build --dev --opt 0 --lto off -o "$TMP/a2")
+"$PYTHON" "$ROOT/tests/a2/test_native.py" "$TMP/a2" "$TMP/fixture/helper_fixture.py" "$PYTHON"

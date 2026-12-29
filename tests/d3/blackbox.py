@@ -1,0 +1,107 @@
+"""Requires actual native test build; only disposable temporary SQLite DBs."""
+import os
+import pathlib
+import select
+import sqlite3
+import subprocess
+import sys
+
+binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+root.mkdir(mode=0o700)
+os.umask(0o077)
+
+def run(mode, path, expected=None):
+    child = subprocess.run([binary, mode, path], capture_output=True, text=True, timeout=30)
+    if expected is not None:
+        assert child.returncode == 0 and child.stdout.strip() == expected, child
+    else:
+        assert child.returncode != 0, child
+    return child
+
+def connect(path):
+    return sqlite3.connect(path, timeout=3)
+
+def history(path):
+    with connect(path) as db:
+        return db.execute("SELECT version,driver,checksum FROM schema_migrations ORDER BY version").fetchall()
+
+path = root / "board.sqlite"
+run("check", path)
+assert not path.exists()
+run("auto", path, "ok 1 1")
+assert path.stat().st_mode & 0o777 == 0o600
+assert history(path) == [(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100")]
+lock = root / "board.sqlite.board.lock"
+lock_inode = lock.stat().st_ino
+run("check", path, "ok 1 0")
+run("production", path, "ok 1 0")
+run("auto", path, "ok 1 0")
+assert lock.stat().st_ino == lock_inode
+with connect(path) as db:
+    db.execute("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('w','w','test',1)")
+
+# A real second process races while the first has uncommitted DDL and marker.
+# SIGKILL bypasses normal rollback/cleanup and SQLite must recover on reopen.
+first = subprocess.Popen([binary,"pause",path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+try:
+    readable,_,_ = select.select([first.stdout],[],[],30)
+    assert readable and first.stdout.readline().strip() == "paused", "fixture failed to reach commit gate"
+    assert first.poll() is None
+    run("auto", path)
+    assert len(history(path)) == 1
+    with connect(path) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='d3_upgrade_fixture'").fetchall()
+finally:
+    if first.poll() is None:
+        first.kill()
+    first.communicate(timeout=10)
+run("check", path, "ok 1 0")
+assert lock.stat().st_ino == lock_inode
+with connect(path) as db:
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='d3_upgrade_fixture'").fetchall()
+    assert db.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone() == ("test",)
+run("upgrade", path, "ok 2 1")
+run("upgrade", path, "ok 2 0")
+run("auto", path) # old binary cannot silently downgrade v2
+assert history(path)[1] == (2,"sqlite","c9140c6835a1da6fef0611b22e220b12dd44274a55527afbf77f0b50a823abd5")
+with connect(path) as db:
+    assert db.execute("SELECT label FROM d3_upgrade_fixture").fetchone() == ("upgrade",)
+    assert db.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone() == ("test",)
+
+# Independent disposable installations to test every failure path.
+def tamper(name, sql):
+    dbpath = root / (name+".sqlite")
+    run("auto",dbpath,"ok 1 1")
+    with connect(dbpath) as db:
+        db.execute(sql)
+    run("check",dbpath)
+    run("auto",dbpath)
+
+tamper("checksum",
+       "UPDATE schema_migrations SET checksum='"+"0"*64+"'")
+tamper("missing","DELETE FROM schema_migrations")
+tamper("newer","INSERT INTO schema_migrations VALUES(3,'sqlite','"+ "a"*64 +"',0)")
+tamper("schema","CREATE TABLE unexpected(id INTEGER PRIMARY KEY)")
+tamper("foreign_key","INSERT INTO stream_heads(workspace_id) VALUES('missing')")
+unversioned=root/"unversioned.sqlite"
+with connect(unversioned) as db:
+    db.execute("CREATE TABLE user_data(x)")
+    db.execute("INSERT INTO user_data VALUES('preserve')")
+run("auto",unversioned)
+with connect(unversioned) as db:
+    assert db.execute("SELECT x FROM user_data").fetchone() == ("preserve",)
+link=root/"symlink.sqlite"
+link.symlink_to(path)
+run("auto",link)
+hard=root/"hardlink.sqlite"
+hard.hardlink_to(path)
+run("auto",hard)
+hard.unlink()
+unsafe=root/"unsafe.sqlite"
+(root/"unsafe.sqlite.board.lock").symlink_to(lock)
+run("auto",unsafe)
+badwal=root/"badwal.sqlite"
+(root/"badwal.sqlite-wal").mkdir()
+run("auto",badwal)
+print("D3 native clean install/reopen, real-process exclusion, SIGKILL rollback, data preservation, checksums/schema checks, and unsafe paths passed")

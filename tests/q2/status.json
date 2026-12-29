@@ -1,0 +1,16 @@
+{
+  "contract": "Q2/v1",
+  "evidenceAsOf": "2026-12-29",
+  "producerRevision": {
+    "D1": "3a562d29eb18de327ae634803cb2c423c38821b8"
+  },
+  "evidence": [
+    {"target": "actual D1 native caller, Blood 0.0.26", "state": "PASS", "groups": 4},
+    {"target": "actual PostgreSQL 18.7 SQL-only reference fixture; not D2", "state": "PASS", "groups": 4},
+    {"target": "actual D2 repository", "state": "NOT_RUN", "reason": "Producer not integrated"},
+    {"target": "actual D3 migration lock/checksum/interrupted upgrade", "state": "NOT_RUN", "reason": "Producer not integrated"},
+    {"target": "actual B4 authorization, task transitions, dependency wakeups", "state": "NOT_RUN", "reason": "Test-only caller composes raw D1 CAS and append; producer not integrated"},
+    {"target": "actual E1 validated registry and atomic appends", "state": "NOT_RUN", "reason": "Test-only caller composes raw D1 append; producer not integrated"},
+    {"target": "full dual-engine Board service QA release gate", "state": "NOT_RUN", "reason": "D2/D3/B4/E1 unavailable"}
+  ]
+}

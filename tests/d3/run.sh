@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -p "$scratch/src/db/migrate" "$scratch/src/db/sqlite"
+cp "$root"/src/db/migrate/* "$scratch/src/db/migrate/"
+cp "$root/src/db/sqlite/schema.blood" "$scratch/src/db/sqlite/"
+cp "$root/tests/d3/test_support.blood" "$scratch/src/db/migrate/"
+cp "$root/tests/d3/main.blood" "$scratch/src/"
+cp "$root/tests/d3/package."{blood,lock} "$scratch/"
+(
+    cd "$scratch"
+    blood pkg fetch
+    blood --frozen check --all-errors
+    blood --frozen build --dev -o "$scratch/migrate-probe"
+)
+python3 "$root/tests/d3/blackbox.py" "$scratch/migrate-probe" "$scratch/dbs"

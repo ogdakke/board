@@ -6,11 +6,45 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         match board.runtime.config.load_host() {
             .Valid(config) => {
+                if config.server is .Some(server) {
+                    if board.runtime.limits.for_server(server) is .None {
+                        std.sys.Stdio.write_err_bytes("config: INVALID_VALUE server.max_request_bytes\n")?
+                        return 78u8
+                    }
+                }
                 if config.command == board.runtime.config.Command.CheckConfig {
                     std.sys.Stdio.write_out(board.runtime.config.redacted_summary(config))?
                     0u8
+                } else if config.command == board.runtime.config.Command.Migrate {
+                    let mode = if config.migrations == board.runtime.config.MigrationMode.Auto { board.db.migrate.Mode.Auto } else { board.db.migrate.Mode.Check }
+                    match config.database {
+                        .Sqlite { path } => {
+                            let report = try {
+                                provide { board.db.migrate.Native } {
+                                    let lock=board.db.migrate.acquire_sqlite(path,mode==.Auto)?
+                                    defer board.db.migrate.release_sqlite(move lock)
+                                    provide { sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64) } {
+                                        board.db.migrate.apply_sqlite(lock,mode)?
+                                    }
+                                }
+                            } catch {
+                                board.db.migrate.Error.InvalidPath => { std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?; return 78u8 },
+                                board.db.migrate.Error.AlreadyRunning => { std.sys.Stdio.write_err_bytes("migration: ALREADY_RUNNING\n")?; return 75u8 },
+                                board.db.migrate.Error.Pending => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
+                                board.db.migrate.Error.SchemaMismatch => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
+                                board.db.migrate.Error.CommitUnknown => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_COMMIT_UNKNOWN; verify before retry\n")?; return 75u8 },
+                                _ => { std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?; return 70u8 }
+                            }
+                            std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
+                            0u8
+                        },
+                        .Postgres {dsn:_} => {
+                            std.sys.Stdio.write_err_bytes("migration: DRIVER_UNAVAILABLE (PostgreSQL)\n")?
+                            70u8
+                        },
+                    }
                 } else {
-                    std.sys.Stdio.write_err_bytes("Board runtime not integrated; refusing startup or migration.\n")?
+                    std.sys.Stdio.write_err_bytes("Board runtime not integrated; refusing startup.\n")?
                     not_integrated()
                 }
             },
