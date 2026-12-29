@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Build a narrow diagnostic trust document ONLY from CI needs outputs."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+p=argparse.ArgumentParser()
+p.add_argument("--out",type=Path,required=True)
+p.add_argument("--join",action="store_true")
+a=p.parse_args()
+assert os.environ.get("GITHUB_ACTIONS")=="true"
+run=int(os.environ["GITHUB_RUN_ID"]);attempt=int(os.environ["GITHUB_RUN_ATTEMPT"])
+d={"candidate":os.environ["GITHUB_SHA"],"repository":os.environ["GITHUB_REPOSITORY"],
+   "runId":run,"runAttempt":attempt,"artifacts":{}}
+assert d["repository"]=="ogdakke/plasma" and re.fullmatch("[0-9a-f]{40}",d["candidate"])
+for slot in ("build","challenge") if a.join else ("build",):
+    prefix=slot.upper()
+    archive=os.environ[prefix+"_ARCHIVE"].removeprefix("sha256:")
+    manifest=os.environ[prefix+"_MANIFEST"]
+    aid=int(os.environ[prefix+"_ID"])
+    assert aid>0 and re.fullmatch("[0-9a-f]{64}",archive) and re.fullmatch("[0-9a-f]{64}",manifest)
+    d["artifacts"][slot]={"jobName":"fresh-"+slot,"artifactId":aid,
+      "name":f"plasma-fresh-{slot}-{run}-{attempt}","archiveSha256":archive,"manifestSha256":manifest}
+with a.out.open("x",encoding="utf-8") as f:json.dump(d,f,sort_keys=True);f.write("\n")

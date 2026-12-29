@@ -9,6 +9,7 @@ unexpected denial is NOT a killed mutant.
 """
 import argparse
 import difflib
+import ctypes
 import hashlib
 import importlib.util
 import json
@@ -125,6 +126,38 @@ def exercise(binary, mode, product=ROOT):
         sys.argv=old_argv
         os.environ.clear();os.environ.update(env)
 
+def exercise_bound(mutant, baseline, runtime, source_patch, runtime_version, product=ROOT):
+    """Actual independent baseline and mutant from the same trusted build.
+    Caller has checked every artifact digest and the distinct native release.
+    Never accept a manifest-selected loader path or an ambient libpq.
+    """
+    require(source_patch.read_bytes()==make_patch((product/SOURCE).read_text()).encode())
+    require(type(runtime_version) is int and runtime_version>=170000)
+    require(hashlib.sha256(mutant.read_bytes()).digest()!=hashlib.sha256(baseline.read_bytes()).digest())
+    env=os.environ.copy()
+    try:
+        with tempfile.TemporaryDirectory(prefix="f16-native-runtime-") as raw:
+            root=Path(raw)
+            private=root/"libpq.so.5"
+            shutil.copyfile(runtime,private)
+            require(hashlib.sha256(private.read_bytes()).digest()==hashlib.sha256(runtime.read_bytes()).digest())
+            require(ctypes.CDLL(str(private)).PQlibVersion()==runtime_version)
+            os.environ["LD_LIBRARY_PATH"]=str(root)
+            # No ambient fallback. Both tested binaries resolve this exact
+            # independently verified runtime file.
+            for f in (baseline,mutant):
+                p=subprocess.run(["ldd",str(f.resolve())],capture_output=True,text=True,timeout=10)
+                require(p.returncode==0 and "not found" not in p.stdout)
+                matches=[line.strip().split() for line in p.stdout.splitlines()
+                         if line.strip().startswith("libpq.so.5 =>")]
+                require(len(matches)==1 and len(matches[0])>=3 and
+                        Path(matches[0][2]).resolve()==private.resolve())
+            control=exercise(baseline,"baseline",product)
+            broken=exercise(mutant,"mutant",product)
+            return {"baseline":control,"mutant":broken}
+    finally:
+        os.environ.clear();os.environ.update(env)
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--case",choices=[CASE],default=CASE)
@@ -134,6 +167,10 @@ def main():
     parser.add_argument("--patch",type=Path)
     parser.add_argument("--mutate-copy",type=Path)
     parser.add_argument("--baseline",action="store_true")
+    parser.add_argument("--baseline-artifact",type=Path)
+    parser.add_argument("--runtime-artifact",type=Path)
+    parser.add_argument("--source-patch",type=Path)
+    parser.add_argument("--runtime-version",type=int)
     parser.add_argument("--product",type=Path,default=ROOT)
     a=parser.parse_args()
     try:
@@ -156,7 +193,12 @@ def main():
             require(a.input is not None and a.artifact is not None)
             require(a.input.stat().st_size<=65536)
             raw=a.input.read_bytes();require(raw==canonical(recipe(product)))
-            result=exercise(a.artifact,"baseline" if a.baseline else "mutant",product)
+            bound=(a.baseline_artifact,a.runtime_artifact,a.source_patch,a.runtime_version)
+            if any(x is not None for x in bound):
+                require(all(x is not None for x in bound) and not a.baseline)
+                result=exercise_bound(a.artifact,*bound,product)
+            else:
+                result=exercise(a.artifact,"baseline" if a.baseline else "mutant",product)
             if a.baseline:
                 print(json.dumps({"id":CASE,"fixtureBaseline":"pass","observations":result},sort_keys=True))
             else:

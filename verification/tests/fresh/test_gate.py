@@ -37,6 +37,7 @@ print(json.dumps({'id':a.case,'traceSha256':sha(a.trace),'witnessSha256':sha(a.w
 CHALLENGE="""import argparse,json,hashlib,pathlib
 p=argparse.ArgumentParser()
 for x in ('input','artifact','case'):p.add_argument('--'+x,required=True)
+for x in ('baseline-artifact','runtime-artifact','source-patch','runtime-version'):p.add_argument('--'+x)
 a=p.parse_args(); data=pathlib.Path(a.input).read_bytes()
 assert data==b'deliberate fixture negative'
 print(json.dumps({'id':a.case,'inputSha256':hashlib.sha256(data).hexdigest(),'verdict':'rejected','reason':'expected-defect'}))
@@ -84,7 +85,7 @@ class Fixture:
           "requiredQa":{"Q1":["native-release"],"Q6":["native-release","browser-static"],"docker-clean-install":["container-oci"]},
           "requiredCaptures":{},"requiredChallenges":{
               "invalid":{"kind":"invalid-witness","reason":"expected-defect","handler":"challenge.py","artifact":"sealed-lease-replay"},
-              "mutant":{"kind":"implementation-mutant","reason":"expected-defect","handler":"challenge.py","artifact":"mutant"}}}
+              "mutant":{"kind":"implementation-mutant","reason":"expected-defect","handler":"challenge.py","artifact":"mutant","nativeFixture":{"baseline":"fixture-baseline","runtime":"fixture-runtime","release":"native-release","mutationId":"expiry"}}}}
         for slot,backend,client in [('f12','sqlite','native'),('f13','postgres','native'),('f14','sqlite','browser')]:
             self.policy["requiredCaptures"][slot+".synthetic"]={"captureJob":slot,"scenario":"synthetic",
               "adapter":backend+"-"+client+"-release","adapterVersion":"1","backend":backend,"storage":"local",
@@ -107,8 +108,12 @@ class Fixture:
                 f.write_bytes(("synthetic "+ident).encode());products[ident]={"kind":kind,"path":ident,"sha256":g.digest(f)}
         (self.root/"build/mutant").write_bytes(b"synthetic mutated artifact")
         (self.root/"build/patch").write_bytes(b"synthetic source mutation")
+        for name,kind in (("fixture-baseline","native-fixture-baseline"),("fixture-runtime","native-fixture-runtime")):
+            f=self.root/"build"/name;f.write_bytes(("synthetic "+name).encode())
+            products[name]={"kind":kind,"path":name,"sha256":g.digest(f)}
+        products["fixture-runtime"]["libpqVersion"]=190000
         products["mutant"]={"kind":"native-mutant","path":"mutant","sha256":g.digest(self.root/"build/mutant"),
-                            "baselineProduct":"native-release","mutationId":"expiry","sourcePatch":"patch",
+                            "baselineProduct":"fixture-baseline","runtimeProduct":"fixture-runtime","releaseProduct":"native-release","mutationId":"expiry","sourcePatch":"patch",
                             "sourcePatchSha256":g.digest(self.root/"build/patch")}
         build["products"]=products;self.products=products
         proof=self.manifests["proof"]
@@ -309,6 +314,25 @@ class GateTests(unittest.TestCase):
         self.f.policy["requiredChallenges"]["invalid"].pop("artifact");self.blocked("unexpected independent challenge artifact")
     def test_wrong_mutation_reason(self):
         self.f.manifests["challenge"]["cases"][1]["observedReason"]="other";self.f.seal("challenge");self.blocked("intended reason")
+    def test_mutant_wrong_baseline_kind(self):
+        self.f.products["mutant"]["baselineProduct"]="native-release";self.f.seal("build")
+        self.blocked("fixture artifact kind mismatch")
+    def test_mutant_wrong_runtime_kind(self):
+        self.f.products["mutant"]["runtimeProduct"]="native-release";self.f.seal("build")
+        self.blocked("fixture artifact kind mismatch")
+    def test_mutant_wrong_id_policy(self):
+        self.f.products["mutant"]["mutationId"]="unrelated";self.f.seal("build")
+        self.blocked("unexpected native fixture binding")
+    def test_mutant_runtime_version_missing(self):
+        self.f.products["fixture-runtime"].pop("libpqVersion");self.f.seal("build")
+        self.blocked("maintained fixture runtime version missing")
+    def test_mutant_fixture_alias(self):
+        self.f.products["fixture-baseline"]["path"]="mutant"
+        self.f.products["fixture-baseline"]["sha256"]=self.f.products["mutant"]["sha256"]
+        self.f.seal("build");self.blocked("mutant confused")
+    def test_mutant_patch_modified(self):
+        (self.f.root/"build/patch").write_bytes(b"tamper")
+        self.blocked("file digest mismatch")
     def test_mutant_confused_with_release(self):
         p=self.f.root/"build/mutant";p.write_bytes((self.f.root/"build/native-release").read_bytes());self.f.products["mutant"]["sha256"]=g.digest(p)
         self.f.seal("build");self.blocked("mutant confused")
