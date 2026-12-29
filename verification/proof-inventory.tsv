@@ -1,0 +1,5 @@
+# theorem	approved axioms (comma separated; - means none)
+Plasma.public_claim_token_independent	-
+Plasma.clock_monotone	propext
+Plasma.clock_sample_floor	propext
+Plasma.interval_boundary_disjoint	propext

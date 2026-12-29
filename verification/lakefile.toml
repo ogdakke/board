@@ -1,0 +1,6 @@
+name = "plasma-verification"
+version = "0.1.0"
+defaultTargets = ["Spec"]
+
+[[lean_lib]]
+name = "Spec"

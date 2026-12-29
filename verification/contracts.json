@@ -1,0 +1,24 @@
+{
+  "specBaseline": "be92f53b30857519d9de415345e25e149340851f",
+  "contractSha256": {
+    "C2": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1",
+    "C3": "2cac58e11198ae3118796466dc15a8172fc31fa4e5bf5d9ac374fb1796b2e467",
+    "C4": "28720fdf226e6e101ac7ae0abf6756b2da0234aed515d538704222b2221f7f02",
+    "C6": "28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc",
+    "C8": "3bb275222fac36a08f69fa1261c219969bab6a42554b056a3cc5efe16d66d963"
+  },
+  "amendments": [
+    {
+      "id": "B4-nonshortening",
+      "sourceLocalCommit": "22a014b4096ade79c1f16cbe55a39211f1c71495",
+      "review": "Implementation coordinator approved C2/C3/C8 narrow amendment; remote integration of these exact bytes remains pending.",
+      "contractSha256": {
+        "C2": "ada7b96d08109bcd4d306e1733839dfb3822fb81d59e6a4831b8c9371802951e",
+        "C3": "e3276dad77439d93fa567b36c3568ef5d1b0b1fba494b3f032e1333fc41b2323",
+        "C8": "2a9ea531f4e798857d54e8dee3156ac431c8b1c5a2824b5f1594965dbf4659d9"
+      },
+      "modelRule": "nonShortening",
+      "baselineRule": "reset"
+    }
+  ]
+}
