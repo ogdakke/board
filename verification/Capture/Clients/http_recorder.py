@@ -3,8 +3,8 @@ import re,uuid
 from urllib.parse import urlsplit, parse_qs
 
 class HttpProtocol:
- def __init__(self,bench,port,proof,timeout,epoch_reader,observer):
-  self.browser=bench.Browser(port);self.base,_=self.browser.login(proof,timeout);self.timeout=timeout;self.epoch_reader=epoch_reader;self.observer=observer
+ def __init__(self,bench,port,proof,timeout,epoch_reader,observer,message_v2=False):
+  self.browser=bench.Browser(port);self.base,_=self.browser.login(proof,timeout);self.timeout=timeout;self.epoch_reader=epoch_reader;self.observer=observer;self.message_v2=message_v2
   session=self.browser.json_call('/api/session',timeout=timeout)
   assert session['state']=='signedIn'
   self.ws=session['workspaces'][0]['id'];self.actor=session['actor']['id']
@@ -56,8 +56,9 @@ class HttpProtocol:
   if 'channel' in b:view['channel']={'id':self.sym('channel',b['channel']['id']),'path':b['channel']['path']}
   knowledge='success' if 200<=status<300 else 'unknownCommit' if view.get('error',{}).get('code')=='unknown_commit' else 'inconclusive' if status>=500 else 'denial'
   self.records.append({**base,'kind':'response','args':{},'observation':view,'knowledge':knowledge,'happensAfter':[]});self.done.append(oid)
-  if op.startswith('task.'):
+  if op.startswith('task.') or self.message_v2:
    self.records.append({'opId':'readback-'+oid,'operation':'readback','decisionTime':None,'callerActor':11,'callerEpoch':epoch,'kind':'durableReadback','args':{},'observation':self.observer(self.mark()),'knowledge':None,'happensAfter':[oid]})
+   if self.message_v2:self.done.append('readback-'+oid)
   return status,b
  def run(self):
   status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200 and ch['channel']['path']=='f14-live'

@@ -21,9 +21,10 @@ outside production checkout; no writes to the user database or bucket.
 
 The reviewed policy.json specifies eight lease scenarios on each SQLite/PG
 release service, actual client paths on both engines, Q1–Q6 and all mandatory
-provider/install/security/client matrices, and negative controls. Current
-handler fields are deliberately null: live capture normalizers and independent
-challenge adapters are not yet registered. The gate must be RED until those
+provider/install/security/client matrices, and negative controls. Only the selected SQLite HTTP message-roundtrip v2 handler is registered;
+all other live capture normalizers remain unsupported. Three exact
+current-C2 v3 independent invalid-witness controls are registered; native
+implementation-mutant capture remains unsupported. The gate must be RED until those
 reviewed adapters exist and mandatory evidence is supplied; old fixture or
 stored evidence **never** upgrades to live release proof.
 
@@ -165,19 +166,21 @@ causal/decision evidence, not merely replay an unconnected synthetic witness.
 It returns JSON {id,traceSha256,witnessSha256,verdict,reason}, and join
 requires identical result. Missing handler is unsupported/blocked. Handler
 runs with a reduced environment (no CI token), fixed timeout, no shell or
-manifest-provided command. Actual current handler registry intentionally empty.
+manifest-provided command. The selected serial message-roundtrip v2 handler is registered; other
+unsupported mappings remain blocked.
 
 ### Independent challenge
     cases: [{id,kind,expectedReason,observedReason,verdict:"rejected",
       artifact,artifactSha256,input,inputSha256,handler,handlerSha256,command}, ...]
 Required roles and exact intended rejection reasons in requiredChallenges.
-Negative witness uses verified Lean oracle; native implementation mutant
+Negative witness uses the exact verified Lean oracle named by policy; native implementation mutant
 uses separately verified mutant artifact and baseline. Register reviewed
 independent handler path, then rerun:
     python3 <handler> --input <fresh control> --artifact <checked artifact> --case <id>
 It returns JSON {id,verdict:"rejected",reason,inputSha256}; intended reason
 must match policy. A mutant or malformed specimen that fails for an unrelated
-reason is not counted. Current handler registrations deliberately blocked.
+reason is not counted. Three exact semantic witness challenges pin the `current-lease-replay`
+build artifact. The native mutant remains blocked.
 
 ## Tests and limitations
 
@@ -194,4 +197,4 @@ separately as ineligible for release rather than silently counted.
 
 Fresh trace invocation and response records require the exact symbolic caller object (principal, actor, authEpoch) and matching operation/caller across each pair. Explicit predecessor IDs must refer to an earlier completed invocation or unique earlier independent marker; future references and cycles cannot establish real-time order. An in-flight operation-scoped barrier may use the operation ID as an annotation, but does not establish its completion. Independent readback/frames/barriers use distinct IDs, and responses plus readback must contain nonempty actual observation objects. Registered adapter handlers still verify scenario-specific semantics, decision-time adequacy, and completeness: structural acceptance is not a replay verdict. Historical captures are not reclassified as current release evidence.
 
-For the selected OCI image manifest, validate index/descriptor type, size and digest, verify the referenced actual manifest/config bytes and every referenced layer's content digest and size, check config/rootfs shape and reject duplicate archive members. This checks content-address completeness, not runtime compatibility, uncompressed filesystem semantics or clean installation; required Docker QA remains separate. Current policy handlers remain unsupported until independently registered.
+For the selected OCI image manifest, validate index/descriptor type, size and digest, verify the referenced actual manifest/config bytes and every referenced layer's content digest and size, check config/rootfs shape and reject duplicate archive members. This checks content-address completeness, not runtime compatibility, uncompressed filesystem semantics or clean installation; required Docker QA remains separate. Registration of one narrow case does not close any other unsupported mapping.

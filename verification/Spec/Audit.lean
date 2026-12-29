@@ -539,3 +539,15 @@ import Spec.Protocol.Examples
 #print axioms Plasma.Protocol.Examples.no_empty_description
 #print axioms Plasma.Protocol.Examples.no_dynamic_unknown_package
 #print axioms Plasma.Protocol.Examples.exact_manifest_roundtrip
+#print axioms Plasma.Messages.legal_complete
+#print axioms Plasma.Messages.step_sound
+#print axioms Plasma.Messages.denied_unchanged
+#print axioms Plasma.Messages.retry_unchanged
+#print axioms Plasma.Messages.replay_sound
+#print axioms Plasma.Messages.witness_sound
+#print axioms Plasma.CurrentLeaseReplay.accepted_witness_legal
+#print axioms Plasma.CurrentLeaseReplay.accepted_contract_pinned
+#print axioms Plasma.CurrentLeaseReplay.separate_from_v2
+#print axioms Plasma.CurrentLeaseReplay.accepted_disposition_legal
+#print axioms Plasma.CurrentLeaseReplay.accepted_disposition_pinned
+#print axioms Plasma.CurrentLeaseReplay.disposition_separate_from_v2

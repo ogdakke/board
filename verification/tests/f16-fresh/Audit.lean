@@ -1,0 +1,7 @@
+import Spec.CurrentLeaseReplay
+#print axioms Plasma.CurrentLeaseReplay.accepted_witness_legal
+#print axioms Plasma.CurrentLeaseReplay.accepted_contract_pinned
+#print axioms Plasma.CurrentLeaseReplay.separate_from_v2
+#print axioms Plasma.CurrentLeaseReplay.accepted_disposition_legal
+#print axioms Plasma.CurrentLeaseReplay.accepted_disposition_pinned
+#print axioms Plasma.CurrentLeaseReplay.disposition_separate_from_v2

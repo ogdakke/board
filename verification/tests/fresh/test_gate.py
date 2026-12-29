@@ -83,8 +83,8 @@ class Fixture:
           "requiredBuildProducts":{"native-release":"native-release","browser-static":"browser-static","container-oci":"container-oci","sealed-lease-replay":"lean-oracle"},
           "requiredQa":{"Q1":["native-release"],"Q6":["native-release","browser-static"],"docker-clean-install":["container-oci"]},
           "requiredCaptures":{},"requiredChallenges":{
-              "invalid":{"kind":"invalid-witness","reason":"expected-defect","handler":"challenge.py"},
-              "mutant":{"kind":"implementation-mutant","reason":"expected-defect","handler":"challenge.py"}}}
+              "invalid":{"kind":"invalid-witness","reason":"expected-defect","handler":"challenge.py","artifact":"sealed-lease-replay"},
+              "mutant":{"kind":"implementation-mutant","reason":"expected-defect","handler":"challenge.py","artifact":"mutant"}}}
         for slot,backend,client in [('f12','sqlite','native'),('f13','postgres','native'),('f14','sqlite','browser')]:
             self.policy["requiredCaptures"][slot+".synthetic"]={"captureJob":slot,"scenario":"synthetic",
               "adapter":backend+"-"+client+"-release","adapterVersion":"1","backend":backend,"storage":"local",
@@ -303,6 +303,10 @@ class GateTests(unittest.TestCase):
     def test_unconnected_witness(self):
         p=self.f.root/"replay/f12.json";dump(p,{"unrelated":"synthetic"});self.f.manifests["replay"]["cases"][0]["witnessSha256"]=g.digest(p)
         self.f.seal("replay");self.blocked("registered replay failed")
+    def test_independent_challenge_wrong_registered_artifact(self):
+        self.f.policy["requiredChallenges"]["invalid"]["artifact"]="other-oracle";self.blocked("unexpected independent challenge artifact")
+    def test_independent_challenge_missing_registered_artifact(self):
+        self.f.policy["requiredChallenges"]["invalid"].pop("artifact");self.blocked("unexpected independent challenge artifact")
     def test_wrong_mutation_reason(self):
         self.f.manifests["challenge"]["cases"][1]["observedReason"]="other";self.f.seal("challenge");self.blocked("intended reason")
     def test_mutant_confused_with_release(self):

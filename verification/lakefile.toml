@@ -37,3 +37,15 @@ roots = ["tests.f3.Fixtures"]
 [[lean_lib]]
 name = "F9Fixtures"
 roots = ["tests.f9.Fixtures"]
+
+[[lean_exe]]
+name = "message-replay"
+root = "MessageReplayMain"
+
+[[lean_exe]]
+name = "current-lease-replay"
+root = "CurrentLeaseReplayMain"
+
+[[lean_exe]]
+name = "current-disposition-replay"
+root = "CurrentDispositionReplayMain"

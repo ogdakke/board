@@ -12,3 +12,6 @@ import Spec.Delivery
 import Spec.Blobs.Replay
 import Spec.Progress
 import Spec.Protocol
+
+import Spec.Messages
+import Spec.CurrentLeaseReplay

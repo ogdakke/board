@@ -606,3 +606,15 @@ Plasma.Protocol.Examples.no_wrong_frontmatter	propext
 Plasma.Protocol.Examples.no_empty_description	propext
 Plasma.Protocol.Examples.no_dynamic_unknown_package	propext
 Plasma.Protocol.Examples.exact_manifest_roundtrip	propext,Quot.sound
+Plasma.Messages.legal_complete	propext,Quot.sound
+Plasma.Messages.step_sound	propext,Quot.sound
+Plasma.Messages.denied_unchanged	propext,Quot.sound
+Plasma.Messages.retry_unchanged	propext,Quot.sound
+Plasma.Messages.replay_sound	propext,Quot.sound
+Plasma.Messages.witness_sound	propext,Quot.sound
+Plasma.CurrentLeaseReplay.accepted_witness_legal	propext
+Plasma.CurrentLeaseReplay.accepted_contract_pinned	propext,Quot.sound
+Plasma.CurrentLeaseReplay.separate_from_v2	propext,Quot.sound
+Plasma.CurrentLeaseReplay.accepted_disposition_legal	propext,Quot.sound
+Plasma.CurrentLeaseReplay.accepted_disposition_pinned	propext,Quot.sound
+Plasma.CurrentLeaseReplay.disposition_separate_from_v2	propext,Quot.sound

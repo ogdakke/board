@@ -503,6 +503,7 @@ def check_challenge(checkout,m,policy,products):
                            "native-mutant" if req["kind"]=="implementation-mutant" else "lean-oracle")
         data=m.file(r["input"],r["inputSha256"]);handler=req["handler"]
         require(isinstance(handler,str) and handler==r["handler"],"unsupported independent challenge handler")
+        require(text(req.get("artifact")) and req["artifact"]==r["artifact"],"unexpected independent challenge artifact")
         check_sha(under(checkout,handler),r["handlerSha256"])
         result=run_registered(checkout,handler,["--input",data,"--artifact",artifact,"--case",ident])
         require(result=={"id":ident,"verdict":"rejected","reason":req["reason"],"inputSha256":r["inputSha256"]},

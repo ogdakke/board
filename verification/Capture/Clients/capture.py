@@ -75,7 +75,7 @@ class BrowserProtocol:
    except subprocess.TimeoutExpired:os.killpg(self.process.pid,signal.SIGKILL);self.process.wait(timeout=5)
   self.log.close()
 
-def observer(dbfile,mark):
+def observer(dbfile,mark,message_v2=False):
  maps={k:dict(v) for k,v in mark['identityMap'].items()}
  # Map actual run-local synthetic opaque identifiers using the recorder's
  # private map; never emit concrete actor/workspace/message IDs or key/digest.
@@ -106,13 +106,41 @@ def observer(dbfile,mark):
    tokens={hashlib.sha256(k.encode()).hexdigest():v for k,v in maps.get('token',{}).items()}
    assert digest is None or digest in tokens,'unknown claim digest; no raw credential emitted'
    tasks.append({'message':sym('message',mid),'state':state,'epoch':epoch,'claimActor':sym('actor',actor),'claimToken':tokens.get(digest),'untilMs':until,'result':result})
+  if message_v2:
+   # Export only the isolated synthetic corpus and symbolic identities.
+   channel_rows=db.execute('SELECT channel_id,path,visibility FROM channels WHERE workspace_id=? ORDER BY path',(ws,)).fetchall()
+   channels=[{'id':sym('channel',cid),'path':path,'visibility':visibility} for cid,path,visibility in channel_rows]
+   thread_roots={thread:sym('message',mid) for mid,thread in db.execute('SELECT message_id,thread_id FROM messages WHERE workspace_id=? AND root_id IS NULL',(ws,))}
+   assert len(thread_roots)==sum(x['root'] is None for x in messages),'duplicate root thread identity'
+   owner_id=member[0][1]
+   attrs=db.execute('SELECT m.message_id,m.thread_id,m.credential_id,m.grant_id,m.on_behalf_of_user_id,c.actor_id,c.kind,b.credential_id FROM messages m JOIN credentials c ON c.credential_id=m.credential_id LEFT JOIN browser_sessions b ON b.credential_id=c.credential_id WHERE m.workspace_id=?',(ws,)).fetchall()
+   byid={m['id']:m for m in messages};assert len(attrs)==len(byid)
+   for mid,thread,credential,grant,behalf,credential_actor,kind,session in attrs:
+    m=byid[sym('message',mid)];m['thread']=thread_roots.get(thread)
+    m['attribution']={'credentialSymbol':sym('credential',credential),'credentialKind':kind,'credentialActor':sym('actor',credential_actor),'hasBrowserSession':session==credential,'grantAbsent':grant is None,'onBehalfAbsent':behalf is None,'onBehalfIsOwner':behalf==owner_id}
+   full_events=db.execute('SELECT seq,channel_id,data_json FROM events WHERE workspace_id=? ORDER BY seq',(ws,)).fetchall()
+   for ev,(seq,cid,raw_payload) in zip(projected,full_events,strict=True):
+    assert ev['seq']==seq;data=strict(raw_payload);ev['channel']=sym('channel',cid)
+    if 'rootId' in data:ev['data']['rootId']=sym('message',data['rootId'])
+    if 'parentId' in data:ev['data']['parentId']=sym('message',data['parentId'])
+    ev['payloadFields']=sorted(data)
+   # Synthetic request content fingerprint, never an auth credential digest.
+   receipt_hashes=db.execute('SELECT actor_id,operation,idempotency_key,request_digest FROM idempotency WHERE workspace_id=? ORDER BY operation,idempotency_key',(ws,)).fetchall()
+   for rr,(aid,op,key,dg) in zip(receipts,receipt_hashes,strict=True):
+    assert rr['actor']==sym('actor',aid) and rr['operation']==op and rr['key']==sym('key',key)
+    assert re.fullmatch('[0-9a-f]{64}',dg);rr['syntheticRequestSha256']=dg
+   search_rows=db.execute('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id',(ws,)).fetchall()
+   for sr,(mid,cid,terms,ms) in zip(search,search_rows,strict=True):
+    assert sr['message']==sym('message',mid) and sr['updatedMs']==ms
+    assert len(terms)<=4096 and re.fullmatch(r'(?:t[0-9a-f]+(?: t[0-9a-f]+)*)?',terms)
+    sr['channel']=sym('channel',cid);sr['syntheticLiteralTerms']=terms
   migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
- return {'scope':'privileged independent query-only SQLite transaction, not public event delivery','head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations}
+ return {'scope':'privileged independent query-only SQLite transaction, not public event delivery','head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'channels':channels} if message_v2 else {})}
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
  p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';assert not (browser and task),'browser task capture not implemented';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';message_v2=not browser and a.scenario=='message-roundtrip';assert not (browser and task),'browser task capture not implemented';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -134,7 +162,7 @@ def main():
  if browser:
   for f in ('package.json','package-lock.json'):assert sha(runtime/f)==sha(repo/'web'/f),'browser dependency pin mismatch'
  sys.path.insert(0,str(repo/'tests/perf'));import bench
- trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; SQLite/local; no production clock override'
+ trace_toolchain='Blood 0.0.26 supplied immutable native artifact; '+('actual Playwright Chromium browser' if browser else 'actual Python signed HTTP client (not browser)')+'; signed synthetic A2 Google transport; SQLite/local; no production clock override';trace_toolchain+=('; message-roundtrip v2 per-operation independent DB readback' if message_v2 else '')
  verification_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  runid=f'f14-{a.client}-{a.scenario}-{uuid.uuid4().hex}'
  header={'version':1,'runId':runid,'layer':'clientCapture','backend':'sqlite','productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verification_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':trace_toolchain}
@@ -169,24 +197,27 @@ def main():
      pre=br.control('restart')
     else:
      from http_recorder import HttpProtocol
-     br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,lambda mark:observer(dbfile,mark));boot=br.mark();initial=observer(dbfile,boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];(br.run_task if task else br.run)();pre=br.mark()
-    before=observer(dbfile,pre);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
+     br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,lambda mark:observer(dbfile,mark,message_v2),message_v2=message_v2);boot=br.mark();initial=observer(dbfile,boot,message_v2);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch']
+     if message_v2:br.done.append('snapshot-initial')
+     (br.run_task if task else br.run)();pre=br.mark()
+    before=observer(dbfile,pre,message_v2);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
     if task:assert len(before['tasks'])==1 and before['tasks'][0]['state']=='completed'
     else:
      assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP'),'F14 keyed message'])
      assert len(before['receipts'])>=1 and any(x['kind'].startswith('message.') for x in before['eventLog'])
-    snapshot_record('before-restart',before,[r['opId'] for r in records if r['kind']=='response'])
+    snapshot_record('before-restart',before,[r['opId'] for r in records if r['kind']=='response' or message_v2 and r['kind']=='durableReadback'])
    assert proc.returncode==0,'first server failed graceful shutdown'
-   append({'kind':'barrier','opId':'restart','operation':'server.restart','args':{},'observation':{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},'knowledge':None,'decisionTime':None,'happensAfter':[r['opId'] for r in records if r['kind']=='response'],'caller':None})
+   append({'kind':'barrier','opId':'restart','operation':'server.restart','args':{},'observation':{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},'knowledge':None,'decisionTime':None,'happensAfter':[r['opId'] for r in records if r['kind']=='response' or message_v2 and r['kind']=='durableReadback'],'caller':None})
+   if message_v2:br.done.extend(['snapshot-before-restart','restart'])
    env['BOARD_MIGRATIONS']='check'
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser:br.send('RESUME');final=br.control('complete')
     else:(br.resume_task if task else br.resume)();final=br.mark()
-    after=observer(dbfile,final);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
+    after=observer(dbfile,final,message_v2);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
     # Auth/session wall clock is allowed to advance; persisted domain/event/
     # projection/receipt identity remains exact after restart/read.
     for key in ('messages','tasks','eventLog','searchProjection','receipts','head','floor','migrations','owner'):assert after[key]==before[key],key
-    snapshot_record('after-restart',after,[r['opId'] for r in records if r['kind']=='response'])
+    snapshot_record('after-restart',after,[r['opId'] for r in records if r['kind']=='response' or message_v2 and r['kind'] in ('durableReadback','barrier')])
    assert proc.returncode==0
   finally:
    if br and browser:br.close()
