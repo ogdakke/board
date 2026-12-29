@@ -1,0 +1,340 @@
+{
+  "contract": "1.0.0",
+  "upstreamCommit": "b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478",
+  "note": "Synthetic fixture inputs, expected state and negative cases; not implementation output. Q1/Q2 run against real isolated server. No live credentials.",
+  "channelPaths": {
+    "valid": [
+      "work",
+      "work/design",
+      "2026-q4",
+      "a_b/c-2"
+    ],
+    "invalid": [
+      "",
+      "/work",
+      "work/",
+      "Work",
+      "work//ops",
+      "work/../ops",
+      ".",
+      "a b"
+    ]
+  },
+  "messages": {
+    "root": {
+      "id": "msg-opaque-root",
+      "re": null,
+      "replyTo": null,
+      "thread": "thread-opaque",
+      "by": {
+        "actor": "actor-owner",
+        "principal": "principal-human",
+        "profile": null
+      },
+      "channel": "work/design",
+      "text": "Build board",
+      "labels": {
+        "priority": "high"
+      },
+      "reactions": {},
+      "deleted": false,
+      "revision": 1,
+      "version": 1
+    },
+    "reply": {
+      "id": "msg-opaque-child",
+      "re": "msg-opaque-root",
+      "replyTo": null,
+      "thread": "thread-opaque",
+      "by": {
+        "actor": "actor-agent",
+        "principal": "principal-human",
+        "profile": "builder"
+      },
+      "channel": "work/design",
+      "text": "Working",
+      "labels": {},
+      "reactions": {},
+      "deleted": false,
+      "revision": 2,
+      "version": 2
+    },
+    "nested": {
+      "id": "opaque-not-number",
+      "re": "msg-opaque-root",
+      "replyTo": "msg-opaque-child",
+      "thread": "thread-opaque"
+    },
+    "tombstone": {
+      "id": "msg-opaque-child",
+      "deleted": true,
+      "text": "",
+      "labels": {},
+      "reactions": {},
+      "attachments": [],
+      "links": []
+    }
+  },
+  "cases": [
+    {
+      "id": "post.retry",
+      "route": "post",
+      "checks": [
+        "same actor/key and normalized payload returns same ID",
+        "different payload conflicts 409 duplicate_id",
+        "other actor cannot retrieve original key"
+      ]
+    },
+    {
+      "id": "reply.cas",
+      "route": "post",
+      "checks": [
+        "two concurrent writes after latest produce one winner",
+        "other 409 newer_message",
+        "replyTo immediate nested parent, re stable root",
+        "wrong thread after 400 invalid_after"
+      ]
+    },
+    {
+      "id": "edit.cas",
+      "route": "edit",
+      "checks": [
+        "same revision concurrent distinct edits one wins",
+        "other 409 revision_conflict",
+        "reaction changes version but not revision"
+      ]
+    },
+    {
+      "id": "label.cas",
+      "route": "label",
+      "checks": [
+        "at most one conditional patch succeeds",
+        "other 409 label_conflict",
+        "reserved board.task rejected",
+        "duplicate reaction no duplicate actor"
+      ]
+    },
+    {
+      "id": "delete.tombstone",
+      "route": "delete",
+      "checks": [
+        "same ID retains thread identity",
+        "deleted text, labels, reactions, attachment links not returned",
+        "deleted reply excluded from count and search"
+      ]
+    },
+    {
+      "id": "channel.scope",
+      "route": "createChannel",
+      "checks": [
+        "existing channel returns created:false",
+        "same path in different workspace independent",
+        "member cannot create channel",
+        "restricted channel hidden for outsiders/admin without explicit visibility"
+      ]
+    },
+    {
+      "id": "list.keyset",
+      "route": "threads",
+      "checks": [
+        "older across equal timestamps lists thread once",
+        "after and before rejected together",
+        "tenant/filter cursor substitution rejected",
+        "authorized counts only"
+      ]
+    },
+    {
+      "id": "claim.race",
+      "route": "claimTask",
+      "checks": [
+        "two real workers concurrently claim ready task; exactly one gets epoch 1",
+        "loser 409 task_claimed",
+        "GET view and event never token or digest"
+      ]
+    },
+    {
+      "id": "claim.fence",
+      "route": "completeTask",
+      "checks": [
+        "claim at t=0 lease 30 sec, expire at t=30; reclaim epoch2",
+        "epoch1 rejected claim_lost at t=30 and later",
+        "wrong token rejected even current epoch",
+        "valid epoch2 completes once"
+      ]
+    },
+    {
+      "id": "task.dep",
+      "route": "setTaskNeeds",
+      "checks": [
+        "A needs B, B needs A rejected even concurrent updates",
+        "cross-workspace dependency hidden",
+        "canceled prereq rejected; failed accepted but not satisfied",
+        "completion unlocks dependents once",
+        "batch containing cycle rolls back all roots/events"
+      ]
+    },
+    {
+      "id": "task.block",
+      "route": "blockTask",
+      "checks": [
+        "holder proof required when claimed",
+        "clears claim",
+        "reopen only failed; unblock blocked",
+        "kind edited not user-settable",
+        "other actor cannot complete old claim"
+      ]
+    },
+    {
+      "id": "inbox.scope",
+      "route": "inboxItems",
+      "checks": [
+        "agent inbox distinct from delegating human",
+        "read retains item, remove does not unfollow",
+        "restricted channel membership revocation hides item",
+        "new arrival clears snooze"
+      ]
+    },
+    {
+      "id": "attachment.range",
+      "route": "attachment",
+      "checks": [
+        "authorized range 206 and exact bytes",
+        "out-of-range 416",
+        "foreign workspace ID same 404 as nonexistent",
+        "no object key or credential in response"
+      ]
+    },
+    {
+      "id": "events.replay",
+      "route": "events",
+      "checks": [
+        "rollback leaves no event",
+        "claim ready/reclaim order stable",
+        "cursor reconnect gapless",
+        "revocation terminates stream before private payload"
+      ]
+    }
+  ],
+  "transitions": [
+    [
+      "create",
+      "absent",
+      "ready"
+    ],
+    [
+      "createWithNeeds",
+      "absent",
+      "waiting"
+    ],
+    [
+      "satisfyAll",
+      "waiting",
+      "ready"
+    ],
+    [
+      "claim",
+      "ready",
+      "claimed"
+    ],
+    [
+      "renew",
+      "claimed",
+      "claimed"
+    ],
+    [
+      "release",
+      "claimed",
+      "ready"
+    ],
+    [
+      "expire",
+      "claimed",
+      "ready"
+    ],
+    [
+      "complete",
+      "claimed",
+      "completed"
+    ],
+    [
+      "fail",
+      "claimed",
+      "failed"
+    ],
+    [
+      "block",
+      "claimed",
+      "blocked"
+    ],
+    [
+      "block",
+      "ready",
+      "blocked"
+    ],
+    [
+      "block",
+      "waiting",
+      "blocked"
+    ],
+    [
+      "unblockSatisfied",
+      "blocked",
+      "ready"
+    ],
+    [
+      "unblockWaiting",
+      "blocked",
+      "waiting"
+    ],
+    [
+      "reopen",
+      "failed",
+      "ready"
+    ],
+    [
+      "cancel",
+      "failed",
+      "canceled"
+    ],
+    [
+      "cancel",
+      "claimed",
+      "canceled"
+    ],
+    [
+      "cancel",
+      "ready",
+      "canceled"
+    ],
+    [
+      "cancel",
+      "waiting",
+      "canceled"
+    ],
+    [
+      "cancel",
+      "blocked",
+      "canceled"
+    ]
+  ],
+  "errors": {
+    "invalid_request": 400,
+    "invalid_after": 400,
+    "invalid_needs": 400,
+    "invalid_cursor": 400,
+    "unauthorized": 401,
+    "forbidden": 403,
+    "message_not_found": 404,
+    "duplicate_id": 409,
+    "revision_conflict": 409,
+    "label_conflict": 409,
+    "newer_message": 409,
+    "claim_lost": 409,
+    "task_claimed": 409,
+    "task_waiting": 409,
+    "task_blocked": 409,
+    "task_finished": 409,
+    "task_assigned": 409,
+    "unavailable": 503
+  }
+}
