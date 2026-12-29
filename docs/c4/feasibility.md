@@ -33,4 +33,21 @@ Both native adapters are shipped. Their documented transaction and capability su
 
 **Security gate**: the pinned PostgreSQL adapter explicitly warns SCRAM-SHA-256 (even without TLS) and TLS implementation use unaudited pre-alpha Blood crypto. Do not ship it against actual credentials or remote production data. Recommend coordinator approve audited libpq/native FFI or a narrow audited database boundary; test full behavior before claiming PostgreSQL production support. Test-only local trust may be used for native feasibility probes. If selected boundary requires different APIs, reconcile C4/C1 before D2.
 
-Native adapter feasibility probe in progress; this file records verified host engine evidence only. Additional Blood build/runtime evidence will be appended.
+## Passed pinned native Blood adapter smoke probes (not full repository)
+
+Linux x86_64 Blood 0.0.26, 8 exact locked dependencies at C1 pin, Clang 19.1.7. `blood check --all-errors` passed, `blood lint` completed with one advisory (unused Fs capability in pg_probe), `blood build -o c4-native-probe` passed. Executed compiled binary against a fresh file-backed bsqlite database and actual local PostgreSQL 18.7 (test-only loopback trust auth, SSL disabled); both exited 0 with "C4 native rollback/CAS/search passed". Native smoke tests cover bound SQL transaction rollback of state/head/event inserts, successful CAS+event transaction, stale epoch update has zero rows, SQLite FTS5 MATCH and PostgreSQL GIN index creation and text-search query. This is native adapter smoke evidence, not proof of native multi-client contention, unrelated-driver read concurrency, FULL mode reconnection, backup/migrations under crash, audited remote auth, or complete Board repository operation.
+
+```sh
+cd tests/c4/native
+# Use exact C1 pinned compiler and Clang, in a disposable build directory.
+blood pkg lock
+blood check --all-errors
+blood lint
+blood build -o c4-native-probe
+./c4-native-probe sqlite /tmp/c4-fresh.sqlite
+# Use a dedicated fresh synthetic PostgreSQL database; probe uses fixed c4_native_* tables,
+# creates and drops them, and requires local trust auth. NEVER target a live server.
+./c4-native-probe pg 'postgres://c4test@127.0.0.1:55439/postgres?sslmode=disable'
+```
+
+D1 and D2 can start against the committed C4 contract. Native SQL API itself proved viable on both engines. D2 **must not** claim production safe SCRAM/TLS via native PG; coordinator decision on audited boundary remains. D1 must verify full durability and explicit transaction behavior in selected adapter before ready. Q2 must test actual repositories under contention on both engines. Exact cloned/compiled source under tests/c4/native; no vendored binaries, credentials, or live user data.

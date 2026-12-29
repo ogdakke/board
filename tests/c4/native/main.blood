@@ -1,0 +1,62 @@
+namespace c4_probe;
+
+fn common() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE c4_native_task(id TEXT PRIMARY KEY, state TEXT NOT NULL, epoch BIGINT NOT NULL); CREATE TABLE c4_native_head(id TEXT PRIMARY KEY, seq BIGINT NOT NULL); CREATE TABLE c4_native_events(ws TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(ws,seq)); INSERT INTO c4_native_task VALUES('task','ready',0); INSERT INTO c4_native_head VALUES('alpha',0)")?
+    let rolled = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let _ = tx.exec(sql"UPDATE c4_native_task SET state='blocked' WHERE id='task'")?
+        let _ = tx.exec(sql"UPDATE c4_native_head SET seq=seq+1 WHERE id='alpha'")?
+        let _ = tx.exec(sql"INSERT INTO c4_native_events VALUES('alpha',1)")?
+        fail .Usage
+    })
+    assert rolled.is_err()
+    assert sql"SELECT seq FROM c4_native_head WHERE id='alpha'".scalar<i64>()? == 0
+    assert sql"SELECT count(*) FROM c4_native_events".scalar<i64>()? == 0
+    let claimed = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let n = tx.exec(sql"UPDATE c4_native_task SET state='claimed',epoch=epoch+1 WHERE id='task' AND epoch=0 AND state='ready'")?
+        let _ = tx.exec(sql"UPDATE c4_native_head SET seq=seq+1 WHERE id='alpha'")?
+        let _ = tx.exec(sql"INSERT INTO c4_native_events VALUES('alpha',1)")?
+        n
+    })?
+    assert claimed == 1
+    let stale = sql"UPDATE c4_native_task SET state='completed' WHERE id='task' AND epoch=0".exec()?
+    assert stale == 0
+    assert sql"SELECT epoch FROM c4_native_task WHERE id='task'".scalar<i64>()? == 1
+    assert sql"SELECT count(*) FROM c4_native_events".scalar<i64>()? == 1
+    sql.exec_script("DROP TABLE c4_native_events; DROP TABLE c4_native_head; DROP TABLE c4_native_task")?
+}
+
+fn sqlite_probe(path: str) needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        common()?
+        sql.exec_script("CREATE VIRTUAL TABLE c4_native_search USING fts5(terms); INSERT INTO c4_native_search VALUES('t7465727665 t6d6161696c6d61'); INSERT INTO c4_native_search VALUES('t7465727665')")?
+        let query = "t7465727665 t6d6161696c6d61"
+        assert sql"SELECT count(*) FROM c4_native_search WHERE c4_native_search MATCH $query".scalar<i64>()? == 1
+        sql.exec_script("DROP TABLE c4_native_search")?
+    }
+}
+
+fn pg_probe(url: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Poll, std.sys.Dns } fails { sql.Error } {
+    let pool = sql.pg.Pool.open_url(url)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
+        common()?
+        sql.exec_script("CREATE TABLE c4_native_search(terms TEXT NOT NULL); CREATE INDEX c4_native_gin ON c4_native_search USING GIN(to_tsvector('simple'::regconfig,terms)); INSERT INTO c4_native_search VALUES('t7465727665 t6d6161696c6d61'); INSERT INTO c4_native_search VALUES('t7465727665')")?
+        let query = "t7465727665 t6d6161696c6d61"
+        assert sql"SELECT count(*) FROM c4_native_search WHERE to_tsvector('simple'::regconfig,terms) @@ plainto_tsquery('simple'::regconfig,$query)".scalar<i64>()? == 1
+        sql.exec_script("DROP TABLE c4_native_search")?
+    }
+}
+
+pub fn main() -> u8 fails { sql.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { return 2 }
+        if args[0] == "sqlite" {
+            sqlite_probe(args[1])?
+        } else if args[0] == "pg" {
+            pg_probe(args[1])?
+        } else { return 2 }
+        std.sys.Stdio.eprintln("C4 native rollback/CAS/search passed")
+    }
+    0
+}
