@@ -1,0 +1,484 @@
+{
+  "contract": "C7 v1.0.1",
+  "note": "Fixture secrets are synthetic placeholders; target harness should substitute ephemeral valid C3 keys.",
+  "base_env": {
+    "BOARD_GOOGLE_CLIENT_ID": "fixture.apps.googleusercontent.com",
+    "BOARD_GOOGLE_CLIENT_SECRET": "fake-secret-for-test-only",
+    "BOARD_AUTH_SESSION_KEY": "<test-session-key>",
+    "BOARD_AUTH_CURSOR_KEY": "<test-cursor-key>"
+  },
+  "cases": [
+    {
+      "id": "defaults",
+      "toml": "",
+      "env": {},
+      "expect": {
+        "accept": true,
+        "values": {
+          "server.bind": "127.0.0.1",
+          "server.port": 8080,
+          "server.public_url": "http://127.0.0.1:8080",
+          "database.driver": "sqlite",
+          "storage.driver": "local",
+          "runtime.mode": "single",
+          "upload.max_bytes": 26214400,
+          "server.max_request_bytes": 33554432
+        }
+      }
+    },
+    {
+      "id": "file-then-env",
+      "toml": "[server]\nport = 9090\npublic_url = 'http://127.0.0.1:9091'",
+      "env": {
+        "BOARD_PORT": "9091"
+      },
+      "expect": {
+        "accept": true,
+        "values": {
+          "server.port": 9091
+        }
+      }
+    },
+    {
+      "id": "toml-native-types",
+      "toml": "[server]\nport = '8080'",
+      "env": {},
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.port"
+      }
+    },
+    {
+      "id": "toml-duplicate-even-overridden",
+      "toml": "[server]\nport = 8090\nport = 8080",
+      "env": {
+        "BOARD_PORT": "8080"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "strict-toml-1.0",
+      "toml": "server = {\nport = 8080,\n}",
+      "env": {},
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "empty-explicit",
+      "toml": "",
+      "env": {
+        "BOARD_PORT": ""
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.port"
+      }
+    },
+    {
+      "id": "whitespace-number",
+      "toml": "",
+      "env": {
+        "BOARD_PORT": " 8080"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.port"
+      }
+    },
+    {
+      "id": "zero-port",
+      "toml": "",
+      "env": {
+        "BOARD_PORT": "0"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.port"
+      }
+    },
+    {
+      "id": "unsafe-header-limit",
+      "toml": "",
+      "env": {
+        "BOARD_MAX_HEADER_BYTES": "999999999"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.max_header_bytes"
+      }
+    },
+    {
+      "id": "unknown-root",
+      "toml": "[mystery]\n",
+      "env": {},
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_UNKNOWN"
+      }
+    },
+    {
+      "id": "unknown-key",
+      "toml": "[server]\nporrt = 8080",
+      "env": {},
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_UNKNOWN"
+      }
+    },
+    {
+      "id": "unknown-board-env",
+      "toml": "",
+      "env": {
+        "BOARD_PORRT": "8080"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_UNKNOWN"
+      }
+    },
+    {
+      "id": "unrelated-env-ignored",
+      "toml": "",
+      "env": {
+        "LANG": "fi_FI.UTF-8"
+      },
+      "expect": {
+        "accept": true
+      }
+    },
+    {
+      "id": "toml-secret-prohibited",
+      "toml": "[auth]\ngoogle_client_secret = 'secret-sentinel-must-not-leak'",
+      "env": {},
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_UNKNOWN",
+        "redact": [
+          "secret-sentinel-must-not-leak"
+        ]
+      }
+    },
+    {
+      "id": "secret-source-conflict",
+      "toml": "",
+      "env": {
+        "BOARD_GOOGLE_CLIENT_SECRET_FILE": "fixture-secret.txt"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT",
+        "key": "auth.google_client_secret"
+      }
+    },
+    {
+      "id": "missing-secret-file",
+      "toml": "",
+      "unset": [
+        "BOARD_GOOGLE_CLIENT_SECRET"
+      ],
+      "env": {
+        "BOARD_GOOGLE_CLIENT_SECRET_FILE": "nonexistent-secret.txt"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_IO"
+      }
+    },
+    {
+      "id": "valid-secret-file",
+      "toml": "",
+      "unset": [
+        "BOARD_GOOGLE_CLIENT_SECRET"
+      ],
+      "env": {
+        "BOARD_GOOGLE_CLIENT_SECRET_FILE": "fixture-secret.txt"
+      },
+      "files": {
+        "fixture-secret.txt": "fake-file-secret-for-test-only\n"
+      },
+      "expect": {
+        "accept": true,
+        "redact": [
+          "fake-file-secret-for-test-only"
+        ]
+      }
+    },
+    {
+      "id": "multiline-secret",
+      "toml": "",
+      "unset": [
+        "BOARD_GOOGLE_CLIENT_SECRET"
+      ],
+      "env": {
+        "BOARD_GOOGLE_CLIENT_SECRET_FILE": "fixture-secret.txt"
+      },
+      "files": {
+        "fixture-secret.txt": "first\nsecond\n"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "unsupported-db",
+      "toml": "",
+      "env": {
+        "BOARD_DB_DRIVER": "mysql"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "database.driver"
+      }
+    },
+    {
+      "id": "pg-no-url",
+      "toml": "",
+      "env": {
+        "BOARD_DB_DRIVER": "postgres"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_REQUIRED",
+        "key": "database.url"
+      }
+    },
+    {
+      "id": "sqlite-unused-url",
+      "toml": "",
+      "env": {
+        "BOARD_DB_URL": "postgresql://test:sentinel@localhost/test"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT",
+        "redact": [
+          "sentinel"
+        ]
+      }
+    },
+    {
+      "id": "s3-missing",
+      "toml": "",
+      "env": {
+        "BOARD_STORAGE_DRIVER": "s3"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_REQUIRED"
+      }
+    },
+    {
+      "id": "shared-invalid",
+      "toml": "",
+      "env": {
+        "BOARD_MODE": "shared"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT",
+        "key": "runtime.mode"
+      }
+    },
+    {
+      "id": "changed-port-no-url",
+      "toml": "",
+      "env": {
+        "BOARD_PORT": "9090"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_REQUIRED",
+        "key": "server.public_url"
+      }
+    },
+    {
+      "id": "insecure-origin",
+      "toml": "",
+      "env": {
+        "BOARD_PUBLIC_URL": "http://board.example.invalid"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.public_url"
+      }
+    },
+    {
+      "id": "origin-path-disallowed",
+      "toml": "",
+      "env": {
+        "BOARD_PUBLIC_URL": "https://board.example.invalid/path"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.public_url"
+      }
+    },
+    {
+      "id": "origin-userinfo",
+      "toml": "",
+      "env": {
+        "BOARD_PUBLIC_URL": "https://sentinel:secret@board.example.invalid"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "redact": [
+          "sentinel",
+          "secret@"
+        ]
+      }
+    },
+    {
+      "id": "public-url-https-private-bind",
+      "toml": "",
+      "env": {
+        "BOARD_PUBLIC_URL": "https://board.example.invalid/"
+      },
+      "expect": {
+        "accept": true,
+        "values": {
+          "server.public_url": "https://board.example.invalid"
+        }
+      }
+    },
+    {
+      "id": "nonloopback-http",
+      "toml": "",
+      "env": {
+        "BOARD_BIND": "0.0.0.0",
+        "BOARD_PUBLIC_URL": "http://127.0.0.1:8080"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "db-blob-path-collision",
+      "toml": "",
+      "env": {
+        "BOARD_SQLITE_PATH": "./data/same",
+        "BOARD_LOCAL_BLOB_PATH": "./data/same"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT"
+      }
+    },
+    {
+      "id": "auth-key-bad-length",
+      "toml": "",
+      "env": {
+        "BOARD_AUTH_SESSION_KEY": "too-short"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "auth-key-noncanonical-tail",
+      "toml": "",
+      "env": {
+        "BOARD_AUTH_SESSION_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "auth-key-equal",
+      "toml": "",
+      "env": {
+        "BOARD_AUTH_SESSION_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "BOARD_AUTH_CURSOR_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT"
+      }
+    },
+    {
+      "id": "ipv6-bind-unverified",
+      "toml": "",
+      "env": {
+        "BOARD_BIND": "::1"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID",
+        "key": "server.bind"
+      }
+    },
+    {
+      "id": "upload-exceeds-http-cap",
+      "toml": "",
+      "env": {
+        "BOARD_UPLOAD_MAX_BYTES": "34603008"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT"
+      }
+    },
+    {
+      "id": "staging-quota-too-small",
+      "toml": "",
+      "env": {
+        "BOARD_UPLOAD_STAGING_QUOTA_BYTES": "1000"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT"
+      }
+    },
+    {
+      "id": "upload-concurrency-zero",
+      "toml": "",
+      "env": {
+        "BOARD_UPLOAD_MAX_CONCURRENT": "0"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "chunk-too-large",
+      "toml": "",
+      "env": {
+        "BOARD_STORAGE_CHUNK_BYTES": "1048577"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_INVALID"
+      }
+    },
+    {
+      "id": "inactive-s3-prefix",
+      "toml": "",
+      "env": {
+        "BOARD_S3_PREFIX": "tenant-a"
+      },
+      "expect": {
+        "accept": false,
+        "code": "CONFIG_CONFLICT"
+      }
+    }
+  ]
+}
