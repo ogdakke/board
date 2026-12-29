@@ -1,0 +1,220 @@
+"""Actual native Blood→libpq→disposable PostgreSQL 18, no live database."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import struct
+import subprocess
+import sys
+import time
+import secrets
+
+import psycopg
+from psycopg import sql
+
+ROOT=Path(__file__).resolve().parents[3]
+sys.path.insert(0,str(ROOT/"tests/d2"))
+from fixture import cluster
+
+def digest(domain, values):
+    h=hashlib.sha256(domain.encode()+b"\0")
+    for value in values:
+        b=value.encode()
+        h.update(struct.pack(">Q",len(b)))
+        h.update(b)
+    return h.hexdigest()
+
+def suite(binary, cfg):
+    # Every database is disposable, created by this fixture. Actual service
+    # credentials belong to a non-superuser database owner. They only pass via stdin.
+    password=secrets.token_urlsafe(36)
+    role="d3fixtureowner"
+    def connect(database, admin=False):
+        return psycopg.connect(host=cfg["host"],hostaddr=cfg["hostaddr"],port=cfg["port"],
+            dbname=database,user=cfg["user"] if admin else role,
+            password=cfg["password"] if admin else password,
+            sslmode="verify-full",sslrootcert=cfg["ca"],options="-c search_path=public",
+            autocommit=True)
+    with connect(cfg["database"],True) as c:
+        c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+
+    def create_db(name):
+        with connect(cfg["database"],True) as c:
+            c.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(name),sql.Identifier(role)))
+            c.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
+
+    def payload(name, action):
+        return json.dumps(dict(cfg,database=name,user=role,password=password,action=action))
+
+    def invoke(name, action, expected=None):
+        p=subprocess.run([binary],input=payload(name,action),capture_output=True,text=True,timeout=30)
+        assert password not in p.stdout+p.stderr and cfg["password"] not in p.stdout+p.stderr
+        if expected is not None:
+            assert p.returncode==0 and p.stdout.strip()==expected, (action,p.returncode,p.stdout,p.stderr)
+        else:
+            assert p.returncode!=0, (action,p.stdout,p.stderr)
+        return p
+
+    def start(name, action):
+        p=subprocess.Popen([binary],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+            text=True,bufsize=1)
+        p.stdin.write(payload(name,action));p.stdin.close();p.stdin=None
+        return p
+
+    def line(p):
+        readable,_,_=select.select([p.stdout],[],[],25)
+        assert readable, "native process timed out"
+        return p.stdout.readline().strip()
+
+    def cleanup(p):
+        if p.poll() is None: p.kill()
+        out,err=p.communicate(timeout=10)
+        assert password not in out+err and cfg["password"] not in out+err
+        return out,err
+
+    def wait_unlocked(name):
+        for _ in range(30):
+            with connect(name) as c:
+                count=c.execute("SELECT count(*) FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND classid=1112490322::oid AND objid=1::oid AND objsubid=2").fetchone()[0]
+            if count==0:return
+            time.sleep(.1)
+        raise AssertionError("advisory lock not released on connection termination")
+
+    def history(name):
+        with connect(name) as c:
+            return c.execute("SELECT version,driver,checksum FROM schema_migrations ORDER BY version").fetchall()
+
+    v1="1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d"
+    v2="0f531d9fdb16421a597eed6ca9ab8fc17e95a6afa6cd08a0760ba3a396498d61"
+    # Two real simultaneous clean-start candidates on a fresh database.
+    # Exactly one schema installation; other candidate either checks current
+    # version or cleanly reports lock contention.
+    race="d3race";create_db(race)
+    peers=[start(race,"auto"),start(race,"auto")]
+    results=[]
+    try:
+        for peer in peers:
+            out,err=peer.communicate(timeout=25)
+            assert password not in out+err and cfg["password"] not in out+err
+            results.append((peer.returncode,out.strip()))
+        assert [out for code,out in results if code==0].count("ok 1 1")==1,results
+        assert all(code!=0 or out in ("ok 1 1","ok 1 0") for code,out in results),results
+    finally:
+        for peer in peers:
+            if peer.poll() is None:cleanup(peer)
+    assert history(race)==[(1,"postgres",v1)]
+    invoke(race,"check","ok 1 0")
+    wait_unlocked(race)
+
+    name="d3main"
+    create_db(name)
+    invoke(name,"check")
+    with connect(name) as c:
+        assert c.execute("SELECT to_regclass('public.schema_migrations') IS NULL").fetchone()[0]
+    invoke(name,"auto","ok 1 1")
+    assert history(name)==[(1,"postgres",v1)]
+    invoke(name,"production","ok 1 0")
+    invoke(name,"check","ok 1 0")
+    with connect(name) as c:
+        c.execute("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('w','w','test',1)")
+    # A live shared guard allows a second same-version startup but forbids
+    # an exclusive upgrade. Check lock presence on the server, not just output.
+    first=start(name,"hold")
+    try:
+        assert line(first)=="ok 1 0"
+        assert first.poll() is None
+        invoke(name,"auto","ok 1 0")
+        invoke(name,"upgrade")
+        with connect(name) as c:
+            assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1112490322::oid AND objid=1::oid AND mode='ShareLock' AND granted").fetchone()[0]==1
+    finally:cleanup(first)
+    wait_unlocked(name)
+
+    first=start(name,"pause")
+    try:
+        assert line(first)=="paused"
+        assert first.poll() is None
+        # The exclusive upgrade blocks all serving/check sessions, even when
+        # the schema is still at the committed old version.
+        invoke(name,"auto")
+        invoke(name,"check")
+        invoke(name,"upgrade")
+        assert history(name)==[(1,"postgres",v1)]
+        with connect(name) as c:
+            assert c.execute("SELECT to_regclass('public.d3_upgrade_fixture') IS NULL").fetchone()[0]
+    finally:cleanup(first)
+    wait_unlocked(name)
+    invoke(name,"check","ok 1 0")
+    with connect(name) as c:
+        assert c.execute("SELECT to_regclass('public.d3_upgrade_fixture') IS NULL").fetchone()[0]
+        assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("test",)
+    invoke(name,"upgrade","ok 2 1")
+    invoke(name,"upgrade","ok 2 0")
+    invoke(name,"auto")
+    assert history(name)==[(1,"postgres",v1),(2,"postgres",v2)]
+    with connect(name) as c:
+        assert c.execute("SELECT label FROM d3_upgrade_fixture").fetchone()==("upgrade",)
+        assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("test",)
+
+    # Independent reference, a fresh actual PG DB installed using the frozen
+    # SQL rather than native runner. Check both script and catalog separately.
+    oracle="d3oracle";create_db(oracle)
+    runner=(ROOT/"src/db/migrate/postgres/runner.blood").read_text()
+    schema=(ROOT/"src/db/postgres/schema.blood").read_text()
+    catalog=(ROOT/"src/db/migrate/postgres/catalog.blood").read_text()
+    statements=[json.loads(re.search(r'PG_HISTORY:str=("(?:(?:\\.)|[^"\\])*")',runner)[1])]
+    statements.extend(json.loads(x) for x in re.findall(r'^        ("(?:(?:\\.)|[^"\\])*")',schema,re.M))
+    query=json.loads(re.search(r'PG_CATALOG_SQL: str = ("(?:(?:\\.)|[^"\\])*")',catalog)[1])
+    assert digest("board-migration/postgres/v1",statements)==v1
+    with connect(oracle) as c:
+        with c.transaction():
+            for st in statements:c.execute(st)
+            rr=c.execute(query).fetchall()
+            assert digest("board-postgres18-catalog/v1",[x for r in rr for x in r])=="5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314"
+
+    for name,stmt,admin in [
+        ("d3checksum","UPDATE schema_migrations SET checksum=repeat('0',64)",False),
+        ("d3missing","DELETE FROM schema_migrations",False),
+        ("d3newer","INSERT INTO schema_migrations VALUES(3,'postgres',repeat('a',64),0)",False),
+        ("d3ddl","CREATE TABLE unexpected(id BIGINT)",False),
+        ("d3index","DROP INDEX messages_channel_timeline",False),
+        ("d3constraint","ALTER TABLE stream_heads DROP CONSTRAINT stream_heads_workspace_id_fkey",False),
+        ("d3trigger","ALTER TABLE stream_heads DISABLE TRIGGER ALL",True),
+        ("d3schema","CREATE SCHEMA other",False),
+        ("d3acl","GRANT CREATE ON SCHEMA public TO PUBLIC",False),
+        ("d3tableacl","GRANT SELECT ON workspaces TO PUBLIC",False),
+        ("d3columnacl","GRANT SELECT(display_name) ON workspaces TO PUBLIC",False),
+        ("d3databaseacl","GRANT CONNECT ON DATABASE d3databaseacl TO PUBLIC",False),
+    ]:
+        create_db(name)
+        invoke(name,"auto","ok 1 1")
+        with connect(name,admin) as c:c.execute(stmt)
+        invoke(name,"check");invoke(name,"auto")
+    name="d3unversioned";create_db(name)
+    with connect(name) as c:
+        c.execute("CREATE TABLE user_data(x TEXT)")
+        c.execute("INSERT INTO user_data VALUES('preserve')")
+    invoke(name,"auto")
+    with connect(name) as c:assert c.execute("SELECT x FROM user_data").fetchone()==("preserve",)
+    # No inherited global privileges for the runtime login either.
+    name="d3roleacls";create_db(name);invoke(name,"auto","ok 1 1")
+    with connect(cfg["database"],True) as c:
+        c.execute(sql.SQL("GRANT pg_read_all_data TO {}").format(sql.Identifier(role)))
+    try:
+        invoke(name,"check")
+    finally:
+        with connect(cfg["database"],True) as c:
+            c.execute(sql.SQL("REVOKE pg_read_all_data FROM {}").format(sql.Identifier(role)))
+    invoke(name,"check","ok 1 0")
+    print("D3 real PostgreSQL native install/reopen, shared/exclusive guard, process death rollback, upgrade/data preservation, exact catalog/constraint and history rejection passed")
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    p.add_argument("--pg-native",required=True)
+    p.add_argument("--binary",required=True)
+    args=p.parse_args()
+    with cluster(args.pg_native) as (cfg,_):
+        suite(Path(args.binary).resolve(),cfg)

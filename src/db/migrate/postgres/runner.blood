@@ -1,0 +1,172 @@
+namespace board.db.migrate
+
+// Dedicated PostgreSQL 18 application database, one physical guard session.
+// Do not use pooled/reconnecting sessions: session advisory locks are the gate.
+pub linear struct PostgresGuard { priv backend:i64 }
+priv const PG_HISTORY:str="CREATE TABLE schema_migrations(version BIGINT PRIMARY KEY CHECK(version>0), driver TEXT COLLATE \"C\" NOT NULL CHECK(driver='postgres'), checksum TEXT COLLATE \"C\" NOT NULL CHECK(length(checksum)=64), applied_ms BIGINT NOT NULL CHECK(applied_ms>=0))"
+priv fn pg_manifest() -> Vec<Migration> {
+    let ss:Vec<str>=[PG_HISTORY]
+    for s in board.db.postgres.initial_schema() { ss.push(s.clone()) }
+    [Migration { version:1, checksum:"1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d",catalog_hash:"5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314",statements:ss }]
+}
+priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {
+    let buf=std.bytes.Bytes.with_capacity(32768)
+    buf.push_str("board-migration/postgres/v1")
+    buf.push_byte(0)
+    if statements.len()==0u64 || statements.len()>256u64 {fail Error.SchemaMismatch}
+    for st in statements {
+        if st.len()>65536u64 || buf.len()+st.len()+8u64>2097152u64 {fail Error.SchemaMismatch}
+        append_field(mut buf,st)
+    }
+    digest(buf)?
+}
+priv fn pg_validate(plan:Vec<Migration>) needs {Native} fails {Error} {
+    if plan.len()==0u64 || plan.len()>128u64 {fail Error.SchemaMismatch}
+    for i in 0u64..plan.len() {
+        let m=plan[i]
+        if m.version!=i.to_i64()+1 || !valid_hash(m.checksum) || !valid_hash(m.catalog_hash) || pg_script_checksum(m.statements)?!=m.checksum {fail Error.SchemaMismatch}
+    }
+}
+priv fn pg_rows(id:u64,s:str,p:[sql.Val]) -> sql.Rows needs {sql.Db} fails {sql.Error} {
+    match sql.Db.run(sql.TxScope.In(id),.Query,s,p,0u64)? {
+        sql.BatchOut.Rows { rows }=>move rows,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn pg_val<T:sql.FromVal>(v:sql.Val) -> T fails {sql.Error} { T.from_val(v)? }
+priv fn pg_scalar<T:sql.FromVal>(id:u64,s:str,p:[sql.Val]) -> T needs {sql.Db} fails {sql.Error} {
+    let rr=pg_rows(id,s,p)?
+    if rr.items.len()!=1u64 || rr.items[0].vals.len()!=1u64 {fail sql.Error.Decode}
+    T.from_val(rr.items[0].vals[0])?
+}
+priv fn pg_exec(id:u64,s:str,p:[sql.Val]) -> i64 needs {sql.Db} fails {sql.Error} {
+    match sql.Db.run(sql.TxScope.In(id),.Exec,s,p,0u64)? {
+        sql.BatchOut.Exec {changes}=>changes,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn pg_verify_connection(id:u64,checking:bool) needs {sql.Db} fails {sql.Error,Error} {
+    // All deparser-sensitive metadata is version pinned. Other majors need an
+    // independently established reference (not a bypass or learned digest).
+    if pg_scalar<i64>(id,"SELECT current_setting('server_version_num')::bigint",[])?/10000!=18 {fail Error.Unsupported}
+    if !pg_scalar<bool>(id,"SELECT current_schema()='public' AND current_setting('search_path')='public' AND current_setting('session_replication_role')='origin' AND current_setting('synchronous_commit')='on' AND NOT pg_is_in_recovery() AND current_setting('server_encoding')='UTF8' AND current_setting('transaction_read_only')=$1::text",[sql.Val.Text(if checking {"on"} else {"off"})])? {fail Error.Unavailable}
+    // Runtime role must own this dedicated application database. No broad
+    // public CREATE, unrelated user-schema objects, or role/database grants are accepted.
+    if !pg_scalar<bool>(id,"SELECT d.datdba=r.oid AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) x WHERE x.grantee<>d.datdba) AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.roleid=r.oid OR m.member=r.oid) FROM pg_database d,pg_roles r WHERE d.datname=current_database() AND r.rolname=current_user",[])? {fail Error.InvalidPath}
+    if !pg_scalar<bool>(id,"SELECT (n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) OR n.nspowner=(SELECT oid FROM pg_roles WHERE rolname='pg_database_owner')) AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) x WHERE x.privilege_type='CREATE' AND x.grantee<>n.nspowner AND x.grantee<>(SELECT oid FROM pg_roles WHERE rolname=current_user)) FROM pg_namespace n WHERE n.nspname='public'",[])? {fail Error.SchemaMismatch}
+    if pg_scalar<bool>(id,"SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND left(nspname,3)<>'pg_') OR EXISTS(SELECT 1 FROM pg_event_trigger) OR EXISTS(SELECT 1 FROM pg_extension WHERE extname<>'plpgsql') OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_collation c JOIN pg_namespace n ON n.oid=c.collnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_operator o JOIN pg_namespace n ON n.oid=o.oprnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_opclass o JOIN pg_namespace n ON n.oid=o.opcnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_opfamily o JOIN pg_namespace n ON n.oid=o.opfnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_ts_config x JOIN pg_namespace n ON n.oid=x.cfgnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_ts_dict x JOIN pg_namespace n ON n.oid=x.dictnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_ts_parser x JOIN pg_namespace n ON n.oid=x.prsnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_ts_template x JOIN pg_namespace n ON n.oid=x.tmplnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_conversion x JOIN pg_namespace n ON n.oid=x.connamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_statistic_ext x JOIN pg_namespace n ON n.oid=x.stxnamespace WHERE n.nspname='public') OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) x WHERE n.nspname='public' AND x.grantee<>c.relowner) OR EXISTS(SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL aclexplode(a.attacl) x WHERE n.nspname='public' AND x.grantee<>c.relowner)",[])? {fail Error.SchemaMismatch}
+}
+priv fn pg_catalog(id:u64) -> (str,u64) needs {sql.Db,Native} fails {sql.Error,Error} {
+    let rr=pg_rows(id,PG_CATALOG_SQL,[])?
+    if rr.items.len()>2048u64 {fail Error.SchemaMismatch}
+    let buf=std.bytes.Bytes.with_capacity(32768)
+    buf.push_str("board-postgres18-catalog/v1")
+    buf.push_byte(0)
+    for r in rr.items {
+        if r.vals.len()!=3u64 {fail Error.SchemaMismatch}
+        for v in r.vals {
+            let field=pg_val<str>(v)?
+            if field.len()>65536u64 || buf.len()+field.len()+8u64>2097152u64 {fail Error.SchemaMismatch}
+            append_field(mut buf,field)
+        }
+    }
+    (digest(buf)?,rr.items.len())
+}
+priv fn pg_verify_history(id:u64,plan:Vec<Migration>) -> u64 needs {sql.Db,Native} fails {sql.Error,Error} {
+    let catalog=pg_catalog(id)?
+    let exists=pg_scalar<i64>(id,"SELECT count(*)::bigint FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='schema_migrations' AND c.relkind='r'",[])?
+    if exists==0 {
+        if catalog.1!=0u64 {fail Error.SchemaMismatch}
+        return 0u64
+    }
+    if exists!=1 {fail Error.SchemaMismatch}
+    let rr=try {pg_rows(id,"SELECT version,driver,left(checksum,65),applied_ms FROM public.schema_migrations ORDER BY version LIMIT 129",[])?} catch {_=>fail Error.SchemaMismatch}
+    if rr.items.len()==0u64 || rr.items.len()>plan.len() {fail Error.SchemaMismatch}
+    for i in 0u64..rr.items.len() {
+        let r=rr.items[i]
+        if r.vals.len()!=4u64 || pg_val<i64>(r.vals[0])?!=plan[i].version || pg_val<str>(r.vals[1])?!="postgres" || pg_val<str>(r.vals[2])?!=plan[i].checksum || pg_val<i64>(r.vals[3])?<0 {fail Error.SchemaMismatch}
+    }
+    if catalog.0!=plan[rr.items.len()-1].catalog_hash {fail Error.SchemaMismatch}
+    rr.items.len()
+}
+
+priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native,Observer} fails {sql.Error,Error} {
+    if sql.Db.dialect()!=.Postgres {fail Error.Unsupported}
+    Observer.phase("postgres manifest")
+    pg_validate(plan)?
+    let id=sql.Db.begin(if mode==.Check {.ReadOnly} else {.Immediate})?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+    Observer.phase("postgres connection")
+    pg_verify_connection(id,mode==.Check)?
+    Observer.phase("postgres history")
+    let prefix=pg_verify_history(id,plan)?
+    if mode==.Check && prefix!=plan.len() {fail Error.Pending}
+    for i in prefix..plan.len() {
+        let m=plan[i]
+        let n=0u64
+        for st in m.statements {Observer.phase("postgres statement ${n}");let _=pg_exec(id,st,[])?;n+=1}
+        let ms=pg_scalar<i64>(id,"SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",[])?
+        if ms<0 {fail Error.MigrationFailed}
+        if pg_exec(id,"INSERT INTO public.schema_migrations(version,driver,checksum,applied_ms) VALUES($1,'postgres',$2,$3)",[sql.Val.Int(m.version),sql.Val.Text(m.checksum.clone()),sql.Val.Int(ms)])?!=1 {fail Error.MigrationFailed}
+        let current=pg_catalog(id)?
+        Observer.phase("postgres catalog sha256 ${current.0}")
+        if current.0!=m.catalog_hash {fail Error.SchemaMismatch}
+    }
+    Observer.before_commit()
+    if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
+    closed=true
+    ResultInfo {previous_version:prefix.to_i64(),current_version:plan.len().to_i64(),applied:(plan.len()-prefix).to_i64()}
+}
+priv fn pg_backend() -> i64 needs {sql.Db} fails {sql.Error} {sql.scalar<i64>("SELECT pg_backend_pid()::bigint",[])?}
+priv fn pg_shared_present() -> bool needs {sql.Db} fails {sql.Error} {
+    sql.scalar<bool>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=1112490322::oid AND objid=1::oid AND objsubid=2 AND mode='ShareLock' AND granted)",[])?
+}
+// Caller must keep provider alive through worker lifetime. A disconnected
+// guard session invalidates readiness; do not silently reacquire after loss.
+pub fn verify_postgres_guard(guard:view PostgresGuard) needs {sql.Db} fails {sql.Error,Error} {
+    if sql.Db.dialect()!=.Postgres || pg_backend()?!=guard.backend || !pg_shared_present()? {fail Error.Unavailable}
+}
+pub fn release_postgres(move guard:PostgresGuard) needs {sql.Db} fails {sql.Error,Error} {
+    let PostgresGuard {backend}=move guard
+    if sql.Db.dialect()!=.Postgres || pg_backend()?!=backend || !pg_shared_present()? {fail Error.Unavailable}
+    if !board.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
+}
+priv fn pg_gate(mode:Mode,plan:Vec<Migration>) -> (PostgresGuard,ResultInfo) needs {sql.Db,Native,Observer} fails {sql.Error,Error} {
+    if sql.Db.dialect()!=.Postgres {fail Error.Unsupported}
+    let backend=pg_backend()?
+    if pg_shared_present()? {fail Error.InvalidPath}
+    let shared=false
+    let exclusive=false
+    let returned=false
+    defer {
+        if exclusive {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+        if shared && !returned {let _=(try board.db.postgres.release_migration_lock(false)).ok()}
+    }
+    if !board.db.postgres.try_migration_lock(false)? {fail Error.AlreadyRunning}
+    shared=true
+    let ready:Option<ResultInfo>=try {.Some(pg_run(.Check,plan)?)} catch {Error.Pending=>.None,e=>fail e}
+    if ready is .Some(r) {
+        if !pg_shared_present()? {fail Error.Unavailable}
+        returned=true
+        return (PostgresGuard {backend},r)
+    }
+    if mode==.Check {fail Error.Pending}
+    if !board.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
+    shared=false
+    if !board.db.postgres.try_migration_lock(true)? {fail Error.AlreadyRunning}
+    exclusive=true
+    // Re-check inside transaction under exclusive lock, another migrator may
+    // have won while switching locks. Never upgrade a live serving schema.
+    let result=pg_run(.Auto,plan)?
+    if !board.db.postgres.try_migration_lock(false)? {fail Error.Unavailable}
+    shared=true
+    if !board.db.postgres.release_migration_lock(true)? {fail Error.Unavailable}
+    exclusive=false
+    if !pg_shared_present()? {fail Error.Unavailable}
+    returned=true
+    (PostgresGuard {backend},result)
+}
+pub fn acquire_postgres(mode:Mode) -> (PostgresGuard,ResultInfo) needs {sql.Db,Native} fails {sql.Error,Error} {
+    provide {Quiet} {pg_gate(mode,pg_manifest())?}
+}
