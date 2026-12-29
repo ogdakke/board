@@ -30,6 +30,8 @@ def script_for(rule):
         return 'capture.py',['--client',client,'--scenario',scenario]
     if client in ('mcp-http','mcp-stdio','stdio') and scenario=='message-roundtrip':
         return ('mcp_message_capture.py' if client=='mcp-http' else 'stdio_message_capture.py'),['--sdk-root']
+    if client=='cli' and scenario=='task-lifecycle':return 'cli_task_capture.py',[]
+    if client=='cli' and scenario in ('message-roundtrip','restart-readback'):return 'cli_message_capture.py',['--scenario',scenario]
     raise g.GateError('registered F14 case has no actual producer mapping')
 
 def environment():
@@ -49,7 +51,7 @@ def load_build(root,ctx,verifier,build_dir):
         if item['kind'] in {'lean-oracle','native-release','native-mutant','native-fixture-baseline'}:path.chmod(0o700)
     return m,products,policy,trust
 
-def capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc_file,output,scratch,venv,pg,sdk):
+def capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc_file,output,scratch,venv,pg,sdk,cli=None,node_sha=None):
     script,extra=script_for(rule);source=g.under(root,CLIENTS+script)
     backend=rule['backend'];g.require(backend in ('sqlite','postgres'),'unsupported F14 backend')
     args=[sys.executable,str(source),'--checkout',str(root),'--revision',ctx['productSha'],
@@ -57,6 +59,9 @@ def capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc_file,
           '--backend',backend,'--build-dir',str(build_dir),'--build-trust',str(desc_file)]
     if backend=='postgres':args+=['--pg-native',str(pg)]
     if extra==['--sdk-root']:extra=extra+[str(sdk)]
+    if rule['client']=='cli':
+        g.require(cli is not None and cli.is_dir() and g.is_sha(node_sha),'exact installed CLI bundle and official Node hash missing')
+        extra+=['--client-root',str(cli),'--node-sha256',node_sha]
     args+=extra
     verifier.verify_private_repo()
     # Suppress all fixture stdout/stderr (never include in published artifact).
@@ -70,16 +75,17 @@ def capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc_file,
     g.require(counts.get('durableReadback',0)>0,'independent durable readback missing')
     return case,trace
 
-def capture(root,ctx,verifier,build_dir,out,scratch,venv,pg,sdk):
+def capture(root,ctx,verifier,build_dir,out,scratch,venv,pg,sdk,cli=None,node_sha=None):
     build,products,policy,trust=load_build(root,ctx,verifier,build_dir)
     cases=selected(policy);g.require(bool(cases),'no reviewed F14 cases registered')
+    if any(v['client']=='cli' for v in cases.values()):g.require(cli is not None and cli.is_dir() and not cli.is_relative_to(root) and g.is_sha(node_sha),'CLI bundle/Node pin required')
     out.mkdir(mode=0o700);g.require(scratch.is_dir() and not scratch.is_relative_to(root),'fresh external scratch required')
     rows=[];runs=set()
     with tempfile.TemporaryDirectory(prefix='private-f14-',dir=scratch) as fresh:
         tmp=Path(fresh);desc=tmp/'build-trust.json';common.write_json(desc,build.trusted)
         for ident,rule in sorted(cases.items()):
             g.require(g.safe(ident),'invalid case ID');local=tmp/ident;local.mkdir(mode=0o700);work=local/'work';work.mkdir(mode=0o700)
-            row,trace=capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc,local/'capture',work,venv,pg,sdk)
+            row,trace=capture_one(root,ctx,verifier,products,trust,rule,ident,build_dir,desc,local/'capture',work,venv,pg,sdk,cli,node_sha)
             g.require(row['traceRunId'] not in runs,'duplicate independent trace run ID');runs.add(row['traceRunId'])
             name=ident+'.jsonl';dest=out/name
             with trace.open('rb') as src,dest.open('xb') as dst:shutil.copyfileobj(src,dst)
@@ -140,15 +146,16 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('mode',choices=('capture','replay'))
     for x in ('checkout','build-dir','out'):p.add_argument('--'+x,type=Path,required=True)
     p.add_argument('--candidate',required=True)
-    for x in ('scratch','fixture-venv','pg-native','sdk-root','capture-dir'):p.add_argument('--'+x,type=Path)
-    a=p.parse_args();root,ctx,verifier=private.context(a.checkout,a.candidate)
+    for x in ('scratch','fixture-venv','pg-native','sdk-root','capture-dir','cli-root'):p.add_argument('--'+x,type=Path)
+    p.add_argument('--cli-node-sha256');a=p.parse_args();root,ctx,verifier=private.context(a.checkout,a.candidate)
     build=common.outside(root,a.build_dir);out=common.outside(root,a.out)
     g.require(build.is_dir() and not out.exists(),'external artifact directories required')
     if a.mode=='capture':
+        g.require((a.cli_root is None)==(a.cli_node_sha256 is None),'paired CLI bundle/Node SHA required')
         g.require(a.capture_dir is None and all(x is not None for x in (a.scratch,a.fixture_venv,a.pg_native,a.sdk_root)),'capture dependency missing')
-        capture(root,ctx,verifier,build,out,common.outside(root,a.scratch),a.fixture_venv.resolve(strict=True),a.pg_native.resolve(strict=True),a.sdk_root.resolve(strict=True))
+        capture(root,ctx,verifier,build,out,common.outside(root,a.scratch),a.fixture_venv.resolve(strict=True),a.pg_native.resolve(strict=True),a.sdk_root.resolve(strict=True),None if a.cli_root is None else common.outside(root,a.cli_root),a.cli_node_sha256)
     else:
-        g.require(a.capture_dir is not None and all(x is None for x in (a.scratch,a.fixture_venv,a.pg_native,a.sdk_root)),'replay must be independent of native fixture dependencies')
+        g.require(a.capture_dir is not None and all(x is None for x in (a.scratch,a.fixture_venv,a.pg_native,a.sdk_root,a.cli_root,a.cli_node_sha256)),'replay must be independent of native fixture dependencies')
         replay(root,ctx,verifier,build,common.outside(root,a.capture_dir),out)
 if __name__=='__main__':
     try:main()
