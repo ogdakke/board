@@ -253,3 +253,24 @@ pub fn due_claims(scope:Scope,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fail
     let now=scope.now_ms
     select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND t.state='claimed' AND t.claim_until_ms<=$now AND m.deleted=0 ORDER BY t.claim_until_ms,t.root_message_id LIMIT $limit")?
 }
+
+// Assignment eligibility may inspect only active grants of this exact
+// registered actor in the same workspace. Overlarge result fails closed.
+@derive(sql.Row)
+pub struct WorkGrantId { pub grant_id:str }
+pub fn active_task_grants(scope:Scope,actor_id:str) -> Vec<WorkGrantId> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    let rows=select<WorkGrantId>(scope,sql"SELECT grant_id FROM delegations WHERE workspace_id=$ws AND actor_id=$actor_id AND revoked_ms IS NULL AND expires_ms>$now ORDER BY grant_id LIMIT 501")?
+    if rows.len()>500u64 {fail Error.InvalidInput}
+    rows
+}
+
+pub fn task_reply_count(scope:Scope,id:str) -> i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND root_id=$id AND deleted=0")?
+}
+pub fn task_latest_reply(scope:Scope,id:str) -> Option<Message> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$id AND deleted=0 ORDER BY created_ms DESC,message_id DESC LIMIT 1")?
+}

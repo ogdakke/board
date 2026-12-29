@@ -36,3 +36,23 @@ pub fn append_task(scope:board.db.sqlite.Scope,op:TaskOp,id:str,actor_id:str,eve
         subject_type:"task",subject_id:id.clone(),data_json:data,policy_ref:m.channel_id.clone(),
     })?
 }
+
+// B4 recipient-only task inbox signal. For system expiry, the exact internal
+// actor literal is permitted only at this producer with validated task/item
+// state and current visible recipient. No arbitrary request sender.
+pub fn append_task_inbox(scope:board.db.sqlite.Scope,recipient:str,id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(id,128u64) || version<1 {fail Error.InvalidInput}
+    if actor!="system:expiry" {
+        let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
+        if !author.active {fail Error.PermissionDenied}
+    }
+    let .Some(t)=board.db.sqlite.task(scope,id)? else {fail Error.Integrity}
+    let .Some(root)=board.db.sqlite.message(scope,id)? else {fail Error.Integrity}
+    let .Some(item)=board.db.sqlite.inbox_item(scope,recipient,id)? else {fail Error.Integrity}
+    if root.deleted || root.root_id.is_some() || t.root_message_id!=root.message_id || item.actor_id!=recipient || item.item_id!=id || item.root_id!=id || item.version!=version {fail Error.Integrity}
+    if board.db.sqlite.visible_actors(scope,root.channel_id,"id",recipient,"","",2i64)?.len()!=1u64 {fail Error.PermissionDenied}
+    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+        event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
+        subject_type:"inbox",subject_id:id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),
+    })?
+}

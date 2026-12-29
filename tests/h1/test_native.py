@@ -118,6 +118,156 @@ class H1(unittest.TestCase):
         self.error(self.route("/posts/owner-key"),404,"post_not_found")
         self.req(posts,{"channel":"alpha","text":"member post","id":"owner-key"})
         self.assertEqual(self.req(self.route("/posts/owner-key"))["message"]["text"],"member post")
+    def test_actor_autocomplete_reactions_and_mentions(self):
+        channels=self.route("/channels");posts=self.route("/messages");actors=self.route("/actors")
+        self.req(channels,{"path":"general"});self.req(channels,{"path":"private"})
+        owner=self.req("/api/session");owner_id=owner["actor"]["id"]
+        self.assertIn("actors",owner["workspaces"][0]["operations"])
+        self.assertIn("react",owner["workspaces"][0]["operations"])
+        owner_cookies=self.cookies.copy();owner_csrf=self.csrf
+        invitation=self.raw("/api/invitations/issue",{"workspaceId":self.ws,"email":"member@example.invalid","role":"member"})
+        self.assertEqual(invitation["status"],201)
+        invite=json.loads(invitation["body"])["token"]
+        self.cookies={};self.csrf=None
+        self.csrf=self.req("/api/session")["csrf"]
+        login=self.req("/auth/google/start",{"enrollment":"invite","token":invite,"workspaceId":self.ws})
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        cb=self.raw("/auth/google/callback?"+urlencode({"state":state,"code":"member"}),origin=None)
+        self.assertEqual(cb["status"],303)
+        member=self.req("/api/session");member_id=member["actor"]["id"];self.csrf=member["csrf"]
+        member_cookies=self.cookies.copy();member_csrf=self.csrf
+        self.sql("UPDATE actors SET handle='alice' WHERE actor_id=?",(owner_id,))
+        self.sql("UPDATE actors SET handle='bob' WHERE actor_id=?",(member_id,))
+        self.cookies=owner_cookies.copy();self.csrf=owner_csrf
+        query=actors+"?channel=general&limit=1"
+        first=self.req(query)
+        self.assertEqual([x["handle"] for x in first["actors"]],["alice"])
+        self.assertEqual(set(first["actors"][0]),{"id","name","handle","kind","avatar","verified"})
+        self.assertTrue(first["actors"][0]["verified"]);self.assertTrue(first["next"])
+        cursor=quote(first["next"])
+        second=self.req(query+"&after="+cursor)
+        self.assertEqual([x["id"] for x in second["actors"]],[member_id]);self.assertIsNone(second["next"])
+        self.assertEqual([x["id"] for x in self.req(actors+"?channel=general&prefix=MEM")["actors"]],[member_id])
+        self.assertEqual([x["id"] for x in self.req(actors+"?channel=general&id="+quote(member_id))["actors"]],[member_id])
+        self.assertEqual(self.req(actors+"?channel=general&id=absent")["actors"],[])
+        self.error(actors+"?channel=general&prefix=b&after="+cursor,400,"invalid_cursor")
+        self.error(actors+"?channel=private&after="+cursor,400,"invalid_cursor")
+        self.error(actors+"?channel=general&after=not-a-cursor",400,"invalid_cursor")
+        self.error(actors+"?channel=general&id="+quote(member_id)+"&prefix=b",400,"invalid_request")
+        self.error(actors,400,"invalid_request")
+        self.error(actors+"?channel=general&handle=bob",501,"unsupported_feature")
+        self.error(actors+"?channel=general",401,"unauthorized",auth=False)
+        self.error(actors+"?channel=general",403,"forbidden",extra="Authorization: Bearer fake-agent\r\n")
+        # Browser-H1 exposes no delegated actor through a human directory.
+        self.sql("INSERT INTO actors VALUES('agent-only','agent',NULL,'a-agent','Fake agent',NULL,1)")
+        self.assertEqual(len(self.req(actors+"?channel=general")["actors"]),2)
+        self.assertEqual(self.req(actors+"?channel=general&id=agent-only")["actors"],[])
+        # Restrict channel to owner. Actual missing/hidden IDs are identical
+        # and member cannot list it or react on its messages.
+        private=self.req(posts,{"channel":"private","text":"secret"})["message"]
+        private_ch=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path='private'",(self.ws,))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,private_ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,private_ch,owner_id))
+        self.assertEqual(self.req(actors+"?channel=private&id="+quote(member_id))["actors"],[])
+        self.assertEqual([x["id"] for x in self.req(actors+"?channel=private")["actors"]],[owner_id])
+        hidden_mention=self.req(posts,{"channel":"private","text":"Hidden @bob"})["message"]
+        self.assertEqual(hidden_mention["text"],"Hidden @bob")
+        self.assertEqual(self.sql("SELECT count(*) FROM mentions"),[(0,)])
+        self.cookies=member_cookies.copy();self.csrf=member_csrf
+        self.error(query+"&after="+cursor,400,"invalid_cursor")
+        self.error(actors+"?channel=private",404,"channel_not_found")
+        self.error(posts+"/"+private["id"]+"/reactions",404,"message_not_found",{"emoji":"eyes"})
+        self.error(posts+"/absent/reactions",404,"message_not_found",{"emoji":"eyes"})
+        self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")
+        self.sql("INSERT INTO stream_heads(workspace_id) VALUES('foreign')")
+        self.sql("INSERT INTO channels VALUES('foreign','foreign-channel','general',0,'workspace')")
+        self.error("/workspaces/foreign/actors?channel=general",404,"channel_not_found")
+        self.error("/workspaces/nonexistent/actors?channel=general",404,"channel_not_found")
+        # Owner public post resolves recipient and selected atom once, preserves
+        # code and unresolvable text; real message/inbox events same commit.
+        self.cookies=owner_cookies.copy();self.csrf=owner_csrf
+        atom=f"@[{member_id}]"
+        body={"channel":"general","text":f"Hey @BOB {atom} @missing `@bob`","id":"mention-h1"}
+        root=self.req(posts,body)["message"];mid=root["id"]
+        self.assertEqual(root["text"],f"Hey {atom} {atom} @missing `@bob`")
+        self.assertEqual(root["reactions"],{})
+        self.assertEqual(self.req(posts,body)["message"]["id"],mid)
+        self.assertEqual(self.sql("SELECT message_id,actor_id FROM mentions"),[(mid,member_id)])
+        self.assertEqual(self.sql("SELECT actor_id,root_id,unread_count FROM inbox"),[(member_id,mid,1)])
+        self.assertEqual(self.sql("SELECT kind,policy_ref FROM events WHERE subject_id=? ORDER BY seq",(mid,)),
+                         [("message.created",self.sql("SELECT channel_id FROM messages WHERE message_id=?",(mid,))[0][0]),("inbox.changed",member_id)])
+        react=posts+"/"+mid+"/reactions"
+        self.assertEqual(self.req(react,{"emoji":"+1"}),{"ok":True})
+        self.assertEqual(self.req(react,{"emoji":"thumbsup"}),{"ok":True})
+        self.error(react,400,"invalid_request",{"emoji":"eyes","actor":member_id})
+        self.error(react,400,"invalid_request",{"emoji":"eyes","remove":"false"})
+        self.error(react,400,"invalid_request",{"emoji":"__proto__"})
+        self.error(react,403,"forbidden",{"emoji":"eyes"},origin="https://attacker.invalid")
+        self.assertIn(self.raw(react,{"emoji":"eyes"},csrf=False)["status"],[400,403])
+        self.cookies=member_cookies.copy();self.csrf=member_csrf
+        self.assertEqual(self.req(react,{"emoji":"thumbs_up"}),{"ok":True})
+        current=self.req(posts+"/"+mid)["message"]
+        self.assertEqual(current["reactions"],{"thumbs_up":sorted([owner_id,member_id])})
+        self.assertEqual((current["version"],current["revision"]),(3,1))
+        self.assertEqual(self.req(react,{"emoji":"+1","remove":True}),{"ok":True})
+        self.assertEqual(self.req(react,{"emoji":"thumbsup","remove":True}),{"ok":True})
+        current=self.req(posts+"/"+mid)["message"]
+        self.assertEqual(current["reactions"],{"thumbs_up":[owner_id]})
+        self.assertEqual((current["version"],current["revision"]),(4,1))
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.reaction.changed' AND subject_id=?",(mid,)),[(3,)])
+        # Actual message text/reactions in list and thread summaries, not
+        # compatibility placeholders. Existing deletion removes projection.
+        listed=self.req(posts+"?channel=general")["messages"]
+        self.assertEqual(listed[-1]["reactions"],{"thumbs_up":[owner_id]})
+        summary=self.req(self.route("/threads?channel=general"))["threads"][0]["message"]
+        self.assertEqual(summary["text"],root["text"])
+        self.assertEqual(summary["reactions"],{"thumbs_up":[owner_id]})
+        self.cookies=owner_cookies.copy();self.csrf=owner_csrf
+        self.req(posts+"/"+mid+"/delete",{})
+        self.error(react,409,"message_deleted",{"emoji":"eyes"})
+        self.assertEqual(self.req(posts+"/"+mid)["message"]["reactions"],{})
+        self.sql("UPDATE credentials SET revoked_ms=1 WHERE kind='browser-session'")
+        self.error(actors+"?channel=general",401,"unauthorized")
+    def test_native_task_routes_projection_and_fencing(self):
+        channels=self.route("/channels");tasks=self.route("/tasks");posts=self.route("/messages")
+        self.req(channels,{"path":"general"})
+        first=self.req(tasks,{"channel":"general","text":"first task","id":"task-key","claim":True,"lease":3600})
+        task=first["task"];id=task["id"];proof=first["claim"]
+        self.assertEqual(task["task"]["state"],"claimed")
+        self.assertGreater(proof["epoch"],0)
+        self.assertNotIn(proof["token"],json.dumps(task))
+        replay=self.req(tasks,{"channel":"general","text":"first task","id":"task-key","claim":True,"lease":3600})
+        self.assertEqual(replay["task"]["id"],id)
+        self.assertNotIn("claim",replay)
+        self.error(posts,409,"duplicate_id",{"channel":"general","text":"first task","id":"task-key"})
+        self.assertEqual(self.req(self.route("/posts/task-key"))["message"]["task"]["state"],"claimed")
+        self.assertEqual(self.req(posts+"/"+id)["message"]["labels"]["board.task"],"claimed")
+        ep={"epoch":proof["epoch"],"token":proof["token"]}
+        renewed=self.req(tasks+"/"+id+"/renew",{**ep,"lease":30})
+        self.assertEqual(renewed["until"],proof["until"])
+        self.assertEqual(renewed["message"]["task"]["epoch"],proof["epoch"])
+        self.assertNotIn(proof["token"],json.dumps(renewed))
+        second=self.req(tasks,{"channel":"general","text":"second task","needs":[id]})["task"]
+        self.assertEqual(second["task"]["state"],"waiting")
+        self.error(tasks+"/"+second["id"]+"/claim",409,"task_waiting",{})
+        self.error(tasks+"/"+id+"/complete",409,"claim_lost",{"epoch":proof["epoch"],"token":"x"*43})
+        self.error(tasks+"/"+id+"/complete",403,"forbidden",ep,origin="https://attacker.invalid")
+        self.req(tasks+"/"+id+"/complete",{**ep,"result":"done"})
+        self.assertEqual(self.req(posts+"/"+second["id"])["message"]["task"]["state"],"ready")
+        page=self.req(tasks+"?state=all&limit=1")
+        self.assertEqual(page["tasks"][0]["message"]["id"],id)
+        next_page=self.req(tasks+"?state=all&limit=1&after="+quote(page["cursor"]))
+        self.assertEqual(next_page["tasks"][0]["message"]["id"],second["id"])
+        self.error(tasks+"?state=open&after="+quote(page["cursor"]),400,"invalid_cursor")
+        ready=self.req(tasks+"/claim",{"channel":"general"})
+        self.assertEqual(ready["task"]["id"],second["id"])
+        self.req(posts+"/"+second["id"]+"/delete",{})
+        self.error(tasks+"/"+second["id"]+"/release",404,"not_found",{"epoch":ready["claim"]["epoch"],"token":ready["claim"]["token"]})
+        self.assertEqual(self.sql("SELECT state,claim_token_digest FROM tasks WHERE root_message_id=?",(second["id"],)),[("canceled",None)])
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='task.ready' AND subject_id=?",(second["id"],)),[(1,)])
+        self.error(tasks+"?label=x",501,"unsupported_feature")
+        self.assertEqual(self.raw(tasks+"?state=all",auth=False)["status"],401)
+
     def test_strict_scope_and_cursor(self):
         ch=self.route("/channels");posts=self.route("/messages")
         self.error(ch,401,"unauthorized",auth=False)

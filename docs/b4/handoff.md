@@ -8,7 +8,8 @@ principal, permit, state, task owner or epoch override.
 ## API
 
 - `create(p,rid,ws,CreateTarget.New{channel,text}|.Existing(id),needs_ids,assigned,key)`
-  -> `CreateResult{task,replayed}`. Existing-root conversion additionally
+  -> `CreateResult{task,replayed,claim}`. `create_with_claim(..., InitialClaim)`
+  optionally creates and claims within the same transaction. Existing-root conversion additionally
   requires edit-self or moderation. New root emits message.created and
   task.created in one transaction. Task and post share post.create idempotency
   namespace; exact semantic digest, current replay visibility, no cached proof.
@@ -57,21 +58,38 @@ not_found 404, already_a_task/task_claimed/task_waiting/task_blocked/
 task_finished/task_assigned/claim_lost 409, corruption redacted 500).
 Do not conflate hidden/absent. Preserve A2/A3/DB/unknown commit mapping.
 
-## Boundaries still to integrate
+## Cross-lane integration
 
-Only actual browser principal implemented in this slice. Agent assignment /
-delegated work must use A4 current scoped actor authority rather than treating
-a registered global actor as valid. Current assignment deliberately accepts
-active member/admin/owner **human** actors only, exact channel visibility.
-Delegated extension can reuse transaction-internal helpers with A4 trusted
-context + channel policy. H1 worker registrations and existing browser
-wire adapter must be verified before session capabilities advertise.
-No batch creation, label/needs/latest filter, assignedBy/needsBy historical
-attribution storage, task inbox producer or delegated HTTP/MCP exposure
-claimed (v1 table does not store explicit assignedBy/needsBy). Existing
-B3 mention resolution/inbox integration for task-root creation is a separate
-cross-lane hook, not fabricated in this slice. No deploy. All SQL changes
-preserve the immutable D1 v1 schema.
+- B2 invokes both hooks within its own authorized transaction. Root message
+  and thread summary views obtain the optional task projection within the same
+  read snapshot. The H1 board.task label is based on effective task state.
+- B3 task-root mentions use existing normalized text, visible actors,
+  mention replacement and event producers in the create transaction. Task
+  inbox items preserve prior mention/thread unread data, carry
+  unreadTask=assigned|ready, and emit the recipient-only inbox.changed event.
+  Human recipient eligibility is checked again inside the writer.
+- A4 verified delegated bearer access can invoke read_delegated,
+  claim_delegated and work_delegated. The transaction revalidates the
+  trusted verified access and actual scoped grant using A4, then uses the
+  same exact B4 fence and policy as browser work. Agent/service assignment
+  requires an active delegated grant with task:read and task:work, restricted
+  channel visibility and current human/agent/service authority.
+- H1 routes 22013–22026: GET /workspaces/{workspace}/tasks; POST /tasks, /tasks/claim,
+  /tasks/{id}/claim, /renew, /release, /complete, /fail,
+  /block, /unblock, /reopen, /assign, /needs,
+  /cancel (relative to workspace and task prefix). Browser-only authorization, origin and CSRF. C2 lease seconds
+  currently must be integral (30–3600; default 900). Claim proof is returned
+  once for create+claim and on explicit exact claim/recovery only; ordinary
+  message/task reads expose safe actor/until, never token/digest. List cursor
+  sealed against authenticated actor, credential, workspace and filter.
+- Remaining explicit unsupported operations: task batch creation,
+  label/needs/latest/subtree filtering, handle-to-actor filter resolution,
+  assignedBy/needsBy historical attribution (v1 has no storage for it),
+  agent recipient inbox notification, delegated ready polling/list, bearer
+  HTTP/MCP dispatch, arbitrary claim-ready filters/wait, new-root attachments
+  and noSync/blocks. PostgreSQL authorized lock/dialect port must be validated
+  independently against actual D2; this branch is the native SQLite slice.
+  No deploy. All SQL changes preserve immutable D1 v1 migration.
 
 ## Tests
 

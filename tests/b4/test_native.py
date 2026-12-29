@@ -91,6 +91,31 @@ class NativeTasks(fixture.NativeAccounts):
         self.assertEqual(self.assert_ok(self.work("release",other,ws,newer))["task"]["state"],"ready")
         self.assertEqual(self.sql("SELECT kind FROM events WHERE kind LIKE 'task.%' ORDER BY seq"),[("task.created",),("task.claimed",),("task.expired",),("task.claimed",),("task.released",)])
 
+    def test_delegated_grant_scope_and_root_hooks(self):
+        owner,member,ws,ch,other=self.setup_board()
+        self.sql("INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','agent-a',NULL,1)")
+        scopes=["board:read","task:read","task:work"]
+        grant=self.assert_ok(self.req("grant",owner,ws,agent="agent-a",owner=owner["user"],scopes=scopes,channels=[ch]))["grant_id"]
+        token=self.assert_ok(self.req("issue",owner,ws,grant=grant,scopes=scopes))["token"]
+        root=self.create(owner,ws,assigned="agent-a")
+        other_task=self.create(owner,ws,path="other")
+        self.assert_error(self.call("agent_claim",workspace=ws,access=token,id=other_task["id"]),"NOT_FOUND")
+        proof=self.assert_ok(self.call("agent_claim",workspace=ws,access=token,id=root["id"]))["claim"]
+        self.assertEqual(proof["task"]["claim"]["actor"],"agent-a")
+        self.assert_ok(self.req("revoke_grant",owner,ws,grant=grant))
+        self.assert_error(self.call("agent_complete",workspace=ws,access=token,id=root["id"],epoch=proof["epoch"],claim_token=proof["token"]),"REVOKED_CREDENTIAL")
+        self.assert_ok(self.req("delete",owner,ws,id=root["id"],revision=1))
+        self.assertEqual(self.sql("SELECT state,claim_token_digest FROM tasks WHERE root_message_id=?",(root["id"],)),[("canceled",None)])
+        # Admin edit of a member's open task blocks it and fences its lease.
+        mine=self.create(member,ws)
+        old=self.proof(member,ws,mine["id"])
+        self.assert_ok(self.req("edit",owner,ws,id=mine["id"],text="admin edit",revision=1))
+        task=self.assert_ok(self.req("task_read",member,ws,id=mine["id"]))["task"]
+        self.assertEqual((task["state"],task["blocked"]),("blocked","edited"))
+        self.assert_error(self.work("complete",member,ws,old),"CLAIM_LOST")
+        msg=self.assert_ok(self.req("get_message",member,ws,id=mine["id"]))["message"]
+        self.assertEqual(msg["task"]["state"],"blocked")
+
     def test_expiry_housekeeping_is_atomic_and_once(self):
         owner,member,ws,_,_=self.setup_board()
         root=self.create(owner,ws)
@@ -143,6 +168,6 @@ class NativeTasks(fixture.NativeAccounts):
         self.assert_error(self.req("stale_claim",member,ws,id=live["id"]),"REVOKED_CREDENTIAL")
 
 if __name__=="__main__":
-    suite=unittest.TestSuite(NativeTasks(x) for x in ("test_dependency_idempotency_atomic_readiness","test_real_claim_race_nonshortening_exact_expiry_fence","test_management_projection_and_permissions","test_claim_poll_prioritizes_assigned_and_recovery","test_expiry_housekeeping_is_atomic_and_once"))
+    suite=unittest.TestSuite(NativeTasks(x) for x in ("test_dependency_idempotency_atomic_readiness","test_real_claim_race_nonshortening_exact_expiry_fence","test_management_projection_and_permissions","test_claim_poll_prioritizes_assigned_and_recovery","test_expiry_housekeeping_is_atomic_and_once","test_delegated_grant_scope_and_root_hooks"))
     result=unittest.TextTestRunner(verbosity=2).run(suite)
     sys.exit(not result.wasSuccessful())

@@ -18,6 +18,22 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/delete",22008u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/posts/{id}",22009u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/threads",22010u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/actors",22011u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/reactions",22012u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/tasks",22013u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks",22014u32,http.BodyPlan.Worker{max_bytes:.Some(131072u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/claim",22015u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/claim",22016u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/renew",22017u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/release",22018u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/complete",22019u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/fail",22020u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/block",22021u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/unblock",22022u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/reopen",22023u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/assign",22024u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/needs",22025u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/cancel",22026u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
 }
 
 priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
@@ -100,6 +116,10 @@ priv fn optional(v:std.json.Value,k:str) -> Option<str> fails {Error} {
 }
 priv fn required(v:std.json.Value,k:str) -> str fails {Error} {
     optional(v,k)? ?? fail Error.InvalidRequest
+}
+priv fn remove_flag(v:std.json.Value) -> bool fails {Error} {
+    let x=(try v.get("remove")).ok() ?? return false
+    x.as_bool() ?? fail Error.InvalidRequest
 }
 priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
     let x=(try v.get("revision")).ok() ?? return .None
@@ -193,6 +213,22 @@ priv fn seal_before(c:Config,b:str,key:Option<board.messages.ThreadCursor>) -> O
     let .Some(k)=key else {return .None}
     .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)
 }
+// The actor cursor is not an event cursor. Bind the exact channel/prefix
+// query using canonical positional JSON, plus existing session/workspace/op
+// binding. Every page revalidates current channel access in B1/A3/D1.
+@derive(std.Json)
+priv struct SignedActorCursor {binding:str,handle_key:str,id:str}
+priv fn actor_cursor(c:Config,b:str,key:Option<str>) -> Option<board.interactions.ActorCursor> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let data=try {std.json.decode_bytes<SignedActorCursor>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
+    if data.binding!=b || !valid_key(data.id,256u64) || !valid_key(data.handle_key,1200u64) {fail Error.InvalidCursor}
+    .Some(board.interactions.ActorCursor{handle_key:data.handle_key.clone(),id:data.id.clone()})
+}
+priv fn seal_actor(c:Config,b:str,key:Option<board.interactions.ActorCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let .Some(k)=key else {return .None}
+    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActorCursor{binding:b.clone(),handle_key:k.handle_key.clone(),id:k.id.clone()}))?)
+}
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
     std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
@@ -204,6 +240,67 @@ priv fn channel(mut w:std.json.Writer,ch:board.db.sqlite.Channel) fails {Error} 
     w.field_str("visibility",ch.visibility)
     w.field_str("createdAt",timestamp(ch.created_ms)?)
     w.end_object()
+}
+priv fn task_fields(mut w:std.json.Writer,t:board.tasks.TaskView) fails {Error} {
+    if t.epoch<0i64 || t.epoch>9007199254740991i64 {fail Error.Internal}
+    w.begin_object();w.field_str("state",t.state);w.field_i64("epoch",t.epoch)
+    w.field_str("owner",t.owner);w.field_str("by",t.by);w.field("for",t.assigned)
+    w.field("needs",t.needs);w.field("reason",t.reason);w.field("result",t.result)
+    w.key("blocked")
+    if t.blocked is .Some(k) {w.begin_object();w.field_str("kind",k);w.end_object()} else {w.null()}
+    w.key("claim")
+    if t.claim is .Some(c) {w.begin_object();w.field_str("actor",c.actor);w.field_str("until",timestamp(c.until_ms)?);w.end_object()} else {w.null()}
+    w.end_object()
+}
+priv fn claim_fields(mut w:std.json.Writer,r:board.tasks.ClaimResult) fails {Error} {
+    let .Some(c)=r.task.claim else {fail Error.Internal}
+    if r.epoch<1 || r.epoch>9007199254740991i64 {fail Error.Internal}
+    w.begin_object();w.field_i64("epoch",r.epoch);w.field_str("token",r.token);w.field_str("until",timestamp(c.until_ms)?);w.end_object()
+}
+priv fn task_response(m:board.messages.MessageView,proof:Option<board.tasks.ClaimResult>,renewed:bool) -> http.Response fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("task");message(mut w,m)?
+    // Current UI reads message on task writes; upstream names this root task.
+    // These are the identical safe view, not separate DB lookups.
+    w.key("message");message(mut w,m)?
+    if proof is .Some(r) {w.key("claim");claim_fields(mut w,r)?}
+    if renewed {
+        let .Some(t)=m.task else {fail Error.Internal}
+        let .Some(c)=t.claim else {fail Error.Internal}
+        w.field_str("until",timestamp(c.until_ms)?)
+    }
+    w.end_object();reply(200u16,w.finish())
+}
+priv fn task_cursor(c:Config,b:str,key:Option<str>) -> Option<board.tasks.TaskCursor> needs {board.auth.trust.Native} fails {Error} {
+    let tc=before_cursor(c,b,key)?
+    if tc is .Some(k) {.Some(board.tasks.TaskCursor{ms:k.ms,id:k.id.clone()})} else {.None}
+}
+priv fn seal_task(c:Config,b:str,key:Option<board.tasks.TaskCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    if key is .Some(k) {.Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)} else {.None}
+}
+priv fn lease_ms(v:std.json.Value) -> i64 fails {Error} {
+    let x=(try v.get("lease")).ok() ?? return 900000i64
+    // Integral seconds intentionally supported. Reject fractional rather
+    // than ambiguously rounding or silently shortening a lease.
+    let secs=x.as_i64() ?? fail Error.InvalidRequest
+    if secs<30i64 || secs>3600i64 {fail Error.InvalidRequest}
+    secs*1000i64
+}
+priv fn need_epoch(v:std.json.Value) -> i64 fails {Error} {
+    let x=(try v.get("epoch")).ok() ?? fail Error.InvalidRequest
+    let n=x.as_i64() ?? fail Error.InvalidRequest
+    if n<1i64 || n>9007199254740991i64 {fail Error.InvalidRequest}
+    n
+}
+priv fn task_needs(v:std.json.Value,required:bool) -> Vec<str> fails {Error} {
+    let .Some(x)=(try v.get("needs")).ok() else {if required {fail Error.InvalidRequest};return []}
+    try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
+}
+priv fn task_assignment(v:std.json.Value,required:bool) -> Option<str> fails {Error} {
+    let .Some(x)=(try v.get("for")).ok() else {if required {fail Error.InvalidRequest};return .None}
+    if x.is_null() {return .None}
+    let s=x.as_str() ?? fail Error.InvalidRequest
+    .Some(s.clone())
 }
 priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error} {
     if m.revision<1i64 || m.revision>9007199254740991i64 || m.version<1i64 || m.version>9007199254740991i64 {fail Error.Internal}
@@ -222,9 +319,27 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.field_bool("deleted",m.deleted)
     w.field_i64("revision",m.revision)
     w.field_i64("version",m.version)
-    // These are empty in the actual supported first slice; no mutation can
-    // add attachments, labels, reactions or sync metadata yet.
-    for key in ["labels","reactions","undelivered"] {w.key(key);w.begin_object();w.end_object()}
+    // Actual persisted reactions are sorted by canonical emoji and exact
+    // actor ID in the B2 bounded projection. Group to C2's wire map.
+    w.key("reactions");w.begin_object()
+    let last=""
+    for r in m.reactions {
+        if r.emoji!=last {
+            if last!="" {w.end_array()}
+            w.key(r.emoji);w.begin_array()
+            last=r.emoji.clone()
+        }
+        w.str(r.actor_id)
+    }
+    if last!="" {w.end_array()}
+    w.end_object()
+    // B2 message text is the canonical mention wire: settled selected
+    // actors appear as @[id], unresolved prose remains literal.
+    // Remaining optional projections are empty because no write is advertised.
+    w.key("labels");w.begin_object()
+    if m.task is .Some(t) {w.field_str("board.task",t.state)}
+    w.end_object();w.key("undelivered");w.begin_object();w.end_object()
+    if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
     for key in ["attachments","links","blocks"] {w.key(key);w.begin_array();w.end_array()}
     w.field_bool("noSync",true)
     w.field_null("origin")
@@ -241,7 +356,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
@@ -335,18 +450,124 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             w.end_array();w.field("older",seal_before(c,b,data.next_before)?);w.end_object()
             reply(200u16,w.finish())
         },
+        22011u32=>{
+            let qs=query(req,["channel","prefix","id","limit","after"],["handle","bare"])?
+            let path=q(qs,"channel") ?? fail Error.InvalidRequest
+            if q(qs,"id") is .Some(id) {
+                if q(qs,"prefix").is_some() || q(qs,"limit").is_some() || q(qs,"after").is_some() {fail Error.InvalidRequest}
+                let a=board.interactions.read_actor(p,rid,ws,path,id)?
+                let rows:Vec<board.interactions.ActorView>=[]
+                if a is .Some(row) {rows.push(row.clone())}
+                w.begin_object();w.field("actors",rows);w.field_null("next");w.end_object()
+                return reply(200u16,w.finish())
+            }
+            let prefix=q(qs,"prefix") ?? ""
+            let filters:Vec<str>=[path.clone(),prefix.clone()]
+            let b=binding(p,ws,"actors",std.json.encode(filters))?
+            let data=board.interactions.list_actors(p,rid,ws,path,prefix,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            w.begin_object();w.field("actors",data.actors);w.field("next",seal_actor(c,b,data.next)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22012u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,["emoji","remove"],[],8192u64)?
+            let id=path_arg(req,1u64,128u64)?
+            let emoji=required(v,"emoji")?
+            let _=if remove_flag(v)? {board.interactions.remove_reaction(p,rid,ws,id,emoji)?} else {board.interactions.add_reaction(p,rid,ws,id,emoji)?}
+            reply(200u16,"{\"ok\":true}")
+        },
+        22013u32=>{
+            let qs=query(req,["channel","state","owner","by","for","after","limit"],["label","needs","latest"])?
+            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for")}
+            let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??""]
+            let b=binding(p,ws,"tasks",std.json.encode(keys))?
+            let data=board.messages.task_summaries(p,rid,ws,filter,task_cursor(c,b,q(qs,"after"))?,page_limit(qs,50i64)?)?
+            w.begin_object();w.key("tasks");w.begin_array()
+            for row in data.tasks {
+                w.begin_object();w.key("message");message(mut w,row.message)?;w.field_i64("replies",row.replies);w.key("last");message(mut w,row.last)?;w.end_object()
+            }
+            w.end_array();w.field("cursor",seal_task(c,b,data.next_after)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22014u32=>{
+            let v=body(req,["channel","text","re","id","needs","for","claim","lease","token"],["labels","attachments","noSync","blocks","schema"],131072u64)?
+            let idem_key=idem(req,v)?
+            let target:board.tasks.CreateTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"text")?) {
+                (.Some(channel),.None,.Some(text))=>.New{channel:channel.clone(),text:text.clone()},
+                (.None,.Some(id),.None)=>{if idem_key.is_some() {fail Error.InvalidRequest};.Existing(id.clone())},
+                _=>fail Error.InvalidRequest,
+            }
+            let wants_claim=if (try v.get("claim")).ok() is .Some(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
+            let initial:Option<board.tasks.InitialClaim>=if wants_claim {.Some(board.tasks.InitialClaim{lease_ms:lease_ms(v)?,caller_token:optional(v,"token")?})} else {
+                if v.get_view("lease").is_some() || v.get_view("token").is_some() {fail Error.InvalidRequest}
+                .None
+            }
+            let r=board.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial)?
+            task_response(board.messages.read_message(p,rid,ws,r.task.id)?,r.claim,false)?
+        },
+        22015u32 | 22016u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let v=body(req,if req.route_id==22015u32 {["channel","lease","token"]} else {["lease","token"]},["label","from","wait"],8192u64)?
+            let result:Option<board.tasks.ClaimResult>=if req.route_id==22015u32 {
+                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?)?
+            } else {.Some(board.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
+            let .Some(r)=result else {return reply(200u16,"{\"task\":null}")}
+            task_response(board.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
+        },
+        22017u32 | 22018u32 | 22019u32 | 22020u32 | 22021u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let id=path_arg(req,1u64,128u64)?
+            let allowed:Vec<str>=match req.route_id {
+                22017u32=>["epoch","token","lease"],
+                22018u32=>["epoch","token"],
+                22019u32=>["epoch","token","result"],
+                22020u32=>["epoch","token","reason"],
+                _=>["epoch","token","reason","kind"],
+            }
+            let v=body(req,allowed,[],8192u64)?
+            if req.route_id==22021u32 && v.get_view("epoch").is_none() && v.get_view("token").is_none() {
+                let t=board.tasks.manage(p,rid,ws,id,.Block{reason:required(v,"reason")?,kind:optional(v,"kind")?})?
+                return task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,false)?
+            }
+            let action:board.tasks.Work=match req.route_id {
+                22017u32=>.Renew(lease_ms(v)?),
+                22018u32=>.Release,
+                22019u32=>.Complete(optional(v,"result")?),
+                22020u32=>.Fail(required(v,"reason")?),
+                _=>.Block{reason:required(v,"reason")?,kind:optional(v,"kind")?},
+            }
+            let t=board.tasks.work(p,rid,ws,id,need_epoch(v)?,required(v,"token")?,action)?
+            task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,req.route_id==22017u32)?
+        },
+        22022u32 | 22023u32 | 22024u32 | 22025u32 | 22026u32=>{
+            if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+            let id=path_arg(req,1u64,128u64)?
+            let allowed:Vec<str>=match req.route_id {
+                22024u32=>["for"],22025u32=>["needs"],22026u32=>["reason"],_=>[],
+            }
+            let v=body(req,allowed,[],8192u64)?
+            let action:board.tasks.Manage=match req.route_id {
+                22022u32=>.Unblock,
+                22023u32=>.Reopen,
+                22024u32=>.Assign(task_assignment(v,true)?),
+                22025u32=>.Needs(task_needs(v,true)?),
+                _=>.Cancel(required(v,"reason")?),
+            }
+            let t=board.tasks.manage(p,rid,ws,id,action)?
+            task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,false)?
+        },
         _=>err(404u16,"not_found"),
     }
 }
 
 priv fn missing(req:http.Request) -> http.Response {
     match req.route_id {
-        22002u32 | 22003u32 | 22004u32 | 22010u32=>err(404u16,"channel_not_found"),
+        22002u32 | 22003u32 | 22004u32 | 22010u32 | 22011u32=>err(404u16,"channel_not_found"),
         22005u32=>{
             let v=(try std.json.decode_value_bytes(req.body_bytes(),8u64)).ok() ?? return err(404u16,"not_found")
             if v.get_view("channel") is .Some(_) {err(404u16,"channel_not_found")} else {err(404u16,"message_not_found")}
         },
-        22006u32 | 22007u32 | 22008u32=>err(404u16,"message_not_found"),
+        22006u32 | 22007u32 | 22008u32 | 22012u32=>err(404u16,"message_not_found"),
         22009u32=>err(404u16,"post_not_found"),
         _=>err(404u16,"not_found"),
     }
@@ -354,16 +575,29 @@ priv fn missing(req:http.Request) -> http.Response {
 
 pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
     try {handle_inner(c,req)?} catch {
-        Error.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        board.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
+        board.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
+        board.tasks.Error.NotFound=>err(404u16,"not_found"),
+        board.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
+        board.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
+        board.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
+        board.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
+        board.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
+        board.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
+        board.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
+        board.tasks.Error.Corrupt=>err(500u16,"internal"),
+        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
+        board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
         board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
         board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
         board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        board.messages.Error.MessageDeleted=>err(409u16,"message_deleted"),
-        board.messages.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
         board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
         board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
@@ -372,7 +606,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
         board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
         board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
-        Error.Internal | board.messages.Error.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
         board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
         board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.CursorExpired | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
