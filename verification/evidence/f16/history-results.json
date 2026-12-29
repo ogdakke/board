@@ -1,0 +1,1547 @@
+{
+  "total": 17,
+  "passed": 17,
+  "exactReplayCount": 7,
+  "results": [
+    {
+      "name": "lost-ack-committed",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "claimed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 1000,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": {
+              "until": 43000,
+              "token": 809,
+              "epoch": 1,
+              "actor": 51
+            },
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 0,
+        "nodes": 2,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "force-absent-invalid",
+      "expected": "invalid_witness",
+      "observed": {
+        "verdict": "invalid_witness",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "lost-ack-absent",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 0,
+        "nodes": 3,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "absent"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "force-performed-invalid",
+      "expected": "invalid_witness",
+      "observed": {
+        "verdict": "invalid_witness",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "unknown-commit-recovery",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            },
+            {
+              "sample": 1900,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "recovered": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1900,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "claimed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 1900,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": {
+              "until": 43000,
+              "token": 809,
+              "epoch": 1,
+              "actor": 51
+            },
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 2,
+        "nodes": 3,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "performed"
+          },
+          {
+            "index": 1,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "wrong-order-recovery",
+      "expected": "invalid_witness",
+      "observed": {
+        "verdict": "invalid_witness",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "straddled-time-inconclusive",
+      "expected": "inconclusive",
+      "observed": {
+        "verdict": "inconclusive",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "overlap-legal-reorder",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 888,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 702,
+                    "authEpoch": 10,
+                    "actor": 52
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 888,
+                          "epoch": 1,
+                          "actor": 52
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 888,
+                    "epoch": 1,
+                    "actor": 52
+                  },
+                  "assigned": null
+                }
+              }
+            },
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "denied": {
+                    "reason": "taskClaimed"
+                  }
+                },
+                "events": [],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 888,
+                    "epoch": 1,
+                    "actor": 52
+                  },
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "claimed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 1000,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": {
+              "until": 43000,
+              "token": 888,
+              "epoch": 1,
+              "actor": 52
+            },
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 2,
+        "nodes": 3,
+        "choices": [
+          {
+            "index": 1,
+            "disposition": "performed"
+          },
+          {
+            "index": 0,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "wrong-overlap-witness",
+      "expected": "invalid_witness",
+      "observed": {
+        "verdict": "invalid_witness",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "real-time-order-impossible",
+      "expected": "rejected_exhaustive",
+      "observed": {
+        "verdict": "rejected_exhaustive",
+        "replay": null,
+        "pruned": 4,
+        "nodes": 1,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "barrier-order-impossible",
+      "expected": "rejected_exhaustive",
+      "observed": {
+        "verdict": "rejected_exhaustive",
+        "replay": null,
+        "pruned": 4,
+        "nodes": 1,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "two-winners-no-linearization",
+      "expected": "rejected_exhaustive",
+      "observed": {
+        "verdict": "rejected_exhaustive",
+        "replay": null,
+        "pruned": 10,
+        "nodes": 3,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "missing-event-no-linearization",
+      "expected": "rejected_exhaustive",
+      "observed": {
+        "verdict": "rejected_exhaustive",
+        "replay": null,
+        "pruned": 6,
+        "nodes": 3,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "partial-response-full-readback",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "claimed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 1000,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": {
+              "until": 43000,
+              "token": 809,
+              "epoch": 1,
+              "actor": 51
+            },
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 0,
+        "nodes": 2,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "scope-no-event-observation",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "claimed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 1000,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": {
+              "until": 43000,
+              "token": 809,
+              "epoch": 1,
+              "actor": 51
+            },
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 0,
+        "nodes": 2,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    },
+    {
+      "name": "unknown-response-not-invented",
+      "expected": "inconclusive",
+      "observed": {
+        "verdict": "inconclusive",
+        "replay": null,
+        "pruned": 0,
+        "nodes": 0,
+        "choices": null
+      },
+      "exactReplay": null,
+      "passed": true
+    },
+    {
+      "name": "legacy-revival-accepted",
+      "expected": "accepted",
+      "observed": {
+        "verdict": "accepted",
+        "replay": {
+          "version": 1,
+          "steps": [
+            {
+              "sample": 1000,
+              "operation": {
+                "claim": {
+                  "token": 809,
+                  "lease": 42000,
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  }
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": {
+                      "acquired": {
+                        "claim": {
+                          "until": 43000,
+                          "token": 809,
+                          "epoch": 1,
+                          "actor": 51
+                        }
+                      }
+                    }
+                  }
+                },
+                "events": [
+                  "taskClaimed"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            },
+            {
+              "sample": 43000,
+              "operation": {
+                "work": {
+                  "proof": {
+                    "token": 809,
+                    "epoch": 1
+                  },
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  },
+                  "action": "complete"
+                }
+              },
+              "observed": {
+                "observation": {
+                  "denied": {
+                    "reason": "claimLost"
+                  }
+                },
+                "events": [],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "claimed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 1000,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": {
+                    "until": 43000,
+                    "token": 809,
+                    "epoch": 1,
+                    "actor": 51
+                  },
+                  "assigned": null
+                }
+              }
+            },
+            {
+              "sample": 42999,
+              "operation": {
+                "work": {
+                  "proof": {
+                    "token": 809,
+                    "epoch": 1
+                  },
+                  "caller": {
+                    "principal": 701,
+                    "authEpoch": 9,
+                    "actor": 51
+                  },
+                  "action": "complete"
+                }
+              },
+              "observed": {
+                "observation": {
+                  "accepted": {
+                    "value": "completed"
+                  }
+                },
+                "events": [
+                  "taskCompleted"
+                ],
+                "after": {
+                  "workspace": 83,
+                  "workers": [
+                    {
+                      "principal": 701,
+                      "authEpoch": 9,
+                      "actor": 51
+                    },
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "task": 97,
+                  "status": "completed",
+                  "managers": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "lastWall": 42999,
+                  "epoch": 1,
+                  "deleters": [
+                    {
+                      "principal": 702,
+                      "authEpoch": 10,
+                      "actor": 52
+                    }
+                  ],
+                  "claim": null,
+                  "assigned": null
+                }
+              }
+            }
+          ],
+          "rule": "reset",
+          "initial": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "ready",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 400,
+            "epoch": 0,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "final": {
+            "workspace": 83,
+            "workers": [
+              {
+                "principal": 701,
+                "authEpoch": 9,
+                "actor": 51
+              },
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "task": 97,
+            "status": "completed",
+            "managers": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "lastWall": 42999,
+            "epoch": 1,
+            "deleters": [
+              {
+                "principal": 702,
+                "authEpoch": 10,
+                "actor": 52
+              }
+            ],
+            "claim": null,
+            "assigned": null
+          },
+          "contractC2Sha256": "699f5ba7ab4af6370b184dddcad8427aab567d091cf701df184a3d6ba11eaec1"
+        },
+        "pruned": 6,
+        "nodes": 4,
+        "choices": [
+          {
+            "index": 0,
+            "disposition": "performed"
+          },
+          {
+            "index": 1,
+            "disposition": "performed"
+          },
+          {
+            "index": 2,
+            "disposition": "performed"
+          }
+        ]
+      },
+      "exactReplay": {
+        "verdict": "accepted"
+      },
+      "passed": true
+    }
+  ]
+}

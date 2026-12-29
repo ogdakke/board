@@ -1,0 +1,7 @@
+'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
+'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
+'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
+'Plasma.Challenge.killsAuthority' depends on axioms: [propext]
+'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
+'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
+'Plasma.Challenge.killsAckMutation' does not depend on any axioms

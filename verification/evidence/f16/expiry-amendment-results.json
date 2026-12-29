@@ -1,0 +1,68 @@
+{
+  "status": "new oracle not run; legacy pin rejection only",
+  "results": [
+    {
+      "name": "known-expiry-seal-at-equality",
+      "newOracleExpected": "accepted",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "backward-sample-after-known-seal-denial",
+      "newOracleExpected": "accepted",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "expiry-event-once-then-reclaim",
+      "newOracleExpected": "accepted",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "stale-token-at-equality-no-effect",
+      "newOracleExpected": "accepted",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "unauthorized-proof-at-equality-no-effect",
+      "newOracleExpected": "accepted",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "definite-denial-without-seal",
+      "newOracleExpected": "rejected",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "revival-after-known-seal",
+      "newOracleExpected": "rejected",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "stale-proof-seals-others-lease",
+      "newOracleExpected": "rejected",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    },
+    {
+      "name": "duplicate-expiry",
+      "newOracleExpected": "rejected",
+      "legacyOracle": {
+        "verdict": "contract_mismatch"
+      }
+    }
+  ]
+}
