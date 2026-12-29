@@ -1,0 +1,56 @@
+{
+  "version": "0.1.0",
+  "docs": [
+    {
+      "no": 1,
+      "workspace": "alpha",
+      "channel": "public",
+      "id": "task",
+      "text": "Terve maailma ääkkönen",
+      "updated": 100
+    },
+    {
+      "no": 2,
+      "workspace": "alpha",
+      "channel": "private",
+      "id": "hidden",
+      "text": "Terve maailma ääkkönen",
+      "updated": 900
+    },
+    {
+      "no": 3,
+      "workspace": "beta",
+      "channel": "public",
+      "id": "foreign",
+      "text": "Terve maailma ääkkönen",
+      "updated": 1000
+    },
+    {
+      "no": 4,
+      "workspace": "alpha",
+      "channel": "public",
+      "id": "partial",
+      "text": "Terve",
+      "updated": 500
+    }
+  ],
+  "expected": {
+    "query": "Terve maailma",
+    "scope": [
+      "alpha",
+      "public"
+    ],
+    "limit": 1,
+    "ids": [
+      "task"
+    ],
+    "claim": {
+      "simultaneousWinners": 1,
+      "initialNow": 10000,
+      "leaseUntil": 11000,
+      "expiredAt": 11000,
+      "lastSeq": 4,
+      "retentionFloor": 2
+    }
+  }
+}

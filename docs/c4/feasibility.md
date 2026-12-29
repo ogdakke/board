@@ -1,0 +1,36 @@
+# C4 feasibility and reproducible engine checks
+
+## Passed SQL semantics (not native Board)
+Probe run on Linux x86_64, Python 3.12, SQLite 3.55.0 (stdlib sqlite3, WAL, FULL, FK ON), actual PostgreSQL 18.7 server, psycopg 3.2.13. All 9 assertion groups passed on each engine (18 total).
+
+* Transactional migration schema/marker rollback; undisclosed pending mutation invisible to independent reader; event allocation rolled back without a gap.
+* Committed snapshot replay head/rows remain consistent while writer commits (SQLite WAL / PostgreSQL REPEATABLE READ).
+* Two real clients race a claim: exactly one winner, one claim event. Expiry boundary allows reclaim; old epoch/owner/digest fails; correct current claim completes. 1–4 event positions contiguous.
+* Retention prefix removes 1–2 and leaves head=4 floor=2. Composite FK rejects foreign workspace channel.
+* Literal AND search with an FTS5 index on SQLite and usable GIN expression index on PostgreSQL, authorization before LIMIT (hidden/foreign records have deliberately higher sort keys), Unicode and query injection literal handling.
+* Connection close/reopen persistence; not proof of server crash recovery.
+* SQLite planner: VIRTUAL TABLE INDEX 0:M1. PostgreSQL planner: Bitmap Index Scan on docs_search using to_tsvector('simple'::regconfig,...). Small fixture's fully scoped query may prefer scoped unique index; index usability separately asserted.
+
+Reproduction from repository root:
+
+```sh
+python3 tests/c4/sql_probe.py
+# Optional real PostgreSQL server dedicated to synthetic tests, no live database:
+python3 -m pip install 'psycopg[binary]==3.2.13'
+python3 tests/c4/sql_probe.py --postgres-test-dsn 'host=127.0.0.1 port=55439 dbname=postgres user=c4test'
+```
+
+The optional probe creates and deletes an isolated UUID schema and requires explicit disposable test DSN. No live credentials or records. Use a clean test role/database with no production access. In this environment a temporary unpacked @embedded-postgres/linux-x64@18.7.0-beta.19 package supplied the actual PostgreSQL 18.7 binaries (npm tarball SHA-1 9bb4eaa0097ea299c7b92f7bccdfc525aad92d7a, metadata SHA-512 AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA==). Symlinks from bundled libicu*.so.60 to bundled libicu*.so.60.2 were created in isolated package lib dir, not system directories. initdb UTF8 locale C, freshly created synthetic DB, test-only local trust auth. Unix socket creation sandbox denied; loopback-only TCP started correctly. Server explicitly stopped after tests. None of these temporary package files or test data committed.
+
+## Native Blood v0.0.26 pin findings
+
+Pin 5e39bf1df33b6f948a10ad29dc8060682bf0233d from C1. Official pinned source:
+- https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/sql/README.md
+- https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/sql/sqlite/README.md
+- https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/sql/pg/README.md
+
+Both native adapters are shipped. Their documented transaction and capability support is enough to start engineering against contract, subject to native probe result and security boundary review. Crucial gaps: sql.tx_retry retries even a possibly committed timeout (do not use); SQLite defaults synchronous=NORMAL (need FULL and reconnection handling); SQLite explicit read transaction takes writer slot (correct serialized snapshots, not concurrent snapshot claim); PG generic read-only mode READ COMMITTED (use explicit repeatable-read options). Pool last_server_error shared across concurrent requests; don't expose or use it for correctness. SQLite FTS5 and PG GIN availability in independent SQL engines does not prove native adapter behavior.
+
+**Security gate**: the pinned PostgreSQL adapter explicitly warns SCRAM-SHA-256 (even without TLS) and TLS implementation use unaudited pre-alpha Blood crypto. Do not ship it against actual credentials or remote production data. Recommend coordinator approve audited libpq/native FFI or a narrow audited database boundary; test full behavior before claiming PostgreSQL production support. Test-only local trust may be used for native feasibility probes. If selected boundary requires different APIs, reconcile C4/C1 before D2.
+
+Native adapter feasibility probe in progress; this file records verified host engine evidence only. Additional Blood build/runtime evidence will be appended.
