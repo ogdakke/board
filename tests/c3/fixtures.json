@@ -1,0 +1,551 @@
+{
+  "contract": "board.auth/v1",
+  "note": "Independent acceptance scenarios. All identifiers and token metadata fictitious. Auth error precedence: authenticate before tenant lookups; hidden target NOT_FOUND before visible target scope/role/action checks. Expected domain conflicts delegated to C2.",
+  "defaults": {
+    "now": 1000,
+    "credential": {
+      "kind": "board-access",
+      "audience": "https://board.example.invalid/mcp",
+      "expiresAt": 1100,
+      "revoked": false,
+      "scopes": [
+        "board:read",
+        "message:write",
+        "task:read",
+        "task:work",
+        "events:read",
+        "skills:read",
+        "attachment:write",
+        "inbox:read",
+        "inbox:write"
+      ]
+    },
+    "target": {
+      "workspaceId": "wk-A",
+      "channelId": "ch-A",
+      "visibility": "workspace",
+      "exists": true,
+      "ownerActorId": "agent-A"
+    },
+    "principal": {
+      "kind": "agent",
+      "actorId": "agent-A",
+      "onBehalfOfUserId": "usr-A",
+      "grantId": "grant-A",
+      "credentialId": "cred-A"
+    },
+    "membership": {
+      "workspaceId": "wk-A",
+      "userId": "usr-A",
+      "role": "member",
+      "active": true
+    },
+    "grant": {
+      "workspaceId": "wk-A",
+      "actorId": "agent-A",
+      "ownerUserId": "usr-A",
+      "active": true,
+      "expiresAt": 1100,
+      "scopes": [
+        "board:read",
+        "message:write",
+        "task:read",
+        "task:work",
+        "events:read",
+        "skills:read",
+        "attachment:write",
+        "inbox:read",
+        "inbox:write"
+      ]
+    }
+  },
+  "policyCases": [
+    {
+      "id": "P001",
+      "operation": "message.read",
+      "expected": "PERMIT"
+    },
+    {
+      "id": "P002",
+      "operation": "message.reply",
+      "expected": "PERMIT",
+      "attribution": {
+        "actorId": "agent-A",
+        "kind": "agent",
+        "onBehalfOfUserId": "usr-A",
+        "credentialId": "cred-A",
+        "grantId": "grant-A"
+      }
+    },
+    {
+      "id": "P003",
+      "operation": "channel.read",
+      "override": {
+        "target": {
+          "workspaceId": "wk-B"
+        }
+      },
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "P004",
+      "operation": "attachment.read",
+      "override": {
+        "target": {
+          "exists": false
+        }
+      },
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "P005",
+      "operation": "thread.read",
+      "override": {
+        "target": {
+          "visibility": "restricted",
+          "explicitMembers": []
+        }
+      },
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "P006",
+      "operation": "thread.read",
+      "override": {
+        "target": {
+          "visibility": "restricted",
+          "explicitMembers": [
+            "usr-A"
+          ]
+        }
+      },
+      "expected": "PERMIT"
+    },
+    {
+      "id": "P007",
+      "operation": "thread.read",
+      "override": {
+        "grant": {
+          "channelIds": []
+        }
+      },
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "P008",
+      "operation": "thread.read",
+      "override": {
+        "grant": {
+          "channelIds": [
+            "ch-B"
+          ]
+        }
+      },
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "P009",
+      "operation": "message.create",
+      "override": {
+        "credential": {
+          "scopes": [
+            "board:read"
+          ]
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P010",
+      "operation": "message.reply",
+      "override": {
+        "grant": {
+          "scopes": [
+            "board:read"
+          ]
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P011",
+      "operation": "message.reply",
+      "override": {
+        "membership": {
+          "role": "viewer"
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P012",
+      "operation": "message.read",
+      "override": {
+        "membership": {
+          "active": false
+        }
+      },
+      "expected": "REVOKED_CREDENTIAL"
+    },
+    {
+      "id": "P013",
+      "operation": "message.read",
+      "override": {
+        "grant": {
+          "active": false
+        }
+      },
+      "expected": "REVOKED_CREDENTIAL"
+    },
+    {
+      "id": "P014",
+      "operation": "message.read",
+      "override": {
+        "credential": {
+          "revoked": true
+        }
+      },
+      "expected": "REVOKED_CREDENTIAL"
+    },
+    {
+      "id": "P015",
+      "operation": "message.read",
+      "override": {
+        "credential": {
+          "expiresAt": 1000
+        }
+      },
+      "expected": "EXPIRED_CREDENTIAL"
+    },
+    {
+      "id": "P016",
+      "operation": "message.read",
+      "override": {
+        "grant": {
+          "expiresAt": 1000
+        }
+      },
+      "expected": "EXPIRED_CREDENTIAL"
+    },
+    {
+      "id": "P017",
+      "operation": "message.read",
+      "override": {
+        "credential": {
+          "audience": "https://board.example.invalid/other"
+        }
+      },
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "P018",
+      "operation": "message.read",
+      "override": {
+        "credential": {
+          "kind": "browser-session"
+        }
+      },
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "P019",
+      "operation": "message.edit_self",
+      "override": {
+        "target": {
+          "ownerActorId": "usr-A"
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P020",
+      "operation": "message.edit_self",
+      "expected": "PERMIT"
+    },
+    {
+      "id": "P021",
+      "operation": "membership.change_role",
+      "override": {
+        "membership": {
+          "role": "owner"
+        },
+        "grant": {
+          "scopes": [
+            "membership:manage"
+          ]
+        },
+        "credential": {
+          "scopes": [
+            "membership:manage"
+          ]
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P022",
+      "operation": "credential.issue",
+      "override": {
+        "membership": {
+          "role": "owner"
+        },
+        "grant": {
+          "scopes": [
+            "delegation:manage"
+          ]
+        },
+        "credential": {
+          "scopes": [
+            "delegation:manage"
+          ]
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P023",
+      "operation": "task.claim",
+      "expected": "PERMIT",
+      "domainPrecondition": "Task ready, lease absent"
+    },
+    {
+      "id": "P024",
+      "operation": "events.stream",
+      "override": {
+        "grant": {
+          "scopes": [
+            "events:read"
+          ]
+        },
+        "credential": {
+          "scopes": [
+            "events:read"
+          ]
+        },
+        "eventOperation": "message.read"
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P025",
+      "operation": "events.stream",
+      "override": {
+        "eventOperation": "task.read"
+      },
+      "expected": "PERMIT"
+    },
+    {
+      "id": "P026",
+      "operation": "events.replay",
+      "override": {
+        "eventOperation": "membership.list"
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P027",
+      "operation": "unregistered.operation",
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P028",
+      "operation": "inbox.read_self",
+      "override": {
+        "target": {
+          "ownerActorId": "usr-A"
+        }
+      },
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "P029",
+      "operation": "message.read",
+      "override": {
+        "target": {
+          "visibility": "restricted",
+          "explicitMembers": [
+            "agent-A"
+          ]
+        }
+      },
+      "expected": "NOT_FOUND",
+      "note": "Delegated agent checks current human membership's private channel access, not an arbitrary standalone member list entry."
+    },
+    {
+      "id": "P030",
+      "operation": "skills.read",
+      "expected": "PERMIT",
+      "note": "Packaged first-party skills, authenticated. Never implies arbitrary file reads."
+    }
+  ],
+  "otherCases": [
+    {
+      "id": "A001",
+      "lane": "A1",
+      "scenario": "One authorization attempt, valid Google ID token with correct verified issuer, subject, RS256 signature, aud, expiry, nonce, redirect URI and S256 verifier",
+      "expected": "VERIFIED_IDENTITY"
+    },
+    {
+      "id": "A002",
+      "lane": "A1",
+      "scenario": "Malformed or unsigned identity token",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A003",
+      "lane": "A1",
+      "scenario": "Valid signature but different issuer or audience",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A004",
+      "lane": "A1",
+      "scenario": "Expired ID token / future nbf",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A005",
+      "lane": "A1",
+      "scenario": "Valid signature but missing/wrong nonce, wrong azp for multiple audiences",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A006",
+      "lane": "A1",
+      "scenario": "Concurrent valid callback on same attempt; atomic consume",
+      "expected": "ONE_VERIFIED_ONE_LOGIN_REPLAY"
+    },
+    {
+      "id": "A007",
+      "lane": "A1",
+      "scenario": "Unknown kid, untrusted jku or invalid TLS chain; unavailable JWKS",
+      "expected": "FAIL_CLOSED"
+    },
+    {
+      "id": "A008",
+      "lane": "A1",
+      "scenario": "Wrong browser binding, state or redirect URI",
+      "expected": "LOGIN_REPLAY"
+    },
+    {
+      "id": "A009",
+      "lane": "A2",
+      "scenario": "Second distinct Google subject with same email does not link to existing account",
+      "expected": "NO_IMPLICIT_LINK"
+    },
+    {
+      "id": "A010",
+      "lane": "A2",
+      "scenario": "Concurrent explicit link of same external identity to two users",
+      "expected": "ONE_LINK_ONE_CONFLICT"
+    },
+    {
+      "id": "A011",
+      "lane": "A2",
+      "scenario": "Two first-owner bootstrap attempts with valid proof",
+      "expected": "ONE_OWNER_ONE_CONFLICT"
+    },
+    {
+      "id": "A012",
+      "lane": "A2",
+      "scenario": "First visitor without enrollment proof",
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "A013",
+      "lane": "A2",
+      "scenario": "Use valid invitation twice or in two concurrent requests",
+      "expected": "ONE_MEMBERSHIP_ONE_CONFLICT"
+    },
+    {
+      "id": "A014",
+      "lane": "A2",
+      "scenario": "Unsafe browser request with valid session but bad Origin/CSRF",
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "A015",
+      "lane": "A2",
+      "scenario": "Remove/demote final owner",
+      "expected": "CONFLICT"
+    },
+    {
+      "id": "A016",
+      "lane": "A4",
+      "scenario": "Agent tries to mint grant exceeding delegator current role or scope",
+      "expected": "FORBIDDEN"
+    },
+    {
+      "id": "A017",
+      "lane": "A4",
+      "scenario": "Owner demoted or removed after delegation, before agent message create",
+      "expected": "REVALIDATE_AND_DENY"
+    },
+    {
+      "id": "A018",
+      "lane": "A4",
+      "scenario": "Active service with no restricted-channel access attempts read",
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "A019",
+      "lane": "A4",
+      "scenario": "Active service with explicit scoped restricted-channel access attempts read",
+      "expected": "PERMIT"
+    },
+    {
+      "id": "A020",
+      "lane": "A5",
+      "scenario": "Valid Google ID or Google access token used as MCP bearer",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A021",
+      "lane": "A5",
+      "scenario": "Valid Board AS token but wrong resource audience",
+      "expected": "INVALID_CREDENTIAL"
+    },
+    {
+      "id": "A022",
+      "lane": "A5",
+      "scenario": "Opaque AS credential with inactive introspection or revoked underlying grant",
+      "expected": "REVOKED_CREDENTIAL"
+    },
+    {
+      "id": "A023",
+      "lane": "A5",
+      "scenario": "Unavailable trusted issuer or revocation datastore",
+      "expected": "AUTH_UNAVAILABLE"
+    },
+    {
+      "id": "A024",
+      "lane": "H2",
+      "scenario": "Authenticated user requests attachment bytes for foreign workspace, including range request",
+      "expected": "NOT_FOUND"
+    },
+    {
+      "id": "A025",
+      "lane": "E2/M6",
+      "scenario": "Grant revoked while connected; subsequent replay/live event dispatch",
+      "expected": "CLOSE_BEFORE_PAYLOAD"
+    },
+    {
+      "id": "A026",
+      "lane": "B5",
+      "scenario": "Search across a visible and a foreign workspace row; counts, pagination and snippets",
+      "expected": "ONLY_VISIBLE_ROWS_AND_COUNT"
+    },
+    {
+      "id": "A027",
+      "lane": "C4/E1",
+      "scenario": "Mutation races with grant revocation; commit ordering serialized; denied mutation emits no event",
+      "expected": "SERIAL_ORDER_NO_DENIED_EVENT"
+    },
+    {
+      "id": "A028",
+      "lane": "M3",
+      "scenario": "Stdio invoked with arbitrary user-id parameter but no explicit credential or operator binding",
+      "expected": "AUTH_REQUIRED"
+    }
+  ]
+}
