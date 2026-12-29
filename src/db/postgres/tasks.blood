@@ -1,0 +1,217 @@
+namespace board.db.postgres
+
+// Safe internal task projection. Claim proof digest never appears here.
+@derive(sql.Row)
+pub struct Task {
+    pub root_message_id: str,
+    pub owner_user_id: str,
+    pub by_actor_id: str,
+    pub assigned_actor_id: Option<str>,
+    pub state: str,
+    pub epoch: i64,
+    pub claim_actor_id: Option<str>,
+    pub claim_until_ms: Option<i64>,
+    pub blocked_kind: Option<str>,
+    pub reason: Option<str>,
+    pub result: Option<str>,
+}
+
+// Trusted B4/A3 only. Verify supplied proof via maintained constant-time
+// crypto BEFORE passing the expected digest back to the compare-and-set.
+// No raw token, or ordinary task view with digest, is ever produced.
+@derive(sql.Row)
+pub struct LeaseProof {
+    pub state: str,
+    pub epoch: i64,
+    pub claim_actor_id: Option<str>,
+    pub claim_token_digest: Option<str>,
+    pub claim_until_ms: Option<i64>,
+}
+
+@derive(sql.Row)
+pub struct Dependency {
+    pub depends_on_id: str,
+}
+
+@derive(sql.Row)
+pub struct Dependent {
+    pub task_id: str,
+}
+
+pub fn task(scope:Scope,id:str) -> Option<Task> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Task>(scope,sql"SELECT root_message_id,owner_user_id,by_actor_id,assigned_actor_id,state,epoch,claim_actor_id,claim_until_ms,blocked_kind,reason,result FROM tasks WHERE workspace_id=$ws AND root_message_id=$id")?
+}
+
+pub fn lease_proof(scope:Scope,id:str) -> Option<LeaseProof> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<LeaseProof>(scope,sql"SELECT state,epoch,claim_actor_id,claim_token_digest,claim_until_ms FROM tasks WHERE workspace_id=$ws AND root_message_id=$id")?
+}
+
+pub fn insert_task(scope:Scope,id:str,owner:str,actor:str,state:str,assigned:Option<str>) needs { sql.Db } fails { sql.Error,Error } {
+    if state!="ready" && state!="waiting" { fail Error.InvalidInput }
+    let .Some(m)=message(scope,id)? else { fail sql.Error.NotFound }
+    if m.deleted || m.root_id is .Some(_) { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO tasks(workspace_id,root_message_id,owner_user_id,by_actor_id,state,assigned_actor_id) VALUES($ws,$id,$owner,$actor,$state,$assigned)")?)?
+}
+
+pub fn dependencies(scope:Scope,id:str) -> Vec<Dependency> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    select<Dependency>(scope,sql"SELECT depends_on_id FROM task_dependencies WHERE workspace_id=$ws AND task_id=$id ORDER BY depends_on_id LIMIT 21")?
+}
+
+pub fn dependents(scope:Scope,id:str,after_id:str,limit:i64) -> Vec<Dependent> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Dependent>(scope,sql"SELECT task_id FROM task_dependencies WHERE workspace_id=$ws AND depends_on_id=$id AND task_id>$after_id ORDER BY task_id LIMIT $limit")?
+}
+
+priv fn contains(items:Vec<str>,want:str) -> bool {
+    for s in items.view_of() { if s==want { return true } }
+    false
+}
+
+// bsqlite v0.0.26 does not support recursive CTE. Walk graph under same write
+// lock with a conservative bounded worklist; if traversal would exceed bound,
+// fail closed (no partial acceptance). C2 permits at most 20 edges per task.
+pub fn add_dependency(scope:Scope,id:str,dep:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if id==dep { fail Error.InvalidInput }
+    let .Some(_) = task(scope,id)? else { fail sql.Error.NotFound }
+    let .Some(d)=task(scope,dep)? else { fail sql.Error.NotFound }
+    if d.state=="canceled" { fail Error.InvalidInput }
+    let existing=dependencies(scope,id)?
+    for item in existing.view_of() { if item.depends_on_id==dep { return false } }
+    if existing.len()>=20u64 { fail Error.InvalidInput }
+    let seen:Vec<str>=[]
+    let pending:Vec<str>=[dep.clone()]
+    while pending.len()>0u64 {
+        let .Ok(current)=try pending.pop() else { fail Error.Corrupt }
+        if current==id { fail Error.InvalidInput }
+        if !contains(seen,current) {
+            if seen.len()>=10000u64 { fail Error.InvalidInput }
+            seen.push(current.clone())
+            let edges=dependencies(scope,current)?
+            if edges.len()>20u64 { fail Error.Corrupt }
+            for edge in edges.view_of() { if !contains(seen,edge.depends_on_id) { pending.push(edge.depends_on_id.clone()) } }
+        }
+    }
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO task_dependencies(workspace_id,task_id,depends_on_id) VALUES($ws,$id,$dep)")? == 1
+}
+
+pub fn remove_dependency(scope:Scope,id:str,dep:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM task_dependencies WHERE workspace_id=$ws AND task_id=$id AND depends_on_id=$dep")? == 1
+}
+
+pub fn dependencies_complete(scope:Scope,id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM task_dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.root_message_id=d.depends_on_id WHERE d.workspace_id=$ws AND d.task_id=$id AND t.state<>'completed'")? == 0
+}
+
+priv fn cas_clock(scope:Scope) -> i64 needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=sampled_clock(scope.transaction_id,previous_clock(scope.transaction_id,ws)?)?
+    require_one(execute(scope,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?)?
+    now
+}
+
+priv fn valid_digest(digest:str) -> bool {
+    let bytes:[u8]=digest
+    if bytes.len!=64u64 { return false }
+    for b in bytes { if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)) { return false } }
+    true
+}
+
+priv fn lease_end(now:i64,lease_ms:i64) -> i64 fails { Error } {
+    if lease_ms<30000 || lease_ms>3600000 || now>9223372036854775807-lease_ms { fail Error.InvalidInput }
+    now+lease_ms
+}
+
+// B4 chooses candidate, verifies assignment + actor policy, then calls this
+// CAS under the write lock. Match state/epoch/owner/digest/expiry exactly.
+pub fn claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,lease_ms:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(digest) { fail Error.InvalidInput }
+    let .Some(m)=message(scope,id)? else { fail sql.Error.NotFound }
+    if m.deleted || !dependencies_complete(scope,id)? { return false }
+    let .Some(t)=task(scope,id)? else { fail sql.Error.NotFound }
+    if t.assigned_actor_id is .Some(a) { if a!=actor { return false } }
+    let ws=scope.workspace_id
+    let now=cas_clock(scope)?
+    let until=lease_end(now,lease_ms)?
+    execute(scope,sql"UPDATE tasks SET state='claimed',epoch=epoch+1,claim_actor_id=$actor,claim_token_digest=$digest,claim_until_ms=$until WHERE workspace_id=$ws AND root_message_id=$id AND epoch=${expected.epoch} AND epoch<9223372036854775807 AND state=${expected.state} AND claim_actor_id IS NOT DISTINCT FROM ${expected.claim_actor_id} AND claim_token_digest IS NOT DISTINCT FROM ${expected.claim_token_digest} AND claim_until_ms IS NOT DISTINCT FROM ${expected.claim_until_ms} AND (state='ready' OR (state='claimed' AND claim_until_ms<=$now))")? == 1
+}
+
+// Renew requires exact live owner/epoch/digest AND previously sampled expiry.
+// The caller performs constant-time token verification against lease_proof.
+pub fn renew_claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,lease_ms:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(digest) || expected.state!="claimed" { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=cas_clock(scope)?
+    let until=lease_end(now,lease_ms)?
+    execute(scope,sql"UPDATE tasks SET claim_until_ms=$until WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id=$actor AND claim_actor_id IS NOT DISTINCT FROM ${expected.claim_actor_id} AND claim_token_digest=$digest AND claim_token_digest IS NOT DISTINCT FROM ${expected.claim_token_digest} AND claim_until_ms IS NOT DISTINCT FROM ${expected.claim_until_ms} AND claim_until_ms>$now")? == 1
+}
+
+pub fn finish_claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,new_state:str,result:Option<str>,reason:Option<str>) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(digest) || expected.state!="claimed" { fail Error.InvalidInput }
+    if new_state!="ready" && new_state!="completed" && new_state!="failed" && new_state!="blocked" { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=cas_clock(scope)?
+    execute(scope,sql"UPDATE tasks SET state=$new_state,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL,result=$result,reason=$reason WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id=$actor AND claim_actor_id IS NOT DISTINCT FROM ${expected.claim_actor_id} AND claim_token_digest=$digest AND claim_token_digest IS NOT DISTINCT FROM ${expected.claim_token_digest} AND claim_until_ms IS NOT DISTINCT FROM ${expected.claim_until_ms} AND claim_until_ms>$now")? == 1
+}
+
+pub fn expire_claim(scope:Scope,id:str,expected:LeaseProof) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=cas_clock(scope)?
+    if expected.state!="claimed" { return false }
+    execute(scope,sql"UPDATE tasks SET state='ready',claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS NOT DISTINCT FROM ${expected.claim_actor_id} AND claim_token_digest IS NOT DISTINCT FROM ${expected.claim_token_digest} AND claim_until_ms IS NOT DISTINCT FROM ${expected.claim_until_ms} AND claim_until_ms<=$now")? == 1
+}
+
+pub fn set_task_unclaimed_state(scope:Scope,id:str,expected_state:str,epoch:i64,new_state:str,reason:Option<str>) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if expected_state=="claimed" || new_state=="claimed" { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE tasks SET state=$new_state,reason=$reason WHERE workspace_id=$ws AND root_message_id=$id AND state=$expected_state AND epoch=$epoch AND claim_actor_id IS NULL")? == 1
+}
+
+pub fn assign_task(scope:Scope,id:str,epoch:i64,expected:Option<str>,actor:Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE tasks SET assigned_actor_id=$actor WHERE workspace_id=$ws AND root_message_id=$id AND epoch=$epoch AND assigned_actor_id IS NOT DISTINCT FROM $expected AND assigned_actor_id IS DISTINCT FROM $actor AND state NOT IN ('completed','failed','canceled')")? == 1
+}
+
+// Candidate selection only. B4 must authorize chosen row, confirm dependencies
+// and CAS in SAME writer, never grant merely because it appears in this list.
+pub fn list_ready(scope:Scope,actor:str,authorized_channels:Vec<str>,limit:i64) -> Vec<Task> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    if authorized_channels.len()==0u64 { return [] }
+    if authorized_channels.len()>500u64 { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<Task>(scope,sql"SELECT t.root_message_id,t.owner_user_id,t.by_actor_id,t.assigned_actor_id,t.state,t.epoch,t.claim_actor_id,t.claim_until_ms,t.blocked_kind,t.reason,t.result FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND m.deleted=FALSE AND m.channel_id IN ${sql.list(authorized_channels)} AND (t.state='ready' OR (t.state='claimed' AND t.claim_until_ms<=$now)) AND (t.assigned_actor_id=$actor OR t.assigned_actor_id IS NULL) ORDER BY CASE WHEN t.assigned_actor_id=$actor THEN 0 ELSE 1 END,m.created_ms,t.root_message_id LIMIT $limit")?
+}
+
+// B4 calls only after owner/admin/moderation policy and required domain
+// preconditions are verified. Fencing a claim is an exact CAS, and no secret
+// is returned. The next lease gets a higher epoch.
+pub fn fence_claim(scope:Scope,id:str,expected:LeaseProof,next_state:str,reason:Option<str>) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if expected.state!="claimed" || (next_state!="canceled" && next_state!="blocked") { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let _=cas_clock(scope)?
+    execute(scope,sql"UPDATE tasks SET state=$next_state,reason=$reason,claim_actor_id=NULL,claim_token_digest=NULL,claim_until_ms=NULL WHERE workspace_id=$ws AND root_message_id=$id AND state='claimed' AND epoch=${expected.epoch} AND claim_actor_id IS NOT DISTINCT FROM ${expected.claim_actor_id} AND claim_token_digest IS NOT DISTINCT FROM ${expected.claim_token_digest} AND claim_until_ms IS NOT DISTINCT FROM ${expected.claim_until_ms}")?==1
+}
+
+pub struct TaskFilter {
+    pub state:Option<str>,
+    pub owner:Option<str>,
+    pub actor:Option<str>,
+    pub assigned:Option<str>,
+}
+
+pub fn list_tasks(scope:Scope,authorized_channels:Vec<str>,filter:TaskFilter,after:TimelineKey,limit:i64) -> Vec<Task> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    if authorized_channels.len()==0u64 { return [] }
+    if authorized_channels.len()>500u64 { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<Task>(scope,sql"SELECT t.root_message_id,t.owner_user_id,t.by_actor_id,t.assigned_actor_id,t.state,t.epoch,t.claim_actor_id,t.claim_until_ms,t.blocked_kind,t.reason,t.result FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND m.deleted=FALSE AND m.channel_id IN ${sql.list(authorized_channels)} AND (CAST(${filter.state} AS TEXT) IS NULL OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=$now THEN 'ready' ELSE t.state END)=${filter.state}) AND (CAST(${filter.owner} AS TEXT) IS NULL OR t.owner_user_id=${filter.owner}) AND (CAST(${filter.actor} AS TEXT) IS NULL OR t.by_actor_id=${filter.actor}) AND (CAST(${filter.assigned} AS TEXT) IS NULL OR t.assigned_actor_id=${filter.assigned}) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+}
