@@ -1,0 +1,74 @@
+namespace fixture
+
+// This driver binds synthetic dispatch descriptors ONLY in the test package.
+// Production code contains no fixture handlers or fallback catalog.
+fn object_valid(value: std.json.Value) -> bool { value.is_object() }
+
+fn method(name: str) -> board.mcp.protocol.Method {
+    let v: fn(std.json.Value) -> bool = object_valid
+    board.mcp.protocol.Method {
+        name:name.clone(), handler_key:std.text.concat("fixture/",name),
+        required_scope:"fixture:read",request_schema:std.json.object().finish(),
+        result_schema:std.json.object().finish(),required_capabilities:std.json.object().finish(),
+        validate_params:v,validate_result:v,
+    }
+}
+
+fn full_names() -> Vec<str> {
+    ["tools/list","tools/call","resources/list","resources/templates/list","resources/read","events/list","events/poll","events/stream","skills/list","skills/get"]
+}
+
+fn print_decision(d: board.mcp.protocol.Decision) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match d {
+        .Reply { body,http_status } => {
+            std.sys.Stdio.write_out(std.text.concat(std.json.encode(http_status),"\n"))?
+            std.sys.Stdio.write_out(std.text.concat(body,"\n"))?
+        },
+        .Invoke { method,.. } => {
+            std.sys.Stdio.write_out("invoke\n")?
+            std.sys.Stdio.write_out(std.text.concat(std.json.encode(method.name),"\n"))?
+        },
+        .Ignore => { std.sys.Stdio.write_out("ignore\n")? },
+        .Cancel { .. } => { std.sys.Stdio.write_out("cancel\n")? },
+        .Unauthenticated => { std.sys.Stdio.write_out("unauthenticated\n")? },
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.json.Bad, board.mcp.protocol.InvalidRegistry, board.mcp.protocol.InvalidNotification, NotFound } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { return 64 }
+        let mode = args.get(0)?
+        let visibility = args.get(1)?
+        let input = args.get(2)?
+        let descriptors: Vec<board.mcp.protocol.Method> = []
+        if visibility != "empty" {
+            for name in full_names() { descriptors.push(method(name)) }
+        }
+        let available: Vec<str> = if visibility=="empty" { [] } else if visibility=="partial" { ["tools/list","tools/call"] } else { full_names() }
+        let reg = board.mcp.protocol.registry(move descriptors)?
+        let access = board.mcp.protocol.AccessView { principal_key:"fixture-verified",allowed_methods:available }
+        let decision = board.mcp.protocol.route(board.mcp.protocol.decode(input),reg,access,[])
+        if mode=="route" {
+            print_decision(decision)?
+            return 0
+        }
+        match decision {
+            .Invoke { request,method: m } => {
+                if mode=="complete" && args.len()==4 {
+                    let result = std.json.decode<std.json.Value>(args.get(3)?)?
+                    print_decision(board.mcp.protocol.complete(request,m,result))?
+                    return 0
+                }
+                if mode=="notify" && args.len()==5 {
+                    let params = std.json.decode<std.json.Value>(args.get(4)?)?
+                    let frame = board.mcp.protocol.stream_notification(request,args.get(3)?,params)?
+                    std.sys.Stdio.write_out(std.text.concat(frame,"\n"))?
+                    return 0
+                }
+                65
+            },
+            _=>65,
+        }
+    }
+}

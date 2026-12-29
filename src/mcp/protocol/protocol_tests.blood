@@ -1,0 +1,277 @@
+namespace board.mcp.protocol
+
+fn m1_json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(text)? }
+
+fn m1_call(method: str, id_json: str, extra: str, caps: str) -> str {
+    let a = std.text.concat("{\"jsonrpc\":\"2.0\",\"id\":",id_json)
+    let b = std.text.concat(a,",\"method\":")
+    let c = std.text.concat(b,std.json.encode(method))
+    let d = std.text.concat(c,",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":")
+    std.text.concat(std.text.concat(std.text.concat(std.text.concat(d,caps),"}"),extra),"}}")
+}
+fn m1_access(names: Vec<str>) -> AccessView {
+    AccessView { principal_key:"verified-fixture",allowed_methods:names.clone() }
+}
+fn m1_reply(d: Decision, expected_status: u16) -> std.json.Value fails { std.json.Bad } {
+    match d {
+        .Reply { body,http_status } => {
+            assert http_status == expected_status
+            m1_json(body)?
+        },
+        _ => { assert false; .Null },
+    }
+}
+fn m1_error(d: Decision, code: i64, status: u16) -> std.json.Value fails { std.json.Bad, NotFound } {
+    let v = m1_reply(d,status)?
+    let e = v.get("error")?
+    assert e.get("code")?.as_i64() == .Some(code)
+    assert !has(v,"result")
+    v
+}
+fn m1_valid_object(v: std.json.Value) -> bool { v.is_object() }
+fn m1_validate_tool(v: std.json.Value) -> bool { str_field(v,"name") == .Some("fixture") }
+fn m1_valid_result(v: std.json.Value) -> bool {
+    v.is_object() && str_field(v,"resultType") == .Some("complete")
+}
+fn m1_method(name: str, required_caps: std.json.Value) -> Method {
+    let v: fn(std.json.Value) -> bool = m1_valid_object
+    let tool_validator: fn(std.json.Value) -> bool = m1_validate_tool
+    let r: fn(std.json.Value) -> bool = m1_valid_result
+    Method {
+        name:name.clone(), handler_key:std.text.concat("fixture/",name),
+        required_scope:"fixture:read", request_schema:empty_object(),result_schema:empty_object(),
+        required_capabilities:required_caps.clone(),
+        validate_params:if name == "tools/call" { tool_validator } else { v },
+        validate_result:r,
+    }
+}
+fn m1_names() -> Vec<str> {
+    ["tools/list","tools/call","resources/list","resources/templates/list","resources/read","events/list","events/poll","events/stream","skills/list","skills/get"]
+}
+fn m1_full_registry() -> Registry fails { InvalidRegistry } {
+    let methods: Vec<Method> = []
+    for name in m1_names() { methods.push(m1_method(name,empty_object())) }
+    registry(move methods)?
+}
+
+test "M1 discover is stateless and empty without registered features" {
+    let reg = registry([])?
+    let d = route(decode(m1_call("server/discover","1","","{}")),reg,m1_access(m1_names()),[])
+    let v = m1_reply(d,200)?
+    assert v.get("id")?.as_i64() == .Some(1)
+    let r = v.get("result")?
+    assert r.get("supportedVersions")?.at(0)?.as_str() == .Some(VERSION)
+    assert r.get("capabilities")?.len() == 0
+    assert r.get("cacheScope")?.as_str() == .Some("private")
+    assert r.get("ttlMs")?.as_i64() == .Some(0)
+    assert r.get("resultType")?.as_str() == .Some("complete")
+}
+
+test "M1 discover advertises only authorized complete implemented bundles" {
+    let reg = m1_full_registry()?
+    let req = decode(m1_call("server/discover","\"r\"","","{}"))
+    let v = m1_reply(route(req,reg,m1_access(m1_names()),[]),200)?
+    let caps = v.get("result")?.get("capabilities")?
+    assert caps.get("tools")?.is_object()
+    assert caps.get("resources")?.is_object()
+    let extensions = caps.get("extensions")?
+    assert extensions.get(EVENTS)?.is_object()
+    assert extensions.get(SKILLS)?.is_object()
+    assert !has(caps.get("tools")?,"listChanged")
+    assert !has(caps.get("resources")?,"subscribe")
+    assert !has(extensions.get(SKILLS)?,"directoryRead")
+    assert !has(extensions,"io.modelcontextprotocol/tasks")
+    let reduced = m1_access(["tools/list","tools/call","events/list"])
+    let v2 = m1_reply(route(req,reg,reduced,[]),200)?
+    let caps2 = v2.get("result")?.get("capabilities")?
+    assert caps2.len() == 1
+    assert caps2.get("tools")?.is_object()
+    let c3 = m1_access(["skills/list","skills/get","resources/read"])
+    let v3 = m1_reply(route(req,reg,c3,[]),200)?
+    let caps3 = v3.get("result")?.get("capabilities")?
+    assert caps3.get("resources")?.is_object()
+    assert caps3.get("extensions")?.get(SKILLS)?.is_object()
+    assert !has(caps3.get("extensions")?,EVENTS)
+}
+
+test "M1 registration refuses partial duplicate and unknown method groups" {
+    assert try { registry([m1_method("tools/list",empty_object())])?; false } catch { InvalidRegistry { .. } => true }
+    assert try { registry([m1_method("skills/list",empty_object()),m1_method("skills/get",empty_object())])?; false } catch { InvalidRegistry { .. } => true }
+    assert try { registry([m1_method("tools/list",empty_object()),m1_method("tools/list",empty_object())])?; false } catch { InvalidRegistry { .. } => true }
+    assert try { registry([m1_method("initialize",empty_object())])?; false } catch { InvalidRegistry { .. } => true }
+}
+
+test "M1 parser rejects malformed JSON, batch, duplicate fields and concatenated messages" {
+    let reg = registry([])?
+    let a = m1_access([])
+    for text in ["{","{\"x\":}","{}{}","nullx"] {
+        let v = m1_error(route(decode(text),reg,a,[]),-32700,400)?
+        assert !has(v,"id")
+    }
+    for text in ["[]","null","1","{\"jsonrpc\":\"2.0\",\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}","{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}"] {
+        let v = m1_error(route(decode(text),reg,a,[]),-32600,400)?
+        assert !has(v,"result")
+    }
+    let dup = m1_call("ping","1",",\"x\":{\"a\":2,\"a\":3}","{}")
+    let _ = m1_error(route(decode(dup),reg,a,[]),-32602,400)?
+}
+
+test "M1 version and required metadata failures use normative codes and data" {
+    let reg = registry([])?
+    let a = m1_access([])
+    for text in [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+    ] { m1_error(route(decode(text),reg,a,[]),-32602,400)? }
+    let version = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}"
+    let r = m1_error(route(decode(version),reg,a,[]),-32022,400)?
+    let data = r.get("error")?.get("data")?
+    assert data.get("requested")?.as_str() == .Some("2025-11-25")
+    assert data.get("supported")?.at(0)?.as_str() == .Some(VERSION)
+    for caps in ["null","[]","{\"extensions\":{\"bad\":true}}","{\"sampling\":{\"tools\":[]}}"] {
+        let _ = m1_error(route(decode(m1_call("ping","1","",caps)),reg,a,[]),-32602,400)?
+    }
+}
+
+test "M1 preserves string and large integer IDs and rejects invalid duplicate active IDs" {
+    let reg = registry([])?
+    let a = m1_access([])
+    for id in ["\"escaped\\nstring\"","-24","123456789012345678901234567890"] {
+        let v = m1_reply(route(decode(m1_call("ping",id,"","{}")),reg,a,[]),200)?
+        assert v.get("id")? == m1_json(id)?
+    }
+    for id in ["null","true","{}","1.5","1e2"] {
+        let v = m1_error(route(decode(m1_call("ping",id,"","{}")),reg,a,[]),-32600,400)?
+        assert !has(v,"id")
+    }
+    let active: Vec<RpcId> = [.Integer { value:"1" }]
+    let _ = m1_error(route(decode(m1_call("ping","1","","{}")),reg,a,active),-32600,400)?
+    let _ = m1_reply(route(decode(m1_call("ping","\"1\"","","{}")),reg,a,active),200)?
+    let zero: Vec<RpcId> = [.Integer { value:"0" }]
+    let _ = m1_error(route(decode(m1_call("ping","-0","","{}")),reg,a,zero),-32600,400)?
+}
+
+test "M1 cancellation is scoped to active IDs and notifications are silent" {
+    let reg = registry([])?
+    let a = m1_access([])
+    let active: Vec<RpcId> = [.Text { value:"call-1" }]
+    let req = decode("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"call-1\"}}")
+    assert match route(req,reg,a,active) { .Cancel { id } => same_id(id,.Text {value:"call-1"}), _=>false }
+    assert match route(req,reg,a,[]) { .Ignore=>true,_=>false }
+    for text in [
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":null}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"call-1\",\"reason\":5}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/unknown\"}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{}}",
+    ] { assert match route(decode(text),reg,a,active) { .Ignore=>true,_=>false } }
+}
+
+test "M1 nonregistered and unauthorized methods are indistinguishable and auth fails closed" {
+    let reg = m1_full_registry()?
+    let a = m1_access([])
+    let forbidden = m1_error(route(decode(m1_call("tools/list","1","","{}")),reg,a,[]),-32601,404)?
+    let missing = m1_error(route(decode(m1_call("initialize","1","","{}")),reg,a,[]),-32601,404)?
+    assert forbidden == missing
+    let anon = AccessView { principal_key:"", allowed_methods:m1_names() }
+    assert match route(decode(m1_call("server/discover","1","","{}")),reg,anon,[]) { .Unauthenticated=>true,_=>false }
+}
+
+test "M1 validators and per-request capabilities gate native dispatch" {
+    let caps = m1_json("{\"extensions\":{\"example.com/fixture\":{}}}")?
+    let reg = registry([m1_method("tools/list",empty_object()),m1_method("tools/call",caps)])?
+    let a = m1_access(["tools/list","tools/call"])
+    let good = decode(m1_call("tools/call","1",",\"name\":\"fixture\"","{\"extensions\":{\"example.com/fixture\":{}}}"))
+    assert match route(good,reg,a,[]) {
+        .Invoke { method,request } => method.handler_key=="fixture/tools/call" && request.method=="tools/call",
+        _=>false,
+    }
+    let missing_caps = decode(m1_call("tools/call","2",",\"name\":\"fixture\"","{}"))
+    let e = m1_error(route(missing_caps,reg,a,[]),-32021,400)?
+    assert e.get("error")?.get("data")?.get("requiredCapabilities")? == caps
+    let bad_params = decode(m1_call("tools/call","3",",\"name\":\"wrong\"","{\"extensions\":{\"example.com/fixture\":{}}}"))
+    let _ = m1_error(route(bad_params,reg,a,[]),-32602,400)?
+}
+
+test "M1 cacheable handler results are forced private and immediately stale" {
+    let reg = m1_full_registry()?
+    let a = m1_access(m1_names())
+    let d = route(decode(m1_call("tools/list","\"a\"","","{}")),reg,a,[])
+    match d {
+        .Invoke { request,method } => {
+            let result = m1_json("{\"tools\":[],\"cacheScope\":\"public\",\"ttlMs\":90000,\"resultType\":\"wrong\"}")?
+            let response = m1_reply(complete(request,method,result),200)?
+            let r = response.get("result")?
+            assert r.get("cacheScope")?.as_str()==.Some("private")
+            assert r.get("ttlMs")?.as_i64()==.Some(0)
+            assert r.get("resultType")?.as_str()==.Some("complete")
+            assert r.get("tools")?.is_array()
+            let _ = m1_error(complete(request,method,.Null),-32603,500)?
+        },
+        _=>{assert false},
+    }
+}
+
+test "M1 transport can produce bounded header mismatch and internal errors" {
+    let id: RpcId = .Integer { value:"7" }
+    let v = m1_error(header_mismatch(.Some(id.clone())), -32020,400)?
+    assert v.get("id")?.as_i64()==.Some(7)
+    let _ = m1_error(internal_error(id),-32603,500)?
+}
+
+test "M1 validates metadata key rules and client descriptions without trusting them" {
+    let reg = registry([])?
+    let a = m1_access([])
+    for caps in ["{\"extensions\":{\"fixture\":{}}}","{\"extensions\":{\"9bad/fixture\":{}}}","{\"extensions\":{\"example.com/fixture!\":{}}}"] {
+        let _ = m1_error(route(decode(m1_call("ping","1","",caps)),reg,a,[]),-32602,400)?
+    }
+    let malformed = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"x\"}}}}"
+    let _ = m1_error(route(decode(malformed),reg,a,[]),-32602,400)?
+    let good = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/clientInfo\":{\"name\":\"x\",\"version\":\"1\",\"icons\":[{\"src\":\"https://example.com/a.png\",\"theme\":\"light\",\"sizes\":[\"any\"]}]},\"com.example/identity\":\"not-authority\"}}}"
+    let _ = m1_reply(route(decode(good),reg,a,[]),200)?
+    let bad_key = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{},\"bad_\":1}}}"
+    let _ = m1_error(route(decode(bad_key),reg,a,[]),-32602,400)?
+}
+
+test "M1 request-scoped stream frames and final result bind the original ID" {
+    let reg = m1_full_registry()?
+    let a = m1_access(m1_names())
+    let d = route(decode(m1_call("events/stream","\"stream-id\"",",\"name\":\"fixture.changed\"","{}")),reg,a,[])
+    match d {
+        .Invoke { request,method } => {
+            let params = m1_json("{\"cursor\":\"c1\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":\"wrong\"}}")?
+            let frame = stream_notification(request,"notifications/events/heartbeat",params)?
+            let v = m1_json(frame)?
+            assert !has(v,"id")
+            assert v.get("method")?.as_str()==.Some("notifications/events/heartbeat")
+            assert v.get("params")?.get("_meta")?.get(SUBSCRIPTION)?.as_str()==.Some("stream-id")
+            let final = m1_reply(complete(request,method,empty_object()),200)?
+            assert final.get("id")?.as_str()==.Some("stream-id")
+            assert final.get("result")?.get("_meta")?.get(SUBSCRIPTION)?.as_str()==.Some("stream-id")
+            assert final.get("result")?.len()==2
+            assert try { stream_notification(request,"other",params)?; false } catch { InvalidNotification {} => true }
+            let _ = m1_error(complete(request,method,m1_json("{\"fake\":1}")?),-32603,500)?
+        },
+        _=>{assert false},
+    }
+}
+
+test "M1 event errors carry normative data and never raw upstream errors" {
+    let reg = m1_full_registry()?
+    let a = m1_access(m1_names())
+    let d = route(decode(m1_call("events/poll","3",",\"name\":\"fixture.changed\"","{}")),reg,a,[])
+    match d {
+        .Invoke { request,.. } => {
+            let e = m1_error(handler_failure(request,.UnknownEvent),-32023,404)?
+            assert e.get("error")?.get("data")?.get("kind")?.as_str()==.Some("event")
+            let _ = m1_error(handler_failure(request,.ForbiddenEvent),-32024,403)?
+            let quota = m1_error(handler_failure(request,.EventQuota {limit:.ConcurrentStreams,maximum:.Some(4)}),-32025,429)?
+            assert quota.get("error")?.get("data")?.get("limit")?.as_str()==.Some("concurrentStreams")
+            assert quota.get("error")?.get("data")?.get("max")?.as_u64()==.Some(4)
+            let unsupported = m1_error(handler_failure(request,.UnsupportedDelivery),-32026,400)?
+            assert unsupported.get("error")?.get("data")?.get("feature")?.as_str()==.Some("deliveryMode")
+            assert unsupported.get("error")?.get("data")?.get("value")?.as_str()==.Some("poll")
+        },
+        _=>{assert false},
+    }
+}

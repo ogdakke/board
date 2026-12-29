@@ -24,7 +24,7 @@ jobs:
           blood pkg fetch
           blood --frozen check
           blood --frozen test --engine native
-          blood --frozen lint
+          python3 tests/coordinator/lint_gate.py
           blood --frozen build -o "$RUNNER_TEMP/board"
       - name: Toolchain and concurrent HTTP proof
         run: sh tests/c1/run.sh
@@ -41,7 +41,9 @@ jobs:
       - name: MCP protocol and extension fixtures
         run: |
           "$RUNNER_TEMP/auth-test/bin/pip" install 'jsonschema==4.26.0'
-          "$RUNNER_TEMP/auth-test/bin/python" tests/c6/verify.py
+          "$RUNNER_TEMP/auth-test/bin/python" tests/c6/verify.py --save-schema-dir "$RUNNER_TEMP/mcp-schemas"
+      - name: Native MCP wire fixtures
+        run: PATH="$RUNNER_TEMP/auth-test/bin:$PATH" sh tests/m1/run.sh --schema-dir "$RUNNER_TEMP/mcp-schemas"
       - name: Database contract and native SQLite adapter feasibility
         run: |
           python3 tests/c4/sql_probe.py

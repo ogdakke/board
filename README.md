@@ -22,6 +22,6 @@ Do not deploy yet. Upstream explicitly warns its native crypto/TLS/JWT implement
 
 ## Frontend decision
 
-The coordinator selects Preact 11.3.0, Vite 8.4.6 and TypeScript 7.1.2 with Node 24 for build/test only, as proven by C9. Production assets will be static and served from the native Board service; no Node or Vercel platform runtime is required. See [the design contract](design/v1.md) and [frontend evidence](docs/c9/frontend.md). No user-facing application capabilities are claimed by the design fixtures.
+Daniel selected **React 19**, shadcn/ui and relevant Pierre libraries (including prereleases when tested) for a slim UI. C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Board service will serve the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
 
 The Board OAuth client is separate from any agent's Google Cloud administration OAuth client. The callback will be the configured public HTTPS origin plus `/auth/google/callback` (only explicit C7 loopback development may be HTTP); login requests basic OIDC identity scopes only. Do not register a guessed production origin or commit credentials.
