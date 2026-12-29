@@ -571,6 +571,11 @@ def check_f14_runtime_relation(c,trust,products,related_names):
             "private F14 exact native runtime marker mismatch")
     return toolchain[:-len(suffix)]
 
+def verify_cli_release_marker(toolchain):
+    require(type(toolchain) is str and toolchain.count("; CLI bundle mode=release;")==1 and
+            re.search(r"; CLI bundle mode=release; CLI package SHA256=[0-9a-f]{64}; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?$",toolchain) is not None,
+            "selected CLI installed release bundle provenance missing")
+
 def check_capture(m,c,req,trust,contracts,products):
     fields(c,CAP_FIELDS,"capture")
     require(m.slot==req["captureJob"] and all(c[k]==req[k] for k in
@@ -592,6 +597,7 @@ def check_capture(m,c,req,trust,contracts,products):
     if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback","f14.sqlite.browser.task-lifecycle","f14.postgres.browser.task-lifecycle","f14.sqlite.browser.uncertain-refresh","f14.postgres.browser.uncertain-refresh"} and c["adapterVersion"]=="2":
         require(related_names==({"browser-static","native-expiry-fixture-runtime"} if private_trust(trust) else {"browser-static"}),"selected browser static artifact reference mismatch")
         verify_browser_release_marker(marker,c["backend"],products["browser-static"][1],c["scenario"])
+    if c["client"]=="cli" and c["adapterVersion"]=="2":verify_cli_release_marker(c["traceToolchain"])
     trace=m.file(c["trace"],c["traceSha256"])
     return trace,trace_headers(trace,c,trust,contracts)
 

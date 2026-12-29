@@ -35,7 +35,8 @@ def load(path,db):
   else:require(kind in ('durableReadback','barrier') and pending is None and oid not in complete and r['caller'] is None and r['knowledge'] is None and r['args']=={} and bool(r['observation']),'invalid durable/barrier');complete.add(oid)
  require(pending is None,'unpaired invocation');return rows
 
-def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH):
+def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH,reply_fingerprints=None):
+ reply_fingerprints={} if reply_fingerprints is None else reply_fingerprints
  fields(s,SNAP|({'pgReadback'} if db=='postgres' else set()),'snapshot fields')
  require(s['scope']=='privileged independent delegated message snapshot, not public event delivery' and same(s['authEpoch'],epoch) and same(s['floor'],0) and nat(s['head']) and nat(s['lastWall']) and same(s['channels'],[channel]),'durable scope/epoch/floor/channel')
  if db=='postgres':require(same(s['pgReadback'],PG_READBACK),'invalid independent PG readback')
@@ -56,8 +57,8 @@ def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH):
   fields(e,{'seq','id','kind','channel','actor','occurredMs','subjectType','subject','data','policyMatchesChannel'},'event fields');mid=e['subject'];require(same(e['seq'],i) and pos(e['id']) and e['id'] not in seen and pos(mid) and mid in byid and mid not in subjects and same(e['channel'],channel['id']) and same(e['actor'],22) and e['kind']=='message.created' and e['subjectType']=='message' and same(e['policyMatchesChannel'],True) and nat(e['occurredMs']) and clock<=e['occurredMs']<=s['lastWall'] and same(e['occurredMs'],byid[mid]['createdMs']),'event identity/actor/policy/time');seen.add(e['id']);subjects.add(mid);clock=e['occurredMs'];root=byid[mid]['root'];require(same(e['data'],{'rootId':mid if root is None else root,'parentId':root,'version':1}),'event parent/version mismatch');events.append({'seq':i,'actor':22,'channel':channel['id'],'subject':mid,'kind':'message.created','root':mid if root is None else root,'parent':root,'version':1,'revision':None})
  require(subjects==set(byid),'message/event completeness');receipt=[];keys=set()
  for r in s['receipts']:
-  fields(r,{'actor','digest','key','operation','result'},'receipt fields');k=r['key'];mid=r['result'];require(same(r['actor'],22) and r['operation']=='post.create' and pos(k) and k not in keys and k in key_text and pos(mid) and mid in byid and byid[mid]['root'] is None and r['digest']==receipt_digest(channel['path'],key_text[k]),'wrong delegated receipt fingerprint/actor/result');keys.add(k);receipt.append({'actor':22,'key':k,'result':mid})
- require(len(receipt)<=1,'duplicate receipt');projection=[]
+  fields(r,{'actor','digest','key','operation','result'},'receipt fields');k=r['key'];mid=r['result'];require(same(r['actor'],22) and r['operation']=='post.create' and pos(k) and k not in keys and k in key_text and pos(mid) and mid in byid and ((byid[mid]['root'] is not None and hexsha(reply_fingerprints[k]) and r['digest']==reply_fingerprints[k]) if k in reply_fingerprints else (byid[mid]['root'] is None and r['digest']==receipt_digest(channel['path'],key_text[k]))),'wrong delegated receipt fingerprint/actor/result');keys.add(k);receipt.append({'actor':22,'key':k,'result':mid})
+ require(len(receipt)<=1+len(reply_fingerprints),'duplicate receipt');receipt.sort(key=lambda r:r['key']);projection=[]
  for q in s['searchProjection']:
   fields(q,{'message','channel','terms','updatedMs'},'search fields');mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and same(q['channel'],channel['id']) and same(q['updatedMs'],byid[mid]['createdMs']) and q['terms']==literal_terms(byid[mid]['text']),'invalid search projection');projection.append(mid)
  require(set(projection)==set(byid),'projection completeness');return {'messages':msgs,'events':events,'receipts':receipt,'projection':sorted(projection)}

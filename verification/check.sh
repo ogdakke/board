@@ -68,6 +68,8 @@ python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/task_lifecycle.py --oracle .lake/build/bin/current-lease-replay
+python3 tests/f14-message/cli_task.py --oracle .lake/build/bin/current-lease-replay
+python3 tests/f14-message/cli_message.py --oracle .lake/build/bin/browser-message-replay
 python3 tests/f14-message/browser_task.py --oracle .lake/build/bin/current-lease-replay
 python3 tests/f14-message/mcp_roundtrip.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/stdio_roundtrip.py --oracle .lake/build/bin/message-replay
