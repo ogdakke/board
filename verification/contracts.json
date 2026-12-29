@@ -33,5 +33,23 @@
       "modelRule": "sealedExpiryDenial (known-commit witness version 2, nonShortening only)",
       "historicalRule": "nonShortening with denied rollback"
     }
+  ],
+  "additionalModelPins": [
+    {
+      "lane": "F3",
+      "sourceCommit": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+      "contractSha256": {
+        "C3": "5841baf4ccd496127b8673a9d7e9050a1e26bba43c5883e54d57846569acb8fc"
+      },
+      "scope": "selected delegated credential and read noninterference model; human-only actor directory amendment; no change to earlier C2 witness pins"
+    },
+    {
+      "lane": "F6",
+      "sourceCommit": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+      "contractSha256": {
+        "C8": "3bb275222fac36a08f69fa1261c219969bab6a42554b056a3cc5efe16d66d963"
+      },
+      "scope": "bounded cursor and event delivery against fixed authoritative log; compatible with separately reviewed sealed-expiry catalog amendment; no production/refinement claim"
+    }
   ]
 }

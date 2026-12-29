@@ -1,5 +1,5 @@
 {
-  "status": "combined historical, amended, dependency model and generalized disposition gates pass; actual stored D1/B4 SQLite projected witnesses replayed; no full integrated service/PG proof",
+  "status": "combined historical/amended lease, dependency, selected identity, event delivery models and native SQLite/PG direct adapter exact projections pass; full service/client/event delivery refinement and release gate open",
   "baseline": "be92f53b30857519d9de415345e25e149340851f",
   "componentCommits": {
     "F0": "d30973cacf739a988a46752901c72ffba738fb76",
@@ -15,7 +15,10 @@
     "F2": "df3f3cf9433f1004f4a8b28ab490c17b019b6616",
     "F12Sealed": "e5752e2ca81f3fbeba9744fb3a8a254d03b4f5b0",
     "F16DispositionIndependent": "cc281eff657c5561bfc8f979433601b76607ad71",
-    "F16DispositionDefectBaseline": "a4909289bee9c3158f67fd96920e02e0c677d77c"
+    "F16DispositionDefectBaseline": "a4909289bee9c3158f67fd96920e02e0c677d77c",
+    "F0Prior": "094341470b850aff28c9abd038c37ee835afc828",
+    "F3": "81c0d9b58d221523e6b1fc996eb99b2a0570e4a8",
+    "F13": "a9c4c2305160f534fbfb999086e00c5863075d46"
   },
   "toolchain": "Lean 4.19.0 (6caaee842e94)",
   "sourceSha256": {
@@ -27,16 +30,16 @@
     "Spec/LeaseExplore.lean": "fb0710e3aa1a2e383e946a135216f0e7dd7aa1fe5cd8959170b1c3f2c40b4be7",
     "LeaseReplayMain.lean": "703d61d1c65d4813bef9c6c18bcb05f9d42d7305dc9d9efa5541241ceb8758b0",
     "LeaseExploreMain.lean": "979c5cb0942c3e8b47fb57209862caae06fef6d2d3700b961dd9b64802c2a0ad",
-    "check.sh": "1457b6e0b4a64611a46ca046ad64fb9b2d56c59e12b637e7c588bd40ced87e9f",
-    "proof-inventory.tsv": "029b22e9d41b8f6a6043e9f89a51c1ee85b346b0cccfcbbaf30db9eadedcb575",
+    "check.sh": "fefcc025c453044ccace9e12c16895d4cdedc43544adca0c70a09c53fcb0885e",
+    "proof-inventory.tsv": "e72b019f9c85f63f481c6348837494912c788e94bf8adfa12329147a8596c29e",
     "Challenge.lean": "62bd4654a3a3cd4b605303dc663db60c55358df6e36256669a931016cad0a60c",
     "History.lean": "ebbbbde25076aa1d80206b3e6330603e2bc188f9fa98185ca3c8af3cfab0690d",
-    "Spec.lean": "6db171158123779d15f257a5ed3ad0e56f38e344567fd8da6a03cba740f0ea41",
+    "Spec.lean": "2c084bc3bacac2f6201b7af1a9e751c1b23dee9bcc6927ded18256a8c82ec8c2",
     "F1/Audit.lean": "d601d5baabf78cb50960c8b1fa2520ed1dd9408a63a79d8ffeca866aaa788ab1",
     "Challenge/F16ModelMutants.lean": "3020149881eeb0fe244d2c8cd02f98fda04ba28818745ec95756e08513f1bd01",
     "Challenge/F16Commit.lean": "961a3dd883c9889b6b8333324610527b3ee31f0d10e963cbcdef0444f477ff19",
     "Challenge/F16Inventory.lean": "d655b7b211d84124428a302a85ae9cf659ce1fb3d252a51cbab41971a2e2d1b6",
-    "Spec/Audit.lean": "8dd40a4c9dca91a55d10cdbcbb6468222a92cd2bf2c29a6c132e174536dba6df",
+    "Spec/Audit.lean": "8d042eb263fd333d81f46e1d3b20cf8ebe8a44fec40548869a8e3fb7ccf3df7a",
     "History/Search.lean": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
     "History/Main.lean": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c",
     "History/Check.lean": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
@@ -48,8 +51,8 @@
     "tests/f12/validate.lean": "1fc8a6ff9a534119500ab03f268adf60609ea95b4862666665ed7bca8df187ee",
     "tests/f0/examples.lean": "b3aae7d62ef2dcda0b3f1556223886202ffa9149c3e08891715e6a12c7f5dcc7",
     "Spec/Leases/Examples.lean": "b2052ca5fde31e55cfc2a68eceaee7076409d1ed19b6262ff2d0c81d1d57b325",
-    "contracts.json": "05d552a7baf2d73dc65ecdf0b9f13421a37bf1eeb84c13663264d6f8e17fff21",
-    "lakefile.toml": "16ea0d2bd63add83f5e1f36cc26ede3ed2e455edb05a434252b0008ce48914ee",
+    "contracts.json": "5161dbc9b825698d3e3bca7885340242a021003884e1c410e2f4cd504eff6a3c",
+    "lakefile.toml": "61a33ddaf407cac4eec4191c9e251b1e74a477709e20503f9c95aacf9ef707e7",
     "SealedLeaseReplayMain.lean": "05a037f908cc542984e3284664db8cbafa9dab1521178019b4587aea7902d191",
     "F1/SealedExpiryAudit.lean": "508c1119888b5ea3665415891a6645a484ee242f045e47cc0248742e16a3d539",
     "Challenge/F16AmendedReplay.lean": "c729e53f5c5acee7cde4c9030059fcd54760d0c808d7d9bcdd5813f6bb5324a5",
@@ -69,7 +72,19 @@
     "tests/disposition/Fixtures.lean": "b9da636f29f100ab1cc86587e6b094e2e6856a671cde11714e128416c6de02ca",
     "tests/disposition/check.py": "de53c376de3f20e061f2fa8bdb5a03d3403d91a1fdf6382fcd56dace18969f54",
     "tests/disposition/strict-json.py": "b1951ed59d2626bbe8f16ae2bafd6c467a6639d16071cf5fb63d7833658ac4c3",
-    "tests/f12/replay-sealed.py": "778d85dfb2883cded9f72a829b0de4b8fbfffaaaff37ab8355f15990849cffe2"
+    "tests/f12/replay-sealed.py": "778d85dfb2883cded9f72a829b0de4b8fbfffaaaff37ab8355f15990849cffe2",
+    "Spec/Delivery.lean": "8e288465b6ec20630e26eefe81b09b5d1b9dbdc440d2d3256038711d0293ab44",
+    "Spec/Identity.lean": "c0e40a5abca7aae60f375d84d0313c4929ab251d7a2e36b7b0ac646edc96356c",
+    "tests/f6/Audit.lean": "9bae2f155b87a08e8ec65f2d8594348df16461af1d39fe0fde35da117a58c023",
+    "tests/f3/Fixtures.lean": "18bfe2c14ac9a59fcc96956a19176b7bd033ebe14d91d2db8dd8f3fa8d73d5ef",
+    "tests/f3/OracleMain.lean": "c983a0ee79ea864ba3aa024094c260de928bf4812039f6a4d5c466e53bd5f8b1",
+    "tests/f3/Audit.lean": "daa20527a9d4692f2d34bcc3ffb7730836e89e4572b8674eb0af36faa4244a31",
+    "Spec/Delivery/Examples.lean": "7018fd7ba59f22d09f7c18c7b5f120f708c82d91867429759e1cadf8d23c63bc",
+    "Spec/Identity/Replay.lean": "3b2342878dca70a828e3d0eb6d8db494dc22afeb175a224afdd60397a27c86b0",
+    "tests/f13-replay.py": "a020316ea0e70d4a8e12daf56280c47371c32a7cd704c0d5bfa3b256fafa55b8",
+    "tests/f3/check.sh": "0a554b32295ff4a836df712b91fc340d8dc522dce105f569708c682420718889",
+    "tests/f3/check.py": "639a6c817ad91e1438abac37ffde9b8817fccb902fdf932a4340dea26062fdac",
+    "tests/f6/proof-inventory.tsv": "aa7a16bbb1bebee8d1eddda4a8fbab45d4d59c2f8b0435bdc74043199330ffba"
   },
   "binarySha256": {
     "lease-replay": "3a953649d862a2e9f232b4b03773b4733b78ab8627b6f69cdccd055a11fe7f4b",
@@ -77,7 +92,7 @@
     "sealed-lease-replay": "ddf858b1da608031a24aa31205b89223781377653020329340122d2a8f50a700",
     "disposition-replay": "a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29"
   },
-  "namedAxiomReports": 281,
+  "namedAxiomReports": 412,
   "approvedFoundationalAxioms": [
     "propext",
     "Quot.sound"
@@ -165,5 +180,37 @@
     "independentControls": 79,
     "independentPriorBaseline": "48/55, 7 accepted-invalid duplicate fields",
     "independentPatched": "55/55 frozen +12 numeric/depth +12 common entrypoint"
+  },
+  "f3": {
+    "namedReports": 47,
+    "strictOracleCases": 47,
+    "scope": "selected delegated current authority and visible get/search projection model; not production trust boundary"
+  },
+  "f6": {
+    "namedReports": 84,
+    "general": 49,
+    "reachableControls": 35,
+    "scope": "fixed log ordered bounded queue/current auth, acknowledged no-skip and FIFO; actual event delivery capture NOT_RUN"
+  },
+  "f13": {
+    "productSha": "e556e7663284e07bf9598735b622b7b4d881d35d",
+    "binarySha256": "204171c4e52de233bf123406c1c05fdb4feea3dafdd3ec576e173df15ffb8b14",
+    "traceCount": 3,
+    "records": 80,
+    "knownV2Witnesses": 2,
+    "generalDispositionCandidateSteps": 5,
+    "knownReplay": "accepted both; legacy version/retag rejected",
+    "actualConcurrentHistory": "28 raw records, real race/SQLSTATE 40001 injection/post-commit response loss and recovery; F11 replay NOT_RUN; direct native B4/D2 PostgreSQL test adapter not full service/H1/MCP",
+    "filesSha256": {
+      "manifest.json": "ff4df40dd32fca853b70f755a45fefc41bbdc97cbaabd3907bea6a1a9bf72a0b",
+      "oracle-results.json": "9a3c933ab43156dd0cc02c1ec046ae04181ce00927841e861053f0a50f02c5b2",
+      "sealed-expiry.disposition.witness.json": "9b93d78127683a004f6720c0c9bc1e07c84597c0213c39db79ee37e047f35f26",
+      "sealed-expiry.jsonl": "7741f3cdffcdff3e02b6a6183426048bc8f166c1a8257a5e40edb069a2b26738",
+      "cas-crossing.jsonl": "adcb1139918691b76d064e59d67be3dbe3eb1c35d729cc66a3787c247ea531f4",
+      "sealed-expiry.witness.json": "8007f035d33fbf7e1fcd972c83b41bb02c794c121350515ca6d8c31277f05bc7",
+      "real-race-and-loss.jsonl": "ad05c1cbf6e42f9b44f78094ce789b00ba8da9e84937e4d4b5444e2dfce4d7a5",
+      "disposition-results.json": "82bf99807a9056313e5bd4604d144bf0a7eecedbc88ffaa89751b7cf8d217b78",
+      "cas-crossing.witness.json": "8eb32f009e2ebe8daa62af741556974f3c465d956a47c844082b46225e2bcd5b"
+    }
   }
 }

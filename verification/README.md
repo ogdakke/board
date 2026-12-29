@@ -122,3 +122,8 @@ the prior Lean parser, which silently replaced duplicate fields. See
 [disposition parser notes](tests/disposition/README.md) for precise accepted
 grammar and regression bounds. Model contracts and valid v1/v2 witness data
 are unchanged; previous binary hashes identify historical evidence only. [Independent follow-up](evidence/f16-disposition-independent/README.md) preserved all seven initial failures and passed 79/79 after correction.
+
+## Added domains
+
+[F3 delegated identity](tests/f3/README.md) and [F6 bounded delivery](tests/f6/README.md)
+are separate checked models, not implementation proofs. [F13 actual native PostgreSQL B4/D2 capture](Capture/Postgres/README.md) adds two exact known-v2 and one generalized disposition replay; the concurrent race/response-loss raw history remains unreplayed.

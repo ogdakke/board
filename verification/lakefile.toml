@@ -29,3 +29,7 @@ root = "DispositionReplayMain"
 
 [[lean_lib]]
 name = "F2"
+
+[[lean_lib]]
+name = "F3Fixtures"
+roots = ["tests.f3.Fixtures"]
