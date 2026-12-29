@@ -1,0 +1,110 @@
+namespace board.db.sqlite
+
+// These are trusted S3 metadata rows, NOT public attachment responses.
+// Never pass object_key/checksum/owner metadata to an unauthorized client.
+@derive(sql.Row)
+pub struct Attachment {
+    pub attachment_id: str,
+    pub owner_actor_id: str,
+    pub channel_id: str,
+    pub message_id: Option<str>,
+    pub object_key: str,
+    pub name: str,
+    pub media_type: str,
+    pub expected_size: Option<i64>,
+    pub expected_checksum: Option<str>,
+    pub size: Option<i64>,
+    pub checksum: Option<str>,
+    pub status: str,
+    pub expires_ms: i64,
+    pub created_ms: i64,
+}
+
+pub struct UploadIntent {
+    pub attachment_id: str,
+    pub owner_actor_id: str,
+    pub channel_id: str,
+    pub object_key: str,
+    pub name: str,
+    pub media_type: str,
+    pub expected_size: Option<i64>,
+    pub expected_checksum: Option<str>,
+    pub expires_ms: i64,
+}
+
+pub fn attachment(scope:Scope,id:str) -> Option<Attachment> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Attachment>(scope,sql"SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM attachments WHERE workspace_id=$ws AND attachment_id=$id")?
+}
+
+pub fn attached_to(scope:Scope,message_id:str,limit:i64) -> Vec<Attachment> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Attachment>(scope,sql"SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM attachments WHERE workspace_id=$ws AND message_id=$message_id AND status='attached' ORDER BY attachment_id LIMIT $limit")?
+}
+
+pub fn create_upload_intent(scope:Scope,intent:UploadIntent) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    if intent.expires_ms<=now || !valid_object_key(intent.object_key) { fail Error.InvalidInput }
+    if intent.expected_checksum is .Some(hash) { if !valid_digest(hash) { fail Error.InvalidInput } }
+    require_one(execute(scope,sql"INSERT INTO attachments(workspace_id,attachment_id,owner_actor_id,channel_id,object_key,name,media_type,expected_size,expected_checksum,status,expires_ms,created_ms) VALUES($ws,${intent.attachment_id},${intent.owner_actor_id},${intent.channel_id},${intent.object_key},${intent.name},${intent.media_type},${intent.expected_size},${intent.expected_checksum},'pending',${intent.expires_ms},$now)")?)?
+}
+
+// Only call after successful trusted storage verification AND policy
+// revalidation. Unknown outcome without trusted expected digest cannot settle.
+pub fn finalize_upload(scope:Scope,id:str,actor:str,key:str,size:i64,checksum:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(checksum) || size<0 { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE attachments SET size=$size,checksum=$checksum,status='staged' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending' AND expires_ms>$now AND (expected_size IS NULL OR expected_size=$size) AND (expected_checksum IS NULL OR expected_checksum=$checksum)")? == 1
+}
+
+pub fn link_attachment(scope:Scope,id:str,actor:str,message_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(m)=message(scope,message_id)? else { fail sql.Error.NotFound }
+    if m.deleted { return false }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE attachments SET message_id=$message_id,status='attached' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND channel_id=${m.channel_id} AND status='staged' AND expires_ms>$now")? == 1
+}
+
+// Mark only nonattached records unreachable. S3/O2 must coordinate durable
+// GC, readers and a backup barrier before deleting object bytes.
+pub fn orphan_upload(scope:Scope,id:str,actor:str,expected_status:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if expected_status!="pending" && expected_status!="staged" { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE attachments SET status='orphan' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND status=$expected_status AND message_id IS NULL")? == 1
+}
+
+priv fn valid_object_key(key:str) -> bool {
+    let bs:[u8]=key
+    let prefix:[u8]="objects/v1/"
+    if bs.len!=46u64 { return false }
+    for i in 0u64..prefix.len { if bs[i]!=prefix[i] { return false } }
+    if bs[13]!=47u8 || bs[11]!=bs[14] || bs[12]!=bs[15] { return false }
+    for i in 14u64..46u64 {
+        let b=bs[i]
+        if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)) { return false }
+    }
+    true
+}
+
+pub fn orphan_expired_upload(scope:Scope,id:str,expected_status:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if expected_status!="pending" && expected_status!="staged" { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE attachments SET status='orphan' WHERE workspace_id=$ws AND attachment_id=$id AND status=$expected_status AND message_id IS NULL AND expires_ms<=$now")?==1
+}
+
+pub fn orphan_uploads(scope:Scope,after_id:str,limit:i64) -> Vec<Attachment> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Attachment>(scope,sql"SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM attachments WHERE workspace_id=$ws AND status='orphan' AND message_id IS NULL AND attachment_id>$after_id ORDER BY attachment_id LIMIT $limit")?
+}
+
+// Only call after object deletion has settled and coordinated O2 barrier
+// permits deletion. The scope does not itself perform network/filesystem I/O.
+pub fn mark_deleted_object(scope:Scope,id:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE attachments SET status='deleted' WHERE workspace_id=$ws AND attachment_id=$id AND object_key=$key AND status='orphan' AND message_id IS NULL")?==1
+}
