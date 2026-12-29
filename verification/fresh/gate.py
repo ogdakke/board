@@ -308,6 +308,13 @@ def product_index(build,policy):
                     "native mutant fixture artifact kind mismatch")
             require(len({row["sha256"],base[0]["sha256"],runtime[0]["sha256"],release[0]["sha256"]})==4,
                     "mutant confused with baseline, release or runtime")
+    # Artifact extraction may reset executable modes to 0644. Restore the
+    # owner execute bit only after all product bytes, kinds and mutation
+    # bindings have been verified. This is external evidence, not checkout
+    # or unverified executable content.
+    for row,path in out.values():
+        if row["kind"] in {"native-release","native-mutant","native-fixture-baseline","lean-oracle"}:
+            path.chmod(0o700)
     return out
 
 def check_ref(products,ref,sha,kind=None):

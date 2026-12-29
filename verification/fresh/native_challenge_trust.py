@@ -8,13 +8,15 @@ import re
 p=argparse.ArgumentParser()
 p.add_argument("--out",type=Path,required=True)
 p.add_argument("--join",action="store_true")
+p.add_argument("--product",action="store_true")
+p.add_argument("--proof",action="store_true")
 a=p.parse_args()
 assert os.environ.get("GITHUB_ACTIONS")=="true"
 run=int(os.environ["GITHUB_RUN_ID"]);attempt=int(os.environ["GITHUB_RUN_ATTEMPT"])
 d={"candidate":os.environ["GITHUB_SHA"],"repository":os.environ["GITHUB_REPOSITORY"],
    "runId":run,"runAttempt":attempt,"artifacts":{}}
 assert d["repository"]=="ogdakke/plasma" and re.fullmatch("[0-9a-f]{40}",d["candidate"])
-for slot in ("build","challenge") if a.join else ("build",):
+for slot in ("build",)+(("challenge",) if a.join else ())+(("product",) if a.product else ())+(("proof",) if a.proof else ()):
     prefix=slot.upper()
     archive=os.environ[prefix+"_ARCHIVE"].removeprefix("sha256:")
     manifest=os.environ[prefix+"_MANIFEST"]

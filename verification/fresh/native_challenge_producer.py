@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -14,8 +15,8 @@ import gate as g
 
 CASE="native-expiry-comparator-mutant"
 IDS=("native-release","native-expiry-fixture-baseline","native-expiry-fixture-runtime",CASE)
-JOBS={"build":"fresh-build","challenge":"fresh-challenge"}
-DIAGNOSTIC_REF="refs/heads/verify/native-comparator-binding-ci"
+JOBS={"build":"fresh-build","challenge":"fresh-challenge","product":"fresh-product","proof":"fresh-proof"}
+DIAGNOSTIC_REF="refs/heads/verify/native-product-binding-ci"
 
 class PartialRun(g.GitHubRun):
     """Reuse exact authenticated artifact/job metadata verification. The
@@ -44,15 +45,68 @@ def common(checkout,slot,trust):
                 checkoutSha=trust["candidate"],runId=trust["runId"],runAttempt=trust["runAttempt"],
                 repository=trust["repository"],jobName=JOBS[slot],contracts=contracts,pins=pins,toolchain=tools,status="pass")
 
-def policy(checkout):
+def policy(checkout,models=None):
     full=g.read_json(checkout/"verification/fresh/policy.json")
-    return {"requiredBuildProducts":{a:full["requiredBuildProducts"][a] for a in IDS},
-            "requiredChallenges":{CASE:full["requiredChallenges"][CASE]}}
+    # Staging is intentionally the partial native-only challenge. Main
+    # requires every registered independent challenge and actual Lean oracle.
+    if models is None: models=os.environ.get("GITHUB_REF")=="refs/heads/main"
+    build={a:full["requiredBuildProducts"][a] for a in IDS}
+    if models:build.update({k:v for k,v in full["requiredBuildProducts"].items() if v in ("lean-oracle","browser-static")})
+    return {"requiredBuildProducts":build,
+            "requiredChallenges":full["requiredChallenges"] if models else {CASE:full["requiredChallenges"][CASE]}}
 
 def write(path,d):
     with path.open("x",encoding="utf-8") as f:json.dump(d,f,sort_keys=True);f.write("\n")
 
-def product_manifest(checkout,root,trust):
+def merge_lean_fragment(checkout,root,fragment,m,trust,metadata):
+    # The artifact descriptor is built from direct fresh-proof needs outputs,
+    # never from the downloaded fragment. Verify provider run/job/name/digest.
+    g.fields(metadata,{"artifactId","archiveSha256","manifestSha256"},"trusted Lean fragment output")
+    g.require(g.is_nat(metadata["artifactId"]) and metadata["artifactId"]>0 and
+              g.is_sha(metadata["archiveSha256"]) and g.is_sha(metadata["manifestSha256"]),
+              "invalid Lean fragment trust")
+    ci=g.GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+    ci.verify({"jobName":"fresh-proof","artifactId":metadata["artifactId"],
+               "name":f"plasma-lean-products-{trust['runId']}-{trust['runAttempt']}",
+               "archiveSha256":metadata["archiveSha256"]})
+    path=g.under(fragment,"lean-products.json");g.check_sha(path,metadata["manifestSha256"])
+    row=g.read_json(path);g.fields(row,(g.COMMON-{"jobName"})|{"products"},"Lean fragment")
+    g.require(row["kind"]=="lean-products" and all(row[k]==m[k] for k in g.COMMON-{"jobName","kind"}),
+              "Lean fragment candidate/run/pins mismatch")
+    expected={n for n,kind in policy(checkout,models=True)["requiredBuildProducts"].items() if kind=="lean-oracle"}
+    entries=g.obj(row["products"],"Lean fragment products")
+    g.require(expected and set(entries)==expected and not (set(entries)&set(m["products"])),
+              "Lean fragment required oracle inventory differs")
+    dest=root/"oracles";dest.mkdir(mode=0o700)
+    for name,e in entries.items():
+        g.fields(e,{"path","kind","sha256"},"Lean product")
+        g.require(e["kind"]=="lean-oracle" and e["path"]=="oracles/"+name,"unexpected Lean product path/kind")
+        src=g.under(fragment,e["path"]);g.check_sha(src,e["sha256"])
+        target=dest/name
+        with src.open("rb") as f,target.open("xb") as out:shutil.copyfileobj(f,out)
+        target.chmod(0o700);g.check_sha(target,e["sha256"])
+        m["products"][name]=e
+
+def merge_browser_fragment(checkout,root,fragment,m,trust,metadata):
+    # Independent provider metadata + direct needs, then UI owner's strict
+    # actual release Chromium/static archive verifier. No diagnostic receipt.
+    import browser_static
+    g.fields(metadata,{"artifactId","archiveSha256","manifestSha256"},"trusted browser fragment output")
+    g.require(g.is_nat(metadata["artifactId"]) and metadata["artifactId"]>0 and
+              g.is_sha(metadata["archiveSha256"]) and g.is_sha(metadata["manifestSha256"]),
+              "invalid browser fragment trust")
+    ci=g.GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+    ci.verify({"jobName":"fresh-browser-build","artifactId":metadata["artifactId"],
+               "name":f"plasma-browser-products-{trust['runId']}-{trust['runAttempt']}",
+               "archiveSha256":metadata["archiveSha256"]})
+    path=g.under(fragment,"browser-products.json");g.check_sha(path,metadata["manifestSha256"])
+    archive=g.under(fragment,"web.tar")
+    row=browser_static.verify_fragment(path,archive,{k:m[k] for k in browser_static.CTX})
+    g.require("browser-static" not in m["products"],"duplicate browser product")
+    with archive.open("rb") as f,(root/"web.tar").open("xb") as target:shutil.copyfileobj(f,target)
+    g.check_sha(root/"web.tar",row["sha256"]);m["products"]["browser-static"]=row
+
+def product_manifest(checkout,root,trust,lean_fragment=None,browser_fragment=None):
     files={IDS[0]:"native-release",IDS[1]:"baseline",IDS[2]:"libpq.so.5",IDS[3]:"mutant"}
     kinds=policy(checkout)["requiredBuildProducts"]
     rows={a:{"kind":kinds[a],"path":p,"sha256":g.digest(g.under(root,p))} for a,p in files.items()}
@@ -61,6 +115,17 @@ def product_manifest(checkout,root,trust):
                       mutationId="sqlite-finish-inclusive-expiry",sourcePatch="comparator.patch",
                       sourcePatchSha256=g.digest(g.under(root,"comparator.patch")))
     m=common(checkout,"build",trust);m["products"]=rows
+    if os.environ.get("GITHUB_REF")=="refs/heads/main":
+        g.require(lean_fragment is not None,"main build requires actual Lean fragment")
+        meta={"artifactId":int(os.environ["LEAN_ID"]),"archiveSha256":os.environ["LEAN_ARCHIVE"].removeprefix("sha256:"),
+              "manifestSha256":os.environ["LEAN_FRAGMENT"]}
+        merge_lean_fragment(checkout,root,lean_fragment,m,trust,meta)
+        g.require(browser_fragment is not None,"main build requires actual browser fragment")
+        browser_meta={"artifactId":int(os.environ["BROWSER_ID"]),"archiveSha256":os.environ["BROWSER_ARCHIVE"].removeprefix("sha256:"),
+                      "manifestSha256":os.environ["BROWSER_FRAGMENT"]}
+        merge_browser_fragment(checkout,root,browser_fragment,m,trust,browser_meta)
+    else:
+        g.require(lean_fragment is None and browser_fragment is None,"diagnostic cannot reuse release fragments")
     g.product_index(g.Manifest("build",root,{},m),policy(checkout))
     write(root/"manifest.json",m)
 
@@ -73,33 +138,39 @@ def load(checkout,root,trust,slots):
     products=g.product_index(manifests["build"],policy(checkout))
     # actions/download-artifact does not preserve executable modes; exact
     # bytes have already been independently authenticated and checked.
-    for ident in (IDS[0],IDS[1],IDS[3]):products[ident][1].chmod(0o700)
+    for ident,(row,path) in products.items():
+        if ident in (IDS[0],IDS[1],IDS[3]) or row["kind"]=="lean-oracle":path.chmod(0o700)
     return manifests,products
 
 def challenge(checkout,root,out,trust):
     ms,products=load(checkout,root,trust,("build",))
-    req=policy(checkout)["requiredChallenges"][CASE]
-    handler=g.under(checkout,req["handler"])
+    rules=policy(checkout)["requiredChallenges"]
     out.mkdir(mode=0o700)
-    input_path=out/"challenge-input.json"
-    subprocess.run([sys.executable,str(handler),"--emit",str(input_path)],check=True,timeout=10)
-    r=dict(id=CASE,kind=req["kind"],expectedReason=req["reason"],observedReason=req["reason"],
-           verdict="rejected",artifact=req["artifact"],artifactSha256=products[CASE][0]["sha256"],
+    rows=[]
+    for ident,req in rules.items():
+        handler=g.under(checkout,req["handler"])
+        input_path=out/(ident+".json")
+        subprocess.run([sys.executable,str(handler),"--case",ident,"--emit",str(input_path)],check=True,timeout=10)
+        rows.append(dict(id=ident,kind=req["kind"],expectedReason=req["reason"],observedReason=req["reason"],
+           verdict="rejected",artifact=req["artifact"],artifactSha256=products[req["artifact"]][0]["sha256"],
            input=input_path.name,inputSha256=g.digest(input_path),handler=req["handler"],
-           handlerSha256=g.digest(handler),command="actual independent bound baseline and mutant rerun")
-    m=common(checkout,"challenge",trust);m["cases"]=[r]
-    # The claimed reason is not evidence until the actual registered handler
-    # reruns with independently verified artifact/runtime and source patch.
+           handlerSha256=g.digest(handler),command="actual independent registered challenge rerun"))
+    m=common(checkout,"challenge",trust);m["cases"]=rows
+    # Claimed reasons are not evidence until all actual registered handlers
+    # rerun against independent artifacts with exact inputs and source binding.
     result=g.check_challenge(checkout,g.Manifest("challenge",out,{},m),policy(checkout),products,ms["build"])
-    g.require(result[CASE]["verdict"]=="rejected","native mutation not rejected")
+    g.require(set(result)==set(rules) and all(v["verdict"]=="rejected" for v in result.values()),"independent challenge incomplete")
     write(out/"manifest.json",m)
 
 def join(checkout,root,out,trust):
-    ms,products=load(checkout,root,trust,("build","challenge"))
+    main=os.environ.get("GITHUB_REF")=="refs/heads/main"
+    slots=("build","challenge","proof") if main else ("build","challenge")
+    ms,products=load(checkout,root,trust,slots)
     verdict=g.check_challenge(checkout,ms["challenge"],policy(checkout),products,ms["build"])
     result={"candidate":trust["candidate"],"runId":trust["runId"],"runAttempt":trust["runAttempt"],
             "nativeComparator":verdict[CASE],"scope":"instrumented native fixture",
-            "fullReleaseGate":"not-evaluated"}
+            "independentChallenges":verdict,"fullReleaseGate":"not-evaluated"}
+    if main:result["proof"]=g.check_proof(checkout,ms["proof"])
     write(out,result);print(json.dumps(result,sort_keys=True))
 
 def main():
@@ -108,6 +179,8 @@ def main():
     p.add_argument("--checkout",type=Path,required=True)
     p.add_argument("--artifacts",type=Path,required=True)
     p.add_argument("--out",type=Path)
+    p.add_argument("--lean-fragment",type=Path)
+    p.add_argument("--browser-fragment",type=Path)
     p.add_argument("--trusted-input",type=Path)
     a=p.parse_args()
     try:
@@ -117,7 +190,11 @@ def main():
         g.require(not root.is_relative_to(checkout),"artifact root must be external")
         g.require(os.environ.get("GITHUB_REF") in ("refs/heads/main",DIAGNOSTIC_REF),"unexpected diagnostic ref")
         if a.mode=="build":
-            product_manifest(checkout,root,trust)
+            fragment=a.lean_fragment.resolve(strict=True) if a.lean_fragment else None
+            if fragment:g.require(not fragment.is_relative_to(checkout),"Lean fragment must be external")
+            browser=a.browser_fragment.resolve(strict=True) if a.browser_fragment else None
+            if browser:g.require(not browser.is_relative_to(checkout),"browser fragment must be external")
+            product_manifest(checkout,root,trust,fragment,browser)
         else:
             g.require(a.out is not None and a.trusted_input is not None,"missing independent inputs")
             trusted=g.read_json(a.trusted_input)

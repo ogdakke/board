@@ -314,6 +314,12 @@ class GateTests(unittest.TestCase):
         self.f.policy["requiredChallenges"]["invalid"].pop("artifact");self.blocked("unexpected independent challenge artifact")
     def test_wrong_mutation_reason(self):
         self.f.manifests["challenge"]["cases"][1]["observedReason"]="other";self.f.seal("challenge");self.blocked("intended reason")
+    def test_verified_executable_modes_restored(self):
+        for name in ("native-release","sealed-lease-replay","fixture-baseline","mutant"):
+            (self.f.root/"build"/name).chmod(0o600)
+        self.f.evaluate()
+        for name in ("native-release","sealed-lease-replay","fixture-baseline","mutant"):
+            self.assertEqual((self.f.root/"build"/name).stat().st_mode & 0o777,0o700)
     def test_mutant_wrong_baseline_kind(self):
         self.f.products["mutant"]["baselineProduct"]="native-release";self.f.seal("build")
         self.blocked("fixture artifact kind mismatch")

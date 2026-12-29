@@ -167,3 +167,126 @@ its tested producer steps will be folded into the shared optimized workflow
 without duplicating the release build. Registration does not supply missing
 fresh manifests; full gate remains blocked until all independent producer
 roles run on the same release revision with complete evidence.
+
+### Optimized workflow convergence and actual provider producer
+
+The bound comparator producer now reuses the already optimized native
+release and libpq from the same-run native-root-build artifact (verified
+artifact ID/direct needs bundle digest, candidate, run/attempt, member
+hashes and loader). No second root optimized compilation. It compiles
+only the independent instrumented baseline and mutant, verifies the
+fixture libpq bytes equal the root runtime, and retains the existing
+native-comparator-fixture mandatory main status as an all-success
+aggregate. The old one-job fixture workflow remains on pull requests;
+main no longer runs both duplicate fixture-build workflows.
+
+The independently scoped fresh-product producer executes exactly four
+actual release-native provider cases in explicit single mode: SQLite
+local/S3 and PostgreSQL local/S3. It authenticates the same build artifact
+and exact runtime, validates actual disposable PostgreSQL 18.7 and
+SeaweedFS 4.59, and runs the existing provider test script with isolated
+scratch and synthetic signed Google fixture. The historical default
+provider fixture modes are unchanged: the existing PG/S3 shared-mode
+single-server smoke remains in the root suite. The new single-mode
+cases do not imply the separate two-shared-server, backup/restore,
+live Google, Q1–Q6 or other QA cases. Each actual successful marker is
+verified and only the four safe categorical summaries are retained.
+The independent product join authenticates both producer manifests and
+rechecks the exact case IDs, release artifact reference, fixed command,
+case count and summary bytes. It never outputs a full release verdict.
+
+### Main-only genuine proof and Lean product convergence
+
+The main workflow can now use the separately implemented F0 producer
+instead of recompiling the historical verification suite in a duplicate
+job. `fresh-proof` installs the exact pinned Lean toolchain, runs the
+existing complete model/historical proof gate with pure named audit,
+then packs the actual policy-required Lean oracles from that same
+checked-out build. Upload only `manifest.json` and `audit.txt` as proof
+artifact; the private regression log is not uploaded. The oracle fragment
+is a distinct artifact of the same successful job. The previous
+`lean-verification` check remains a mandatory aggregate, and non-main
+pushes/pull requests still use its original commands.
+
+On main, `fresh-build` authenticates the oracle fragment directly from
+the trusted fresh-proof needs ID, archive digest and fragment digest;
+it verifies the successful provider job, same run/S/attempt, exact
+contract and compiler/Lean pins, all required oracle IDs, exact file
+paths and each binary hash, rejecting duplicates or missing/extra
+products. It copies only the verified actual binaries into the partial
+build artifact. It still lacks browser-static and container-oci; this
+is NOT a complete build manifest for release.
+
+The main challenge producer and its separate join require all four
+actual independently authored challenges: three model witnesses against
+the same-run current-lease-replay, plus the instrumented native
+baseline/mutant/runtime binding. The join also authenticates the
+independent proof artifact and checks the named kernel audit. No
+caller-asserted or synthetic proof manifest, historical fixture retag,
+or local diagnostic Lean fragment is accepted. The narrow temporary
+staging workflow deliberately remains native/product-only; the F0
+proof producer refuses non-main release manifests. These source-level
+main-only proof integration/fragments have been boundary-tested, not
+yet rerun in actual exact-S main CI. Ten synthetic fragment controls
+cover exact product copy, wrong candidate/attempt, missing/extra/
+duplicate products, changed paths, tampered bytes and provider metadata
+rejection. Full release gate remains open.
+
+### Explicit formal-release dispatch (strictly fail closed)
+
+The separate `formal_release_gate` manual dispatch input on the main-only
+coordinator workflow runs the real available producer jobs and a distinct
+`formal-release-gate` job. Ordinary main pushes and pull requests do not
+execute that deliberately fail-closed full verdict. The formal join
+constructs trusted input solely from successful real direct needs outputs,
+downloads each exact artifact ID and checks provider metadata. Missing,
+failed or malformed producer outputs remain absent; no placeholder
+manifest, fake case or historical replay can satisfy them. The real
+`verification/fresh/gate.py` runs unchanged in its strict main-only
+candidate context and writes an explicit blocked/pass verdict with
+nonzero exit on blocked; it confirms origin/main still equals S. No
+deployment or release publication. The current workflow has only actual
+build/proof/product/challenge roles, and the formal gate must remain red
+until the other required producers, products and cases are independently
+implemented and their fresh artifacts pass. No raw evidence is uploaded.
+
+Artifact download may clear executable modes; product-index verification
+now restores owner-only execution mode solely after exact bytes and
+native mutation/kind bindings have passed. Full gate remains strict.
+Five independent synthetic trust-input tests and one additional mode
+restoration check pass; actual formal main dispatch is not yet run.
+
+### Rebased tested workflow and browser artifact producer
+
+Exact source-only staging candidate
+`a6ca0a4fdf74461146bf510342c553b29f8eb443` passed all seven selected
+actual jobs in [CI run 52551677675](https://github.com/ogdakke/plasma/actions/runs/52551677675).
+One optimized native root build was restored by fresh-build, instrumented
+baseline/mutant were independently authenticated and rerun through
+challenge and join, all four actual provider tests passed in single mode,
+and a separate product join authenticated both producer manifests and
+rechecked all four exact sanitized summaries. The provider verdict was
+`requiredCases=4, fullReleaseGate=not-evaluated`. This was a historical
+staging revision; current main reruns the newly corrected PostgreSQL
+fixture readiness and added limiter TCP test. Current provider wrapper
+preserves the previous root provider test default modes.
+
+In addition to proof/Lean artifacts, main fresh-build now independently
+authenticates the UI producer's actual browser-static archive via exact
+direct needs ID/archive/fragment digest and GitHub same-run metadata.
+The fragment verifier checks exact candidate/run/attempt/contracts/pins,
+actual pinned browser runtime, deterministic archive SHA/static tree
+and counts; the aggregator copies only the verified actual web.tar
+product. Local diagnostic browser runtime is explicitly rejected as
+release fragment. The existing actual root browser QA remains unchanged:
+it is not claimed to exercise the newly aggregated release archive.
+Release browser QA and same-run F14 captures must instead consume that
+exact archive; converge the historical duplicate static compile only
+after actual release browser producer/consumer verification.
+
+This increment includes the tested public admission TCP check in the
+existing mcp-sqlite root-binary lane (no extra native compile). Source
+fragment/proof/formal dispatch controls pass locally; actual combined
+proof/browser producer CI and formal dispatch require the current main
+run. No OCI product or missing capture/replay role is invented; full
+release remains blocked.
