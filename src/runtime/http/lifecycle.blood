@@ -1,0 +1,399 @@
+namespace board.runtime.http
+
+// Reserve these IDs globally; the native router rejects duplicate IDs.
+pub const LIVE_ROUTE: u32 = 4294967293u32
+pub const READY_ROUTE: u32 = 4294967294u32
+
+pub struct Limits {
+    pub bind: u32 = http.LOOPBACK,
+    pub port: u16 = 8080u16,
+    pub shutdown_ms: u64 = 20_000u64,
+    pub max_request_bytes: u64 = 33_554_432u64,
+    pub max_header_bytes: u64 = 32_768u64,
+    pub request_ms: u64 = 30_000u64,
+    pub stream_idle_ms: u64 = 60_000u64,
+    pub max_connections: u64 = 16u64,
+    pub max_operations: u64 = 8u64,
+    pub readiness_max_age_ms: u64 = 20_000u64,
+}
+
+@derive(Copy, std.Eq)
+pub enum LimitError { Invalid }
+
+pub fn Limits.valid(l: Limits) -> bool {
+    l.port > 0u16 &&
+    l.shutdown_ms >= 1_000u64 && l.shutdown_ms <= 120_000u64 &&
+    l.max_request_bytes >= 1024u64 && l.max_request_bytes <= 67_108_864u64 &&
+    l.max_header_bytes >= 1024u64 && l.max_header_bytes <= 65_536u64 &&
+    l.request_ms >= 1_000u64 && l.request_ms <= 300_000u64 &&
+    l.stream_idle_ms >= 5_000u64 && l.stream_idle_ms <= 3_600_000u64 &&
+    l.max_connections > 0u64 && l.max_connections <= 256u64 &&
+    l.max_request_bytes * l.max_connections <= 536_870_912u64 &&
+    l.max_operations > 0u64 && l.max_operations <= l.max_connections &&
+    l.readiness_max_age_ms > 0u64 && l.readiness_max_age_ms <= 20_000u64
+}
+
+pub fn Limits.native(l: Limits) -> http.ServerConfig fails { LimitError } {
+    if !l.valid() { fail LimitError.Invalid }
+    http.ServerConfig {
+        addr: l.bind, port: l.port, reuseport: false,
+        max_conns: l.max_connections,
+        tick_ms: .Some(100u64),
+        drain_ms: l.shutdown_ms,
+        config: http.Config {
+            max_body: l.max_request_bytes,
+            max_head: l.max_header_bytes,
+            max_headers: 128u64,
+            max_chunked_wire: l.max_request_bytes * 2u64 + 65_536u64,
+            idle_ms: l.request_ms,
+            read_progress_ms: l.request_ms,
+            write_ms: l.stream_idle_ms,
+            linger_ms: 100u64,
+            linger_max_bytes: 4096u64,
+            max_requests: 100u64,
+            queue_at_cap: false,
+        },
+    }
+}
+
+// A producer reports actual completion of all required checks; this state
+// never becomes ready from elapsed time or from a listener binding alone.
+@derive(Copy, std.Eq)
+pub enum Phase { Starting, Serving, Draining, Stopped, Failed }
+
+@derive(Copy)
+pub struct Snapshot {
+    pub phase: Phase,
+    pub checked_at_ns: Option<u64>,
+    pub dependencies_ok: bool,
+    pub admitted: u64,
+    pub drain_started_ns: Option<u64>,
+    pub forced: bool,
+}
+
+priv struct State {
+    phase: Phase = .Starting,
+    checked_at_ns: Option<u64> = .None,
+    dependencies_ok: bool = false,
+    admitted: u64 = 0u64,
+    drain_started_ns: Option<u64> = .None,
+    forced: bool = false,
+    max_operations: u64,
+    max_age_ns: u64,
+    drain_ns: u64,
+    stream_idle_ms: u64,
+}
+
+pub struct Control {
+    priv inner: std.sync.Shared<std.sync.Mutex<State>>,
+}
+
+pub fn Control.new(l: Limits) -> Control fails { LimitError } {
+    if !l.valid() { fail LimitError.Invalid }
+    Control { inner: std.sync.Shared.new(std.sync.Mutex.new(State {
+        max_operations: l.max_operations,
+        max_age_ns: l.readiness_max_age_ms * 1_000_000u64,
+        drain_ns: l.shutdown_ms * 1_000_000u64,
+        stream_idle_ms: l.stream_idle_ms,
+    })) }
+}
+
+pub fn Control.share(c: Control) -> Control {
+    Control { inner: std.sync.Shared.share(c.inner) }
+}
+
+pub fn Control.release(move c: Control) {
+    let Control { inner } = move c
+    std.sync.Shared.release_with(move inner, |move m: std.sync.Mutex<State>| {
+        let _ = std.sync.Mutex.into_inner(move m)
+    })
+}
+
+pub fn Control.snapshot(c: Control) -> Snapshot {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> Snapshot {
+        std.sync.Mutex.with(m, |mut s: State| -> Snapshot {
+            Snapshot {
+                phase: s.phase, checked_at_ns: s.checked_at_ns,
+                dependencies_ok: s.dependencies_ok, admitted: s.admitted,
+                drain_started_ns: s.drain_started_ns, forced: s.forced,
+            }
+        })
+    })
+}
+
+// Only call after a bounded complete verification of the configured DB/schema,
+// storage, auth and registration (false on any failure). A successful check
+// while Starting does NOT authorize service traffic.
+pub fn Control.report(c: Control, ok: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| {
+        std.sync.Mutex.with(m, |mut s: State| {
+            if s.phase is .Starting || s.phase is .Serving {
+                s.checked_at_ns = .Some(now)
+                s.dependencies_ok = ok
+            }
+        })
+    })
+}
+
+priv fn State.ready(s: State, now: u64) -> bool {
+    if !(s.phase is .Serving) || !s.dependencies_ok { return false }
+    let at = s.checked_at_ns ?? return false
+    now >= at && now - at <= s.max_age_ns
+}
+
+pub fn Control.ready(c: Control) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool { s.ready(now) })
+    })
+}
+
+// Call only after all startup phases and real routes/adapters have registered.
+pub fn Control.start_serving(c: Control) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool {
+            if !(s.phase is .Starting) || !s.dependencies_ok { return false }
+            let at = s.checked_at_ns ?? return false
+            if now < at || now - at > s.max_age_ns { return false }
+            s.phase = .Serving
+            true
+        })
+    })
+}
+
+// No leases are acquired during head handling; native Exchange.on_close is
+// not called for requests whose body never completes.
+pub fn Control.try_admit(c: Control) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool {
+            if !s.ready(now) || s.admitted >= s.max_operations { return false }
+            s.admitted += 1u64
+            true
+        })
+    })
+}
+
+pub fn Control.finish(c: Control) {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| {
+        std.sync.Mutex.with(m, |mut s: State| {
+            if s.admitted > 0u64 { s.admitted -= 1u64 } else {
+                // Invariant violation fails closed instead of wrapping a count.
+                s.phase = .Failed
+                s.dependencies_ok = false
+            }
+        })
+    })
+}
+
+// Drain is terminal; neither late checks nor a second request extend it.
+pub fn Control.begin_drain(c: Control) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool {
+            if s.phase is .Starting || s.phase is .Serving {
+                s.phase = .Draining
+                s.dependencies_ok = false
+                s.drain_started_ns = .Some(now)
+                true
+            } else { false }
+        })
+    })
+}
+
+pub fn Control.force(c: Control) {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| {
+        std.sync.Mutex.with(m, |mut s: State| { s.forced = true })
+    })
+}
+
+pub fn Control.drain_expired(c: Control) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool {
+            let at = s.drain_started_ns ?? return false
+            now < at || now - at >= s.drain_ns
+        })
+    })
+}
+
+pub fn Control.request_stop(c: Control, h: http.ServerHandle) needs { std.sys.Clock } {
+    let _ = c.begin_drain()
+    h.shutdown()
+}
+
+pub fn Control.finish_shutdown(c: Control, clean_listener: bool, workers_in_flight: u64) -> u8 {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> u8 {
+        std.sync.Mutex.with(m, |mut s: State| -> u8 {
+            let timed_out = s.forced || s.admitted != 0u64 || workers_in_flight != 0u64
+            if timed_out {
+                s.phase = .Failed
+                return 75u8
+            }
+            if !clean_listener || !(s.phase is .Draining) {
+                s.phase = .Failed
+                return 70u8
+            }
+            s.phase = .Stopped
+            0u8
+        })
+    })
+}
+
+priv fn health_reply(status: u16, body: str) -> http.Response {
+    http.Response {
+        status, content_type: "application/json",
+        headers: if status == 503u16 { "Cache-Control: no-store\r\nRetry-After: 1\r\n" } else { "Cache-Control: no-store\r\n" },
+        body: http.Body.Text(body.clone()),
+    }
+}
+
+priv fn unavailable() -> http.Response {
+    health_reply(503u16, "{\"state\":\"not_ready\"}")
+}
+
+// A producer uses the same absolute budget for DB and storage calls; a
+// mutation already committing must follow C4's uncertain-result semantics.
+pub fn remaining_ns(meta: http.RequestMeta, timeout_ns: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if meta.cancelled || now < meta.start_ns || now - meta.start_ns >= timeout_ns { return 0u64 }
+    timeout_ns - (now - meta.start_ns)
+}
+
+priv fn deadline_ok(meta: http.RequestMeta, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+    remaining_ns(meta, timeout_ns) > 0u64
+}
+
+pub fn Control.sse_config(c: Control, cfg: http.SseConfig) -> http.SseConfig {
+    let idle = std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> u64 {
+        std.sync.Mutex.with(m, |mut s: State| -> u64 { s.stream_idle_ms })
+    })
+    let heartbeat_cap = idle / 2u64
+    http.SseConfig {
+        max_queue_bytes: if cfg.max_queue_bytes == 0u64 || cfg.max_queue_bytes > 262_144u64 { 262_144u64 } else { cfg.max_queue_bytes },
+        heartbeat_ms: if cfg.heartbeat_ms == 0u64 || cfg.heartbeat_ms > heartbeat_cap { heartbeat_cap } else { cfg.heartbeat_ms },
+        write_timeout_ms: if cfg.write_timeout_ms == 0u64 || cfg.write_timeout_ms > idle { idle } else { cfg.write_timeout_ms },
+    }
+}
+
+priv fn managed_outcome(c: Control, move outcome: http.Outcome) -> http.Outcome {
+    match move outcome {
+        .Sse { head, config, flight } => .Sse { head: move head, config: c.sse_config(config), flight },
+        .Upgrade { .. } => .Reply(http.Response.status(501u16)),
+        .Pipe { .. } => .Reply(http.Response.status(501u16)),
+        other => move other,
+    }
+}
+
+// Route-specific producers remain responsible for authentication/authorization,
+// finite transaction deadlines and cleanup. This gate adds no identity.
+pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: u64): http.Exchange needs { http.Exchange, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut b)?
+        b.add_with_plan(.Get, "/health/live", LIVE_ROUTE, http.BodyPlan.Discard)?
+        b.add_with_plan(.Get, "/health/ready", READY_ROUTE, http.BodyPlan.Discard)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.route_id == LIVE_ROUTE || req.route_id == READY_ROUTE { return .Proceed }
+        if !handle.is_ready() || !control.ready() || !deadline_ok(meta, request_timeout_ns) {
+            return .Reply(unavailable())
+        }
+        http.Exchange.check_head(meta, req)
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if req.route_id == LIVE_ROUTE {
+            return .Reply(health_reply(200u16, "{\"state\":\"live\"}"))
+        }
+        if req.route_id == READY_ROUTE {
+            return .Reply(if handle.is_ready() && control.ready() {
+                health_reply(200u16, "{\"state\":\"ready\"}")
+            } else { unavailable() })
+        }
+        // An offloaded Worker route must never fall back to blocking this reactor.
+        if meta.body_plan is .Worker { return .Reply(unavailable()) }
+        if !handle.is_ready() || !deadline_ok(meta, request_timeout_ns) || !control.try_admit() {
+            return .Reply(unavailable())
+        }
+        defer control.finish()
+        managed_outcome(control, http.Exchange.handle(meta, mut req, body))
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if meta.route_id != LIVE_ROUTE && meta.route_id != READY_ROUTE {
+            http.Exchange.on_send(meta, mut head)
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        // Producer receives the close callback even when this gate aborts.
+        if !handle.is_ready() || !control.ready() { return .Abort }
+        let before = out.len()
+        let step = http.Exchange.pull(meta, flight, mut out)
+        if out.len() > before + 65_536u64 { return .Abort }
+        step
+    }
+
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if meta.route_id != LIVE_ROUTE && meta.route_id != READY_ROUTE {
+            http.Exchange.on_close(meta, reason)
+        }
+    }
+    ..
+}
+
+// MUST be provided around WorkerPool.run for every producer with Worker routes.
+// A worker may have completed its transport after the reactor closed: it still
+// holds the operation count until its actual handler exits.
+pub layer WorkerGate(control: Control, handle: http.ServerHandle, request_timeout_ns: u64): http.WorkerHandler needs { http.WorkerHandler, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if !handle.is_ready() || !deadline_ok(meta, request_timeout_ns) || !control.try_admit() {
+            return .Reply(unavailable())
+        }
+        defer control.finish()
+        managed_outcome(control, http.WorkerHandler.handle(meta, mut req, body))
+    }
+}
+
+// Run on a dedicated task with its own local Signals layer. The coordinator MUST
+// open a mask-keeper watcher before worker creation (see native fixture). This
+// task opens its own watcher because SignalWatcher is linear/non-Shareable.
+// Do not use BoundServer.run_on_signals; this is the only signal consumer.
+// The coordinator marks finish_shutdown only after actual worker and provider
+// cleanup. On deadline or a distinct second signal, exit the PROCESS nonzero,
+// rather than reporting unknown transactions as committed.
+pub fn supervise(c: Control, h: http.ServerHandle, watcher: std.sys.SignalWatcher) needs {
+    std.sys.Clock, std.sys.Signals, std.sys.Process
+} {
+    loop {
+        let state = c.snapshot()
+        if state.phase is .Stopped || state.phase is .Failed { return }
+        if state.phase is .Draining && c.drain_expired() {
+            c.force()
+            std.sys.Process.exit(75u8)
+            return
+        }
+        let maybe = try std.sys.Signals.wait(watcher, .Some(25_000_000u64))
+        match maybe {
+            .Ok(.Some(_)) => {
+                if c.begin_drain() {
+                    h.shutdown()
+                } else {
+                    c.force()
+                    std.sys.Process.exit(75u8)
+                    return
+                }
+            },
+            .Ok(.None) => (),
+            .Err(_) => {
+                c.request_stop(h)
+                c.force()
+                std.sys.Process.exit(75u8)
+                return
+            },
+        }
+    }
+}
