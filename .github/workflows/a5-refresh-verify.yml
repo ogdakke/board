@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [migration]
+        lane: [a5-http, a5-durable, migration]
     env:
       BLOOD_TOOLCHAIN: local
       BLOOD_JOBS: "1"
