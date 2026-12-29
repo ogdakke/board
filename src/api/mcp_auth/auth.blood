@@ -148,7 +148,7 @@ priv fn digest(review:board.auth.mcp.Review) -> str needs {board.auth.trust.Nati
     try {board.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn new_review(c:Config,review:board.auth.mcp.Review,p:board.auth.accounts.Principal) -> str needs {board.auth.trust.Native} fails {Error} {
-    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v1",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
+    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v2",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
     try {board.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn open_review(c:Config,raw:str) -> Seal needs {board.auth.trust.Native} fails {Error} {
@@ -200,7 +200,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
         let constraint=if choice.channel_ids is .Some(ids) {"${ids.len()} restricted channels"} else {"all otherwise accessible channels"}
         body.push("<option value=\"${i}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)} (${constraint})</option>")
     }
-    body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Access expires within one hour or sooner if the grant ends.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form><script src=\"/oauth/consent.js\" defer></script>")
+    body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Each access token expires within one hour. This client may renew the same permissions for up to 30 days or until the chosen grant ends, whichever comes first. You can revoke the grant at any time.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form><script src=\"/oauth/consent.js\" defer></script>")
     html(200u16,body,callback_origin(query)?)
 }
 priv struct Form {review:str,query:str,choice:str,decision:str,csrf:str}
@@ -227,7 +227,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     let p=board.api.admin.authenticate_form(c.admin,req,f.csrf)?
     let proof=open_review(c,f.review)?
     let now=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> i64 {board.db.sqlite.global_now(g)})?
-    if proof.purpose!="board-mcp-consent-v1"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
+    if proof.purpose!="board-mcp-consent-v2"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
     let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
     let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}

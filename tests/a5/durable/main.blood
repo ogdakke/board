@@ -189,6 +189,22 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
         "mcp_token"=>{
             let o=empty();o.oauth=.Some(board.auth.mcp.token_durable(mcp,mc,need(input.oauth_input)?)?);o
         },
+        // Fixture ONLY: inject a real commit-time failure after the actual
+        // PG migration guard has verified the clean catalog. No product hook.
+        "mcp_token_commit_loss"=>{
+            let id=sql.Db.begin(.Immediate)?
+            let closed=false
+            defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+            if sql.Db.dialect()==.Postgres {
+                let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE FUNCTION a5_abort_refresh_commit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NEW; END;'",[],0u64)?
+                let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE CONSTRAINT TRIGGER a5_refresh_commit_loss AFTER UPDATE ON mcp_oauth_refresh_tokens DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.consumed_ms IS NOT NULL) EXECUTE FUNCTION a5_abort_refresh_commit()",[],0u64)?
+            } else {
+                let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TABLE a5_refresh_commit_fixture(code TEXT REFERENCES mcp_oauth_refresh_families(code_digest) DEFERRABLE INITIALLY DEFERRED)",[],0u64)?
+                let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TRIGGER a5_refresh_commit_loss AFTER UPDATE ON mcp_oauth_refresh_tokens WHEN NEW.consumed_ms IS NOT NULL BEGIN INSERT INTO a5_refresh_commit_fixture VALUES('nonexistent'); END",[],0u64)?
+            }
+            sql.Db.commit(id)?;closed=true
+            let o=empty();o.oauth=.Some(board.auth.mcp.token_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
         "mcp_revoke"=>{
             let o=empty();o.oauth=.Some(board.auth.mcp.revoke_durable(mcp,mc,need(input.oauth_input)?)?);o
         },
@@ -265,6 +281,7 @@ priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Out
                 sql.Error.Timeout => error_output("TEST_SQL_TIMEOUT"),
                 board.workspaces.Error.AuthUnavailable => error_output("TEST_B1_AUTH_UNAVAILABLE"),
                 board.auth.policy.AuthError.AuthUnavailable => error_output("TEST_A3_AUTH_UNAVAILABLE"),
+                board.db.sqlite.Error.CommitUnknown => error_output("COMMIT_UNKNOWN"),
                 board.db.sqlite.Error.Corrupt => error_output("TEST_D1_CORRUPT"),
                 board.db.sqlite.Error.InvalidInput => error_output("TEST_D1_INVALID_INPUT"),
                 _=>error_output("AUTH_UNAVAILABLE"),

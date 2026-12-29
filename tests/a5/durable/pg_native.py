@@ -1,5 +1,5 @@
 """Re-run the same native A5 integration suite on disposable PG18.7 TLS/SCRAM.
-D3 guard verifies actual shipped v2 for every independent request. No user DSN,
+D3 guard verifies actual shipped v3 for every independent request. No user DSN,
 no seeded bearer. Credentials supplied via the fixture process stdin only.
 """
 import importlib.util,json,os,secrets,subprocess,sys,tempfile,unittest
@@ -40,7 +40,7 @@ class PgOAuth(base.DurableOAuth):
                 db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
         self.addCleanup(cleanup)
         self.assert_ok(self.call("init"))
-        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres")])
+        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres"),(3,"postgres")])
         self.assertFalse(self.db.exists())
     def call(self,action,**kw):
         payload=json.dumps(dict(action=action,config=fixture.CONFIG,mcp_helper=base.HELPER,pg=self.pg,**kw))
