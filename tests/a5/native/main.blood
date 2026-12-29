@@ -1,0 +1,35 @@
+namespace a5_probe
+
+// TEST ONLY: isolated preview fixture, not a production authority or store.
+priv layer Fixture: board.auth.mcp.Store {
+    fn call(operation: str, arguments: std.json.Value) -> Option<std.json.Value> {
+        let answer = match operation {
+            "begin" | "commit" | "rollback" => "null",
+            "clock" => "2000000000",
+            "client" => "{\"client_id\":\"fixture-client\",\"display_name\":\"Fixture\",\"redirect_uris\":[\"http://127.0.0.1:8765/callback\"],\"scopes\":[\"board:read\"],\"active\":true}",
+            _ => return .None,
+        }
+        try { .Some(std.json.Value.parse(answer)?) } catch { _ => .None }
+    }
+    fn abort() {}
+}
+priv fn run_probe(args: Vec<str>, input: std.json.Value) -> str needs { std.sys.Process, board.auth.mcp.Store } fails { board.auth.mcp.Error } {
+    let installation = board.auth.mcp.Installation { python: args[0].clone(), helper: args[1].clone() }
+    let config = board.auth.mcp.Config { origin: "https://board.danielwargh.com", local_development: false, token_ttl: 3600u64 }
+    let op = if args[2] == "metadata" { board.auth.mcp.Operation.ResourceMetadata } else { board.auth.mcp.Operation.Preview }
+    let value = board.auth.mcp.invoke(installation,config,op,input)?
+    value.encode()
+}
+pub fn main() -> u8 fails { std.sys.IoError, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4u64 { return 64u8 }
+        let data = std.sys.Stdio.read_all_bytes(131072u64)?
+        let input = std.json.Value.parse_bytes(data.view_of())?
+        let result = if args[3] == "fixture" {
+            provide { Fixture } { try { run_probe(args,input)? } catch { _ => "AUTH_UNAVAILABLE" } }
+        } else { provide { board.auth.mcp.Store.Unavailable } { try { run_probe(args,input)? } catch { _ => "AUTH_UNAVAILABLE" } } }
+        std.sys.Stdio.write_out(result)?
+        0u8
+    }
+}
