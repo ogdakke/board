@@ -8,16 +8,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-mkdir -p "$tmp/fixture" "$tmp/vendor/libpq/include/postgresql" "$tmp/vendor/libpq/lib"
-cp -R "$root/src" "$tmp/"
-rm "$tmp/src/runtime/server.blood"
-cp "$root/tests/d2-runtime/main.blood" "$tmp/src/main.blood"
-cp "$root/package.blood" "$root/package.lock" "$tmp/"
-for h in libpq-fe.h postgres_ext.h pg_config_ext.h; do cp "$B5_LIBPQ_INCLUDE/$h" "$tmp/vendor/libpq/include/postgresql/$h"; done
-cp -L "$B5_LIBPQ_LIBRARY" "$tmp/vendor/libpq/lib/libpq.so"
-ln -s libpq.so "$tmp/vendor/libpq/lib/libpq.so.5"
-cp "$root/src/auth/google/helper.py" "$tmp/fixture/provider.py"
-cp "$root/tests/a2/helper_fixture.py" "$tmp/fixture/helper_fixture.py"
+sh "$root/tests/fixture-runtime.sh" "$root" "$tmp" "$root/tests/d2-runtime/main.blood" "$B5_LIBPQ_INCLUDE" "$B5_LIBPQ_LIBRARY"
 (cd "$tmp"; blood pkg fetch; blood --frozen check --all-errors; blood --frozen build --dev --opt 0 --lto off -o "$tmp/b5")
 export LD_LIBRARY_PATH="$tmp/vendor/libpq/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" B5_NATIVE="$tmp/b5" B5_AUTH_HELPER="$tmp/fixture/helper_fixture.py" PYTHONDONTWRITEBYTECODE=1
 # Stock SQL oracle is separately labeled; execute native signed H1 on both.

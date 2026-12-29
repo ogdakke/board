@@ -10,20 +10,9 @@ export PYTHONDONTWRITEBYTECODE=1
 export BLOOD_JOBS=${BLOOD_JOBS:-1}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
-mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/fixture" "$TMP/vendor/include/postgresql" "$TMP/vendor/lib"
-cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$ROOT/src/auth/agents" "$ROOT/src/auth/mcp" "$TMP/src/auth/"
-cp -R "$ROOT/src/db/sqlite" "$ROOT/src/db/migrate" "$ROOT/src/db/postgres" "$TMP/src/db/"
-cp -R "$ROOT/src/workspaces" "$ROOT/src/messages" "$ROOT/src/tasks" "$ROOT/src/interactions" "$TMP/src/"
-mkdir -p "$TMP/src/events" "$TMP/src/mcp"; cp -R "$ROOT/src/events/log" "$TMP/src/events/"; cp -R "$ROOT/src/mcp/protocol" "$ROOT/src/mcp/tools" "$TMP/src/mcp/"
-cp "$ROOT/tests/m4/main.blood" "$TMP/src/main.blood"
-cp "$ROOT/tests/m4/package.blood" "$ROOT/tests/m4/package.lock" "$TMP/"
-cp "$ROOT/src/auth/google/helper.py" "$TMP/fixture/provider.py"
-cp "$ROOT/tests/a2/helper_fixture.py" "$TMP/fixture/helper_fixture.py"
-for h in libpq-fe.h postgres_ext.h pg_config_ext.h; do cp "$INCLUDE/$h" "$TMP/vendor/include/postgresql/$h"; done
-cp -L "$LIB" "$TMP/vendor/lib/libpq.so"
-ln -s libpq.so "$TMP/vendor/lib/libpq.so.5"
+sh "$ROOT/tests/fixture-runtime.sh" "$ROOT" "$TMP" "$ROOT/tests/m4/main.blood" "$INCLUDE" "$LIB"
 (cd "$TMP"; blood pkg fetch; blood --frozen check --all-errors; blood --frozen build --dev --opt 0 --lto off -o "$TMP/m4")
-export LD_LIBRARY_PATH="$TMP/vendor/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$TMP/vendor/libpq/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export A5_HELPER="$ROOT/src/auth/mcp/helper.py"
 "$PYTHON" "$ROOT/tests/m4/test_native.py" "$TMP/m4" "$TMP/fixture/helper_fixture.py" "$PYTHON"
 if test -n "${D2_PG_NATIVE:-}"; then

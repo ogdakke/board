@@ -1,0 +1,98 @@
+name: Recovered native provider fixtures
+on:
+  push:
+    branches: [main, swarm/integration]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [attachment, search, mcp-http, event-delivery, a5-http, a5-durable, delegated-tools, pg-domain, pg-driver]
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same verified pinned public archive cache as the root workflow.
+      # Default restore-only: the main root build is the only cache writer.
+      - uses: ./.github/actions/pinned-blood
+      - name: Verified maintained libpq (reuse existing runner installation)
+        run: |
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so.5" >> "$GITHUB_ENV"
+      - name: Pinned disposable PostgreSQL 18.7 TLS/SCRAM provider
+        run: |
+          mkdir -p "$RUNNER_TEMP/pg-fixture"
+          curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
+          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
+          tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
+          node "$RUNNER_TEMP/pg-fixture/package/scripts/hydrate-symlinks.js"
+          echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
+      - name: Actual disposable SeaweedFS 4.59
+        if: matrix.lane == 'attachment'
+        run: |
+          mkdir -p "$RUNNER_TEMP/seaweed"
+          curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/seaweed/weed.tar.gz"
+          printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/seaweed/weed.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/seaweed/weed.tar.gz" -C "$RUNNER_TEMP/seaweed" weed
+          echo "S3_WEED=$RUNNER_TEMP/seaweed/weed" >> "$GITHUB_ENV"
+      - name: Provider fixture dependencies
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/fixture-python"
+          "$RUNNER_TEMP/fixture-python/bin/pip" install -r src/auth/google/requirements.txt -r src/auth/mcp/requirements.txt 'psycopg[binary]==3.2.13'
+          if [ "${{ matrix.lane }}" = attachment ]; then
+            "$RUNNER_TEMP/fixture-python/bin/pip" install -r src/storage/s3/requirements.txt
+          fi
+          echo "A2_PYTHON=$RUNNER_TEMP/fixture-python/bin/python" >> "$GITHUB_ENV"
+      - name: Require exact pinned C6 core schema for actual M4 wire responses
+        if: matrix.lane == 'delegated-tools'
+        run: |
+          "$A2_PYTHON" -m pip install 'jsonschema==4.26.0'
+          mkdir -m 700 "$RUNNER_TEMP/m4-schema"
+          curl -fL --retry 2 --max-time 30 'https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/b01915d4bbce59b39f65a36a89282f40e72921a4/schema/2026-07-28/schema.json' -o "$RUNNER_TEMP/m4-schema/core.json"
+          printf '%s  %s\n' 5f1f428cc8902fd3c3ecacf35dba3c1befe968a37767cc5e25d035764981f039 "$RUNNER_TEMP/m4-schema/core.json" | sha256sum -c
+          echo "M4_CORE_SCHEMA=$RUNNER_TEMP/m4-schema/core.json" >> "$GITHUB_ENV"
+          echo "M4_SCHEMA_PYTHON=$A2_PYTHON" >> "$GITHUB_ENV"
+      - name: Exercise actual compiled fixture and real provider(s)
+        run: |
+          # No root listener rebuild: the existing optimized native binary
+          # jobs exercise TCP/browser/live tests; these each compile only their
+          # independent native fixture entry against the exact product modules.
+          test -x "$D2_PG_NATIVE/bin/postgres"
+          test -f "$D2_LIBPQ_SO"
+          export S3_AUTH_PYTHON="$A2_PYTHON" S3_S2_PYTHON="$A2_PYTHON" S3_PG_NATIVE="$D2_PG_NATIVE"
+          export S3_LIBPQ_INCLUDE="$D2_LIBPQ_INCLUDE" S3_LIBPQ_LIBRARY="$D2_LIBPQ_SO"
+          export B5_AUTH_PYTHON="$A2_PYTHON" B5_PG_NATIVE="$D2_PG_NATIVE"
+          export B5_LIBPQ_INCLUDE="$D2_LIBPQ_INCLUDE" B5_LIBPQ_LIBRARY="$D2_LIBPQ_SO"
+          export D2_PYTHON="$A2_PYTHON"
+          case "${{ matrix.lane }}" in
+            attachment) sh tests/s3/run.sh ;;
+            search) sh tests/b5/run.sh ;;
+            mcp-http) sh tests/m2/native/run.sh ;;
+            event-delivery) sh tests/e2/run.sh ;;
+            a5-http) sh tests/a5/http/run.sh ;;
+            a5-durable) sh tests/a5/durable/run.sh ;;
+            delegated-tools)
+              test -s "${M4_CORE_SCHEMA:?required pinned C6 core response schema}"
+              test -x "${M4_SCHEMA_PYTHON:?required schema validation Python}"
+              sh tests/m4/run.sh ;;
+            pg-domain) sh tests/d2-runtime/run.sh ;;
+            pg-driver) sh tests/d2/run.sh ;;
+            *) exit 64 ;;
+          esac

@@ -276,15 +276,26 @@ class H1(unittest.TestCase):
         self.assertIn(self.raw(ch,{"path":"x"},csrf=False)["status"],[400,403])
         self.error(ch,400,"invalid_request",literal='{"path":"a","path":"b"}')
         self.error(ch,400,"invalid_request",{"path":"a","actor":"spoof"})
-        self.error(posts,501,"unsupported_feature",{"channel":"x","text":"hey","attachments":[]})
+        # S3/B5 are now implemented: existing channel authorization still
+        # precedes attachment resolution; absent channel is not a feature error.
+        self.error(posts,404,"channel_not_found",{"channel":"x","text":"hey","attachments":[]})
         for path in ["abc","def","foo/bar"]:self.req(ch,{"path":path})
+        visible=self.req(posts,{"channel":"abc","text":"needle visible","attachments":[]})["message"]
+        self.assertEqual(visible["attachments"],[])
+        before=self.sql("SELECT count(*) FROM messages")
+        self.error(posts,400,"invalid_request",{"channel":"abc","text":"hey","attachments":{}})
+        self.error(posts,404,"attachment_not_found",{"channel":"abc","text":"hey","attachments":["missing-attachment"]})
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),before)
         first=self.req(ch+"?limit=1");cursor=first["next"];self.assertTrue(cursor)
         self.assertEqual(first["channels"][0]["path"],"abc")
         self.assertEqual(self.req(ch+"?limit=1&after="+quote(cursor))["channels"][0]["path"],"def")
         self.error(ch+"?prefix=foo%2F&after="+quote(cursor),400,"invalid_cursor")
         self.error(ch+"?limit=1&limit=2",400,"invalid_request")
         self.error(ch+"?after=bad",400,"invalid_cursor")
-        self.error(self.route("/threads?channel=abc&text=needle"),501,"unsupported_feature")
+        search=self.req(self.route("/threads?channel=abc&text=needle"))
+        self.assertEqual([row["message"]["id"] for row in search["threads"]],[visible["id"]])
+        self.assertIsNone(search["older"])
+        self.assertEqual(self.req(self.route("/threads?channel=def&text=needle")),{"threads":[],"older":None})
         self.error(self.route("/threads"),501,"unsupported_feature")
         # Absent and real foreign workspaces are indistinguishable, including
         # where D1 cannot sample a workspace clock for the absent workspace.
