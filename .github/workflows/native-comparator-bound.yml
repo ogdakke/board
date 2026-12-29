@@ -1,0 +1,172 @@
+name: Same-run native comparator binding
+on:
+  push:
+    branches: [main, verify/native-comparator-binding-ci]
+permissions:
+  contents: read
+jobs:
+  fresh-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      manifest-sha256: ${{ steps.manifest.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Confirm maintained libpq
+        run: |
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so.5" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
+      - name: Pinned fixture auth dependencies
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/native-auth"
+          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
+          echo "A2_PYTHON=$RUNNER_TEMP/native-auth/bin/python" >> "$GITHUB_ENV"
+      - name: Build exact optimized native release and separate instrumented comparator fixtures
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          blood pkg fetch
+          blood --frozen check
+          blood --frozen build -o "$RUNNER_TEMP/native-release"
+          sh verification/Challenge/Fresh/build-native-mutant.sh "$PWD" "$GITHUB_SHA" "$RUNNER_TEMP/native-fixtures"
+      - name: Build partial native producer manifest
+        id: manifest
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/build"
+          cp "$RUNNER_TEMP/native-release" "$RUNNER_TEMP/build/"
+          for member in baseline mutant libpq.so.5 comparator.patch; do cp "$RUNNER_TEMP/native-fixtures/$member" "$RUNNER_TEMP/build/"; done
+          "$A2_PYTHON" verification/fresh/native_challenge_producer.py build --checkout "$PWD" --artifacts "$RUNNER_TEMP/build"
+          echo "sha=$(sha256sum "$RUNNER_TEMP/build/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: plasma-fresh-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/build/native-release
+            ${{ runner.temp }}/build/baseline
+            ${{ runner.temp }}/build/mutant
+            ${{ runner.temp }}/build/libpq.so.5
+            ${{ runner.temp }}/build/comparator.patch
+            ${{ runner.temp }}/build/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+  fresh-challenge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: fresh-build
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+      manifest-sha256: ${{ steps.manifest.outputs.sha }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/artifacts/build
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Install pinned auth helper dependencies
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/native-auth"
+          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
+      - name: Independently authenticate native artifact and execute both fixtures
+        id: manifest
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
+          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
+          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
+        run: |
+          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_trust.py --out "$RUNNER_TEMP/trusted.json"
+          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_producer.py challenge --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/challenge"
+          echo "sha=$(sha256sum "$RUNNER_TEMP/challenge/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: plasma-fresh-challenge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/challenge/challenge-input.json
+            ${{ runner.temp }}/challenge/manifest.json
+          if-no-files-found: error
+          retention-days: 1
+  fresh-native-challenge-join:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [fresh-build, fresh-challenge]
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/artifacts/build
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.fresh-challenge.outputs.artifact-id }}
+          path: ${{ runner.temp }}/artifacts/challenge
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Install pinned auth helper dependencies
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/native-auth"
+          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
+      - name: Verify same-run artifact provenance and rerun native comparator challenge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
+          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
+          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
+          CHALLENGE_ID: ${{ needs.fresh-challenge.outputs.artifact-id }}
+          CHALLENGE_ARCHIVE: ${{ needs.fresh-challenge.outputs.artifact-digest }}
+          CHALLENGE_MANIFEST: ${{ needs.fresh-challenge.outputs.manifest-sha256 }}
+        run: |
+          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_trust.py --join --out "$RUNNER_TEMP/trusted.json"
+          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_producer.py join --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/native-verdict.json"
+      # A partial verdict only. No raw records, private fixture DBs, credentials,
+      # helper logs, or formal release attestation.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: plasma-native-comparator-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-verdict.json
+          if-no-files-found: error
+          retention-days: 1

@@ -287,20 +287,27 @@ def product_index(build,policy):
     out={}
     for ident,row in products.items():
         require(safe(ident),"invalid product id")
-        fields(row,{"kind","path","sha256"},ident,{"imageDigest","baselineProduct","mutationId","sourcePatch","sourcePatchSha256"})
+        fields(row,{"kind","path","sha256"},ident,{"imageDigest","baselineProduct","mutationId","sourcePatch","sourcePatchSha256","runtimeProduct","releaseProduct","libpqVersion"})
         actual=build.file(row["path"],row["sha256"])
         if ident in policy["requiredBuildProducts"]:
             require(row["kind"]==policy["requiredBuildProducts"][ident],"wrong required artifact kind")
         if row["kind"]=="container-oci": verify_oci(actual,row.get("imageDigest"))
         if row["kind"]=="native-mutant":
-            require(safe(row.get("baselineProduct")) and safe(row.get("mutationId")),"mutation provenance missing")
+            require(all(safe(row.get(k)) for k in ("baselineProduct","mutationId","runtimeProduct","releaseProduct")),
+                    "mutation provenance missing")
             build.file(row.get("sourcePatch"),row.get("sourcePatchSha256"))
+        if row["kind"]=="native-fixture-runtime":
+            require(is_nat(row.get("libpqVersion")) and row["libpqVersion"]>=170000,"maintained fixture runtime version missing")
         out[ident]=(row,actual)
     for _,(row,_) in out.items():
         if row["kind"]=="native-mutant":
-            base=out.get(row["baselineProduct"])
-            require(base is not None and base[0]["kind"]=="native-release" and
-                    base[0]["sha256"]!=row["sha256"],"mutant confused with release")
+            base=out.get(row["baselineProduct"]);runtime=out.get(row["runtimeProduct"]);release=out.get(row["releaseProduct"])
+            require(base is not None and base[0]["kind"]=="native-fixture-baseline" and
+                    runtime is not None and runtime[0]["kind"]=="native-fixture-runtime" and
+                    release is not None and release[0]["kind"]=="native-release",
+                    "native mutant fixture artifact kind mismatch")
+            require(len({row["sha256"],base[0]["sha256"],runtime[0]["sha256"],release[0]["sha256"]})==4,
+                    "mutant confused with baseline, release or runtime")
     return out
 
 def check_ref(products,ref,sha,kind=None):
@@ -490,7 +497,7 @@ def check_qa(m,policy,products):
         m.file(r["log"],r["logSha256"])
     return {"requiredCases":len(policy["requiredQa"])}
 
-def check_challenge(checkout,m,policy,products):
+def check_challenge(checkout,m,policy,products,build):
     fields(m.data,COMMON|{"cases"},"challenge manifest")
     cases=by_id(m);out={}
     for ident,req in policy["requiredChallenges"].items():
@@ -505,7 +512,20 @@ def check_challenge(checkout,m,policy,products):
         require(isinstance(handler,str) and handler==r["handler"],"unsupported independent challenge handler")
         require(text(req.get("artifact")) and req["artifact"]==r["artifact"],"unexpected independent challenge artifact")
         check_sha(under(checkout,handler),r["handlerSha256"])
-        result=run_registered(checkout,handler,["--input",data,"--artifact",artifact,"--case",ident])
+        args=["--input",data,"--artifact",artifact,"--case",ident]
+        if req["kind"]=="implementation-mutant":
+            binding=req.get("nativeFixture")
+            fields(binding,{"baseline","runtime","release","mutationId"},"independent fixture binding")
+            row=products[r["artifact"]][0]
+            require(binding=={"baseline":row["baselineProduct"],"runtime":row["runtimeProduct"],
+                             "release":row["releaseProduct"],"mutationId":row["mutationId"]},
+                    "unexpected native fixture binding")
+            baseline=products[binding["baseline"]][1]
+            runtime=products[binding["runtime"]]
+            source_patch=build.file(row["sourcePatch"],row["sourcePatchSha256"])
+            args+=["--baseline-artifact",baseline,"--runtime-artifact",runtime[1],
+                   "--source-patch",source_patch,"--runtime-version",runtime[0]["libpqVersion"]]
+        result=run_registered(checkout,handler,args)
         require(result=={"id":ident,"verdict":"rejected","reason":req["reason"],"inputSha256":r["inputSha256"]},
                 "independent challenge rerun differs")
         out[ident]={"verdict":"rejected","reason":req["reason"]}
@@ -536,7 +556,7 @@ def evaluate(checkout,root,trust,policy,verify):
     report["buildProducts"]={k:{field:v[0][field] for field in ("sha256","kind","imageDigest") if field in v[0]} for k,v in products.items()}
     report["proof"]=attempt("proof",lambda:check_proof(checkout,valid["proof"]))
     report["productQA"]=attempt("product",lambda:check_qa(valid["product"],policy,products))
-    report["independentChallenge"]=attempt("challenge",lambda:check_challenge(checkout,valid["challenge"],policy,products))
+    report["independentChallenge"]=attempt("challenge",lambda:check_challenge(checkout,valid["challenge"],policy,products,valid["build"]))
     def read_cases(slot):
         fields(valid[slot].data,COMMON|{"cases"},f"{slot} manifest")
         return by_id(valid[slot])

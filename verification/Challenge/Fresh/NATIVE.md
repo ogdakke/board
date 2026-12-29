@@ -102,3 +102,47 @@ existing fresh policy remains unregistered for the native mutant; a fresh
 same-run build/replay and independently verified fixture baseline,
 mutation-patch and runtime binding are still required. Do not equate this
 fixture test with the uninstrumented release artifact or formal gate.
+
+## Same-run partial binding diagnostic
+
+The new policy binding fixes exact artifact IDs for the native-expiry
+comparator, instrumented baseline and maintained fixture runtime, separately
+from the actual optimized native release artifact. Build rows bind all four
+distinct digests, the exact mutation ID, comparator patch hash and libpq
+version. Native challenge replay receives only paths independently checked by
+the gate against the authenticated build manifest. The handler recomputes
+the one-line source patch from the exact clean candidate, copies the
+verified runtime into a private directory, verifies its version and
+requires both native fixture executables resolve exactly that libpq via
+ldd, not any ambient fallback. It reruns both fixtures after artifact
+verification. A missing baseline, altered patch, alias, failed build,
+wrong runtime/loader, unexpected outcome or timeout is blocked.
+
+`native-comparator-bound.yml` is a narrow **partial producer workflow**.
+Its `fresh-build` builds an actual optimized native artifact and two
+separate instrumented native fixture executables from the same exact S.
+`fresh-challenge` independently authenticates the same-run build artifact
+ID/archive+manifest digests from direct needs outputs plus actual GitHub
+job/artifact metadata, generates fresh synthetic challenge input and
+reruns both native fixtures using the registered gate handler. A separate
+`fresh-native-challenge-join` authenticates both independent build and
+challenge manifests again and reruns the handler with the validated bytes.
+The diagnostic branch exception is restricted to this partial CLI, never
+the main-only release gate. It emits a categorical verdict explicitly
+labelled `fullReleaseGate: not-evaluated`. No raw traces or databases,
+credentials, helper logs, or artifact-supplied commands are shared.
+
+The full release gate still requires the other actual build products
+(immutable browser archive, OCI image, matching Lean oracles), proof
+audit, Q1–Q6/product QA and provider/installation/backup matrices,
+F12/F13/F14 captures, current-S replay, all independent model challenge
+cases, and final main-only joined coordinator verdict. This partial
+workflow must not substitute for any of those obligations. For production
+CI, converge its producer steps with the existing root optimized build
+fanout rather than unnecessarily rebuild native release twice. Prior
+historical diagnostic green does not close this same-run binding.
+
+Source tests: the full synthetic gate now contains six additional
+native artifact alias/kind/mutation-ID/runtime-version/patch controls.
+They exercise structural fail-closed behavior; they do not prove actual
+runtime provenance until the independent Actions diagnostic passes.

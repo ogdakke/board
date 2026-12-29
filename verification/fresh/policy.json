@@ -19,7 +19,10 @@
     "disposition-replay": "lean-oracle",
     "message-replay": "lean-oracle",
     "current-lease-replay": "lean-oracle",
-    "current-disposition-replay": "lean-oracle"
+    "current-disposition-replay": "lean-oracle",
+    "native-expiry-fixture-baseline": "native-fixture-baseline",
+    "native-expiry-fixture-runtime": "native-fixture-runtime",
+    "native-expiry-comparator-mutant": "native-mutant"
   },
   "requiredQa": {
     "Q1": [
@@ -760,7 +763,14 @@
     "native-expiry-comparator-mutant": {
       "kind": "implementation-mutant",
       "reason": "expired-proof-at-equality",
-      "handler": null
+      "handler": "verification/Challenge/Fresh/native_mutant.py",
+      "artifact": "native-expiry-comparator-mutant",
+      "nativeFixture": {
+        "baseline": "native-expiry-fixture-baseline",
+        "runtime": "native-expiry-fixture-runtime",
+        "release": "native-release",
+        "mutationId": "sqlite-finish-inclusive-expiry"
+      }
     }
   }
 }
