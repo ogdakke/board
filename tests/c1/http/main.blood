@@ -1,0 +1,37 @@
+namespace board_probe
+
+layer Probe: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", 1)?
+        b.add(.Get, "/echo/{name}", 2)?
+        b.add(.Post, "/slow", 3)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            1 => http.Response.text(200, "ok")
+            2 => http.Response.text(200, req.param(0) ?? "missing")
+            3 => http.Response.text(200, "slow complete")
+            _ => http.Response.text(404, "not found")
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Probe } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let port = std.num.parse_u64(args[0]) ?? 0
+        if port < 1024 || port > 65535 { return 2 }
+        http.serve(port.to_u16())?
+        0
+    }
+}
+
+test "routed request roundtrip" {
+    provide { Probe, http.Call.Loopback } {
+        let response = http.call(.Get, "/health")
+        assert response.status == 200
+    }
+}

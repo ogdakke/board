@@ -1,0 +1,5 @@
+namespace board.messages
+pub fn n() -> u64 { board.contracts.domain.n() }
+test "contract module reachable" {
+    assert n() == 7
+}
