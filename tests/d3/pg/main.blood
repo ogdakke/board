@@ -17,7 +17,7 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migra
             defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
             board.db.migrate.verify_postgres_guard(guard)?
             std.sys.Stdio.write_out("ok ${r.current_version} ${r.applied}\n")?
-            if i.action=="hold" {
+            if i.action=="hold" || i.action=="v2-hold" {
                 std.sys.Stdio.write_out("holding\n")?
                 std.sys.Clock.sleep(std.time.Duration {ns:20000000000})
             }

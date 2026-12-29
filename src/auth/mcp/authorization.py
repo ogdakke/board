@@ -23,7 +23,7 @@ from authlib.oauth2.rfc6749 import (
 from authlib.oauth2.rfc6749.errors import (
     AccessDeniedError, InvalidGrantError, InvalidRequestError, InvalidScopeError, OAuth2Error,
 )
-from authlib.oauth2.rfc6749.grants import AuthorizationCodeGrant
+from authlib.oauth2.rfc6749.grants import AuthorizationCodeGrant, RefreshTokenGrant
 from authlib.oauth2.rfc6749 import AuthorizationResponse
 from authlib.oauth2.rfc6750 import BearerTokenGenerator, BearerTokenValidator
 from authlib.oauth2.rfc7009 import RevocationEndpoint
@@ -35,6 +35,7 @@ from authlib.oauth2.rfc9728 import ProtectedResourceMetadata, ResourceMetadataEx
 # Authlib 1.10 logs raw issued tokens at DEBUG; fail closed against accidental
 # logging settings. This module is intended for its own trusted process.
 for _name in ("authlib.oauth2.rfc6749.grants.authorization_code",
+              "authlib.oauth2.rfc6749.grants.refresh_token",
               "authlib.oauth2.rfc6749.authenticate_client"):
     logging.getLogger(_name).disabled = True
 
@@ -43,10 +44,12 @@ SCOPES = frozenset({"board:read", "message:write", "interaction:write", "inbox:r
                    "events:read", "skills:read"})
 CODE_TTL = 300
 TOKEN_TTL = 3600
+REFRESH_TTL = 30 * 24 * 3600
 MAX_FORM = 16384
 ID = re.compile(r"[A-Za-z0-9._~-]{1,128}\Z")
 CODE = re.compile(r"[A-Za-z0-9]{48}\Z")
 HANDLE = re.compile(r"board_at_[A-Za-z0-9]{64}\Z")
+REFRESH = re.compile(r"board_rt_[A-Za-z0-9]{64}\Z")
 VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z")
 CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
@@ -112,7 +115,7 @@ class Config:
             "token_endpoint": self.origin + "/oauth/token",
             "revocation_endpoint": self.origin + "/oauth/revoke",
             "response_types_supported": ["code"], "response_modes_supported": ["query"],
-            "grant_types_supported": ["authorization_code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["none"],
             "revocation_endpoint_auth_methods_supported": ["none"],
             "code_challenge_methods_supported": ["S256"],
@@ -154,7 +157,7 @@ class Client(ClientMixin):
     def check_client_secret(self, secret): return False
     def check_endpoint_auth_method(self, method, endpoint): return self.active and method == "none" and endpoint in ("token", "revocation")
     def check_response_type(self, response): return response == "code"
-    def check_grant_type(self, grant_type): return grant_type == "authorization_code"
+    def check_grant_type(self, grant_type): return grant_type in ("authorization_code", "refresh_token")
     def get_allowed_scope(self, scope):
         pieces = _scope_set(scope)
         return scope if pieces <= self.scopes else None
@@ -250,6 +253,38 @@ class Credential(TokenMixin):
 
 
 @dataclass(frozen=True)
+class RefreshRow(TokenMixin):
+    digest: str = field(repr=False)
+    client_id: str
+    code_digest: str = field(repr=False)
+    grant_id: str
+    actor_id: str
+    kind: str
+    workspace_id: str
+    on_behalf_of_user_id: str | None
+    audience: str
+    issuer: str
+    scopes: frozenset[str]
+    generation: int
+    issued_at: int
+    expires_at: int
+    consumed: bool
+    revoked: bool
+    now: int
+
+    @property
+    def binding(self):
+        return (self.grant_id, self.actor_id, self.kind, self.workspace_id, self.on_behalf_of_user_id)
+
+    def check_client(self, client): return self.client_id == client.get_client_id()
+    def get_scope(self): return " ".join(sorted(self.scopes))
+    def get_expires_in(self): return max(0, self.expires_at - self.now)
+    def is_expired(self): return self.now < self.issued_at or self.now >= self.expires_at
+    def is_revoked(self): return self.revoked or self.consumed
+    def is_refresh_token_active(self): return not self.is_revoked() and not self.is_expired()
+
+
+@dataclass(frozen=True)
 class Principal:
     actor_id: str
     kind: str
@@ -280,7 +315,11 @@ class Transaction(Protocol):
                         client_id: str, scopes: frozenset[str], resource: str) -> Consent | None: ...
     def save_code(self, code: CodeRow) -> None: ...
     def code(self, digest: str, client_id: str) -> CodeRow | None: ...
-    def consume_code_and_issue(self, code: CodeRow, token: Credential) -> bool: ...
+    def refresh_eligible(self, code_digest: str, client_id: str, issuer: str) -> bool: ...
+    def consume_code_and_issue(self, code: CodeRow, token: Credential, refresh_digest: str | None) -> bool: ...
+    def refresh(self, digest: str, client_id: str) -> RefreshRow | None: ...
+    def rotate_refresh(self, old: RefreshRow, token: Credential, refresh_digest: str) -> bool: ...
+    def revoke_refresh(self, digest: str, client_id: str, issuer: str, audience: str) -> None: ...
     def revoke_code_tokens(self, digest: str, client_id: str) -> None: ...
     def credential(self, digest: str) -> Credential | None: ...
     def revoke_credential(self, digest: str, client_id: str) -> None: ...
@@ -347,6 +386,7 @@ def _params(raw: str, allowed: set[str]) -> dict[str, str]:
 
 AUTH_FIELDS = {"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"}
 TOKEN_FIELDS = {"grant_type", "client_id", "code", "redirect_uri", "code_verifier", "resource"}
+REFRESH_FIELDS = {"grant_type", "client_id", "refresh_token", "scope", "resource"}
 REVOKE_FIELDS = {"client_id", "token", "token_type_hint"}
 
 
@@ -427,23 +467,71 @@ class BoardGrant(AuthorizationCodeGrant):
         if self.server.consumed_digest != code.digest:
             raise InvalidGrantError()
 
-    def should_issue_refresh_token(self, client, authorization_code): return False
+    def should_issue_refresh_token(self, client, authorization_code):
+        return self.server.tx.refresh_eligible(authorization_code.digest, client.client_id, self.server.config.origin)
+
+
+class BoardRefresh(RefreshTokenGrant):
+    TOKEN_ENDPOINT_AUTH_METHODS = ["none"]
+    INCLUDE_NEW_REFRESH_TOKEN = True
+
+    def authenticate_refresh_token(self, refresh_token):
+        server = self.server
+        client = self.request.client
+        digest = _digest("refresh", refresh_token)
+        row = server.tx.refresh(digest, client.client_id)
+        if not row or not hmac.compare_digest(row.digest, digest) or row.client_id != client.client_id or row.audience != server.config.resource or row.issuer != server.config.origin or not row.is_refresh_token_active() or not row.scopes <= client.scopes:
+            return None
+        grant = server.tx.current_grant(row.workspace_id, row.grant_id)
+        if not grant or grant.binding != row.binding or not grant.usable(server.tx.now, row.scopes):
+            return None
+        return row
+
+    def _validate_token_scope(self, token):
+        # Initially exact original scope only. No expansion or silent scope
+        # drift; absent scope means original grant. Authlib validates subset.
+        super()._validate_token_scope(token)
+        scope = self.request.payload.scope
+        if scope is not None and _scope_set(scope) != token.scopes:
+            raise InvalidScopeError()
+
+    def authenticate_user(self, token):
+        grant = self.server.tx.current_grant(token.workspace_id, token.grant_id)
+        if grant and grant.binding == token.binding and grant.usable(self.server.tx.now, token.scopes):
+            return grant
+        return None
+
+    def revoke_old_credential(self, refresh_token):
+        # save_token atomically consumes old generation and saves new family
+        # linkage; Authlib requires acknowledgment, never split writes.
+        if self.server.rotated_digest != refresh_token.digest:
+            raise InvalidGrantError()
+
+    def revoke_refresh_token_tokens(self, refresh_token, client):
+        self.server.tx.revoke_refresh(_digest("refresh", refresh_token), client.client_id, self.server.config.origin, self.server.config.resource)
+
 
 
 class BoardRevocation(RevocationEndpoint):
     CLIENT_AUTH_METHODS = ["none"]
-    SUPPORTED_TOKEN_TYPES = ["access_token"]
+    SUPPORTED_TOKEN_TYPES = ["access_token", "refresh_token"]
 
     def query_token(self, token_string, token_type_hint):
-        if token_type_hint != "access_token" or not HANDLE.fullmatch(token_string):
+        if token_type_hint == "access_token" and HANDLE.fullmatch(token_string):
+            row = self.server.tx.credential(_digest("access", token_string))
+        elif token_type_hint == "refresh_token" and REFRESH.fullmatch(token_string):
+            row = self.server.tx.refresh(_digest("refresh", token_string), self.server.revoking_client)
+        else:
             return None
-        row = self.server.tx.credential(_digest("access", token_string))
         if row and row.client_id == self.server.revoking_client and row.audience == self.server.config.resource and row.issuer == self.server.config.origin:
             return row
         return None
 
     def revoke_token(self, token, request):
-        self.server.tx.revoke_credential(token.digest, token.client_id)
+        if isinstance(token, RefreshRow):
+            self.server.tx.revoke_refresh(token.digest, token.client_id, self.server.config.origin, self.server.config.resource)
+        else:
+            self.server.tx.revoke_credential(token.digest, token.client_id)
 
 
 class Server(AuthorizationServer):
@@ -452,17 +540,21 @@ class Server(AuthorizationServer):
         super().__init__(scopes_supported=sorted(SCOPES))
         self.config, self.tx = config, tx
         self.consumed_digest = None
+        self.rotated_digest = None
         self.verified_redirect = None
         self.revoking_client = None
         self.register_grant(BoardGrant, [S256()])
+        self.register_grant(BoardRefresh)
         self.register_extension(Issuer(config.origin))
         self.register_endpoint(BoardRevocation)
-        generator = BearerTokenGenerator(lambda **kw: "board_at_" + generate_token(64))
+        generator = BearerTokenGenerator(lambda **kw: "board_at_" + generate_token(64), lambda **kw: "board_rt_" + generate_token(64))
         def generate(grant_type, client, user=None, scope=None, expires_in=None, include_refresh_token=False, request=None):
             ttl = min(self.config.token_ttl, user.expires_at - self.tx.now)
+            if grant_type == "refresh_token":
+                ttl = min(ttl, request.refresh_token.expires_at - self.tx.now)
             if ttl < 1:
                 raise InvalidGrantError()
-            return generator(grant_type, client, user, scope, ttl, False, request)
+            return generator(grant_type, client, user, scope, ttl, include_refresh_token, request)
         self.register_token_generator("default", generate)
 
     def query_client(self, client_id):
@@ -483,16 +575,31 @@ class Server(AuthorizationServer):
     def send_signal(self, name, *args, **kwargs): pass  # no raw credential logging
 
     def save_token(self, token, request):
-        code = request.authorization_code
         grant = request.user
         scope = _scope_set(token.get("scope"))
+        raw_refresh = token.get("refresh_token")
+        refresh_digest = _digest("refresh", raw_refresh) if raw_refresh else None
+        if request.payload.grant_type == "refresh_token":
+            old = request.refresh_token
+            if not refresh_digest or scope != old.scopes or old.audience != self.config.resource or old.issuer != self.config.origin or grant.binding != old.binding or not grant.usable(self.tx.now, scope):
+                raise InvalidGrantError()
+            row = Credential(_digest("access", token["access_token"]), generate_token(32), old.client_id,
+                             old.code_digest, grant.grant_id, grant.actor_id, grant.kind, grant.workspace_id,
+                             grant.on_behalf_of_user_id, self.config.resource, self.config.origin,
+                             scope, self.tx.now, self.tx.now + token["expires_in"])
+            if not self.tx.rotate_refresh(old, row, refresh_digest):
+                self.tx.revoke_refresh(old.digest, old.client_id, old.issuer, old.audience)
+                raise InvalidGrantError()
+            self.rotated_digest = old.digest
+            return
+        code = request.authorization_code
         if scope != code.scopes or code.resource != self.config.resource or grant.binding != code.binding or not grant.usable(self.tx.now, scope):
             raise InvalidGrantError()
         row = Credential(_digest("access", token["access_token"]), generate_token(32), code.client_id,
                          code.digest, grant.grant_id, grant.actor_id, grant.kind, grant.workspace_id,
                          grant.on_behalf_of_user_id, self.config.resource, self.config.origin,
                          scope, self.tx.now, self.tx.now + token["expires_in"])
-        if not self.tx.consume_code_and_issue(code, row):
+        if not self.tx.consume_code_and_issue(code, row, refresh_digest):
             self.tx.revoke_code_tokens(code.digest, code.client_id)
             raise InvalidGrantError()
         self.consumed_digest = code.digest
@@ -584,11 +691,17 @@ class McpAuthorization:
 
     def token(self, raw_form: str) -> Response:
         try:
-            p = _params(raw_form, TOKEN_FIELDS)
-            if p.get("grant_type") != "authorization_code":
+            p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS)
+            if p.get("grant_type") == "authorization_code":
+                if set(p) != TOKEN_FIELDS or p["resource"] != self.config.resource or not ID.fullmatch(p["client_id"]) or not CODE.fullmatch(p["code"]) or not _safe_uri(p["redirect_uri"]) or not VERIFIER.fullmatch(p["code_verifier"]):
+                    raise InvalidRequestError()
+            elif p.get("grant_type") == "refresh_token":
+                if not {"grant_type", "client_id", "refresh_token"} <= p.keys() or not p.keys() <= REFRESH_FIELDS or p.get("resource", self.config.resource) != self.config.resource or not ID.fullmatch(p["client_id"]) or not REFRESH.fullmatch(p["refresh_token"]):
+                    raise InvalidRequestError()
+                if "scope" in p:
+                    _scope_set(p["scope"])
+            else:
                 return _response(400, {"error": "unsupported_grant_type"})
-            if set(p) != TOKEN_FIELDS or p["resource"] != self.config.resource or not ID.fullmatch(p["client_id"]) or not CODE.fullmatch(p["code"]) or not _safe_uri(p["redirect_uri"]) or not VERIFIER.fullmatch(p["code_verifier"]):
-                raise InvalidRequestError()
             with self._transaction() as tx:
                 server = Server(self.config, tx)
                 rq = Request("POST", self.config.origin + "/oauth/token", p)

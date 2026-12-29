@@ -66,19 +66,49 @@ class Tx:
         return m.Consent(bool(row[1]),grant if row[1] else None)
     def save_code(self, code):
         self.db.execute("INSERT INTO codes(digest,client,used,data) VALUES(?,?,0,?)",(code.digest,code.client_id,encoded(code)))
+        self.db.execute("INSERT INTO refresh_families(code,client,expiry,generation,revoked) VALUES(?,?,NULL,0,0)",(code.digest,code.client_id))
     def code(self, digest, client_id):
         row=self.db.execute("SELECT data,used FROM codes WHERE digest=? AND client=?",(digest,client_id)).fetchone()
         if row:
             from dataclasses import replace
             return replace(decoded(m.CodeRow,row[0]),consumed=bool(row[1]))
-    def consume_code_and_issue(self, code, token):
+    def refresh_eligible(self,code_digest,client_id,issuer):
+        return bool(self.one("SELECT count(*) FROM refresh_families f JOIN codes c ON c.digest=f.code WHERE f.code=? AND c.client=? AND f.expiry IS NULL AND f.revoked=0 AND c.used=0",(code_digest,client_id)))
+    def consume_code_and_issue(self, code, token, refresh_digest):
         grant = self.current_grant(code.workspace_id,code.grant_id)
+        if bool(refresh_digest)!=self.refresh_eligible(code.digest,code.client_id,token.issuer): return False
         if not grant or not grant.usable(self.now, token.scopes) or token.expires_at > grant.expires_at or not self.now < code.expires_at: return False
         if self.db.execute("UPDATE codes SET used=1 WHERE digest=? AND client=? AND used=0",(code.digest,code.client_id)).rowcount != 1: return False
         self.db.execute("INSERT INTO credentials(digest,client,code,revoked,data) VALUES(?,?,?,0,?)",(token.digest,token.client_id,code.digest,encoded(token)))
+        if refresh_digest:
+            expiry=min(self.now+m.REFRESH_TTL,grant.expires_at)
+            self.db.execute("UPDATE refresh_families SET expiry=? WHERE code=? AND expiry IS NULL",(expiry,code.digest))
+            row=m.RefreshRow(refresh_digest,code.client_id,code.digest,code.grant_id,code.actor_id,code.kind,code.workspace_id,code.on_behalf_of_user_id,token.audience,token.issuer,code.scopes,0,self.now,expiry,False,False,self.now)
+            self.db.execute("INSERT INTO refresh_tokens(digest,code,generation,used,data) VALUES(?,?,0,0,?)",(refresh_digest,code.digest,encoded(row)))
         return True
+    def refresh(self,digest,client_id):
+        row=self.db.execute("SELECT t.data,t.used,f.generation,f.revoked FROM refresh_tokens t JOIN refresh_families f ON f.code=t.code WHERE t.digest=? AND f.client=?",(digest,client_id)).fetchone()
+        if row:
+            from dataclasses import replace
+            old=decoded(m.RefreshRow,row[0]);return replace(old,consumed=bool(row[1]) or old.generation!=row[2],revoked=bool(row[3]),now=self.now)
+    def rotate_refresh(self,old,token,refresh_digest):
+        from dataclasses import replace
+        row=self.refresh(old.digest,old.client_id)
+        if row!=old or not row.is_refresh_token_active():return False
+        grant=self.current_grant(row.workspace_id,row.grant_id)
+        if not grant or not grant.usable(self.now,row.scopes) or token.expires_at>min(grant.expires_at,row.expires_at):return False
+        if self.db.execute("UPDATE refresh_tokens SET used=1 WHERE digest=? AND used=0",(row.digest,)).rowcount!=1:return False
+        assert self.db.execute("UPDATE refresh_families SET generation=generation+1 WHERE code=? AND generation=? AND revoked=0",(row.code_digest,row.generation)).rowcount==1
+        new=replace(row,digest=refresh_digest,generation=row.generation+1,issued_at=self.now,now=self.now)
+        self.db.execute("INSERT INTO refresh_tokens(digest,code,generation,used,data) VALUES(?,?,?,0,?)",(refresh_digest,row.code_digest,new.generation,encoded(new)))
+        self.db.execute("INSERT INTO credentials(digest,client,code,revoked,data) VALUES(?,?,?,0,?)",(token.digest,token.client_id,row.code_digest,encoded(token)))
+        return True
+    def revoke_refresh(self,digest,client_id,issuer,audience):
+        row=self.refresh(digest,client_id)
+        if row and row.issuer==issuer and row.audience==audience:self.revoke_code_tokens(row.code_digest,client_id)
     def revoke_code_tokens(self, digest, client_id):
         if self.one("SELECT used FROM codes WHERE digest=? AND client=?",(digest,client_id)) == 1:
+            self.db.execute("UPDATE refresh_families SET revoked=1 WHERE code=? AND client=?",(digest,client_id))
             self.db.execute("UPDATE credentials SET revoked=1 WHERE code=? AND client=?", (digest,client_id))
     def credential(self, digest):
         row=self.db.execute("SELECT data,revoked FROM credentials WHERE digest=?",(digest,)).fetchone()
@@ -86,7 +116,8 @@ class Tx:
             from dataclasses import replace
             return replace(decoded(m.Credential,row[0]),revoked=bool(row[1]),now=self.now)
     def revoke_credential(self,digest,client_id):
-        self.db.execute("UPDATE credentials SET revoked=1 WHERE digest=? AND client=?",(digest,client_id))
+        code=self.one("SELECT code FROM credentials WHERE digest=? AND client=?",(digest,client_id))
+        if code:self.revoke_code_tokens(code,client_id)
 
 
 class TestStore:
@@ -102,6 +133,8 @@ class TestStore:
             CREATE TABLE approvals(approval TEXT PRIMARY KEY,session TEXT,fingerprint TEXT,client TEXT,scope TEXT,resource TEXT,grant_id TEXT,expires INTEGER,approved INTEGER,used INTEGER);
             CREATE TABLE codes(digest TEXT PRIMARY KEY,client TEXT,used INTEGER,data TEXT NOT NULL);
             CREATE TABLE credentials(digest TEXT PRIMARY KEY,client TEXT,code TEXT,revoked INTEGER,data TEXT NOT NULL);
+            CREATE TABLE refresh_families(code TEXT PRIMARY KEY,client TEXT,expiry INTEGER,generation INTEGER,revoked INTEGER);
+            CREATE TABLE refresh_tokens(digest TEXT PRIMARY KEY,code TEXT,generation INTEGER,used INTEGER,data TEXT NOT NULL,UNIQUE(code,generation));
             """)
             for id in (CLIENT,OTHER):
                 db.execute("INSERT INTO clients VALUES(?,?)",(id,encoded(m.Client(id,"Fixture",(REDIRECT,),frozenset({"board:read","task:read"})))))
@@ -144,13 +177,13 @@ class TestWire(unittest.TestCase):
     def exchange(self,code,**changes):
         p={"grant_type":"authorization_code","client_id":CLIENT,"code":code,"redirect_uri":REDIRECT,"resource":self.config.resource,"code_verifier":VERIFIER};p.update(changes);return self.asrv.token(urlencode(p))
     def issue_token(self):
-        code=self.issue_code();res=self.exchange(code);self.assertEqual(res.status,200,res.body);self.assertEqual(res.body["token_type"],"Bearer");self.assertNotIn("refresh_token",res.body);self.assertEqual(dict(res.headers)["Cache-Control"],"no-store");return code,res.body["access_token"]
+        code=self.issue_code();res=self.exchange(code);self.assertEqual(res.status,200,res.body);self.assertEqual(res.body["token_type"],"Bearer");self.assertIn("refresh_token",res.body);self.last_refresh=res.body["refresh_token"];self.assertEqual(dict(res.headers)["Cache-Control"],"no-store");return code,res.body["access_token"]
     def auth(self,tok,**kw): return self.asrv.authenticate("Bearer "+tok,expected_resource=self.config.resource,**kw)
     def bad(self,res,code=None):
         self.assertGreaterEqual(res.status,400);self.assertNotIn("access_token",res.body);self.assertNotIn("Location",dict(res.headers));
         if code:self.assertEqual(res.body["error"],code)
     def test_metadata_and_challenges(self):
-        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertNotIn("registration_endpoint",a);self.assertNotIn("introspection_endpoint",a);self.assertNotIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.danielwargh.com/.well-known/oauth-protected-resource/mcp")
+        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertNotIn("registration_endpoint",a);self.assertNotIn("introspection_endpoint",a);self.assertIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.danielwargh.com/.well-known/oauth-protected-resource/mcp")
         x=self.asrv.authenticate(None,expected_resource=self.config.resource);self.assertEqual(x.error.status,401);self.assertIn(self.config.metadata_url,dict(x.error.headers)["WWW-Authenticate"])
         local=m.Config("http://127.0.0.1:8080",local_development=True);self.assertEqual(local.resource_metadata()["resource"],"http://127.0.0.1:8080/mcp")
         for origin in ["http://example.test","https://board.danielwargh.com/","https://user@board.danielwargh.com","https://board.danielwargh.com?x=1"]:
@@ -169,7 +202,7 @@ class TestWire(unittest.TestCase):
     def test_required_fields_duplicate_unknown_registration(self):
         for raw in [self.params(code_challenge_method="plain"),self.params(resource="https://evil.invalid/mcp"),self.params(client_id="unknown"),self.params(redirect_uri=REDIRECT+"?state=evil"),self.params(scope="workspace:manage"),self.params(scope="board:read board:read"),self.params()+"&resource=x",self.params()+"&scope=board%3Aread",self.params()+"&client_secret=x",self.params().replace("&state=fixture-state", "")]:
             self.bad(self.asrv.preview(raw))
-        c=self.issue_code();self.bad(self.asrv.token(urlencode({"grant_type":"refresh_token","client_id":CLIENT})),"unsupported_grant_type");self.assertEqual(self.exchange(c).status,200)
+        c=self.issue_code();self.bad(self.asrv.token(urlencode({"grant_type":"refresh_token","client_id":CLIENT})),"invalid_request");self.assertEqual(self.exchange(c).status,200)
     def test_no_consent_or_csrf_bound_to_exact_request(self):
         raw=self.params();self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL),"access_denied")
         self.store.approve(self.asrv.preview(raw));self.bad(self.asrv.authorize(self.params(state="changed"),session_digest=SESSION,approval_digest=APPROVAL));self.bad(self.asrv.authorize(raw,session_digest="b"*64,approval_digest=APPROVAL));self.assertEqual(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL).status,303);self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL));self.assertEqual(self.store.execute("SELECT count(*) FROM codes")[0][0],1)
@@ -201,6 +234,48 @@ class TestWire(unittest.TestCase):
         def exchange():barrier.wait();return self.exchange(c)
         with ThreadPoolExecutor(max_workers=2) as pool:a,b=pool.submit(exchange),pool.submit(exchange);rs=[a.result(),b.result()]
         self.assertEqual(sorted(r.status for r in rs),[200,400]);winner=next(r for r in rs if r.status==200);self.assertEqual(self.auth(winner.body["access_token"]).error.status,401);self.assertEqual(self.store.execute("SELECT count(*) FROM credentials")[0][0],1)
+    def refresh(self,token,**changes):
+        p={"grant_type":"refresh_token","client_id":CLIENT,"refresh_token":token,"resource":self.config.resource};p.update(changes)
+        return self.asrv.token(urlencode(p))
+    def test_actual_refresh_rotation_and_replay(self):
+        _,a=self.issue_token();rt=self.last_refresh
+        self.assertRegex(rt,r"^board_rt_[A-Za-z0-9]{64}$")
+        self.assertEqual(self.auth(rt).error.status,401)
+        self.bad(self.refresh(rt,client_id=OTHER),"invalid_grant")
+        self.bad(self.refresh(rt,resource="https://other.invalid/mcp"),"invalid_request")
+        self.bad(self.refresh(rt,scope="task:read"),"invalid_scope")
+        self.assertIsNotNone(self.auth(a).principal)
+        r=self.refresh(rt);self.assertEqual(r.status,200,r.body)
+        new=r.body["refresh_token"];b=r.body["access_token"]
+        self.assertNotEqual(rt,new)
+        self.assertIsNotNone(self.auth(b).principal)
+        dump="\n".join(sqlite3.connect(self.store.path).iterdump())
+        self.assertNotIn(rt,dump);self.assertNotIn(new,dump);self.assertNotIn(b,dump)
+        self.bad(self.refresh(rt),"invalid_grant")
+        self.assertEqual(self.auth(a).error.status,401);self.assertEqual(self.auth(b).error.status,401)
+        self.bad(self.refresh(new),"invalid_grant")
+    def test_refresh_fixed_expiry_revoke_and_no_resource(self):
+        _,a=self.issue_token();rt=self.last_refresh
+        self.store.execute("UPDATE clock SET now=?",(NOW+3500,))
+        r=self.asrv.token(urlencode(dict(grant_type="refresh_token",client_id=CLIENT,refresh_token=rt)))
+        self.assertEqual(r.status,200,r.body);self.assertEqual(r.body["expires_in"],3600)
+        new=r.body["refresh_token"];b=r.body["access_token"]
+        self.assertEqual(self.store.execute("SELECT expiry FROM refresh_families"),[(NOW+7200,)])
+        self.assertEqual(self.asrv.revoke(urlencode(dict(client_id=CLIENT,token=new,token_type_hint="refresh_token"))).status,200)
+        self.assertEqual(self.auth(a).error.status,401);self.assertEqual(self.auth(b).error.status,401)
+        self.bad(self.refresh(new),"invalid_grant")
+    def test_refresh_concurrent_one_winner_then_family_revoked(self):
+        _,a=self.issue_token();rt=self.last_refresh
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rs=list(pool.map(lambda _:self.refresh(rt),range(2)))
+        self.assertEqual(sorted(r.status for r in rs),[200,400])
+        winner=next(r for r in rs if r.status==200)
+        self.assertEqual(self.auth(winner.body["access_token"]).error.status,401)
+        self.bad(self.refresh(winner.body["refresh_token"]),"invalid_grant")
+    def test_legacy_code_does_not_gain_refresh(self):
+        code=self.issue_code()
+        self.store.execute("DELETE FROM refresh_families")
+        r=self.exchange(code);self.assertEqual(r.status,200,r.body);self.assertNotIn("refresh_token",r.body)
     def test_no_adapter_outage_fails_closed(self):
         service=m.McpAuthorization(self.config,None);self.assertEqual(service.preview(self.params()).status,503);self.assertEqual(service.authenticate("Bearer board_at_"+"a"*64,expected_resource=self.config.resource).error.status,503)
     def test_no_debug_credential_logs(self):

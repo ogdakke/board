@@ -1,4 +1,4 @@
-"""Real native A2 signed fixture and A4 grant, Authlib helper, D1 v2 DB.
+"""Real native A2 signed fixture and A4 grant, Authlib helper, D1 v3 DB.
 No production account, no network identity provider, no seeded bearer token.
 """
 import base64, concurrent.futures, hashlib, importlib.util, json, os, secrets, subprocess, sys, unittest
@@ -59,6 +59,8 @@ class DurableOAuth(unittest.TestCase):
         form=self.form(q,code,verifier)
         token=self.response("mcp_token",oauth_input=form)
         self.assertEqual(token["status"],200)
+        self.last_refresh=token["body"]["refresh_token"]
+        self.assertRegex(self.last_refresh,r"^board_rt_[A-Za-z0-9]{64}$")
         return token["body"]["access_token"],code,form
     def auth(self,token,ws,ch,**kw):
         p=self.call("mcp_auth",workspace=ws,channel=ch,access="Bearer "+token,scopes=kw.pop("scopes",["board:read"]),**kw)
@@ -126,6 +128,119 @@ class DurableOAuth(unittest.TestCase):
         self.assertEqual(self.sql("SELECT count(*) FROM mcp_oauth_access"),[(1,)])
         self.assertIsNone(self.auth(token,ws,ch)["actor"])
 
+    def refresh_form(self,token,**changes):
+        p=dict(grant_type="refresh_token",client_id="registered",resource=RESOURCE,refresh_token=token);p.update(changes)
+        return urlencode(p)
+    def refresh(self,token,**changes):
+        return self.response("mcp_token",oauth_input=self.refresh_form(token,**changes))
+    def test_actual_refresh_rotation_replay_and_binding(self):
+        h,ws,g,ch=self.setup_grant()
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        self.assert_ok(self.call("mcp_register",client="other",agent="agent-a",redirect=REDIRECT,scopes=["board:read","message:write"]))
+        self.assertEqual(self.refresh(rt,client_id="other")["body"]["error"],"invalid_grant")
+        self.assertEqual(self.refresh(rt,resource="https://other.invalid/mcp")["status"],400)
+        self.assertEqual(self.refresh(rt,scope="message:write")["body"]["error"],"invalid_scope")
+        self.assertIsNone(self.auth(rt,ws,ch)["actor"])
+        self.assertEqual(self.auth(a,ws,ch)["actor"],"agent-a")
+        r=self.refresh(rt);self.assertEqual(r["status"],200,r)
+        b=r["body"]["access_token"];new=r["body"]["refresh_token"]
+        self.assertNotEqual(rt,new)
+        self.assertEqual(self.auth(b,ws,ch)["actor"],"agent-a")
+        self.assertIsNone(self.auth(b,ws,ch,scopes=["message:write"])["actor"])
+        self.assertIsNone(self.auth(b,ws,ch,mcp_origin="https://other.invalid")["actor"])
+        dig=hashlib.sha256(b"board-mcp:refresh\0"+rt.encode()).hexdigest()
+        ndig=hashlib.sha256(b"board-mcp:refresh\0"+new.encode()).hexdigest()
+        self.assertEqual(self.sql("SELECT digest,generation FROM mcp_oauth_refresh_tokens ORDER BY generation"),[(dig,0),(ndig,1)])
+        self.assertEqual(self.sql("SELECT current_generation FROM mcp_oauth_refresh_families"),[(1,)])
+        self.assertEqual(self.sql("SELECT generation FROM mcp_oauth_refresh_access"),[(1,)])
+        self.assertNotIn(rt,str(self.sql("SELECT * FROM mcp_oauth_refresh_tokens")))
+        self.assertNotIn(new,str(self.sql("SELECT * FROM mcp_oauth_refresh_tokens")))
+        self.assertNotIn(b,str(self.sql("SELECT * FROM credentials")))
+        epoch=self.sql("SELECT auth_epoch FROM auth_clock")[0][0]
+        self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
+        self.assertGreater(self.sql("SELECT auth_epoch FROM auth_clock")[0][0],epoch)
+        self.assertIsNone(self.auth(a,ws,ch)["actor"]);self.assertIsNone(self.auth(b,ws,ch)["actor"])
+        self.assertEqual(self.refresh(new)["body"]["error"],"invalid_grant")
+    def test_actual_refresh_concurrent_generation_one_winner_and_revoke(self):
+        h,ws,g,ch=self.setup_grant()
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            rs=list(pool.map(lambda _:self.refresh(rt),range(2)))
+        self.assertEqual(sorted(r["status"] for r in rs),[200,400])
+        winner=next(r["body"] for r in rs if r["status"]==200)
+        self.assertEqual(self.sql("SELECT generation FROM mcp_oauth_refresh_tokens ORDER BY generation"),[(0,),(1,)])
+        self.assertIsNone(self.auth(winner["access_token"],ws,ch)["actor"])
+        self.assertEqual(self.refresh(winner["refresh_token"])["body"]["error"],"invalid_grant")
+        self.assertIsNone(self.auth(a,ws,ch)["actor"])
+    def test_actual_refresh_expiry_revocation_and_legacy_code(self):
+        h,ws,g,ch=self.setup_grant()
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        end=self.sql("SELECT expires_at FROM mcp_oauth_refresh_families")[0][0]
+        self.assertLessEqual(end,self.sql("SELECT expires_ms/1000 FROM delegations WHERE grant_id=?",(g,))[0][0])
+        r=self.refresh(rt);self.assertEqual(r["status"],200)
+        self.assertEqual(self.sql("SELECT expires_at FROM mcp_oauth_refresh_families"),[(end,)])
+        b=r["body"]["access_token"];new=r["body"]["refresh_token"]
+        revoke=self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=new,token_type_hint="refresh_token")))
+        self.assertEqual(revoke["status"],200)
+        self.assertIsNone(self.auth(a,ws,ch)["actor"]);self.assertIsNone(self.auth(b,ws,ch)["actor"])
+        self.assertEqual(self.refresh(new)["body"]["error"],"invalid_grant")
+        a,code,_=self.issue(h,ws,g);rt=self.last_refresh
+        cod=hashlib.sha256(b"board-mcp:code\0"+code.encode()).hexdigest()
+        self.sql("UPDATE mcp_oauth_refresh_families SET issued_at=1,expires_at=2 WHERE code_digest=?",(cod,))
+        self.sql("UPDATE mcp_oauth_refresh_tokens SET issued_at=1 WHERE code_digest=?",(cod,))
+        self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
+        self.assertIsNone(self.auth(a,ws,ch)["actor"])
+        q,v=self.query();a=self.approve(h,ws,g,q)
+        code=parse_qs(urlsplit(dict(a["headers"])["Location"]).query)["code"][0]
+        cod=hashlib.sha256(b"board-mcp:code\0"+code.encode()).hexdigest()
+        # Fixture models a v2 pending code (no v3 eligibility marker).
+        self.sql("DELETE FROM mcp_oauth_refresh_families WHERE code_digest=?",(cod,))
+        r=self.response("mcp_token",oauth_input=self.form(q,code,v))
+        self.assertEqual(r["status"],200);self.assertNotIn("refresh_token",r["body"])
+    def test_actual_refresh_owner_grant_client_and_channel_policy(self):
+        h,ws,g,ch=self.setup_grant()
+        # New restricted grant, actual native A4 issuance and channel policy.
+        rg=self.assert_ok(self.admin("grant",h,ws,agent="agent-a",owner=h["user"],scopes=["board:read"],channels=[ch]))["grant_id"]
+        _,_,_=self.issue(h,ws,rg);rt=self.last_refresh
+        r=self.refresh(rt);self.assertEqual(r["status"],200);a=r["body"]["access_token"];rt=r["body"]["refresh_token"]
+        self.assertEqual(self.auth(a,ws,ch)["actor"],"agent-a")
+        self.sql("DELETE FROM delegation_channels WHERE workspace_id=? AND grant_id=?",(ws,rg))
+        denied=self.call("mcp_auth",workspace=ws,channel=ch,access="Bearer "+a,scopes=["board:read"])
+        self.assertIsNotNone(denied["error"])
+        self.assertTrue(self.assert_ok(self.admin("revoke_grant",h,ws,grant=rg))["changed"])
+        self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        self.assertTrue(self.assert_ok(self.call("mcp_disable",client="registered"))["changed"])
+        self.assertGreaterEqual(self.refresh(rt)["status"],400)
+        self.assertIsNone(self.auth(a,ws,ch)["actor"])
+    def test_actual_refresh_commit_failure_no_token_and_retry(self):
+        h,ws,g,ch=self.setup_grant()
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        try:
+            r=self.call("mcp_token_commit_loss",oauth_input=self.refresh_form(rt))
+            self.assertEqual(r["error"],"COMMIT_UNKNOWN");self.assertIsNone(r["oauth"])
+            self.assertEqual(self.sql("SELECT generation FROM mcp_oauth_refresh_tokens"),[(0,)])
+            self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(1,)])
+        finally:
+            if hasattr(self,"pg"):
+                self.sql("DROP TRIGGER IF EXISTS a5_refresh_commit_loss ON mcp_oauth_refresh_tokens")
+                self.sql("DROP FUNCTION IF EXISTS a5_abort_refresh_commit()")
+            else:
+                self.sql("DROP TRIGGER IF EXISTS a5_refresh_commit_loss")
+                self.sql("DROP TABLE IF EXISTS a5_refresh_commit_fixture")
+        # No outcome was emitted. Actual failed commit rolled back, so retry
+        # can win. If its success response is then lost, retrying old handle
+        # is known reuse and atomically revokes every linked access.
+        r=self.refresh(rt);self.assertEqual(r["status"],200)
+        b=r["body"]["access_token"]
+        self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
+        self.assertIsNone(self.auth(a,ws,ch)["actor"]);self.assertIsNone(self.auth(b,ws,ch)["actor"])
+    def test_actual_refresh_owner_inactive(self):
+        h,ws,g,ch=self.setup_grant()
+        a,_,_=self.issue(h,ws,g);rt=self.last_refresh
+        self.sql("UPDATE users SET active=FALSE WHERE user_id=?",(h["user"],))
+        self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
+        self.assertIsNone(self.auth(a,ws,ch)["actor"])
     def test_browser_consent_scope_client_binding_and_expiry(self):
         h,ws,g,ch=self.setup_grant()
         member=self.assert_ok(self.finish(self.begin("invite",self.invite(h,ws,email="member@example.invalid")["token"],ws),"member"))

@@ -24,9 +24,10 @@ pub fn oauth_register_client(g:GlobalScope,c:OAuthClient) needs {sql.Db} fails {
 pub fn oauth_disable_client(g:GlobalScope,id:str) -> bool needs {sql.Db} fails {sql.Error,Error} {
     let changed=global_execute(g,sql"UPDATE mcp_oauth_clients SET active=${db_bool(false)} WHERE client_id=$id AND active=${db_bool(true)}")?==1i64
     if changed {
-        if is_pg() {let _=rows(g.transaction_id,sql"SELECT c.credential_id FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id WHERE l.client_id=$id AND c.kind='board-access' AND c.revoked_ms IS NULL ORDER BY c.credential_id FOR UPDATE OF c")?}
+        if is_pg() {let _=rows(g.transaction_id,sql"SELECT c.credential_id FROM credentials c WHERE c.kind='board-access' AND c.revoked_ms IS NULL AND c.credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$id UNION SELECT r.credential_id FROM mcp_oauth_refresh_access r JOIN mcp_oauth_codes o ON o.digest=r.code_digest WHERE o.client_id=$id) ORDER BY c.credential_id FOR UPDATE OF c")?}
         let now=global_now(g)
-        let _=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$id)")?
+        let _=global_execute(g,sql"UPDATE mcp_oauth_refresh_families SET revoked_ms=$now WHERE revoked_ms IS NULL AND code_digest IN (SELECT digest FROM mcp_oauth_codes WHERE client_id=$id)")?
+        let _=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$id UNION SELECT r.credential_id FROM mcp_oauth_refresh_access r JOIN mcp_oauth_codes o ON o.digest=r.code_digest WHERE o.client_id=$id)")?
         require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?
     }
     changed
@@ -74,14 +75,20 @@ pub fn oauth_link_access(g:GlobalScope,id:str,code:str,client:str,issuer:str,iss
     require_one(global_execute(g,sql"INSERT INTO mcp_oauth_access(credential_id,code_digest,client_id,issuer,issued_at) VALUES($id,$code,$client,$issuer,$issued)")?)?
 }
 pub fn oauth_access(g:GlobalScope,digest:str) -> Option<OAuthAccess> needs {sql.Db} fails {sql.Error} {
-    global_one<OAuthAccess>(g,sql"SELECT c.digest_or_issuer_ref AS digest,c.credential_id,l.client_id,l.code_digest,c.grant_id,c.actor_id,o.kind,c.workspace_id,o.on_behalf_of_user_id,c.audience,l.issuer,c.scopes_json,l.issued_at,c.expires_ms,c.revoked_ms FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id JOIN mcp_oauth_codes o ON o.digest=l.code_digest JOIN mcp_oauth_clients x ON x.client_id=l.client_id WHERE c.digest_or_issuer_ref=$digest AND c.kind='board-access' AND o.client_id=l.client_id AND o.consumed_ms IS NOT NULL AND c.actor_id=o.actor_id AND x.actor_id=c.actor_id AND c.workspace_id=o.workspace_id AND c.grant_id=o.grant_id AND c.audience=o.resource AND l.issued_at>=o.issued_at AND c.scopes_json=o.scopes_json")?
+    let legacy=global_one<OAuthAccess>(g,sql"SELECT c.digest_or_issuer_ref AS digest,c.credential_id,l.client_id,l.code_digest,c.grant_id,c.actor_id,o.kind,c.workspace_id,o.on_behalf_of_user_id,c.audience,l.issuer,c.scopes_json,l.issued_at,c.expires_ms,c.revoked_ms FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id JOIN mcp_oauth_codes o ON o.digest=l.code_digest JOIN mcp_oauth_clients x ON x.client_id=l.client_id WHERE c.digest_or_issuer_ref=$digest AND c.kind='board-access' AND o.client_id=l.client_id AND o.consumed_ms IS NOT NULL AND c.actor_id=o.actor_id AND x.actor_id=c.actor_id AND c.workspace_id=o.workspace_id AND c.grant_id=o.grant_id AND c.audience=o.resource AND l.issued_at>=o.issued_at AND c.scopes_json=o.scopes_json")?
+    if legacy is .Some(_) {return legacy}
+    global_one<OAuthAccess>(g,sql"SELECT c.digest_or_issuer_ref AS digest,c.credential_id,o.client_id,l.code_digest,c.grant_id,c.actor_id,o.kind,c.workspace_id,o.on_behalf_of_user_id,c.audience,f.issuer,c.scopes_json,l.issued_at,c.expires_ms,COALESCE(f.revoked_ms,c.revoked_ms) AS revoked_ms FROM credentials c JOIN mcp_oauth_refresh_access l ON l.credential_id=c.credential_id JOIN mcp_oauth_refresh_families f ON f.code_digest=l.code_digest JOIN mcp_oauth_codes o ON o.digest=l.code_digest JOIN mcp_oauth_clients x ON x.client_id=o.client_id JOIN mcp_oauth_refresh_tokens t ON t.code_digest=l.code_digest AND t.generation=l.generation WHERE c.digest_or_issuer_ref=$digest AND c.kind='board-access' AND o.consumed_ms IS NOT NULL AND c.actor_id=o.actor_id AND x.actor_id=c.actor_id AND c.workspace_id=o.workspace_id AND c.grant_id=o.grant_id AND c.audience=o.resource AND c.scopes_json=o.scopes_json AND f.issued_at IS NOT NULL AND f.expires_at IS NOT NULL AND l.issued_at=t.issued_at AND l.issued_at>=f.issued_at AND l.issued_at<f.expires_at AND c.expires_ms<=f.expires_at*1000")?
 }
 pub fn oauth_revoke_code_tokens(g:GlobalScope,digest:str,client:str) needs {sql.Db} fails {sql.Error,Error} {
+    let _=oauth_revoke_family(g,digest,client)?
     let now=global_now(g)
     let count=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND revoked_ms IS NULL AND credential_id IN (SELECT l.credential_id FROM mcp_oauth_access l JOIN mcp_oauth_codes o ON o.digest=l.code_digest WHERE l.code_digest=$digest AND l.client_id=$client AND o.client_id=$client AND o.consumed_ms IS NOT NULL)")?
     if count>0i64 {require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?}
 }
 pub fn oauth_revoke_access(g:GlobalScope,digest:str,client:str) needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(row)=oauth_access(g,digest)? else {return}
+    if row.client_id!=client {return}
+    if oauth_revoke_family(g,row.code_digest,client)? {return}
     let now=global_now(g)
     let count=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND digest_or_issuer_ref=$digest AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE client_id=$client)")?
     if count>0i64 {require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?}
@@ -100,6 +107,59 @@ pub fn oauth_choices(g:GlobalScope,client:str,uid:str) -> Vec<OAuthChoice> needs
     global_select<OAuthChoice>(g,sql"SELECT d.workspace_id,w.display_name AS workspace_name,d.grant_id,d.actor_id,a.display_name AS actor_name FROM mcp_oauth_clients c JOIN delegations d ON d.actor_id=c.actor_id JOIN workspaces w ON w.workspace_id=d.workspace_id JOIN actors a ON a.actor_id=d.actor_id JOIN memberships m ON m.workspace_id=d.workspace_id AND m.user_id=$uid JOIN users u ON u.user_id=m.user_id WHERE c.client_id=$client AND c.active=${db_bool(true)} AND a.active=${db_bool(true)} AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND d.revoked_ms IS NULL AND d.expires_ms>$now AND ((a.kind='agent' AND d.owner_user_id=$uid AND m.role IN ('owner','admin','member')) OR (a.kind='service' AND d.owner_user_id IS NULL AND m.role IN ('owner','admin'))) ORDER BY d.workspace_id,d.grant_id LIMIT 33")?
 }
 pub fn oauth_access_ref(g:GlobalScope,id:str) -> Option<OAuthAccess> needs {sql.Db} fails {sql.Error} {
-    let digest=try {scalar<str>(g.transaction_id,sql"SELECT c.digest_or_issuer_ref FROM credentials c JOIN mcp_oauth_access l ON l.credential_id=c.credential_id WHERE c.credential_id=$id AND c.kind='board-access'")?} catch {sql.Error.NotFound=>return .None,e=>fail e}
+    let digest=try {scalar<str>(g.transaction_id,sql"SELECT c.digest_or_issuer_ref FROM credentials c WHERE c.credential_id=$id AND c.kind='board-access'")?} catch {sql.Error.NotFound=>return .None,e=>fail e}
     oauth_access(g,digest)?
+}
+
+// V3 refresh family marker is written only while issuing a new code after
+// versioned explicit human consent. V2 codes have no marker, never refresh.
+pub fn oauth_mark_refresh(g:GlobalScope,code:str,issuer:str) needs {sql.Db} fails {sql.Error,Error} {
+    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_refresh_families(code_digest,issuer) SELECT digest,$issuer FROM mcp_oauth_codes WHERE digest=$code AND consumed_ms IS NULL")?)?
+}
+pub fn oauth_refresh_eligible(g:GlobalScope,code:str,client:str,issuer:str) -> bool needs {sql.Db} fails {sql.Error} {
+    scalar<i64>(g.transaction_id,sql"SELECT count(*) FROM mcp_oauth_refresh_families f JOIN mcp_oauth_codes o ON o.digest=f.code_digest WHERE f.code_digest=$code AND o.client_id=$client AND f.issuer=$issuer AND f.issued_at IS NULL AND f.expires_at IS NULL AND f.revoked_ms IS NULL AND o.consumed_ms IS NULL")?==1i64
+}
+pub fn oauth_start_refresh(g:GlobalScope,code:str,client:str,issuer:str,digest:str,expiry:i64) needs {sql.Db} fails {sql.Error,Error} {
+    let now=global_now(g)/1000i64
+    if !valid_digest(digest)||expiry<=now||expiry-now>2592000i64 {fail Error.InvalidInput}
+    require_one(global_execute(g,sql"UPDATE mcp_oauth_refresh_families SET issued_at=$now,expires_at=$expiry WHERE code_digest=$code AND issuer=$issuer AND issued_at IS NULL AND expires_at IS NULL AND revoked_ms IS NULL AND current_generation=0 AND EXISTS(SELECT 1 FROM mcp_oauth_codes o WHERE o.digest=$code AND o.client_id=$client AND o.consumed_ms IS NOT NULL)")?)?
+    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_refresh_tokens(digest,code_digest,generation,issued_at) VALUES($digest,$code,0,$now)")?)?
+}
+@derive(sql.Row)
+pub struct OAuthRefresh {
+    pub digest:str,pub client_id:str,pub code_digest:str,pub grant_id:str,pub actor_id:str,pub kind:str,pub workspace_id:str,pub on_behalf_of_user_id:Option<str>,
+    pub audience:str,pub issuer:str,pub scopes_json:str,pub generation:i64,pub current_generation:i64,pub issued_at:i64,pub expires_at:i64,pub consumed_ms:Option<i64>,pub revoked_ms:Option<i64>,
+}
+pub fn oauth_refresh(g:GlobalScope,digest:str,client:str) -> Option<OAuthRefresh> needs {sql.Db} fails {sql.Error} {
+    global_one<OAuthRefresh>(g,sql"SELECT t.digest,o.client_id,t.code_digest,o.grant_id,o.actor_id,o.kind,o.workspace_id,o.on_behalf_of_user_id,o.resource AS audience,f.issuer,o.scopes_json,t.generation,f.current_generation,t.issued_at,f.expires_at,t.consumed_ms,f.revoked_ms FROM mcp_oauth_refresh_tokens t JOIN mcp_oauth_refresh_families f ON f.code_digest=t.code_digest JOIN mcp_oauth_codes o ON o.digest=f.code_digest JOIN mcp_oauth_clients x ON x.client_id=o.client_id WHERE t.digest=$digest AND o.client_id=$client AND o.consumed_ms IS NOT NULL AND x.actor_id=o.actor_id AND f.issued_at IS NOT NULL AND f.expires_at IS NOT NULL AND t.issued_at>=f.issued_at AND t.issued_at<f.expires_at")?
+}
+pub fn oauth_rotate_refresh(g:GlobalScope,old:OAuthRefresh,next_digest:str) -> bool needs {sql.Db} fails {sql.Error,Error} {
+    let now=global_now(g)
+    let seconds=now/1000i64
+    if !valid_digest(next_digest)||next_digest==old.digest||old.generation<0i64||old.generation>=1000000i64||old.generation!=old.current_generation||old.consumed_ms is .Some(_)||old.revoked_ms is .Some(_)||old.expires_at<=seconds||old.issued_at>seconds {return false}
+    let next=old.generation+1i64
+    let changed=global_execute(g,sql"UPDATE mcp_oauth_refresh_tokens SET consumed_ms=$now WHERE digest=${old.digest} AND code_digest=${old.code_digest} AND generation=${old.generation} AND issued_at=${old.issued_at} AND consumed_ms IS NULL AND EXISTS(SELECT 1 FROM mcp_oauth_refresh_families f JOIN mcp_oauth_codes o ON o.digest=f.code_digest WHERE f.code_digest=${old.code_digest} AND o.client_id=${old.client_id} AND o.resource=${old.audience} AND f.issuer=${old.issuer} AND f.current_generation=${old.generation} AND f.expires_at=${old.expires_at} AND f.expires_at>$seconds AND f.revoked_ms IS NULL)")?==1i64
+    if !changed {return false}
+    require_one(global_execute(g,sql"UPDATE mcp_oauth_refresh_families SET current_generation=$next WHERE code_digest=${old.code_digest} AND current_generation=${old.generation} AND revoked_ms IS NULL")?)?
+    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_refresh_tokens(digest,code_digest,generation,issued_at) VALUES($next_digest,${old.code_digest},$next,$seconds)")?)?
+    true
+}
+pub fn oauth_link_refresh_access(g:GlobalScope,id:str,code:str,generation:i64,issued:i64) needs {sql.Db} fails {sql.Error,Error} {
+    require_one(global_execute(g,sql"INSERT INTO mcp_oauth_refresh_access(credential_id,code_digest,generation,issued_at) VALUES($id,$code,$generation,$issued)")?)?
+}
+// Exact client/code binding is resolved from the token's stored digest first.
+// Global auth writer serializes family revocation with domain use; update
+// initial and every rotated credential, never delete proof or token history.
+priv fn oauth_revoke_family(g:GlobalScope,code:str,client:str) -> bool needs {sql.Db} fails {sql.Error,Error} {
+    let now=global_now(g)
+    let changed=global_execute(g,sql"UPDATE mcp_oauth_refresh_families SET revoked_ms=$now WHERE code_digest=$code AND revoked_ms IS NULL AND EXISTS(SELECT 1 FROM mcp_oauth_codes o WHERE o.digest=$code AND o.client_id=$client AND o.consumed_ms IS NOT NULL)")?==1i64
+    if !changed {return false}
+    if is_pg() {let _=rows(g.transaction_id,sql"SELECT c.credential_id FROM credentials c WHERE c.kind='board-access' AND c.revoked_ms IS NULL AND c.credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE code_digest=$code AND client_id=$client UNION SELECT credential_id FROM mcp_oauth_refresh_access WHERE code_digest=$code) ORDER BY c.credential_id FOR UPDATE OF c")?}
+    let _=global_execute(g,sql"UPDATE credentials SET revoked_ms=$now WHERE kind='board-access' AND revoked_ms IS NULL AND credential_id IN (SELECT credential_id FROM mcp_oauth_access WHERE code_digest=$code AND client_id=$client UNION SELECT credential_id FROM mcp_oauth_refresh_access WHERE code_digest=$code)")?
+    require_one(global_execute(g,sql"UPDATE auth_clock SET auth_epoch=auth_epoch+1 WHERE singleton=1 AND auth_epoch<9223372036854775807")?)?
+    true
+}
+pub fn oauth_revoke_refresh(g:GlobalScope,digest:str,client:str,issuer:str,audience:str) needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(row)=oauth_refresh(g,digest,client)? else {return}
+    if row.issuer==issuer&&row.audience==audience {let _=oauth_revoke_family(g,row.code_digest,client)?}
 }

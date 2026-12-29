@@ -94,10 +94,20 @@ class Transaction:
     def consume_consent(self,**kwargs):return row(m.Consent,self.bridge.call("consume_consent",**kwargs))
     def save_code(self,code):self.bridge.call("save_code",code=code)
     def code(self,digest,client_id):return row(m.CodeRow,self.bridge.call("code",digest=digest,client_id=client_id))
-    def consume_code_and_issue(self,code,token):
-        value=self.bridge.call("consume_code_and_issue",code=code,token=token)
+    def refresh_eligible(self,code_digest,client_id,issuer):
+        value=self.bridge.call("refresh_eligible",code_digest=code_digest,client_id=client_id,issuer=issuer)
+        if type(value) is not bool: raise ValueError("invalid eligibility response")
+        return value
+    def consume_code_and_issue(self,code,token,refresh_digest):
+        value=self.bridge.call("consume_code_and_issue",code=code,token=token,refresh_digest=refresh_digest)
         if type(value) is not bool: raise ValueError("invalid CAS response")
         return value
+    def refresh(self,digest,client_id):return row(m.RefreshRow,self.bridge.call("refresh",digest=digest,client_id=client_id))
+    def rotate_refresh(self,old,token,refresh_digest):
+        value=self.bridge.call("rotate_refresh",old=old,token=token,refresh_digest=refresh_digest)
+        if type(value) is not bool: raise ValueError("invalid rotation response")
+        return value
+    def revoke_refresh(self,digest,client_id,issuer,audience):self.bridge.call("revoke_refresh",digest=digest,client_id=client_id,issuer=issuer,audience=audience)
     def revoke_code_tokens(self,digest,client_id):self.bridge.call("revoke_code_tokens",digest=digest,client_id=client_id)
     def credential(self,digest):return row(m.Credential,self.bridge.call("credential",digest=digest))
     def revoke_credential(self,digest,client_id):self.bridge.call("revoke_credential",digest=digest,client_id=client_id)

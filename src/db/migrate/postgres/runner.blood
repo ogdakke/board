@@ -9,7 +9,7 @@ priv fn pg_manifest_v1() -> Vec<Migration> {
     for s in board.db.postgres.initial_schema() { ss.push(s.clone()) }
     [Migration { version:1, checksum:"1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d",catalog_hash:"5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314",statements:ss }]
 }
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v2() -> Vec<Migration> {
     let plan=pg_manifest_v1()
     plan.push(Migration {
         version: 2,
@@ -22,6 +22,20 @@ priv fn pg_manifest() -> Vec<Migration> {
             "CREATE TABLE mcp_oauth_access(credential_id TEXT COLLATE \"C\" PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT COLLATE \"C\" NOT NULL UNIQUE REFERENCES mcp_oauth_codes(digest), client_id TEXT COLLATE \"C\" NOT NULL REFERENCES mcp_oauth_clients(client_id), issuer TEXT COLLATE \"C\" NOT NULL, issued_at BIGINT NOT NULL CHECK(issued_at>=0))",
             "CREATE INDEX mcp_oauth_consent_expiry ON mcp_oauth_consents(expires_ms)",
             "CREATE INDEX mcp_oauth_code_client ON mcp_oauth_codes(client_id,digest)",
+        ],
+    })
+    plan
+}
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v2()
+    plan.push(Migration {
+        version: 3,
+        checksum: "289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720",
+        catalog_hash: "54c6b3a0b372eee7bc849c8f55066d4cbbc77c2dfe482e4ec43e2cfbe72ae751",
+        statements:[
+            "CREATE TABLE mcp_oauth_refresh_families(code_digest TEXT COLLATE \"C\" PRIMARY KEY NOT NULL REFERENCES mcp_oauth_codes(digest), issuer TEXT COLLATE \"C\" NOT NULL, issued_at BIGINT, expires_at BIGINT, current_generation BIGINT NOT NULL DEFAULT 0 CHECK(current_generation>=0 AND current_generation<=1000000), revoked_ms BIGINT CHECK(revoked_ms IS NULL OR revoked_ms>=0), CHECK((issued_at IS NULL AND expires_at IS NULL AND current_generation=0) OR (issued_at IS NOT NULL AND issued_at>=0 AND expires_at IS NOT NULL AND expires_at>issued_at AND expires_at-issued_at<=2592000)))",
+            "CREATE TABLE mcp_oauth_refresh_tokens(digest TEXT COLLATE \"C\" PRIMARY KEY NOT NULL CHECK(length(digest)=64), code_digest TEXT COLLATE \"C\" NOT NULL REFERENCES mcp_oauth_refresh_families(code_digest), generation BIGINT NOT NULL CHECK(generation>=0 AND generation<=1000000), issued_at BIGINT NOT NULL CHECK(issued_at>=0), consumed_ms BIGINT CHECK(consumed_ms IS NULL OR consumed_ms>=0), UNIQUE(code_digest,generation))",
+            "CREATE TABLE mcp_oauth_refresh_access(credential_id TEXT COLLATE \"C\" PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), code_digest TEXT COLLATE \"C\" NOT NULL, generation BIGINT NOT NULL CHECK(generation>0 AND generation<=1000000), issued_at BIGINT NOT NULL CHECK(issued_at>=0), UNIQUE(code_digest,generation), FOREIGN KEY(code_digest,generation) REFERENCES mcp_oauth_refresh_tokens(code_digest,generation))",
         ],
     })
     plan

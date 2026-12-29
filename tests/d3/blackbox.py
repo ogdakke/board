@@ -105,33 +105,49 @@ badwal=root/"badwal.sqlite"
 run("auto",badwal)
 print("D3 native clean install/reopen, real-process exclusion, SIGKILL rollback, data preservation, checksums/schema checks, and unsafe paths passed")
 
-# Actual shipped v2, not the synthetic upgrade fixture above.
+# Actual shipped v2 then v3 refresh upgrade, not the synthetic fixture.
 v2 = root/"actual-v2.sqlite"
 run("auto",v2,"ok 1 1")
 with connect(v2) as db:
     db.execute("INSERT INTO workspaces VALUES('preserved','preserved','Preserved',1)")
-run("production-check",v2)
-assert len(history(v2))==1
-paused=subprocess.Popen([binary,"production-pause",v2],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+run("v2-check",v2)
+paused_v2=subprocess.Popen([binary,"v2-pause",v2],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
 try:
-    readable,_,_=select.select([paused.stdout],[],[],30)
-    assert readable and paused.stdout.readline().strip()=="paused"
+    readable,_,_=select.select([paused_v2.stdout],[],[],30)
+    assert readable and paused_v2.stdout.readline().strip()=="paused"
     assert len(history(v2))==1
     with connect(v2) as db:
         assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='mcp_oauth_clients'").fetchall()
 finally:
+    if paused_v2.poll() is None:paused_v2.kill()
+    paused_v2.communicate(timeout=10)
+run("check",v2,"ok 1 0")
+run("v2",v2,"ok 2 1")
+run("v2-check",v2,"ok 2 0")
+old_history=[(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100"),(2,"sqlite","4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843")]
+assert history(v2)==old_history
+run("production-check",v2)
+paused=subprocess.Popen([binary,"production-pause",v2],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+try:
+    readable,_,_=select.select([paused.stdout],[],[],30)
+    assert readable and paused.stdout.readline().strip()=="paused"
+    assert history(v2)==old_history
+    with connect(v2) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='mcp_oauth_refresh_families'").fetchall()
+finally:
     if paused.poll() is None: paused.kill()
     paused.communicate(timeout=10)
-run("check",v2,"ok 1 0")
-run("production",v2,"ok 2 1")
-run("production-check",v2,"ok 2 0")
-run("production",v2,"ok 2 0")
-assert history(v2)==[(1,"sqlite","100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100"),(2,"sqlite","4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843")]
+run("v2-check",v2,"ok 2 0")
+run("production",v2,"ok 3 1")
+run("production-check",v2,"ok 3 0")
+run("production",v2,"ok 3 0")
+run("v2-check",v2) # old version cannot serve v3
+assert history(v2)==old_history+[(3,"sqlite","46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f")]
 with connect(v2) as db:
     assert db.execute("SELECT display_name FROM workspaces WHERE workspace_id='preserved'").fetchone()==("Preserved",)
-    assert db.execute("SELECT count(*) FROM mcp_oauth_clients").fetchone()==(0,)
+    assert db.execute("SELECT count(*) FROM mcp_oauth_refresh_families").fetchone()==(0,)
     assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
     db.execute("DROP INDEX mcp_oauth_code_client")
 run("production-check",v2)
 run("production",v2)
-print("D3 actual shipped v2 upgrade, SIGKILL rollback, data and frozen v1 marker, idempotency, exact catalog tamper rejection PASS")
+print("D3 actual shipped v2→v3 upgrade, SIGKILL rollback, data and frozen v1/v2 markers, idempotency, exact catalog tamper rejection PASS")
