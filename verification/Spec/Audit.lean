@@ -551,3 +551,8 @@ import Spec.Protocol.Examples
 #print axioms Plasma.CurrentLeaseReplay.accepted_disposition_legal
 #print axioms Plasma.CurrentLeaseReplay.accepted_disposition_pinned
 #print axioms Plasma.CurrentLeaseReplay.disposition_separate_from_v2
+
+#print axioms Plasma.BrowserMessages.legal_complete
+#print axioms Plasma.BrowserMessages.step_sound
+#print axioms Plasma.BrowserMessages.replay_sound
+#print axioms Plasma.BrowserMessages.witness_sound

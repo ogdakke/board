@@ -22,7 +22,8 @@
     "current-disposition-replay": "lean-oracle",
     "native-expiry-fixture-baseline": "native-fixture-baseline",
     "native-expiry-fixture-runtime": "native-fixture-runtime",
-    "native-expiry-comparator-mutant": "native-mutant"
+    "native-expiry-comparator-mutant": "native-mutant",
+    "browser-message-replay": "lean-oracle"
   },
   "requiredQa": {
     "Q1": [
@@ -288,13 +289,29 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "sqlite-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Spec/BrowserMessages.lean",
+          "verification/BrowserMessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.mjs",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json"
+        ],
+        "oracleArtifact": "browser-message-replay"
+      }
     },
     "f14.sqlite.browser.task-lifecycle": {
       "captureJob": "f14",
@@ -347,13 +364,41 @@
       "captureJob": "f14",
       "scenario": "task-lifecycle",
       "adapter": "sqlite-http-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "http",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/task_lifecycle.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/Leases.lean",
+          "verification/Spec/Leases/SealedExpiry.lean",
+          "verification/Spec/LeaseReplay.lean",
+          "verification/Spec/SealedLeaseReplay.lean",
+          "verification/Spec/CurrentLeaseReplay.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/CurrentLeaseReplayMain.lean",
+          "verification/Replay/task-time-source-pins.json",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/task_capture.py",
+          "verification/Capture/Clients/http_recorder.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py",
+          "src/db/postgres/events.blood",
+          "src/db/postgres/tasks.blood",
+          "src/db/postgres/transaction.blood",
+          "src/db/sqlite/events.blood",
+          "src/db/sqlite/tasks.blood",
+          "src/db/sqlite/transaction.blood",
+          "src/events/log/tasks.blood",
+          "src/tasks/tasks.blood"
+        ],
+        "oracleArtifact": "current-lease-replay"
+      }
     },
     "f14.sqlite.http.restart-readback": {
       "captureJob": "f14",
@@ -490,13 +535,31 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "postgres-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Spec/BrowserMessages.lean",
+          "verification/BrowserMessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.mjs",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py"
+        ],
+        "oracleArtifact": "browser-message-replay"
+      }
     },
     "f14.postgres.browser.task-lifecycle": {
       "captureJob": "f14",
@@ -551,13 +614,41 @@
       "captureJob": "f14",
       "scenario": "task-lifecycle",
       "adapter": "postgres-http-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "http",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/task_lifecycle.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/Leases.lean",
+          "verification/Spec/Leases/SealedExpiry.lean",
+          "verification/Spec/LeaseReplay.lean",
+          "verification/Spec/SealedLeaseReplay.lean",
+          "verification/Spec/CurrentLeaseReplay.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/CurrentLeaseReplayMain.lean",
+          "verification/Replay/task-time-source-pins.json",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/task_capture.py",
+          "verification/Capture/Clients/http_recorder.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py",
+          "src/db/postgres/events.blood",
+          "src/db/postgres/tasks.blood",
+          "src/db/postgres/transaction.blood",
+          "src/db/sqlite/events.blood",
+          "src/db/sqlite/tasks.blood",
+          "src/db/sqlite/transaction.blood",
+          "src/events/log/tasks.blood",
+          "src/tasks/tasks.blood"
+        ],
+        "oracleArtifact": "current-lease-replay"
+      }
     },
     "f14.postgres.http.restart-readback": {
       "captureJob": "f14",

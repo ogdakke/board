@@ -399,6 +399,40 @@ def trace_headers(trace,case,trust,contracts):
 CAP_FIELDS={"id","scenario","adapter","adapterVersion","backend","storage","client","layer",
             "artifact","artifactSha256","traceRunId","traceToolchain","trace","traceSha256",
             "recordCount","evidenceClass","status","command","relatedArtifacts"}
+def browser_static_tree_sha(archive):
+    """Independent archive-to-tree digest for the real selected browser lane.
+    No extraction or trust in the capture-reported static tree. Reject unsafe
+    member types, duplicate paths and ambiguous index roots."""
+    try:
+        files={};seen=set();total=0
+        with tarfile.open(archive,"r:*") as tar:
+            for i,m in enumerate(tar,1):
+                require(i<=100_000,"browser static member bound")
+                path=pathlib.Path(m.name)
+                if not path.parts and m.name in (".","./") and m.isdir():continue
+                require(path.parts and not path.is_absolute() and ".." not in path.parts and "\\" not in m.name and (m.isdir() or m.isfile()),"unsafe browser static archive member")
+                require(path not in seen,"duplicate browser static archive member");seen.add(path)
+                if m.isfile():
+                    require(m.size>=0,"invalid browser static file size");total+=m.size
+                    require(total<=128*1024*1024,"browser static archive bound")
+                    h=hashlib.sha256()
+                    with tar.extractfile(m) as f:
+                        for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+                    files[path]=h.hexdigest()
+        roots=[p.parent for p in files if p.name=="index.html"]
+        require(len(roots)==1,"ambiguous browser static root");root=roots[0]
+        inner={p.relative_to(root):v for p,v in files.items() if p.is_relative_to(root)}
+        h=hashlib.sha256()
+        for p,v in sorted(inner.items()):h.update((p.as_posix()+"\0"+v+"\n").encode())
+        return h.hexdigest()
+    except (tarfile.TarError,AttributeError,OSError):raise GateError("invalid browser static archive") from None
+
+def verify_browser_release_marker(toolchain,backend,archive):
+    marker="PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction" if backend=="postgres" else "SQLite/local"
+    match=re.fullmatch(r"Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; "+re.escape(marker)+r"; no production clock override; message-roundtrip v2 per-operation independent DB readback; browser static tree SHA256=([0-9a-f]{64}); browser artifact mode=release; Chromium 161\.0\.8219\.4; Playwright 1\.66\.1",toolchain)
+    require(match is not None,"selected browser release artifact/toolchain marker mismatch")
+    require(match.group(1)==browser_static_tree_sha(archive),"browser static tree does not match verified build archive")
+
 def check_capture(m,c,req,trust,contracts,products):
     fields(c,CAP_FIELDS,"capture")
     require(m.slot==req["captureJob"] and all(c[k]==req[k] for k in
@@ -416,6 +450,9 @@ def check_capture(m,c,req,trust,contracts,products):
         require(ref["artifact"] not in related_names,"duplicate related capture artifact")
         related_names.add(ref["artifact"])
     if c["client"]=="browser": require("browser-static" in related_names,"browser bundle provenance missing")
+    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip"} and c["adapterVersion"]=="2":
+        require(related_names=={"browser-static"},"selected browser static artifact reference mismatch")
+        verify_browser_release_marker(c["traceToolchain"],c["backend"],products["browser-static"][1])
     trace=m.file(c["trace"],c["traceSha256"])
     return trace,trace_headers(trace,c,trust,contracts)
 

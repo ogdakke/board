@@ -21,7 +21,7 @@ outside production checkout; no writes to the user database or bucket.
 
 The reviewed policy.json specifies eight lease scenarios on each SQLite/PG
 release service, actual client paths on both engines, Q1–Q6 and all mandatory
-provider/install/security/client matrices, and negative controls. Only the selected SQLite and PostgreSQL HTTP message-roundtrip and distinct restart-readback v2 handlers are registered;
+provider/install/security/client matrices, and negative controls. The selected SQLite and PostgreSQL HTTP message-roundtrip, distinct restart-readback, and non-deadline task-lifecycle v2 handlers, plus distinct Chromium UI browser message-roundtrip v2 handlers, are registered;
 all other live capture normalizers remain unsupported. Three exact
 current-C2 v3 independent invalid-witness controls are registered; native
 implementation-mutant capture remains unsupported. The gate must be RED until those
@@ -135,7 +135,7 @@ producer job executes the actual named product tests, not fabricated counts.
         traceRunId, traceToolchain, trace,traceSha256,recordCount,
         evidenceClass:"release-artifact",status:"captured",command}, ...]
 Exact case IDs, adapter names/versions and target are in policy.json. Browser
-capture includes related browser-static archive digest. Artifact main digest
+capture includes related browser-static archive digest. The selected browser message-roundtrip v2 independently hashes actual extracted static tree bytes against the verified archive at join and requires Chromium 161.0.8219.4 / Playwright 1.66.1 for release. Diagnostic browser artifacts are rejected by join. Artifact main digest
 must refer to verified build native-release, not test instrumentation. Use
 unique per-scenario traceRunId, raw F0 v1 TraceRecord JSONL. Every record
 header pins S as productSha and verificationSha, exact case runId/layer/backend,
@@ -166,7 +166,7 @@ causal/decision evidence, not merely replay an unconnected synthetic witness.
 It returns JSON {id,traceSha256,witnessSha256,verdict,reason}, and join
 requires identical result. Missing handler is unsupported/blocked. Handler
 runs with a reduced environment (no CI token), fixed timeout, no shell or
-manifest-provided command. The selected serial SQLite and PostgreSQL message-roundtrip/restart-readback v2 handlers are registered; other
+manifest-provided command. The eight selected serial SQLite and PostgreSQL HTTP message/restart/task-lifecycle v2 and Chromium UI message-roundtrip v2 handlers are registered; other
 unsupported mappings remain blocked.
 
 ### Independent challenge
@@ -238,3 +238,7 @@ Both scripts require a clean exact checkout and main CI environment for
 release-format output. Explicit `--diagnostic` runs local actual model work but
 writes only diagnostic results or diagnostic product fragments, not release
 manifests. The join must still independently authenticate provider artifacts.
+
+### Independent browser-static build fragment
+
+`python3 verification/fresh/browser_static.py --checkout "$PWD" --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/browser-products"` requires an exact clean main CI checkout and Node 24. It installs the checked-in npm lock once with scripts disabled, typechecks/builds Vite once, installs and launches the exact pinned Playwright Chromium runtime, and packs only the resulting regular static files into deterministic USTAR `web.tar`. `browser-products.json` is `kind: browser-build-fragment`, with common exact S/run/attempt/contracts/pins/toolchain metadata, a single browser-static product row, and actual browserRuntime receipt (runtime versions, source hashes, tree digest, count/bytes). `verify_fragment` checks the downloaded archive digest, deterministic metadata and independent static tree against that receipt. The coordinator must authenticate the fragment's producer and artifact with same-run direct needs and provider metadata; this fragment is not a full build manifest. `--diagnostic --diagnostic-chromium <path>` emits a separately named local-only fragment and accepts a different actual Chromium executable, never release evidence. No user data, browser session or raw traces are included.

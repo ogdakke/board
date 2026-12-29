@@ -1,7 +1,7 @@
 # A5 durable OAuth refresh v3 — implementation handoff
 
-This version extends the pinned MCP 2026-07-28 authorization profile with
-OAuth refresh_token rotation using Authlib 1.10.0's maintained
+This version extends the pinned [MCP 2026-07-28 authorization profile](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) with
+OAuth refresh_token rotation per [RFC 9700 §4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) and [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html), using Authlib 1.10.0's maintained
 RefreshTokenGrant and BearerTokenGenerator. Authorization code, mandatory
 S256 PKCE, exact registered redirect, RFC 9207 issuer, RFC 8414 and RFC
 9728 metadata, and exact RFC 8707 MCP audience are unchanged. No dynamic
@@ -66,8 +66,12 @@ maintenance migration, no blind downgrade.
 Authlib actual Python disposable wire tests 20/20 passed, including rotation,
 replay and concurrent winner/loser, no-resource bound renewal, wrong-client/
 resource/scope denial, fixed expiry, revoke and legacy code no-refresh.
-Extended native SQLite/PostgreSQL fixtures and actual v1→v2→v3 D3 crash/
-upgrade tests require exact native CI. Test-only commit-time failure uses
+Actual native SQLite 10/10 and PostgreSQL 10/11 normal lifecycle tests passed
+CI 52553207195; the single failed PostgreSQL test was fixture-only trigger
+SQL installation, corrected and independently proven to terminate the own
+backend at COMMIT and rollback. Corrected exact native gate rerun required.
+Actual native v1→v2→v3 D3 crash/upgrade gates passed both engines CI
+52552717573 and 52553207195. See docs/c4/refresh-migration-v3.md. Test-only commit-time failure uses
 deferred FK violation (SQLite) and deferred trigger terminating own PG
 backend during COMMIT; no product failure hook. The live preview and ingress
 are intentionally unchanged by this source patch. Native HTTP/root conformance,

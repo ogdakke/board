@@ -618,3 +618,9 @@ Plasma.CurrentLeaseReplay.separate_from_v2	propext,Quot.sound
 Plasma.CurrentLeaseReplay.accepted_disposition_legal	propext,Quot.sound
 Plasma.CurrentLeaseReplay.accepted_disposition_pinned	propext,Quot.sound
 Plasma.CurrentLeaseReplay.disposition_separate_from_v2	propext,Quot.sound
+
+# Reviewed selected browser keyed direct-reply model
+Plasma.BrowserMessages.legal_complete	propext,Quot.sound
+Plasma.BrowserMessages.step_sound	propext,Quot.sound
+Plasma.BrowserMessages.replay_sound	propext,Quot.sound
+Plasma.BrowserMessages.witness_sound	propext,Quot.sound

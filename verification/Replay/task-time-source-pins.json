@@ -1,0 +1,10 @@
+{
+  "src/db/postgres/events.blood": "377bd779b6e63edbf56ba06b06d7149c6eedf22fed1c507b9c428ca4c80eec61",
+  "src/db/postgres/tasks.blood": "81b9805bdeb7bcd04c9bf0d0391a74db66edf73a369a9888cec2b753559671c5",
+  "src/db/postgres/transaction.blood": "8b99cb93efda7fae28324067d80223c67e73f6e432578b1a31b7e08906e11491",
+  "src/db/sqlite/events.blood": "8d2480689e5d6fa70be6983af88cb1689357100d7585e26a0db0e50f474a7c01",
+  "src/db/sqlite/tasks.blood": "3752b39939fbe82f94c9eac20c4220de3211e23e2918715b34c2a18514a7aee7",
+  "src/db/sqlite/transaction.blood": "14318ce8a762595f3fab8993c24134617ae6c7f3b1363bc8ddff57857c8d853c",
+  "src/events/log/tasks.blood": "e0e0104ae86ea6ceaaa577ab4a43a554a9641469960ff552d0a188a215a379c4",
+  "src/tasks/tasks.blood": "b440ad7fd265f31fc4d9afb075a6df9c50e6a04fbd6a262f96c67e309951b1e7"
+}

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Full joined root service over real loopback TCP. Disposable SQLite or PostgreSQL/local data,
+actual OAuth AS and signed A2 fixture helper (Google transport only synthetic).
+No seeded tokens or grants; no secrets/opaque IDs in report. Dev diagnostic.
+"""
+import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time
+from html.parser import HTMLParser
+from types import SimpleNamespace
+from urllib.parse import parse_qs,urlencode,urlsplit
+P=pathlib.Path
+META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
+READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_thread_get'}
+REDIRECT='http://127.0.0.1:38080/callback'
+CLIENT='f0-local-fixture'
+VERSION='2026-07-28'
+
+def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+class Page(HTMLParser):
+ def __init__(self):super().__init__();self.inputs={};self.options=[]
+ def handle_starttag(self,tag,attrs):
+  a=dict(attrs)
+  if tag=='input' and 'name' in a:self.inputs[a['name']]=a.get('value','')
+  if tag=='option':self.options.append(a.get('value'))
+
+class Failure(Exception):pass
+
+def safe_domain(value):
+ return value if isinstance(value,str) and value in {"forbidden","duplicate_id","not_found","invalid_request","unavailable","conflict","unsupported_feature"} else "unexpected_redacted"
+
+def require(ok,label):
+ if not ok:raise Failure(label)
+
+def main():
+ p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
+ a.repo=a.repo.resolve();a.binary=a.binary.resolve();a.venv=a.venv.resolve();a.out=a.out.resolve();a.scratch=a.scratch.resolve()
+ os.umask(0o077)
+ require(subprocess.check_output(['git','-C',a.repo,'rev-parse','HEAD'],text=True).strip()==a.revision,'source revision mismatch')
+ require(not subprocess.check_output(['git','-C',a.repo,'status','--porcelain'],text=True).strip(),'source tree not pristine')
+ require(sha(a.binary)==a.sha256,'binary mismatch')
+ sys.path.insert(0,str(a.repo/'tests/perf'));import bench
+ report={'productSha':a.revision,'binarySha256':a.sha256,'evidenceClass':'local-candidate-diagnostic-not-shared-ci-gate','buildKind':a.build_kind,'harnessSha256':sha(P(__file__).resolve()),'service':'actual joined root serve TCP listener','database':a.backend,'storage':'local','googleFixture':'established signed A2 fixture; only upstream transport synthetic','captureVersion':'f0-root-mcp-oauth-v1','sourceFiles':{f:sha(a.repo/f) for f in ['tests/coordinator/providers.py','tests/perf/bench.py','tests/a2/helper_fixture.py','src/auth/mcp/helper.py','src/auth/mcp/authorization.py','src/auth/google/helper.py','src/runtime/server.blood']},'observations':[],'status':'inconclusive'}
+ def save():a.out.write_text(json.dumps(report,indent=2)+ '\n')
+ def observe(name,ok,**k):
+  row={'sequence':len(report['observations'])+1,'name':name,'passed':bool(ok),**k};report['observations'].append(row);save()
+  require(ok,name)
+ try:
+  if a.backend=='postgres':
+   require(a.pg_native is not None,'PG native fixture path required')
+   sys.path.insert(0,str(a.repo/'tests/coordinator'));import providers as root_providers
+   database=root_providers.database(a.pg_native.resolve(),True)
+   import psycopg
+  else:database=contextlib.nullcontext({'BOARD_DB_DRIVER':'sqlite'})
+  with database as db_env, tempfile.TemporaryDirectory(dir=a.scratch,prefix='mcp-full-root-') as tmp:
+   root=P(tmp);providers=root/'providers';providers.mkdir();binary=root/'plasma';shutil.copyfile(a.binary,binary);binary.chmod(0o700);require(sha(binary)==a.sha256,'copy binary mismatch')
+   report['fixtureProvider']=bench.create_fixture_provider(SimpleNamespace(fixture_repo=a.repo,fixture_venv=a.venv,revision=a.revision),providers)
+   mcp=providers/'mcp';mcp.mkdir();shutil.copytree(a.venv,mcp/'venv',symlinks=False,ignore=lambda path,names:['lib64'] if P(path)==a.venv and 'lib64' in names else [])
+   for name in ('helper.py','authorization.py'):shutil.copyfile(a.repo/'src/auth/mcp'/name,mcp/name)
+   port=bench.free_port();browser=bench.Browser(port);resource=browser.origin+'/mcp'
+   env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(root),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),
+        'BOARD_DATA_DIR':str(root/'data'),'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single',**db_env,
+        'BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':browser.origin,'BOARD_AUTH_PROVIDER_ROOT':str(providers),
+        'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com',
+        'BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),
+        'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
+   bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
+   payload={'clientId':CLIENT,'displayName':'Fixture MCP client','redirectUris':[REDIRECT],'scopes':['board:read','message:write']}
+   op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(payload).encode(),capture_output=True,timeout=60)
+   observe('actual operator provision',op.returncode==0,exit=op.returncode)
+   actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
+   db=root/'data/board.sqlite3'
+   if a.backend=='sqlite':require(db.is_file(),'actual SQLite DB missing')
+   else:require(not db.exists(),'unexpected SQLite fallback')
+   def fetch(sql,params=()):
+    if a.backend=='sqlite':
+     with sqlite3.connect(f'{db.as_uri()}?mode=ro',uri=True) as conn:return conn.execute(sql,params).fetchall()
+    else:
+     with psycopg.connect(db_env['BOARD_DB_URL'],channel_binding='require',autocommit=True) as conn:
+      conn.execute('SET default_transaction_read_only = on')
+      return conn.execute(sql.replace('?','%s'),params).fetchall()
+   if a.backend=='postgres':
+    observe('actual PG TLS session + pinned SCRAM fixture',fetch('SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()')==[(True,)] and not db.exists(),database='postgres',channelBinding='required',fallback=False)
+   observe('no seeded grant or bearer after provision',fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
+   with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
+    base,login_ms=browser.login(proof,60);ws=base.rsplit('/',1)[1];session=browser.json_call('/api/session');owner=fetch('SELECT user_id FROM users')[0][0]
+    observe('actual signed fixture owner login',session.get('state')=='signedIn',elapsedMs=round(login_ms,2))
+    meta=browser.json_call('/.well-known/oauth-authorization-server');rm=browser.json_call('/.well-known/oauth-protected-resource/mcp')
+    observe('OAuth resource metadata',meta.get('issuer')==browser.origin and rm.get('resource')==resource and meta.get('code_challenge_methods_supported')==['S256'])
+    grant_input={'workspaceId':ws,'actorId':actor,'scopes':['board:read','message:write'],'ttlMs':3600000}
+    before={'actorExistsAndActive':fetch("SELECT CASE WHEN kind='agent' AND user_id IS NULL AND active THEN 1 ELSE 0 END FROM actors WHERE actor_id=?",(actor,))==[(1,)],'clientRegistered':fetch('SELECT count(*) FROM mcp_oauth_clients WHERE client_id=? AND actor_id=? AND active',(CLIENT,actor))==[(1,)],'ownerMembership':fetch('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,owner))==[('owner',1)],'workspaceExists':fetch('SELECT count(*) FROM workspaces WHERE workspace_id=?',(ws,))==[(1,)],'workspaceApiIdMatches':session['workspaces'][0]['id']==ws}
+    sc,raw,_=browser.call('/api/grants/create','POST',grant_input)
+    try:det=json.loads(raw);safe_error=det.get('error',det.get('code'))
+    except Exception:safe_error=None
+    if safe_error not in ['not_found','forbidden','invalid_request','unavailable','conflict','invalid_input']:safe_error=None
+    observe('actual owner grant create',sc==201,status=sc,preconditions=before,domainError=safe_error,grantRowsAfter=fetch('SELECT count(*) FROM delegations')[0][0])
+    grant=json.loads(raw)['grantId'];require(isinstance(grant,str) and grant,'grant missing')
+    ch=browser.json_call(base+'/channels','POST',{'path':'integration'});observe('actual owner channel create',ch['channel']['path']=='integration')
+    def request(method,target,body=None,headers=None):return bench.request(port,target,method,body,headers or {},30)
+    def form(path,data,auth=False):
+     headers={'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
+     if auth:headers.update(browser.headers());headers['Origin']=browser.origin
+     return request('POST',path,urlencode(data).encode(),headers)
+    def issue(scopes,tag,replay=False):
+     verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+     q={'response_type':'code','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':' '.join(scopes),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
+     path='/oauth/authorize?'+urlencode(q)
+     s,_,_=request('GET',path);observe(tag+' consent unauthenticated denial',s==401,status=s)
+     s,raw,h=browser.call(path);pg=Page();pg.feed(raw.decode());hdr={k.lower():v for k,v in h}
+     observe(tag+' actual consent GET',s==200 and bool(pg.inputs.get('review')) and '0' in pg.options and 'no-store' in hdr.get('cache-control',''),status=s)
+     s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':urlencode(q),'choice':'0','decision':'approve','csrf':browser.csrf},True)
+     hdr={k.lower():v for k,v in h};loc=urlsplit(hdr.get('location',''));qback=parse_qs(loc.query)
+     observe(tag+' actual consent POST',s==303 and loc.hostname=='127.0.0.1' and loc.path=='/callback' and qback.get('state')==[q['state']] and qback.get('iss')==[browser.origin] and 'code' in qback,status=s)
+     code=qback['code'][0];f={'grant_type':'authorization_code','client_id':CLIENT,'redirect_uri':REDIRECT,'code':code,'code_verifier':verifier,'resource':resource}
+     s,b,_=form('/oauth/token',dict(f,code_verifier=secrets.token_urlsafe(48)));observe(tag+' wrong PKCE rejected',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
+     s,b,h=form('/oauth/token',f);v=json.loads(b);token=v.get('access_token');hdr={k.lower():v for k,v in h}
+     observe(tag+' PKCE token issued',s==200 and bool(token) and 'no-store' in hdr.get('cache-control','') and 'set-cookie' not in hdr,status=s)
+     observe(tag+' durable digest only',fetch("SELECT count(*) FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b'board-mcp:access\0'+token.encode()).hexdigest(),))==[(1,)])
+     if replay:
+      s,b,_=form('/oauth/token',f);observe(tag+' code replay rejected',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
+     return token
+    counter=0
+    def rpc(token,method,**params):
+     nonlocal counter
+     counter+=1;body={'jsonrpc':'2.0','id':counter,'method':method,'params':{'_meta':META,**params}}
+     headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':VERSION,'Mcp-Method':method}
+     if token is not None:headers['Authorization']='Bearer '+token
+     if method=='tools/call':headers['Mcp-Name']=params['name']
+     status,raw,h=request('POST','/mcp',json.dumps(body,separators=(',',':')).encode(),headers)
+     try:out=json.loads(raw)
+     except Exception:out={}
+     return status,out,{k.lower():v for k,v in h},counter
+    def result(token,method,**params):
+     s,out,h,i=rpc(token,method,**params);r=out.get('result',{})
+     observe('MCP '+method+' '+params.get('name',''),s==200 and out.get('id')==i and isinstance(r,dict) and 'result' in out,status=s,errorCode=out.get('error',{}).get('code'),resultType=r.get('resultType'),isError=r.get('isError'))
+     return r
+    def tool(token,name,args):return result(token,'tools/call',name='board_'+name,arguments=args)
+    s,_,h,_=rpc(None,'server/discover');observe('MCP no bearer challenge',s==401 and 'bearer' in h.get('www-authenticate','').lower(),status=s)
+    sacrificed=issue(['board:read'],'sacrificial replay control',replay=True)
+    s,out,_,_=rpc(sacrificed,'server/discover');observe('MCP replayed-code bearer revoked',s==401 and 'result' not in out,status=s)
+    read=issue(['board:read'],'read-only')
+    full=issue(['board:read','message:write'],'write')
+    d=result(read,'server/discover');observe('MCP exact scoped discovery',d.get('capabilities')=={'tools':{}} and d.get('supportedVersions')==[VERSION] and d.get('ttlMs')==0 and d.get('cacheScope')=='private',advertised=sorted(d.get('capabilities',{})))
+    t=result(read,'tools/list');names={x['name'] for x in t['tools']};observe('MCP read tool catalog',names==READ_TOOLS and t.get('cacheScope')=='private' and t.get('ttlMs')==0,tools=sorted(names))
+    r=tool(read,'post',{'channel':'integration','text':'unauthorized test'});observe('MCP read token mutation denied',r.get('isError') is True and 'structuredContent' not in r and r.get('content',[{}])[0].get('text')=='forbidden',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
+    t=result(full,'tools/list');names={x['name'] for x in t['tools']};observe('MCP write tool catalog',READ_TOOLS<=names and 'board_post' in names,tools=sorted(names))
+    args={'channel':'integration','text':'actual native MCP synthetic post','idempotencyKey':'f0-mcp-post'}
+    r=tool(full,'post',args);data=r.get('structuredContent',{});mid=data.get('message_id');observe('MCP delegated message post',r.get('isError') is False and bool(mid) and data.get('replayed') is False)
+    r=tool(full,'post',args);observe('MCP keyed retry no new effect',r.get('isError') is False and r.get('structuredContent')=={'message_id':mid,'replayed':True})
+    r=tool(full,'post',dict(args,text='conflicting text'));observe('MCP same-key conflicting post denied',r.get('isError') is True and r.get('content',[{}])[0].get('text')=='duplicate_id',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
+    cred=fetch("SELECT credential_id FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b'board-mcp:access\0'+full.encode()).hexdigest(),))[0][0]
+    rows=fetch('SELECT message_id,actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?',(mid,))
+    events=fetch("SELECT count(*) FROM events WHERE kind='message.created'")
+    observe('independent database delegated attribution and one effect',rows==[(mid,actor,cred,grant,owner)] and events==[(1,)],messages=len(rows),messageCreatedEvents=events[0][0],correctActorGrantCredentialOwner=rows==[(mid,actor,cred,grant,owner)])
+    got=browser.json_call(base+'/messages/'+mid);observe('independent owner HTTP readback after MCP post',got['message']['id']==mid and got['message']['text']==args['text'])
+    # Send ONLY ephemeral synthetic fixture bearer through a private stdin pipe.
+    adapter=subprocess.run(['node',str(P(__file__).with_name('native-check.mjs'))],input=json.dumps({'origin':browser.origin,'token':read,'messageId':mid}).encode(),capture_output=True,timeout=60)
+    observed=adapter.stdout.decode().strip()
+    if adapter.returncode: print(adapter.stderr.decode().strip()[:3000])
+    observe('official SDK v2 live native four read projections + OAuth rejection',adapter.returncode==0 and observed=='native SDK adapter PASS: four reads + catalog + rejected token',exit=adapter.returncode)
+    s,b,_=form('/oauth/revoke',{'client_id':CLIENT,'token':full,'token_type_hint':'access_token'});observe('actual OAuth revoke',s==200,status=s)
+    s,out,_,_=rpc(full,'tools/list');observe('MCP revoked bearer denied',s==401 and 'result' not in out,status=s)
+    s,_,_=browser.call('/api/grants/revoke','POST',{'workspaceId':ws,'grantId':grant});observe('actual owner grant revoke',s==204,status=s)
+    s,out,_,_=rpc(read,'tools/list');observe('MCP grant-revoked bearer denied',s==401 and 'result' not in out,status=s)
+    observe('no additional mutation after revocation',fetch("SELECT count(*) FROM events WHERE kind='message.created'")==[(1,)] and fetch('SELECT count(*) FROM messages')==[(1,)])
+   observe('native graceful shutdown',proc.returncode==0,exit=proc.returncode)
+   require(sha(binary)==a.sha256,'binary changed')
+   if a.backend=='postgres':observe('no SQLite fallback at shutdown',not db.exists())
+  report['status']='pass';save();print('Actual candidate MCP OAuth TCP diagnostic PASS',len(report['observations']),'checks')
+ except Failure as e:
+  report['status']='fail';report['failure']=str(e);save();print('Actual MCP diagnostic FAILED:',str(e));return 1
+ except Exception as e:
+  report['status']='inconclusive';report['failureType']=type(e).__name__;save();print('Actual MCP diagnostic INCONCLUSIVE:',type(e).__name__);return 2
+ return 0
+if __name__=='__main__':raise SystemExit(main())

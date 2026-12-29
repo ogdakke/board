@@ -138,10 +138,19 @@ def observer(dbfile,mark,message_v2=False,pg_reader=None):
   migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
  return {'scope':('privileged independent read-only repeatable-read PostgreSQL transaction, not public event delivery' if pg_reader else 'privileged independent query-only SQLite transaction, not public event delivery'),'head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'channels':channels} if message_v2 else {}),**({'pgReadback':provenance} if pg_reader else {})}
 
+def static_tree_sha(root):
+ h=hashlib.sha256();files=sorted(root.rglob('*'));total=0
+ for f in files:
+  assert not f.is_symlink() and (f.is_file() or f.is_dir())
+  if f.is_file():
+   total+=f.stat().st_size;assert total<=128*1024*1024
+   h.update((f.relative_to(root).as_posix()+'\0'+sha(f)+'\n').encode())
+ return h.hexdigest()
+
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
  p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=not browser and a.scenario=='restart-readback';message_v2=not browser and not task;assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL HTTP message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=not browser and a.scenario=='restart-readback';browser_message=browser and a.scenario=='message-roundtrip';message_v2=browser_message or not browser and not task;assert not (browser and task),'browser task capture not implemented';assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -186,6 +195,8 @@ def main():
   if browser:
    if release:web=static_archive(webarchive,web)
    else:shutil.copytree(a.web_directory.resolve(),web,dirs_exist_ok=True,symlinks=False)
+   if browser_message:
+    static_sha=static_tree_sha(web);trace_toolchain+='; browser static tree SHA256='+static_sha+'; browser artifact mode='+('release' if release else 'diagnostic');header['toolchain']=trace_toolchain
   prov=bench.create_fixture_provider(SimpleNamespace(fixture_repo=repo,fixture_venv=a.fixture_venv.resolve(),revision=a.revision),provider)
   port=bench.free_port();origin=f'http://127.0.0.1:{port}';env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),**db_env,'BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_WEB_ROOT':str(web),'BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
   if not browser:env.pop('BOARD_WEB_ROOT')
@@ -197,7 +208,11 @@ def main():
   br=None
   try:
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
-    if browser:
+    if browser_message:
+     from browser_message import BrowserMessageProtocol
+     br=BrowserMessageProtocol(a.node,str(P(__file__).with_name('browser_message.mjs').resolve()),str(repo),origin,proof,root,a.timeout,observer=snapshot)
+     boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and boot['playwrightVersion']=='1.66.1';assert not release or boot['browserVersion']=='161.0.8219.4','pinned release Chromium mismatch';trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=snapshot(boot);assert initial['messages']==[] and initial['channels']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.epoch=epoch;br.done.append('snapshot-initial');pre=br.run()
+    elif browser:
      br=BrowserProtocol(a.node,str(P(__file__).with_name('browser.mjs').resolve()),str(repo),origin,proof,root,a.timeout)
      boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and re.fullmatch(r'[0-9.]+',boot['playwrightVersion']);trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=snapshot(boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.send('GO')
      pre=br.control('restart')
@@ -206,7 +221,7 @@ def main():
      br=HttpProtocol(bench,port,proof,a.timeout,read_epoch,snapshot,message_v2=message_v2);boot=br.mark();initial=snapshot(boot);assert initial['messages']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch']
      if message_v2:br.done.append('snapshot-initial')
      (br.run_task if task else br.run_restart if restart_v2 else br.run)();pre=br.mark()
-    before=snapshot(pre);assert before['authEpoch']>=epoch;assert not browser or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
+    before=snapshot(pre);assert before['authEpoch']>=epoch;assert not browser or browser_message or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
     if task:assert len(before['tasks'])==1 and before['tasks'][0]['state']=='completed'
     else:
      assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP')]+([] if restart_v2 else ['F14 keyed message']))
@@ -217,7 +232,8 @@ def main():
    if message_v2:br.done.extend(['snapshot-before-restart','restart'])
    env['BOARD_MIGRATIONS']='check'
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
-    if browser:br.send('RESUME');final=br.control('complete')
+    if browser_message:final=br.resume()
+    elif browser:br.send('RESUME');final=br.control('complete')
     else:(br.resume_task if task else br.resume_restart if restart_v2 else br.resume)();final=br.mark()
     after=snapshot(final);assert after['authEpoch']==before['authEpoch'];flush(br,pos,before['authEpoch'])
     # Auth/session wall clock is allowed to advance; persisted domain/event/
@@ -229,6 +245,7 @@ def main():
    if br and browser:br.close()
   assert br and (not browser or br.process.returncode==0)
   if pg_reader:assert not dbfile.exists(),'unexpected SQLite fallback'
+  if browser_message:assert static_tree_sha(web)==static_sha,'browser static tree changed during capture'
   raw=''.join(json.dumps(r,separators=(',',':'),sort_keys=True)+'\n' for r in records)
   assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY'],*db_secrets))
   if not browser:assert all(token not in raw for token in br.maps['token'])

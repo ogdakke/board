@@ -49,3 +49,7 @@ root = "CurrentLeaseReplayMain"
 [[lean_exe]]
 name = "current-disposition-replay"
 root = "CurrentDispositionReplayMain"
+
+[[lean_exe]]
+name = "browser-message-replay"
+root = "BrowserMessageReplayMain"
