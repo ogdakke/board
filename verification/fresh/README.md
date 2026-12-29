@@ -198,3 +198,43 @@ separately as ineligible for release rather than silently counted.
 Fresh trace invocation and response records require the exact symbolic caller object (principal, actor, authEpoch) and matching operation/caller across each pair. Explicit predecessor IDs must refer to an earlier completed invocation or unique earlier independent marker; future references and cycles cannot establish real-time order. An in-flight operation-scoped barrier may use the operation ID as an annotation, but does not establish its completion. Independent readback/frames/barriers use distinct IDs, and responses plus readback must contain nonempty actual observation objects. Registered adapter handlers still verify scenario-specific semantics, decision-time adequacy, and completeness: structural acceptance is not a replay verdict. Historical captures are not reclassified as current release evidence.
 
 For the selected OCI image manifest, validate index/descriptor type, size and digest, verify the referenced actual manifest/config bytes and every referenced layer's content digest and size, check config/rootfs shape and reject duplicate archive members. This checks content-address completeness, not runtime compatibility, uncompressed filesystem semantics or clean installation; required Docker QA remains separate. Registration of one narrow case does not close any other unsupported mapping.
+
+### Genuine proof and Lean product producers
+
+On the pinned main candidate checkout, bootstrap the exact Lean toolchain using
+`verification/bootstrap-lean.sh` and place its `bin` first on PATH. The trusted
+`fresh-proof` job invokes:
+
+```sh
+python3 verification/fresh/proof.py --checkout "$GITHUB_WORKSPACE" \
+  --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/proof"
+```
+
+This runs the full model/historical gate, exports its exact checked kernel
+axiom audit, rechecks the exact inventory using the join's proof checker, and
+records the actual number of independent current-C2 model challenge outcomes.
+It retains the regression log in the producer's artifact directory. A failed,
+empty, skipped, wrong-candidate or wrong-kernel run cannot create a passing
+manifest. No native service trace is inferred from this result.
+
+The `fresh-build` job builds the Lean reference artifacts once with:
+
+```sh
+python3 verification/fresh/pack_oracles.py --checkout "$GITHUB_WORKSPACE" \
+  --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/build"
+```
+
+The wrapper requires every policy `lean-oracle` target to exist in the exact
+Lake package. It builds them with the pinned kernel, copies each executable
+under `oracles/`, verifies its digest and emits `lean-products.json` with the
+exact S/run/attempt/contract/toolchain pins and `products` map. It is a
+**fragment**, not a substitute for the full native/browser/OCI build manifest.
+The coordinator verifies pin equality and merges its product entries with the
+other actual built products; no missing products may be invented. Artifact
+extraction can reset executable permissions; restore executable mode on the
+verified oracle files before running them, without altering the digests.
+
+Both scripts require a clean exact checkout and main CI environment for
+release-format output. Explicit `--diagnostic` runs local actual model work but
+writes only diagnostic results or diagnostic product fragments, not release
+manifests. The join must still independently authenticate provider artifacts.

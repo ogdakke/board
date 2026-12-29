@@ -68,9 +68,21 @@ python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay
 python3 tests/f16-fresh/check.py
+python3 tests/fresh/test_producers.py
 audit="$work/axioms.txt"
 lake env lean -DwarningAsError=true Spec/Audit.lean | tee "$audit"
 # F3 and F9 executable fixture modules both expose main; audit independently.
 lake env lean -DwarningAsError=true tests/f9/Audit.lean | tee -a "$audit"
 python3 check-axioms.py "$audit"
+# Copy the exact checked kernel output after all model/historical tests.
+if [[ -n "${PLASMA_PROOF_AUDIT_OUTPUT:-}" ]]; then
+  python3 - "$audit" "$PLASMA_PROOF_AUDIT_OUTPUT" "$PWD" <<'PYEXPORT'
+import pathlib,sys
+source,target,verification=map(pathlib.Path,sys.argv[1:])
+checkout=verification.resolve().parent
+assert target.is_absolute() and target.parent.is_dir() and not target.parent.is_symlink()
+assert not target.resolve().is_relative_to(checkout) and not target.is_symlink()
+with target.open("xb") as out:out.write(source.read_bytes())
+PYEXPORT
+fi
 echo "Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)"
