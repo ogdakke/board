@@ -1,0 +1,542 @@
+namespace board.auth.accounts
+
+// A2 orchestrates only trusted, server-side A1/SQLite ports. Public native
+// types are not wire schemas. Never deserialize principals, attempts or
+// consumption proofs from HTTP. All secret inputs go through A1's isolated
+// maintained crypto helper, and no secret is persisted except a digest or A1
+// authenticated encryption. Never retry a failed/uncertain write.
+@derive(Copy, Eq)
+pub enum Error {
+    AuthRequired,
+    InvalidCredential,
+    ExpiredCredential,
+    RevokedCredential,
+    LoginReplay,
+    NotFound,
+    Forbidden,
+    Conflict,
+    InvalidInput,
+    AuthUnavailable,
+}
+
+pub fn http_status(e:Error) -> u16 {
+    match e {
+        .AuthRequired | .InvalidCredential | .ExpiredCredential | .RevokedCredential => 401u16,
+        .LoginReplay | .InvalidInput => 400u16,
+        .NotFound => 404u16,
+        .Forbidden => 403u16,
+        .Conflict => 409u16,
+        .AuthUnavailable => 503u16,
+    }
+}
+
+pub fn error_code(e: Error) -> str {
+    match e {
+        .AuthRequired => "AUTH_REQUIRED",
+        .InvalidCredential => "INVALID_CREDENTIAL",
+        .ExpiredCredential => "EXPIRED_CREDENTIAL",
+        .RevokedCredential => "REVOKED_CREDENTIAL",
+        .LoginReplay => "LOGIN_REPLAY",
+        .NotFound => "NOT_FOUND",
+        .Forbidden => "FORBIDDEN",
+        .Conflict => "CONFLICT",
+        .InvalidInput => "INVALID_INPUT",
+        .AuthUnavailable => "AUTH_UNAVAILABLE",
+    }
+}
+
+priv const absolute_ms: i64 = 86400000
+priv const idle_ms: i64 = 3600000
+priv const reauth_ms: i64 = 300000
+priv const invite_ms: i64 = 604800000
+priv const bootstrap_ms: i64 = 1800000
+priv const audience_suffix: str = "/board"
+priv const browser_scopes: str = "[\"board:read\",\"workspace:manage\",\"membership:manage\",\"workspace:owner\",\"message:write\",\"interaction:write\",\"inbox:read\",\"inbox:write\",\"task:read\",\"task:manage\",\"task:work\",\"attachment:write\",\"events:read\",\"skills:read\",\"delegation:manage\",\"session:manage\"]"
+
+pub enum Enrollment {
+    ExistingOnly,
+    Invite { workspace_id: str, token: str },
+    Bootstrap { token: str },
+}
+
+pub struct BeginLogin {
+    pub authorization_url: str,
+    pub browser_binding: str,
+}
+
+pub struct Principal {
+    pub user_id: str,
+    pub actor_id: str,
+    pub credential_id: str,
+    pub audience: str,
+    pub scopes_json: str,
+    pub expires_ms: i64,
+    priv credential_digest: str,
+}
+
+pub struct IssuedSession {
+    pub principal: Principal,
+    pub session_handle: str,
+    pub csrf_token: str,
+}
+
+pub struct IssuedInvite {
+    pub invitation_id: str,
+    pub token: str,
+    pub expires_ms: i64,
+}
+
+pub struct BootstrapProof {
+    pub token: str,
+    pub expires_ms: i64,
+}
+
+priv struct EnrollmentRef {
+    kind: Option<str>,
+    digest: Option<str>,
+    workspace_id: Option<str>,
+}
+
+priv struct SessionTokens {
+    credential_id: str,
+    session_handle: str,
+    session_digest: str,
+    csrf_token: str,
+    csrf_digest: str,
+}
+
+priv struct AccountIds {
+    user_id: str,
+    actor_id: str,
+    membership_id: str,
+    workspace_id: str,
+}
+
+priv struct Validated {
+    principal: Principal,
+    session: board.db.sqlite.BrowserSession,
+}
+
+priv fn google_error(e: board.auth.google.Error) -> Error {
+    match e {
+        .InvalidInput => .InvalidInput,
+        .InvalidCredential => .InvalidCredential,
+        .ExpiredCredential => .ExpiredCredential,
+        .LoginReplay => .LoginReplay,
+        .AuthUnavailable => .AuthUnavailable,
+    }
+}
+
+priv fn random(installation: board.auth.google.Installation, config: board.auth.google.Config) -> str needs { std.sys.Process } fails { Error } {
+    try { board.auth.google.new_browser_binding(installation,config)? } catch { e => fail google_error(e) }
+}
+
+priv fn digest(installation: board.auth.google.Installation, config: board.auth.google.Config, token: str) -> str needs { std.sys.Process } fails { Error } {
+    try { board.auth.google.digest_state(installation,config,token)? } catch { e => match e {
+        .AuthUnavailable => fail Error.AuthUnavailable,
+        _ => fail Error.InvalidCredential,
+    } }
+}
+
+priv fn valid_id(id:str) -> bool {
+    if id.len == 0u64 || id.len > 128u64 { return false }
+    true
+}
+
+priv fn session_tokens(installation:board.auth.google.Installation,config:board.auth.google.Config) -> SessionTokens needs {std.sys.Process} fails {Error} {
+    let token=random(installation,config)?
+    let csrf=random(installation,config)?
+    SessionTokens {
+        credential_id:random(installation,config)?,
+        session_handle:token.clone(),
+        session_digest:digest(installation,config,token)?,
+        csrf_token:csrf.clone(),
+        csrf_digest:digest(installation,config,csrf)?,
+    }
+}
+
+priv fn account_ids(installation:board.auth.google.Installation,config:board.auth.google.Config) -> AccountIds needs {std.sys.Process} fails {Error} {
+    AccountIds { user_id:random(installation,config)?,actor_id:random(installation,config)?,membership_id:random(installation,config)?,workspace_id:random(installation,config)? }
+}
+
+priv fn checked_ms(seconds:u64) -> i64 fails {Error} {
+    if seconds > 9223372036854775u64 { fail Error.InvalidCredential }
+    seconds.to_i64()*1000
+}
+
+priv fn plus_ms(now:i64,delta:i64) -> i64 fails {Error} {
+    if now<0 || delta<=0 || now>9223372036854775807-delta { fail Error.AuthUnavailable }
+    now+delta
+}
+
+priv fn session_audience(config:board.auth.google.Config) -> str {
+    "${config.public_origin}${audience_suffix}"
+}
+
+priv fn validate(scope:board.db.sqlite.GlobalScope, expected_audience:str, token_digest:str) -> Validated needs {sql.Db} fails {Error,sql.Error} {
+    let now=board.db.sqlite.global_now(scope)
+    let .Some(c)=board.db.sqlite.lookup_credential(scope,token_digest)? else { fail Error.InvalidCredential }
+    if c.kind!="browser-session" || c.audience!=expected_audience || c.workspace_id is .Some(_) || c.grant_id is .Some(_) || c.scopes_json!=browser_scopes { fail Error.InvalidCredential }
+    if c.revoked_ms is .Some(_) { fail Error.RevokedCredential }
+    let .Some(s)=board.db.sqlite.browser_session(scope,c.credential_id)? else { fail Error.InvalidCredential }
+    if c.expires_ms<=now || s.idle_until_ms<=now { fail Error.ExpiredCredential }
+    let .Some(a)=board.db.sqlite.global_actor(scope,c.actor_id)? else { fail Error.InvalidCredential }
+    if a.kind!="human" || !a.active { fail Error.RevokedCredential }
+    let .Some(uid)=a.user_id else { fail Error.InvalidCredential }
+    let .Some(u)=board.db.sqlite.user(scope,uid)? else { fail Error.InvalidCredential }
+    if !u.active { fail Error.RevokedCredential }
+    Validated { principal:Principal { user_id:uid.clone(),actor_id:c.actor_id.clone(),credential_id:c.credential_id.clone(),audience:c.audience.clone(),scopes_json:c.scopes_json.clone(),expires_ms:c.expires_ms,credential_digest:token_digest.clone() }, session:s }
+}
+
+priv fn require_recent(scope:board.db.sqlite.GlobalScope, v:Validated) fails {Error} {
+    let now=board.db.sqlite.global_now(scope)
+    if v.session.issued_ms>now || now-v.session.issued_ms>=reauth_ms { fail Error.Forbidden }
+}
+
+priv fn require_csrf(v:Validated,csrf_digest:str) fails {Error} {
+    // SHA-256 digest of a 256-bit opaque handle; raw CSRF bytes never in DB.
+    // The D1 session snapshot and exact stored digest are authoritative.
+    if v.session.csrf_digest!=csrf_digest { fail Error.Forbidden }
+}
+
+// Browser request authentication may advance idle expiry but never absolute
+// expiry, credential roles or issued-at. All access-control writes must use
+// revalidate_workspace within the *same* subsequent domain write transaction.
+pub fn authenticate_browser(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str) -> Principal needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if session_handle.len==0u64 { fail Error.AuthRequired }
+    let h=digest(installation,config,session_handle)?
+    let audience=session_audience(config)
+    board.db.sqlite.global_write(|scope:board.db.sqlite.GlobalScope| -> Principal {
+        let v=validate(scope,audience,h)?
+        let now=board.db.sqlite.global_now(scope)
+        let candidate=plus_ms(now,idle_ms)?
+        let next=if candidate>v.principal.expires_ms { v.principal.expires_ms } else { candidate }
+        if next>v.session.idle_until_ms {
+            if !board.db.sqlite.refresh_browser_session(scope,v.principal.credential_id,v.session.idle_until_ms,next)? { fail Error.RevokedCredential }
+        }
+        v.principal
+    })?
+}
+
+// H2 calls this for any cookie-authenticated unsafe verb. Origin comes from
+// HTTP transport header, expected origin only from server configuration.
+pub fn authenticate_unsafe(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> Principal needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if origin!=config.public_origin { fail Error.Forbidden }
+    if session_handle.len==0u64 { fail Error.AuthRequired }
+    let h=digest(installation,config,session_handle)?
+    let csrf=digest(installation,config,csrf_token)?
+    let audience=session_audience(config)
+    board.db.sqlite.global_write(|scope:board.db.sqlite.GlobalScope| -> Principal {
+        let v=validate(scope,audience,h)?
+        require_csrf(v,csrf)?
+        let now=board.db.sqlite.global_now(scope)
+        let candidate=plus_ms(now,idle_ms)?
+        let next=if candidate>v.principal.expires_ms { v.principal.expires_ms } else { candidate }
+        if next>v.session.idle_until_ms {
+            if !board.db.sqlite.refresh_browser_session(scope,v.principal.credential_id,v.session.idle_until_ms,next)? { fail Error.RevokedCredential }
+        }
+        v.principal
+    })?
+}
+
+// Principal retains a private digest solely to check current authoritative
+// session/actor/user in the caller's workspace transaction. Not an HTTP payload.
+pub fn revalidate_workspace(scope:board.db.sqlite.Scope, principal:Principal) -> Principal needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> Principal {
+        let v=validate(g,principal.audience,principal.credential_digest)?
+        if v.principal.credential_id!=principal.credential_id || v.principal.user_id!=principal.user_id || v.principal.actor_id!=principal.actor_id { fail Error.InvalidCredential }
+        v.principal
+    })?
+}
+
+pub fn revoke_session(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if origin!=config.public_origin { fail Error.Forbidden }
+    let handle_digest=digest(installation,config,session_handle)?
+    let csrf=digest(installation,config,csrf_token)?
+    let audience=session_audience(config)
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
+        let v=validate(g,audience,handle_digest)?
+        require_csrf(v,csrf)?
+        if !board.db.sqlite.revoke_global_credential(g,v.principal.credential_id,v.principal.actor_id)? { fail Error.RevokedCredential }
+    })?
+}
+
+priv fn issue(scope:board.db.sqlite.GlobalScope,config:board.auth.google.Config,uid:str,actor_id:str,t:SessionTokens) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let now=board.db.sqlite.global_now(scope)
+    let exp=plus_ms(now,absolute_ms)?
+    let idle=plus_ms(now,idle_ms)?
+    let audience=session_audience(config)
+    let c=board.db.sqlite.Credential { credential_id:t.credential_id.clone(),actor_id:actor_id.clone(),kind:"browser-session",audience:audience.clone(),scopes_json:browser_scopes,expires_ms:exp,revoked_ms:.None,workspace_id:.None,grant_id:.None }
+    board.db.sqlite.create_browser_session(scope,c,t.session_digest,t.csrf_digest,idle)?
+    IssuedSession { principal:Principal { user_id:uid.clone(),actor_id:actor_id.clone(),credential_id:t.credential_id.clone(),audience:audience,scopes_json:browser_scopes,expires_ms:exp,credential_digest:t.session_digest.clone() },session_handle:t.session_handle.clone(),csrf_token:t.csrf_token.clone() }
+}
+
+priv fn enrollment_ref(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> EnrollmentRef needs {std.sys.Process} fails {Error} {
+    match enrollment {
+        .ExistingOnly => EnrollmentRef { kind:.None,digest:.None,workspace_id:.None },
+        .Invite { workspace_id,token } => {
+            if !valid_id(workspace_id) { fail Error.InvalidInput }
+            EnrollmentRef { kind:.Some("invite"),digest:.Some(digest(installation,config,token)?),workspace_id:.Some(workspace_id.clone()) }
+        },
+        .Bootstrap { token } => EnrollmentRef { kind:.Some("bootstrap"),digest:.Some(digest(installation,config,token)?),workspace_id:.None },
+    }
+}
+
+priv fn db_attempt(a:board.auth.google.Attempt,enrollment:EnrollmentRef,credential:Option<str>) -> board.db.sqlite.LoginAttempt fails {Error} {
+    board.db.sqlite.LoginAttempt {
+        attempt_id:a.attempt_id.clone(),state_digest:a.state_digest.clone(),nonce_digest:a.nonce_digest.clone(),browser_binding_digest:a.browser_binding_digest.clone(),encrypted_verifier:a.pkce_verifier_encrypted.clone(),
+        expires_ms:checked_ms(a.expires_at)?,redirect_uri:a.redirect_uri.clone(),intent:a.intent.clone(),initiating_user_id:a.initiating_user_id.clone(),consumed_ms:.None,
+        enrollment_kind:enrollment.kind.clone(),enrollment_digest:enrollment.digest.clone(),enrollment_workspace_id:enrollment.workspace_id.clone(),initiating_credential_id:credential.clone(),
+    }
+}
+
+priv fn provider_attempt(a:board.db.sqlite.LoginAttempt) -> board.auth.google.Attempt fails {Error} {
+    if a.expires_ms<0 || a.expires_ms%1000!=0 { fail Error.LoginReplay }
+    board.auth.google.Attempt { attempt_id:a.attempt_id.clone(),state_digest:a.state_digest.clone(),nonce_digest:a.nonce_digest.clone(),browser_binding_digest:a.browser_binding_digest.clone(),pkce_verifier_encrypted:a.encrypted_verifier.clone(),expires_at:(a.expires_ms/1000).to_u64(),redirect_uri:a.redirect_uri.clone(),intent:a.intent.clone(),initiating_user_id:a.initiating_user_id.clone() }
+}
+
+pub fn start_sign_in(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> BeginLogin needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let e=enrollment_ref(installation,config,enrollment)?
+    let binding=random(installation,config)?
+    let start=try {board.auth.google.start_login(installation,config,binding,"signIn",.None)?} catch {err=>fail google_error(err)}
+    let row=db_attempt(start.attempt,e,.None)?
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
+        board.db.sqlite.create_login_attempt(g,row)?
+    })?
+    BeginLogin {authorization_url:start.authorization_url.clone(),browser_binding:binding}
+}
+
+pub fn start_link(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) -> BeginLogin needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if origin!=config.public_origin { fail Error.Forbidden }
+    let h=digest(installation,config,session_handle)?
+    let csrf=digest(installation,config,csrf_token)?
+    let audience=session_audience(config)
+    let p=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Principal {
+        let v=validate(g,audience,h)?
+        require_csrf(v,csrf)?
+        require_recent(g,v)?
+        v.principal
+    })?
+    let binding=random(installation,config)?
+    let start=try {board.auth.google.start_login(installation,config,binding,"link",.Some(p.user_id.clone()))?} catch {e=>fail google_error(e)}
+    let row=db_attempt(start.attempt,EnrollmentRef {kind:.None,digest:.None,workspace_id:.None},.Some(p.credential_id.clone()))?
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
+        let v=validate(g,audience,h)?
+        require_csrf(v,csrf)?
+        require_recent(g,v)?
+        if v.principal.credential_id!=p.credential_id || v.principal.user_id!=p.user_id { fail Error.RevokedCredential }
+        board.db.sqlite.create_login_attempt(g,row)?
+    })?
+    BeginLogin {authorization_url:start.authorization_url.clone(),browser_binding:binding}
+}
+
+priv fn checked_link(scope:board.db.sqlite.GlobalScope,a:board.db.sqlite.LoginAttempt,audience:str,link_hash:Option<str>) -> Principal needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(h)=link_hash else { fail Error.AuthRequired }
+    let v=validate(scope,audience,h)?
+    require_recent(scope,v)?
+    if a.initiating_user_id!=.Some(v.principal.user_id.clone()) || a.initiating_credential_id!=.Some(v.principal.credential_id.clone()) { fail Error.Forbidden }
+    v.principal
+}
+
+priv fn consume(installation:board.auth.google.Installation,config:board.auth.google.Config,row:board.db.sqlite.LoginAttempt,state:str,binding:str,link_hash:Option<str>) -> board.auth.google.ConsumptionProof needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if row.consumed_ms is .Some(_) { fail Error.LoginReplay }
+    let a=provider_attempt(row)?
+    let prep=try {board.auth.google.prepare_consume(installation,config,a,state,binding)?} catch {e=>fail google_error(e)}
+    if prep.attempt_id!=a.attempt_id || prep.state_digest!=a.state_digest || prep.browser_binding_digest!=a.browser_binding_digest || prep.intent!=a.intent || prep.initiating_user_id!=a.initiating_user_id || prep.expires_at!=a.expires_at { fail Error.LoginReplay }
+    let audience=session_audience(config)
+    // Commit one-use CAS BEFORE the external code exchange. An uncertain commit
+    // returns an error and does not issue a consumption proof, never retry.
+    let consumed=board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> i64 {
+        let now=board.db.sqlite.global_now(g)
+        if now>=row.expires_ms { fail Error.ExpiredCredential }
+        if row.intent=="link" { let _=checked_link(g,row,audience,link_hash)? }
+        else { if row.intent!="signIn" || row.initiating_user_id is .Some(_) || row.initiating_credential_id is .Some(_) { fail Error.LoginReplay } }
+        if !board.db.sqlite.consume_login_attempt(g,row)? { fail Error.LoginReplay }
+        now
+    })?
+    board.auth.google.ConsumptionProof { attempt_id:prep.attempt_id.clone(),state_digest:prep.state_digest.clone(),browser_binding_digest:prep.browser_binding_digest.clone(),intent:prep.intent.clone(),initiating_user_id:prep.initiating_user_id.clone(),expires_at:prep.expires_at,consumed_at:(consumed/1000).to_u64() }
+}
+
+priv fn canonical_identity(id:board.auth.google.Identity) -> board.auth.google.Identity fails {Error} {
+    // A1 already signature-verified and canonicalizes Google aliases. Never
+    // accept this type from a user-controlled request body.
+    if id.issuer!="https://accounts.google.com" || id.subject.len==0u64 || id.subject.len>256u64 { fail Error.InvalidCredential }
+    id.clone()
+}
+
+priv fn new_user(g:board.db.sqlite.GlobalScope,id:board.auth.google.Identity,ids:AccountIds) -> str needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let display=id.display_name ?? "Board member"
+    board.db.sqlite.global_insert_user(g,ids.user_id,display)?
+    board.db.sqlite.global_insert_actor(g,board.db.sqlite.Actor { actor_id:ids.actor_id.clone(),kind:"human",user_id:.Some(ids.user_id.clone()),handle:ids.actor_id.clone(),display_name:display.clone(),avatar:.None,active:true })?
+    board.db.sqlite.link_identity(g,board.db.sqlite.Identity { issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:ids.user_id.clone(),provider:"google" })?
+    ids.user_id.clone()
+}
+
+priv fn active_actor(g:board.db.sqlite.GlobalScope,uid:str) -> str needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(u)=board.db.sqlite.user(g,uid)? else { fail Error.InvalidCredential }
+    let .Some(a)=board.db.sqlite.user_actor(g,uid)? else { fail Error.InvalidCredential }
+    if !u.active || !a.active || a.kind!="human" || a.user_id!=.Some(uid.clone()) { fail Error.RevokedCredential }
+    a.actor_id.clone()
+}
+
+priv fn known_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,t:SessionTokens) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> IssuedSession {
+        let .Some(existing)=board.db.sqlite.identity(g,id.issuer,id.subject)? else { fail Error.Forbidden }
+        if existing.provider!="google" { fail Error.InvalidCredential }
+        let actor=active_actor(g,existing.user_id)?
+        issue(g,config,existing.user_id,actor,t)?
+    })?
+}
+
+priv fn verify_target(inv:board.db.sqlite.Invitation,id:board.auth.google.Identity) -> board.db.sqlite.InvitationTarget fails {Error} {
+    if inv.target_issuer is .Some(_) {
+        if inv.target_issuer!=.Some(id.issuer.clone()) || inv.target_subject!=.Some(id.subject.clone()) || inv.target_email is .Some(_) { fail Error.Forbidden }
+        return board.db.sqlite.InvitationTarget { issuer:.Some(id.issuer.clone()),subject:.Some(id.subject.clone()),verified_email:.None }
+    }
+    let .Some(email)=id.verified_email else { fail Error.Forbidden }
+    if inv.target_email!=.Some(email.clone()) || inv.target_subject is .Some(_) { fail Error.Forbidden }
+    board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some(email.clone()) }
+}
+
+priv fn invited_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,ids:AccountIds,t:SessionTokens,ws:str,proof_digest:str) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> IssuedSession {
+        let .Some(inv)=board.db.sqlite.lookup_invitation(scope,proof_digest)? else { fail Error.NotFound }
+        if inv.accepted_ms is .Some(_) || inv.revoked_ms is .Some(_) || inv.expires_ms<=board.db.sqlite.clock_ms(scope) { fail Error.NotFound }
+        let verified=verify_target(inv,id)?
+        if !board.db.sqlite.consume_invitation(scope,proof_digest,inv,verified)? { fail Error.Conflict }
+        let uid=board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> str {
+            match board.db.sqlite.identity(g,id.issuer,id.subject)? {
+                .Some(existing) => {
+                    let _=active_actor(g,existing.user_id)?
+                    existing.user_id.clone()
+                },
+                .None => new_user(g,id,ids)?,
+            }
+        })?
+        if board.db.sqlite.membership(scope,uid)? is .Some(_) { fail Error.Conflict }
+        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:ids.membership_id.clone(),user_id:uid.clone(),role:inv.role.clone(),active:true })?
+        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> IssuedSession {
+            let actor=active_actor(g,uid)?
+            issue(g,config,uid,actor,t)?
+        })?
+    })?
+}
+
+priv fn bootstrap_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,ids:AccountIds,t:SessionTokens,proof_digest:str) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.create_workspace(ids.workspace_id,"board","Board",|scope:board.db.sqlite.Scope| -> IssuedSession {
+        // Scope owns new workspace and head. False => entire tx rolls them back.
+        if !board.db.sqlite.consume_bootstrap_enrollment(scope,proof_digest)? { fail Error.Forbidden }
+        let uid=board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> str {
+            if board.db.sqlite.identity(g,id.issuer,id.subject)? is .Some(_) { fail Error.Conflict }
+            new_user(g,id,ids)?
+        })?
+        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership {membership_id:ids.membership_id.clone(),user_id:uid.clone(),role:"owner",active:true})?
+        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> IssuedSession {
+            issue(g,config,uid,ids.actor_id,t)?
+        })?
+    })?
+}
+
+priv fn linked_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,row:board.db.sqlite.LoginAttempt,link_hash:Option<str>,t:SessionTokens) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let audience=session_audience(config)
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> IssuedSession {
+        let p=checked_link(g,row,audience,link_hash)?
+        if board.db.sqlite.identity(g,id.issuer,id.subject)? is .Some(_) { fail Error.Conflict }
+        board.db.sqlite.link_identity(g,board.db.sqlite.Identity {issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:p.user_id.clone(),provider:"google"})?
+        // Rotate the exact authenticating session after privilege/elevation.
+        if !board.db.sqlite.revoke_global_credential(g,p.credential_id,p.actor_id)? { fail Error.RevokedCredential }
+        issue(g,config,p.user_id,p.actor_id,t)?
+    })?
+}
+
+// Called once by the trusted callback route with state/code and bound cookie;
+// enrollment proof was supplied on pre-redirect POST, never a URL parameter.
+pub fn finish_login(installation:board.auth.google.Installation,config:board.auth.google.Config,state:str,binding:str,authorization_code:str,link_session:Option<str>) -> IssuedSession needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let key=try {board.auth.google.digest_state(installation,config,state)?} catch {e=>fail google_error(e)}
+    let row=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> board.db.sqlite.LoginAttempt {
+        let .Some(r)=board.db.sqlite.login_attempt(g,key)? else { fail Error.LoginReplay }
+        r
+    })?
+    let link_hash:Option<str>=if row.intent=="link" {
+        let .Some(raw)=link_session else { fail Error.AuthRequired }
+        .Some(digest(installation,config,raw)?)
+    } else {.None}
+    let proof=consume(installation,config,row,state,binding,link_hash)?
+    let a=provider_attempt(row)?
+    let verified=try {board.auth.google.exchange_and_verify(installation,config,a,state,binding,authorization_code,proof)?} catch {e=>fail google_error(e)}
+    let id=canonical_identity(verified)?
+    let tokens=session_tokens(installation,config)?
+    if row.intent=="link" { return linked_sign_in(config,id,row,link_hash,tokens)? }
+    if row.intent!="signIn" { fail Error.LoginReplay }
+    match row.enrollment_kind {
+        .None => {
+            if row.enrollment_digest is .Some(_) || row.enrollment_workspace_id is .Some(_) { fail Error.LoginReplay }
+            known_sign_in(config,id,tokens)?
+        },
+        .Some("invite") => {
+            let .Some(d)=row.enrollment_digest else {fail Error.LoginReplay}
+            let .Some(ws)=row.enrollment_workspace_id else {fail Error.LoginReplay}
+            invited_sign_in(config,id,account_ids(installation,config)?,tokens,ws,d)?
+        },
+        .Some("bootstrap") => {
+            let .Some(d)=row.enrollment_digest else {fail Error.LoginReplay}
+            if row.enrollment_workspace_id is .Some(_) {fail Error.LoginReplay}
+            bootstrap_sign_in(config,id,account_ids(installation,config)?,tokens,d)?
+        },
+        _ => fail Error.LoginReplay,
+    }
+}
+
+// OPERATOR ONLY. Invoke only from trusted local setup tooling, never an
+// HTTP/MCP endpoint. Return proof once through a secure operator channel.
+pub fn seed_bootstrap(installation:board.auth.google.Installation,config:board.auth.google.Config) -> BootstrapProof needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let token=random(installation,config)?
+    let h=digest(installation,config,token)?
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> BootstrapProof {
+        let expiry=plus_ms(board.db.sqlite.global_now(g),bootstrap_ms)?
+        board.db.sqlite.seed_bootstrap_enrollment(g,h,expiry)?
+        BootstrapProof {token:token.clone(),expires_ms:expiry}
+    })?
+}
+
+priv fn check_admin(scope:board.db.sqlite.Scope,p:Principal,role:str) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let current=revalidate_workspace(scope,p)?
+    let .Some(m)=board.db.sqlite.membership(scope,current.user_id)? else { fail Error.NotFound }
+    if !m.active { fail Error.NotFound }
+    if m.role!="owner" && m.role!="admin" { fail Error.Forbidden }
+    if role=="admin" && m.role!="owner" { fail Error.Forbidden }
+    if role!="member" && role!="viewer" && role!="admin" { fail Error.InvalidInput }
+}
+
+pub fn issue_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,role:str,target:board.db.sqlite.InvitationTarget) -> IssuedInvite needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let p=authenticate_unsafe(installation,config,session_handle,csrf_token,origin)?
+    let token=random(installation,config)?
+    let h=digest(installation,config,token)?
+    let iid=random(installation,config)?
+    board.db.sqlite.write(workspace_id,|scope:board.db.sqlite.Scope| -> IssuedInvite {
+        check_admin(scope,p,role)?
+        let expiry=plus_ms(board.db.sqlite.clock_ms(scope),invite_ms)?
+        board.db.sqlite.create_invitation(scope,iid,h,role,expiry,target)?
+        IssuedInvite { invitation_id:iid.clone(),token:token.clone(),expires_ms:expiry }
+    })?
+}
+
+// Revocation is workspace-scoped; no credential or invitation secret returned.
+pub fn revoke_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,invitation_id:str) needs {std.sys.Process,sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if !valid_id(invitation_id) { fail Error.InvalidInput }
+    let p=authenticate_unsafe(installation,config,session_handle,csrf_token,origin)?
+    board.db.sqlite.write(workspace_id,|scope:board.db.sqlite.Scope| -> () {
+        check_admin(scope,p,"member")?
+        if !board.db.sqlite.revoke_invitation(scope,invitation_id)? { fail Error.NotFound }
+    })?
+}
+
+// Listing memberships is a global browser read, never a request-supplied user
+// lookup. Exact credential/user/actor revalidation and the list share one snapshot.
+pub fn list_user_workspaces(principal:Principal,after_id:str,limit:i64) -> Vec<board.db.sqlite.Workspace> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Vec<board.db.sqlite.Workspace> {
+        let v=validate(g,principal.audience,principal.credential_digest)?
+        if v.principal.credential_id!=principal.credential_id || v.principal.user_id!=principal.user_id || v.principal.actor_id!=principal.actor_id { fail Error.InvalidCredential }
+        board.db.sqlite.global_user_workspaces(g,v.principal.user_id,after_id,limit)?
+    })?
+}

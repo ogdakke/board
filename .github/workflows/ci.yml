@@ -6,11 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
+  native-root:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -26,6 +27,27 @@ jobs:
           blood --frozen test --engine native
           python3 tests/coordinator/lint_gate.py
           blood --frozen build -o "$RUNNER_TEMP/board"
+      - name: Runtime config and root CLI regression
+        run: |
+          sh tests/r1/run.sh
+          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/board"
+          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/board"
+      - name: Design acceptance contract
+        run: node --test tests/c9/contract.test.mjs
+  native-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned Blood
+        run: |
+          sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+          echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+          clang --version
       - name: Toolchain and concurrent HTTP proof
         run: sh tests/c1/run.sh
       - name: Domain contract fixtures
@@ -66,6 +88,24 @@ jobs:
           python3 -m unittest discover -s tests/c5 -p test_local_blob_contract.py -v
           (cd tests/c5/native && blood --frozen check && blood --frozen lint && blood --frozen build -o "$RUNNER_TEMP/c5-native")
           C5_NATIVE_PROBE="$RUNNER_TEMP/c5-native" python3 -m unittest discover -s tests/c5 -p test_native_probe.py -v
+  native-providers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned Blood
+        run: |
+          sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+          echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+          clang --version
+      - name: Prepare pinned Google provider environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/auth-test"
+          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt
       - name: Native HTTP lifecycle and forced shutdown
         run: sh tests/r2/run.sh
       - name: Google OIDC helper and native IPC
@@ -74,12 +114,51 @@ jobs:
           A1_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a1/run.sh
       - name: Native local blob storage
         run: sh tests/s1/run.sh
-      - name: Runtime config and root CLI regression
+      - name: Native authorization policy fixtures
+        run: sh tests/a3/run.sh
+  native-repository:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned Blood
         run: |
-          sh tests/r1/run.sh
-          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/board"
-      - name: Design acceptance contract
-        run: node --test tests/c9/contract.test.mjs
+          sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+          echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+          clang --version
+      - name: Native SQLite repository and independent Q2 harness
+        run: |
+          sh tests/d1/run.sh
+          sh tests/q2/native/run.sh "$RUNNER_TEMP/q2-native"
+          Q2_REQUIRE_NATIVE=1 Q2_NATIVE="$RUNNER_TEMP/q2-native" python3 tests/q2/test_repository.py
+  native-trust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned Blood
+        run: |
+          sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
+          echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+          clang --version
+      - name: Prepare pinned Google provider environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/auth-test"
+          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt
+      - name: Native trust boundaries and migrations
+        run: |
+          sh tests/a0/run.sh
+          bash tests/d3/run.sh
+      - name: Native accounts and atomic login integration
+        run: A2_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a2/run.sh
   frontend-feasibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

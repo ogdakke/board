@@ -1,0 +1,111 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct Label {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(sql.Row)
+pub struct Reaction {
+    pub emoji: str,
+    pub actor_id: str,
+}
+
+pub fn labels(scope:Scope,id:str,limit:i64) -> Vec<Label> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Label>(scope,sql"SELECT key,value FROM labels WHERE workspace_id=$ws AND message_id=$id ORDER BY key LIMIT $limit")?
+}
+
+pub fn reactions(scope:Scope,id:str,limit:i64) -> Vec<Reaction> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Reaction>(scope,sql"SELECT emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id=$id ORDER BY emoji,actor_id LIMIT $limit")?
+}
+
+pub fn add_mention(scope:Scope,id:str,actor:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO mentions(workspace_id,message_id,actor_id) VALUES($ws,$id,$actor) ON CONFLICT DO NOTHING")? == 1
+}
+
+pub fn remove_mention(scope:Scope,id:str,actor:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM mentions WHERE workspace_id=$ws AND message_id=$id AND actor_id=$actor")? == 1
+}
+
+@derive(sql.Row)
+pub struct InboxItem {
+    pub actor_id: str,
+    pub item_id: str,
+    pub root_id: str,
+    pub reply_id: Option<str>,
+    pub reasons_json: str,
+    pub unread_from: Option<str>,
+    pub unread_count: i64,
+    pub unread_task: Option<str>,
+    pub snoozed_until_ms: Option<i64>,
+    pub at_ms: i64,
+    pub version: i64,
+}
+
+pub fn inbox_item(scope:Scope,actor:str,id:str) -> Option<InboxItem> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<InboxItem>(scope,sql"SELECT actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version FROM inbox WHERE workspace_id=$ws AND actor_id=$actor AND item_id=$id")?
+}
+
+pub fn inbox_page(scope:Scope,actor:str,allowed_channels:Vec<str>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    if allowed_channels.len()==0u64 { return [] }
+    if allowed_channels.len()>500u64 { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<InboxItem>(scope,sql"SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.at_ms,i.version FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND m.channel_id IN ${sql.list(allowed_channels)} AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now) AND (i.at_ms<${before.ms} OR (i.at_ms=${before.ms} AND i.item_id<${before.id})) ORDER BY i.at_ms DESC,i.item_id DESC LIMIT $limit")?
+}
+
+pub fn insert_inbox(scope:Scope,item:InboxItem) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO inbox(workspace_id,actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version) VALUES($ws,${item.actor_id},${item.item_id},${item.root_id},${item.reply_id},${item.reasons_json},${item.unread_from},${item.unread_count},${item.unread_task},${item.snoozed_until_ms},${item.at_ms},1)")?)?
+}
+
+pub fn update_inbox(scope:Scope,item:InboxItem) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE inbox SET reasons_json=${item.reasons_json},unread_from=${item.unread_from},unread_count=${item.unread_count},unread_task=${item.unread_task},snoozed_until_ms=${item.snoozed_until_ms},at_ms=${item.at_ms},version=version+1 WHERE workspace_id=$ws AND actor_id=${item.actor_id} AND item_id=${item.item_id} AND version=${item.version} AND version<9223372036854775807")? == 1
+}
+
+pub fn delete_inbox(scope:Scope,actor:str,id:str,version:i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM inbox WHERE workspace_id=$ws AND actor_id=$actor AND item_id=$id AND version=$version")? == 1
+}
+
+@derive(sql.Row)
+pub struct Follow {
+    pub target_type:str,
+    pub target_id:str,
+    pub followed_ms:i64,
+    pub excluded:bool,
+}
+
+pub fn follows(scope:Scope,actor:str,after_type:str,after_id:str,limit:i64) -> Vec<Follow> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND (target_type>$after_type OR (target_type=$after_type AND target_id>$after_id)) ORDER BY target_type,target_id LIMIT $limit")?
+}
+
+pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:bool) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    // Use fixed scoped targets, never arbitrary cross-workspace references.
+    if target_type=="channel" || target_type=="subtree" {
+        if channel(scope,target_id)? is .None { fail sql.Error.NotFound }
+    } else if target_type=="thread" {
+        let ws=scope.workspace_id
+        if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=$target_id AND root_id IS NULL")?!=1 { fail sql.Error.NotFound }
+    } else { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms WHERE follows.excluded<>excluded.excluded")?==1
+}
+
+pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?==1
+}

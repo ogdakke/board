@@ -1,0 +1,285 @@
+namespace board.db.migrate
+
+// Only maintained platform SHA-256 and POSIX file locking are in the bridge.
+shareable extern service Native {
+    fn lock(path: [u8], allow_create: i32, mut fd: i32) -> i32 = "board_d3_lock"
+    fn close(fd: i32) -> () = "board_d3_close"
+    fn sha256(bytes: [u8], mut out: [u8]) -> i32 = "board_d3_sha256"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidPath, AlreadyRunning, Pending, SchemaMismatch, MigrationFailed,
+    Unavailable, Busy, CommitUnknown, Unsupported,
+}
+@derive(Copy, Eq, Show)
+pub enum Mode { Auto, Check }
+pub struct ResultInfo {
+    pub previous_version: i64,
+    pub current_version: i64,
+    pub applied: i64,
+}
+pub fn error_code(e: Error) -> str {
+    match e {
+        .InvalidPath => "CONFIG_INVALID",
+        .AlreadyRunning => "ALREADY_RUNNING",
+        .Pending => "SCHEMA_MISMATCH",
+        .SchemaMismatch => "SCHEMA_MISMATCH",
+        .MigrationFailed => "MIGRATION_FAILED",
+        .Unavailable => "DEPENDENCY_UNAVAILABLE",
+        .Busy => "MIGRATION_BUSY",
+        .CommitUnknown => "MIGRATION_COMMIT_UNKNOWN",
+        .Unsupported => "DRIVER_UNAVAILABLE",
+    }
+}
+
+// One lock per canonical SQLite path. Owner retains it across the whole
+// serving lifetime (release only after closing DB and workers), never unlink.
+pub linear struct SqliteLock {
+    priv path: str,
+    priv fd: i32,
+}
+pub fn sqlite_lock_path(path: str) -> str { "${path}.board.lock" }
+pub fn acquire_sqlite(path: str, allow_create: bool) -> SqliteLock needs { Native } fails { Error } {
+    let fd = -1i32
+    let flag = if allow_create { 1i32 } else { 0i32 }
+    match Native.lock(path, flag, mut fd) {
+        0 => SqliteLock { path:path.clone(), fd },
+        1 => fail .InvalidPath,
+        2 => fail .AlreadyRunning,
+        3 => fail .Pending,
+        _ => fail .Unavailable,
+    }
+}
+pub fn database_path(lock: view SqliteLock) -> str { lock.path.clone() }
+pub fn release_sqlite(move lock: SqliteLock) needs { Native } {
+    let SqliteLock { path:_, fd } = move lock
+    Native.close(fd)
+}
+
+// This is the immutable v1 migration. D1 initial schema was frozen at
+// 2eccd2e494996b71cb1b1baac309a0d32c1e5a6e. Any later change to D1 requires
+// a new migration, never a change to this hash or previously committed SQL.
+priv const HISTORY: str = "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY CHECK(version>0), driver TEXT NOT NULL CHECK(driver='sqlite'), checksum TEXT NOT NULL CHECK(length(checksum)=64), applied_ms INTEGER NOT NULL CHECK(applied_ms>=0))"
+priv struct Migration {
+    version: i64,
+    checksum: str,
+    catalog_hash: str,
+    statements: Vec<str>,
+}
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let ss: Vec<str> = [HISTORY]
+    for s in board.db.sqlite.initial_schema() { ss.push(s.clone()) }
+    [Migration {
+        version: 1,
+        checksum: "100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100",
+        catalog_hash: "0499b870e49e51a261d04c7dd4baa74c2f97398075b4fe0373bdd9c7ecdf5869",
+        statements:ss,
+    }]
+}
+priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
+    let out: [u8;32] = [0;32]
+    if Native.sha256(data,mut out)!=0 { fail .Unavailable }
+    let hex = std.bytes.Bytes.with_capacity(64)
+    for c in out { hex.push_hex(c.to_u64(),2,.Lower) }
+    hex.into_str() ?? ""
+}
+priv fn append_field(mut buf: std.bytes.Bytes, value: str) {
+    let b: [u8] = value
+    buf.push_u64_be(b.len())
+    buf.push_bytes(b)
+}
+priv fn script_checksum(statements: Vec<str>) -> str needs { Native } fails { Error } {
+    let buf=std.bytes.Bytes.with_capacity(32768)
+    buf.push_str("board-migration/sqlite/v1")
+    buf.push_byte(0)
+    if statements.len()==0u64 || statements.len()>256u64 { fail .SchemaMismatch }
+    for statement in statements {
+        if statement.len()>65536u64 || buf.len()+statement.len()+8u64>2097152u64 { fail .SchemaMismatch }
+        append_field(mut buf,statement)
+    }
+    digest(buf)?
+}
+priv fn valid_hash(hash: str) -> bool {
+    let b: [u8] = hash
+    if b.len()!=64u64 { return false }
+    for c in b { if !((c>=48 && c<=57)||(c>=97 && c<=102)) { return false } }
+    true
+}
+priv fn validate_manifest(plan: Vec<Migration>) needs { Native } fails { Error } {
+    if plan.len()==0u64 || plan.len()>128u64 { fail .SchemaMismatch }
+    for i in 0u64..plan.len() {
+        let migration=plan[i]
+        if migration.version!=i.to_i64()+1 || !valid_hash(migration.checksum) ||
+           !valid_hash(migration.catalog_hash) || script_checksum(migration.statements)?!=migration.checksum {
+            fail .SchemaMismatch
+        }
+    }
+}
+
+priv fn rows(id: u64,q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
+    let (s,p)=q.build(.Sqlite)?
+    match sql.Db.run(sql.TxScope.In(id),.Query,s,p.view_of(),0u64)? {
+        sql.BatchOut.Rows { rows } => move rows,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn select<T: sql.Row>(id:u64,q:sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let found=rows(id,q)?
+    let result:Vec<T>=Vec.with_capacity<T>(found.items.len())
+    if found.items.len()==0u64 { return result }
+    let columns=T.columns()
+    let map=sql.resolve_columns(columns.view_of(),found.columns.view_of())?
+    for row in found.items.view_of() { result.push(T.from_indexed(row,map.view_of())?) }
+    result
+}
+priv fn scalar<T: sql.FromVal>(id:u64,q:sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let found=rows(id,q)?
+    if found.items.len()!=1u64 || found.items[0].vals.len()!=1u64 { fail sql.Error.Decode }
+    T.from_val(found.items[0].vals[0])?
+}
+priv fn statement(id:u64,q:sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
+    let (s,p)=q.build(.Sqlite)?
+    match sql.Db.run(sql.TxScope.In(id),.Exec,s,p.view_of(),0u64)? {
+        sql.BatchOut.Exec { changes }=>changes,
+        _=>fail sql.Error.Internal,
+    }
+}
+@derive(sql.Row)
+priv struct SchemaRow {
+    kind: str, name: str, tbl: str, ddl: str, cut: i64,
+}
+@derive(sql.Row)
+priv struct HistoryRow {
+    version: i64, driver: str, checksum: str, applied_ms: i64,
+}
+@derive(sql.Row)
+priv struct DbFile {
+    name: str, file: str,
+}
+priv fn verify_connection(id:u64,lock:view SqliteLock) needs { sql.Db } fails { sql.Error,Error } {
+    if scalar<i64>(id,sql"PRAGMA foreign_keys")?!=1 ||
+       scalar<i64>(id,sql"PRAGMA synchronous")?!=2 ||
+       scalar<str>(id,sql"PRAGMA journal_mode")?!="wal" { fail Error.Unavailable }
+    let files=select<DbFile>(id,sql"PRAGMA database_list")?
+    let main_count=0u64
+    for f in files {
+        if f.name=="main" {
+            if f.file!=lock.path { fail Error.InvalidPath }
+            main_count+=1
+        } else if f.name!="temp" { fail Error.InvalidPath }
+    }
+    if main_count!=1u64 { fail Error.InvalidPath }
+}
+priv fn catalog_fingerprint(id:u64) -> str needs { sql.Db,Native } fails { sql.Error,Error } {
+    // Limit rows and fields before materializing to reject a malicious or
+    // unexpected oversized catalog without accepting truncated definitions.
+    let rr=select<SchemaRow>(id,sql"SELECT substr(type,1,16) AS kind,substr(name,1,1024) AS name,substr(tbl_name,1,1024) AS tbl,substr(COALESCE(sql,''),1,65536) AS ddl, CASE WHEN length(type)>16 OR length(CAST(name AS BLOB))>1024 OR length(CAST(tbl_name AS BLOB))>1024 OR length(CAST(COALESCE(sql,'') AS BLOB))>65536 THEN 1 ELSE 0 END AS cut FROM sqlite_schema WHERE substr(name,1,7)!='sqlite_' ORDER BY type COLLATE BINARY,name COLLATE BINARY,tbl_name COLLATE BINARY LIMIT 513")?
+    if rr.len()>512u64 { fail Error.SchemaMismatch }
+    let buf=std.bytes.Bytes.with_capacity(32768)
+    buf.push_str("board-sqlite-catalog/v1")
+    buf.push_byte(0)
+    for r in rr {
+        if r.cut!=0 || buf.len()+r.kind.len()+r.name.len()+r.tbl.len()+r.ddl.len()+32u64>2097152u64 { fail Error.SchemaMismatch }
+        append_field(mut buf,r.kind)
+        append_field(mut buf,r.name)
+        append_field(mut buf,r.tbl)
+        append_field(mut buf,r.ddl)
+    }
+    digest(buf)?
+}
+priv fn verify_integrity(id:u64) needs { sql.Db } fails { sql.Error,Error } {
+    if rows(id,sql"PRAGMA foreign_key_check")?.items.len()!=0u64 { fail Error.SchemaMismatch }
+    if scalar<str>(id,sql"PRAGMA integrity_check")?!="ok" { fail Error.SchemaMismatch }
+}
+priv fn verify_history(id:u64,plan:Vec<Migration>) -> u64 needs { sql.Db,Native } fails { sql.Error,Error } {
+    let exists=scalar<i64>(id,sql"SELECT count(*) FROM sqlite_schema WHERE name='schema_migrations' AND type='table'")?
+    if exists==0 {
+        // Never silently adopt an unversioned application or other DB.
+        if scalar<i64>(id,sql"SELECT count(*) FROM sqlite_schema")?!=0 { fail Error.SchemaMismatch }
+        return 0u64
+    }
+    if exists!=1 { fail Error.SchemaMismatch }
+    let records=try { select<HistoryRow>(id,sql"SELECT version,substr(driver,1,32) AS driver,substr(checksum,1,65) AS checksum,applied_ms FROM schema_migrations ORDER BY version LIMIT 129")? } catch { _=>fail Error.SchemaMismatch }
+    // A real v1 commit always writes its marker in the same transaction.
+    if records.len()==0u64 || records.len()>plan.len() { fail Error.SchemaMismatch }
+    for i in 0u64..records.len() {
+        let r=records[i]
+        if r.version!=plan[i].version || r.driver!="sqlite" ||
+           r.checksum!=plan[i].checksum || r.applied_ms<0 { fail Error.SchemaMismatch }
+    }
+    if catalog_fingerprint(id)?!=plan[records.len()-1].catalog_hash { fail Error.SchemaMismatch }
+    verify_integrity(id)?
+    records.len()
+}
+
+// Internal test hook. Production can only supply Quiet; tests compile a
+// separate entry using the same namespace and injected test-only observers.
+priv service Observer { fn before_commit() -> (); fn phase(label:str) -> () }
+priv layer Quiet: Observer { fn before_commit() {} fn phase(label:str) {} }
+
+priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native,Observer } fails { sql.Error,Error } {
+    if sql.Db.dialect()!=.Sqlite { fail Error.Unsupported }
+    Observer.phase("manifest")
+    validate_manifest(plan)?
+    // Native driver defaults NORMAL. Require FULL on the writer and verify
+    // actual PRAGMAs on the same connection used for migration.
+    Observer.phase("synchronous")
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    Observer.phase("begin")
+    let id=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    Observer.phase("verify connection")
+    verify_connection(id,lock)?
+    Observer.phase("verify history")
+    let prefix=verify_history(id,plan)?
+    if mode==.Check && prefix!=plan.len() { fail Error.Pending }
+    for i in prefix..plan.len() {
+        let m=plan[i]
+        let n=0u64
+        for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
+        Observer.phase("write marker")
+        let version=m.version
+        let checksum=m.checksum
+        let ms=scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
+        if ms<0 { fail Error.MigrationFailed }
+        if statement(id,sql"INSERT INTO schema_migrations(version,driver,checksum,applied_ms) VALUES($version,'sqlite',$checksum,$ms)")?!=1 { fail Error.MigrationFailed }
+        Observer.phase("catalog")
+        let actual=catalog_fingerprint(id)?
+        Observer.phase("catalog sha256 ${actual}")
+        if actual!=m.catalog_hash { fail Error.SchemaMismatch }
+        Observer.phase("integrity")
+        verify_integrity(id)?
+    }
+    // All DDL, data transforms and markers commit together; no guessing a
+    // rollback after a COMMIT error or automatic replay of uncertainty.
+    Observer.before_commit()
+    if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
+    closed=true
+    ResultInfo { previous_version:prefix.to_i64(),current_version:plan.len().to_i64(),applied:(plan.len()-prefix).to_i64() }
+}
+
+pub fn apply_sqlite(lock:view SqliteLock,mode:Mode) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native } fails { Error } {
+    provide { Quiet } {
+        try { run_sqlite(lock,mode,sqlite_manifest())? } catch {
+            sql.Error.Busy | sql.Error.Timeout => fail Error.Busy,
+            sql.Error.Connection => fail Error.Unavailable,
+                        Error.InvalidPath => fail Error.InvalidPath,
+            Error.AlreadyRunning => fail Error.AlreadyRunning,
+            Error.Pending => fail Error.Pending,
+            Error.SchemaMismatch => fail Error.SchemaMismatch,
+            Error.MigrationFailed => fail Error.MigrationFailed,
+            Error.Unavailable => fail Error.Unavailable,
+            Error.Busy => fail Error.Busy,
+            Error.CommitUnknown => fail Error.CommitUnknown,
+            Error.Unsupported => fail Error.Unsupported,
+            _ => fail Error.MigrationFailed,
+        }
+    }
+}
+
+// D2 must register an actual migration adapter (dedicated advisory lock +
+// transactional DDL and catalogue validation) before Postgres is accepted.
+// No production fallback from configured PostgreSQL to SQLite.
+pub fn postgres_unregistered() -> ResultInfo fails { Error } { fail .Unsupported }

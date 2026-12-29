@@ -1,0 +1,39 @@
+namespace board.runtime.limits
+
+// Shared checked derivation for check-config and the real startup path.
+// Limit *decoded request body reservations*, not the whole process RSS.
+pub fn connections_for(max_request_bytes: u64) -> Option<u64> {
+    if max_request_bytes < 1024u64 || max_request_bytes > 67_108_864u64 { return .None }
+    let count = 536_870_912u64 / max_request_bytes
+    if count == 0u64 { return .None }
+    .Some(if count < 16u64 { count } else { 16u64 })
+}
+
+pub fn for_server(s: board.runtime.config.ServerConfig) -> Option<board.runtime.http.Limits> {
+    let count = connections_for(s.max_request_bytes) ?? return .None
+    let l = board.runtime.http.Limits {
+        bind: s.bind.bits(), port: s.port,
+        shutdown_ms: s.shutdown_seconds * 1000u64,
+        max_request_bytes: s.max_request_bytes,
+        max_header_bytes: s.max_header_bytes,
+        request_ms: s.request_timeout_seconds * 1000u64,
+        stream_idle_ms: s.stream_idle_seconds * 1000u64,
+        max_connections: count,
+        max_operations: if count < 8u64 { count } else { 8u64 },
+        readiness_max_age_ms: 20_000u64,
+    }
+    if l.valid() { .Some(l) } else { .None }
+}
+
+test "aggregate decoded request budget caps largest C7 body at eight connections" {
+    assert connections_for(33_554_432u64) == .Some(16u64)
+    assert connections_for(67_108_864u64) == .Some(8u64)
+    assert connections_for(33_554_433u64) == .Some(15u64)
+    assert connections_for(1024u64) == .Some(16u64)
+    assert connections_for(1023u64) == .None
+    assert connections_for(67_108_865u64) == .None
+    let bad = board.runtime.http.Limits { max_request_bytes: 67_108_864u64, max_connections: 16u64 }
+    assert !bad.valid()
+    let good = board.runtime.http.Limits { max_request_bytes: 67_108_864u64, max_connections: 8u64 }
+    assert good.valid()
+}

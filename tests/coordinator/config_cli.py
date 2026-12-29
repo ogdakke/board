@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory() as root:
         return text
     assert "sqlite" in run(["check-config"], 0).lower()
     assert "not integrated" in run(["serve"], 70)
-    assert "not integrated" in run(["migrate"], 70, {})
+    # Real migration is tested separately; config validation must not create data.
+    run(["migrate"], 78, {"BOARD_MIGRATIONS":"check"})
     run(["check-config"], 78, {})
     run(["invalid-command"], 64)
 print("root CLI: 5/5 check-config and fail-closed gates passed")
