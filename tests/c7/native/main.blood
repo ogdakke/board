@@ -1,0 +1,82 @@
+namespace runtime_probe
+
+// Standalone feasibility probe. Not the Board application.
+priv layer RuntimeProbe(handle: http.ServerHandle): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health/live", 1u32)?
+        b.add(.Get, "/health/ready", 2u32)?
+        b.add(.Post, "/echo", 3u32)?
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let reply: http.Response = match req.route_id {
+            1 => http.Response.text(200, "live"),
+            2 => if handle.is_ready() { http.Response.text(200, "ready") } else { http.Response.text(503, "not_ready") },
+            3 => http.Response.text(200, "accepted"),
+            _ => http.Response.text(404, "not found")
+        }
+        http.Outcome.Reply(move reply)
+    }
+}
+
+priv fn probe_lock(path: str) -> u8 needs { std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let acquired = try std.os.lock_file(path)
+    match move acquired {
+        .Ok(fd) => {
+            defer std.os.close_quiet(move fd)
+            std.sys.Stdio.write_out("locked\n")?
+            let _ = std.sys.Stdio.read_all_bytes(8u64)?
+            0
+        },
+        .Err(_) => 75,
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        // Open watcher before creating worker threads.
+        let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+        defer { signals.close() ?? () }
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "read-file" {
+            let value = try std.sys.Fs.read_regular_bounded_nofollow(args[1], 65536u64)
+            return if value is .Ok { 0 } else { 78 }
+        }
+        if args.len() == 2 && args[0] == "lock" {
+            return provide { std.os.Libc } { probe_lock(args[1])? }
+        }
+        if args.len() != 1 { return 64 }
+        let port = std.num.parse_u64(args[0]) ?? 0
+        if port < 1024 || port > 65535 { return 64 }
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+            port: port.to_u16(),
+            drain_ms: 500u64,
+            config: http.Config { max_body: 1024u64, max_head: 1024u64, idle_ms: 1000u64 }
+        })?
+        defer handle.release()
+        provide { RuntimeProbe(handle) } {
+            server.run_on_signals(signals)?
+        }
+        if handle.is_stopping() && handle.is_done() && !handle.is_ready() {
+            std.sys.Stdio.write_out("drained\n")?
+            0
+        } else {
+            70
+        }
+    }
+}
+
+test "strict TOML 1.0 preserves native field types" {
+    let doc = toml.parse_with("[server]\nport = 8080\nbind = '127.0.0.1'\n", toml.Spec.V1_0)?
+    let .Some(s) = doc.get("server") else { assert false; return }
+    assert s.get_int("port") == .Some(8080i64)
+    assert s.get_str("port") is .None
+    assert s.get_str("bind") == .Some("127.0.0.1")
+}
+test "duplicate key is rejected before merge" {
+    let out = try toml.parse_with("[server]\nport = 1\nport = 2\n", toml.Spec.V1_0)
+    assert out is .Err
+}
+test "strict TOML 1.0 rejects a TOML 1.1 multiline inline table" {
+    let out = try toml.parse_with("server = {\nport = 8080,\n}", toml.Spec.V1_0)
+    assert out is .Err
+}

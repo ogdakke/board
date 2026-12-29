@@ -1,0 +1,19 @@
+{
+  "contract": "C7 v1.0.1",
+  "scenarios": [
+    {"id":"invalid-config","given":"explicit config unavailable","expect":["exit 78","no listener","no migrations attempted","redacted diagnostic"]},
+    {"id":"migration-race","given":"two shared instances same Postgres/schema","expect":["single migration lock owner","second waits or fails explicitly","no ready before schema verified"]},
+    {"id":"migration-check","given":"pending schema in check mode","expect":["exit 70","SCHEMA_MISMATCH","no schema changes"]},
+    {"id":"driver-failure","given":"explicit PG or S3 invalid credentials","expect":["exit 70","no SQLite/local fallback","redacted logs"]},
+    {"id":"local-lock","given":"second server with same sqlite/data_root","expect":["first serves","second ALREADY_RUNNING nonzero","no duplicate event workers"]},
+    {"id":"liveness-readiness","given":"required dependency offline after successful startup","expect":["live 200","ready 503 within max age 20s","reject new app requests","ready after real verification only"]},
+    {"id":"startup-gating","given":"migration paused on test barrier while health listener is bound","expect":["ready 503","app 503 before admission","no user side effects"]},
+    {"id":"origin-spoof","given":"Host and X-Forwarded-Host attacker.example.invalid","expect":["callbacks generated only from canonical public_url","no attacker-controlled issuer or audience"]},
+    {"id":"drain","given":"SIGTERM or SIGINT while bounded operation in flight","expect":["readiness false","no new admissions","in-flight completes or explicit uncertain outcome","HTTP releases resources","clean exit within deadline"]},
+    {"id":"deadline","given":"in-flight transaction hangs beyond configured deadline","expect":["bounded forced stop","exit 75, never falsely acknowledged","restart consistency check"]},
+    {"id":"stream-disconnect","given":"client closes live event stream mid-page","expect":["cancel subscription","release resources","resume delivered cursor with no skipped events"]},
+    {"id":"http-bounds","given":"oversized head/body or stalled partial request","expect":["413/414/431 or timeout","no unbounded memory read","other requests continue"]},
+    {"id":"opaque-errors","given":"secrets present in upstream driver error","expect":["no credentials echoed in response/logs"]},
+    {"id":"native-auth-refusal","given":"audited auth boundary absent","expect":["exit nonzero, no ready","no native cryptography fallback"]}
+  ]
+}
