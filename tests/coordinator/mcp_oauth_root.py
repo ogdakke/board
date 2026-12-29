@@ -3,7 +3,7 @@
 actual OAuth AS and signed A2 fixture helper (Google transport only synthetic).
 No seeded tokens or grants; no secrets/opaque IDs in report. Dev diagnostic.
 """
-import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time
+import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time,concurrent.futures
 from html.parser import HTMLParser
 from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
@@ -38,7 +38,7 @@ def main():
  require(not subprocess.check_output(['git','-C',a.repo,'status','--porcelain'],text=True).strip(),'source tree not pristine')
  require(sha(a.binary)==a.sha256,'binary mismatch')
  sys.path.insert(0,str(a.repo/'tests/perf'));import bench
- report={'productSha':a.revision,'binarySha256':a.sha256,'evidenceClass':'local-candidate-diagnostic-not-shared-ci-gate','buildKind':a.build_kind,'harnessSha256':sha(P(__file__).resolve()),'service':'actual joined root serve TCP listener','database':a.backend,'storage':'local','googleFixture':'established signed A2 fixture; only upstream transport synthetic','captureVersion':'f0-root-mcp-oauth-v1','sourceFiles':{f:sha(a.repo/f) for f in ['tests/coordinator/providers.py','tests/perf/bench.py','tests/a2/helper_fixture.py','src/auth/mcp/helper.py','src/auth/mcp/authorization.py','src/auth/google/helper.py','src/runtime/server.blood']},'observations':[],'status':'inconclusive'}
+ report={'productSha':a.revision,'binarySha256':a.sha256,'evidenceClass':'local-candidate-diagnostic-not-shared-ci-gate','buildKind':a.build_kind,'harnessSha256':sha(P(__file__).resolve()),'service':'actual joined root serve TCP listener','database':a.backend,'storage':'local','googleFixture':'established signed A2 fixture; only upstream transport synthetic','captureVersion':'f0-root-mcp-oauth-v2-refresh','sourceFiles':{f:sha(a.repo/f) for f in ['tests/coordinator/providers.py','tests/perf/bench.py','tests/a2/helper_fixture.py','src/auth/mcp/helper.py','src/auth/mcp/authorization.py','src/auth/google/helper.py','src/runtime/server.blood']},'observations':[],'status':'inconclusive'}
  def save():a.out.write_text(json.dumps(report,indent=2)+ '\n')
  def observe(name,ok,**k):
   row={'sequence':len(report['observations'])+1,'name':name,'passed':bool(ok),**k};report['observations'].append(row);save()
@@ -84,7 +84,7 @@ def main():
     base,login_ms=browser.login(proof,60);ws=base.rsplit('/',1)[1];session=browser.json_call('/api/session');owner=fetch('SELECT user_id FROM users')[0][0]
     observe('actual signed fixture owner login',session.get('state')=='signedIn',elapsedMs=round(login_ms,2))
     meta=browser.json_call('/.well-known/oauth-authorization-server');rm=browser.json_call('/.well-known/oauth-protected-resource/mcp')
-    observe('OAuth resource metadata',meta.get('issuer')==browser.origin and rm.get('resource')==resource and meta.get('code_challenge_methods_supported')==['S256'])
+    observe('OAuth resource metadata',meta.get('issuer')==browser.origin and rm.get('resource')==resource and meta.get('code_challenge_methods_supported')==['S256'] and meta.get('grant_types_supported')==['authorization_code','refresh_token'])
     grant_input={'workspaceId':ws,'actorId':actor,'scopes':['board:read','message:write'],'ttlMs':3600000}
     before={'actorExistsAndActive':fetch("SELECT CASE WHEN kind='agent' AND user_id IS NULL AND active THEN 1 ELSE 0 END FROM actors WHERE actor_id=?",(actor,))==[(1,)],'clientRegistered':fetch('SELECT count(*) FROM mcp_oauth_clients WHERE client_id=? AND actor_id=? AND active',(CLIENT,actor))==[(1,)],'ownerMembership':fetch('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,owner))==[('owner',1)],'workspaceExists':fetch('SELECT count(*) FROM workspaces WHERE workspace_id=?',(ws,))==[(1,)],'workspaceApiIdMatches':session['workspaces'][0]['id']==ws}
     sc,raw,_=browser.call('/api/grants/create','POST',grant_input)
@@ -99,6 +99,7 @@ def main():
      headers={'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
      if auth:headers.update(browser.headers());headers['Origin']=browser.origin
      return request('POST',path,urlencode(data).encode(),headers)
+    refresh_by_access={}
     def issue(scopes,tag,replay=False):
      verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
      q={'response_type':'code','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':' '.join(scopes),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
@@ -111,12 +112,22 @@ def main():
      observe(tag+' actual consent POST',s==303 and loc.hostname=='127.0.0.1' and loc.path=='/callback' and qback.get('state')==[q['state']] and qback.get('iss')==[browser.origin] and 'code' in qback,status=s)
      code=qback['code'][0];f={'grant_type':'authorization_code','client_id':CLIENT,'redirect_uri':REDIRECT,'code':code,'code_verifier':verifier,'resource':resource}
      s,b,_=form('/oauth/token',dict(f,code_verifier=secrets.token_urlsafe(48)));observe(tag+' wrong PKCE rejected',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
-     s,b,h=form('/oauth/token',f);v=json.loads(b);token=v.get('access_token');hdr={k.lower():v for k,v in h}
-     observe(tag+' PKCE token issued',s==200 and bool(token) and 'no-store' in hdr.get('cache-control','') and 'set-cookie' not in hdr,status=s)
-     observe(tag+' durable digest only',fetch("SELECT count(*) FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b'board-mcp:access\0'+token.encode()).hexdigest(),))==[(1,)])
+     s,b,h=form('/oauth/token',f);v=json.loads(b);token=v.get('access_token');rt=v.get('refresh_token');hdr={k.lower():v for k,v in h}
+     observe(tag+' PKCE token and rotating refresh issued',s==200 and isinstance(token,str) and token.startswith('board_at_') and isinstance(rt,str) and rt.startswith('board_rt_') and 'no-store' in hdr.get('cache-control','') and 'set-cookie' not in hdr,status=s)
+     refresh_by_access[token]=rt
+     observe(tag+' durable digest only',fetch("SELECT count(*) FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b'board-mcp:access\0'+token.encode()).hexdigest(),))==[(1,)] and fetch("SELECT count(*) FROM mcp_oauth_refresh_tokens WHERE digest=?",(hashlib.sha256(b'board-mcp:refresh\0'+rt.encode()).hexdigest(),))==[(1,)])
      if replay:
       s,b,_=form('/oauth/token',f);observe(tag+' code replay rejected',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
      return token
+    def renew_form(token,**changes):
+     data={'grant_type':'refresh_token','client_id':CLIENT,'refresh_token':token,'resource':resource};data.update(changes)
+     return form('/oauth/token',data)
+    def renew(token,tag):
+     old=refresh_by_access[token]
+     s,b,h=renew_form(old);v=json.loads(b);new=v.get('access_token');rt=v.get('refresh_token');hdr={k.lower():v for k,v in h}
+     observe(tag+' real HTTP refresh rotation',s==200 and isinstance(new,str) and new!=token and isinstance(rt,str) and rt!=old and 0<v.get('expires_in',0)<=3600 and 'no-store' in hdr.get('cache-control',''),status=s)
+     refresh_by_access[new]=rt
+     return new
     counter=0
     def rpc(token,method,**params):
      nonlocal counter
@@ -136,8 +147,23 @@ def main():
     s,_,h,_=rpc(None,'server/discover');observe('MCP no bearer challenge',s==401 and 'bearer' in h.get('www-authenticate','').lower(),status=s)
     sacrificed=issue(['board:read'],'sacrificial replay control',replay=True)
     s,out,_,_=rpc(sacrificed,'server/discover');observe('MCP replayed-code bearer revoked',s==401 and 'result' not in out,status=s)
+    rt=refresh_by_access[sacrificed]
+    s,b,_=renew_form(rt);observe('code-replay refresh family denied',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
     read=issue(['board:read'],'read-only')
-    full=issue(['board:read','message:write'],'write')
+    initial_full=issue(['board:read','message:write'],'write')
+    rt=refresh_by_access[initial_full]
+    s,out,_,_=rpc(rt,'tools/list');observe('refresh handle not a MCP bearer',s==401 and 'result' not in out,status=s)
+    s,b,_=renew_form(rt,resource='https://wrong.invalid/mcp');observe('refresh wrong resource denied',s==400 and json.loads(b).get('error')=='invalid_request',status=s)
+    s,b,_=renew_form(rt,scope='task:work');observe('refresh scope widening denied',s==400 and json.loads(b).get('error')=='invalid_scope',status=s)
+    full=renew(initial_full,'write')
+    rotating=issue(['board:read'],'concurrent refresh control')
+    old=refresh_by_access[rotating]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+     results=list(pool.map(lambda _:renew_form(old),range(2)))
+    observe('actual concurrent HTTP refresh one winner',sorted(r[0] for r in results)==[200,400])
+    winner=json.loads(next(r[1] for r in results if r[0]==200))
+    s,out,_,_=rpc(winner['access_token'],'tools/list');observe('refresh reuse revoked winning bearer',s==401 and 'result' not in out,status=s)
+    s,b,_=renew_form(winner['refresh_token']);observe('refresh reuse revoked new generation',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
     d=result(read,'server/discover');observe('MCP exact scoped discovery',d.get('capabilities')=={'tools':{}} and d.get('supportedVersions')==[VERSION] and d.get('ttlMs')==0 and d.get('cacheScope')=='private',advertised=sorted(d.get('capabilities',{})))
     t=result(read,'tools/list');names={x['name'] for x in t['tools']};observe('MCP read tool catalog',names==READ_TOOLS and t.get('cacheScope')=='private' and t.get('ttlMs')==0,tools=sorted(names))
     r=tool(read,'post',{'channel':'integration','text':'unauthorized test'});observe('MCP read token mutation denied',r.get('isError') is True and 'structuredContent' not in r and r.get('content',[{}])[0].get('text')=='forbidden',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
@@ -151,8 +177,10 @@ def main():
     events=fetch("SELECT count(*) FROM events WHERE kind='message.created'")
     observe('independent database delegated attribution and one effect',rows==[(mid,actor,cred,grant,owner)] and events==[(1,)],messages=len(rows),messageCreatedEvents=events[0][0],correctActorGrantCredentialOwner=rows==[(mid,actor,cred,grant,owner)])
     got=browser.json_call(base+'/messages/'+mid);observe('independent owner HTTP readback after MCP post',got['message']['id']==mid and got['message']['text']==args['text'])
-    s,b,_=form('/oauth/revoke',{'client_id':CLIENT,'token':full,'token_type_hint':'access_token'});observe('actual OAuth revoke',s==200,status=s)
-    s,out,_,_=rpc(full,'tools/list');observe('MCP revoked bearer denied',s==401 and 'result' not in out,status=s)
+    s,b,_=form('/oauth/revoke',{'client_id':CLIENT,'token':refresh_by_access[full],'token_type_hint':'refresh_token'});observe('actual OAuth refresh family revoke',s==200,status=s)
+    s,out,_,_=rpc(full,'tools/list');observe('MCP revoked rotated bearer denied',s==401 and 'result' not in out,status=s)
+    s,out,_,_=rpc(initial_full,'tools/list');observe('MCP revoked initial bearer denied',s==401 and 'result' not in out,status=s)
+    s,b,_=renew_form(refresh_by_access[full]);observe('explicitly revoked refresh denied',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
     s,_,_=browser.call('/api/grants/revoke','POST',{'workspaceId':ws,'grantId':grant});observe('actual owner grant revoke',s==204,status=s)
     s,out,_,_=rpc(read,'tools/list');observe('MCP grant-revoked bearer denied',s==401 and 'result' not in out,status=s)
     observe('no additional mutation after revocation',fetch("SELECT count(*) FROM events WHERE kind='message.created'")==[(1,)] and fetch('SELECT count(*) FROM messages')==[(1,)])
