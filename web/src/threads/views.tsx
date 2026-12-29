@@ -3,6 +3,7 @@ import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyi
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
 import { Textarea } from "../components/ui/textarea"
+import { Popover } from "@base-ui/react/popover"
 import { Badge } from "../components/ui/badge"
 import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
@@ -41,7 +42,7 @@ export function ThreadList({items,workspace,channelContext=false,compact=false}:
   })}</ul>
 }
 export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,refreshCollection,onReconciled}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;refreshCollection?:(signal:AbortSignal)=>Promise<void>;onReconciled?:(fresh:Thread)=>void}){
-  const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen),[replyTo,setReplyTo]=useState<string|undefined>(),[locked,setLocked]=useState(false)
+  const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen),[replyTo,setReplyTo]=useState<string|undefined>(),[locked,setLocked]=useState(false),[targetPicker,setTargetPicker]=useState(false)
   const action=useAction(ctx.onSessionEnd),reconcile=useAction(ctx.onSessionEnd)
   const pending=useRef<{text:string;id:string;channel?:string;re?:string;after?:string}|null>(null)
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
@@ -79,15 +80,13 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
   return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit}>
-    {thread&&thread.replies.length>0&&<label className="composer-reply-label">Reply to <select value={replyTo??""} disabled={readOnly||action.busy} onChange={e=>{setReplyTo(e.target.value||undefined);pending.current=null}}>
-      <option value="">Thread root</option>{thread.replies.filter(r=>!r.deleted).map(r=><option value={r.id} key={r.id}>{authorName(r)} · {snippet(r.text).slice(0,42)}</option>)}
-    </select></label>}
+    {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={readOnly||action.busy} onClick={()=>{setReplyTo(undefined);pending.current=null}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
     <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={readOnly} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={value=>{if(readOnly)return;setText(value);pending.current=null}} onSubmit={()=>submit()}/>
     {!!action.error&&<ErrorNote error={action.error}/>}
     {!!reconcile.error&&<ErrorNote error={reconcile.error}/>}
     {locked&&!blocked&&<p className="muted text-xs">Retry sends the identical request with its original idempotency key.</p>}
-    <div className="composer-footer"><span className="muted text-xs">{text.length>0&&`${text.length.toLocaleString()} / 10,000`} <span className="keyboard-hint">Ctrl/⌘ Enter</span></span><div className="button-row">
+    <div className="composer-footer"><div className="composer-meta">{thread&&thread.replies.some(r=>!r.deleted)&&<Popover.Root open={targetPicker} onOpenChange={setTargetPicker}><Popover.Trigger type="button" className="reply-target-trigger" disabled={readOnly||action.busy} aria-label="Choose reply target" title="Choose reply target"><IconComment size={16} aria-hidden="true"/></Popover.Trigger><Popover.Portal><Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={8} className="reply-target-positioner"><Popover.Popup className="reply-target-popup" aria-label="Reply target"><div className="popup-label">Reply to</div>{[thread.message,...thread.replies.filter(r=>!r.deleted)].map(r=><button type="button" className="reply-target-option" key={r.id} onClick={()=>{setReplyTo(r.id===thread.message.id?undefined:r.id);pending.current=null;setTargetPicker(false)}}>{r.id===thread.message.id?"Thread root":authorName(r)+" · "+snippet(r.text).slice(0,45)}</button>)}</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root>}<span className="muted text-xs">{text.length>0&&`${text.length.toLocaleString()} / 10,000`} <span className="keyboard-hint">Ctrl/⌘ Enter</span></span></div><div className="button-row">
       {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);action.clear();restore.current=true;onClose?.()}} disabled={action.busy||readOnly}>Cancel</Button>}
       <Button type="submit" disabled={!text.trim()||action.busy||reconcile.busy||blocked}>{action.busy?"Sending…":task?"Create task":thread?"Reply":"Post"}<IconArrowRight aria-hidden="true"/></Button>
     </div></div>
@@ -163,7 +162,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget}:{m:Message;ctx:Con
   const sameTitle=root&&firstLine.length<=120&&firstLine===titleOf(m)
   const displayText=sameTitle?m.text.split("\n").slice(1).join("\n").trimStart():m.text
   return <article className="message-card" id={"message-"+m.id} tabIndex={-1}>
-    <ActorAvatar message={m}/><div className="message-content"><div className="message-meta"><strong>{authorName(m)}</strong><Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge><Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>
+    <ActorAvatar message={m}/><div className="message-content"><div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(blocked||action.busy)return;action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} readOnly={blocked} onChange={e=>{if(!blocked)setDraft(e.target.value)}}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={blocked||action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy||blocked}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
     {!m.deleted&&<AttachmentList message={m} ctx={ctx}/>}{!m.deleted&&<ReactionBar message={m} ctx={ctx} onChanged={onChanged}/>}
@@ -175,8 +174,10 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget}:{m:Message;ctx:Con
 export function ThreadConversation({ctx,data,reload,accept}:{ctx:Context;data:Thread;reload:()=>void;accept?:(fresh:Thread)=>void}){
   return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{data.replies.length>0&&<div className="section-head thread-divider"><h2>{data.replies.length} {data.replies.length===1?"reply":"replies"} shown</h2></div>}{data.replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...data.replies].find(r=>r.id===m.replyTo)}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onReconciled={accept}/>}</div>
 }
-export function ThreadView({ctx,id}:{ctx:Context;id:string}){
+export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
+  const actualChannel=view.kind==="value"?view.data.message.channel:undefined
+  useEffect(()=>{if(actualChannel)onChannel?.(id,actualChannel)},[id,actualChannel,onChannel])
   return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></header><ThreadConversation ctx={ctx} data={data} reload={reload} accept={accept}/></>}</ViewState>
 }
 export function SearchView({ctx}:{ctx:Context}){
