@@ -1,0 +1,285 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct Channel {
+    pub channel_id: str,
+    pub path: str,
+    pub created_ms: i64,
+    pub visibility: str,
+}
+
+@derive(sql.Row)
+pub struct Membership {
+    pub membership_id: str,
+    pub user_id: str,
+    pub role: str,
+    pub active: bool,
+}
+
+@derive(sql.Row)
+pub struct Actor {
+    pub actor_id: str,
+    pub kind: str,
+    pub user_id: Option<str>,
+    pub handle: str,
+    pub display_name: str,
+    pub avatar: Option<str>,
+    pub active: bool,
+}
+
+@derive(sql.Row)
+pub struct Credential {
+    pub credential_id: str,
+    pub actor_id: str,
+    pub kind: str,
+    pub audience: str,
+    pub scopes_json: str,
+    pub expires_ms: i64,
+    pub revoked_ms: Option<i64>,
+    pub workspace_id: Option<str>,
+    pub grant_id: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct Delegation {
+    pub grant_id: str,
+    pub actor_id: str,
+    pub owner_user_id: Option<str>,
+    pub service_actor_id: Option<str>,
+    pub scopes_json: str,
+    pub restricted_channels: bool,
+    pub expires_ms: i64,
+    pub revoked_ms: Option<i64>,
+}
+
+@derive(sql.Row)
+pub struct Message {
+    pub message_id: str,
+    pub channel_id: str,
+    pub thread_id: str,
+    pub root_id: Option<str>,
+    pub reply_to_id: Option<str>,
+    pub actor_id: str,
+    pub credential_id: str,
+    pub grant_id: Option<str>,
+    pub on_behalf_of_user_id: Option<str>,
+    pub text: str,
+    pub created_ms: i64,
+    pub edited_ms: Option<i64>,
+    pub deleted: bool,
+    pub version: i64,
+    pub revision: i64,
+}
+
+pub struct NewMessage {
+    pub message_id: str,
+    pub channel_id: str,
+    pub thread_id: str,
+    pub root_id: Option<str>,
+    pub reply_to_id: Option<str>,
+    pub actor_id: str,
+    pub credential_id: str,
+    pub grant_id: Option<str>,
+    pub on_behalf_of_user_id: Option<str>,
+    pub text: str,
+}
+
+// Internal pagination keys, not externally serializable cursors.
+pub struct TimelineKey {
+    pub ms: i64,
+    pub id: str,
+}
+
+priv fn check_limit(limit: i64) fails { Error } {
+    if limit < 1 || limit > 500 { fail Error.InvalidInput }
+}
+
+priv fn require_one(n:i64) fails { Error } {
+    if n != 1 { fail Error.Conflict }
+}
+
+pub fn channel(scope: Scope,id: str) -> Option<Channel> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id=$id")?
+}
+
+pub fn channel_path(scope: Scope,path: str) -> Option<Channel> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path=$path")?
+}
+
+pub fn list_channels(scope: Scope, after_path: str, limit: i64) -> Vec<Channel> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path>$after_path ORDER BY path LIMIT $limit")?
+}
+
+pub fn insert_channel(scope:Scope,id:str,path:str,visibility:str) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    require_one(execute(scope,sql"INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES($ws,$id,$path,$now,$visibility)")?)?
+}
+
+pub fn rename_channel(scope:Scope,id:str,old_path:str,new_path:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE channels SET path=$new_path WHERE workspace_id=$ws AND channel_id=$id AND path=$old_path")? == 1
+}
+
+pub fn membership(scope:Scope,user_id:str) -> Option<Membership> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Membership>(scope,sql"SELECT membership_id,user_id,role,active FROM memberships WHERE workspace_id=$ws AND user_id=$user_id")?
+}
+
+pub fn insert_membership(scope:Scope,m:Membership) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES($ws,${m.user_id},${m.membership_id},${m.role},${m.active})")?)?
+}
+
+pub fn change_membership(scope:Scope,user_id:str,old_role:str,old_active:bool,role:str,active:bool) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE memberships SET role=$role,active=$active WHERE workspace_id=$ws AND user_id=$user_id AND role=$old_role AND active=$old_active")? == 1
+}
+
+pub fn channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
+}
+
+pub fn add_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES($ws,$channel_id,$actor_id) ON CONFLICT DO NOTHING")? == 1
+}
+
+pub fn remove_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
+}
+
+// Actor, credential and user lookup are internal auth revalidation primitives,
+// not actor discovery routes. The verifier has resolved the exact identity.
+pub fn auth_actor(scope:Scope,actor_id:str) -> Option<Actor> needs { sql.Db } fails { sql.Error } {
+    one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE actor_id=$actor_id")?
+}
+
+pub fn auth_user_active(scope:Scope,user_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users WHERE user_id=$user_id AND active=1")? == 1
+}
+
+pub fn auth_credential(scope:Scope,credential_id:str,actor_id:str) -> Option<Credential> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Credential>(scope,sql"SELECT credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id FROM credentials WHERE credential_id=$credential_id AND actor_id=$actor_id AND (workspace_id IS NULL OR workspace_id=$ws)")?
+}
+
+pub fn auth_grant(scope:Scope,grant_id:str) -> Option<Delegation> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Delegation>(scope,sql"SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=$ws AND grant_id=$grant_id")?
+}
+
+pub fn auth_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegation_channels WHERE workspace_id=$ws AND grant_id=$grant_id AND channel_id=$channel_id")? == 1
+}
+
+pub fn insert_user(scope:Scope,user_id:str,display:str) needs { sql.Db } fails { sql.Error,Error } {
+    require_one(execute(scope,sql"INSERT INTO users(user_id,active,display_name) VALUES($user_id,1,$display)")?)?
+}
+
+pub fn insert_actor(scope:Scope,a:Actor) needs { sql.Db } fails { sql.Error,Error } {
+    require_one(execute(scope,sql"INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(${a.actor_id},${a.kind},${a.user_id},${a.handle},${a.display_name},${a.avatar},${a.active})")?)?
+}
+
+// Digest/reference MUST be produced by trusted credential verifier. No raw
+// credentials are accepted or returned by public projection APIs.
+pub fn insert_credential(scope:Scope,c:Credential,digest_or_issuer_ref:str) needs { sql.Db } fails { sql.Error,Error } {
+    if c.workspace_id is .Some(ws) { if ws!=scope.workspace_id { fail Error.InvalidInput } }
+    require_one(execute(scope,sql"INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id,digest_or_issuer_ref) VALUES(${c.credential_id},${c.actor_id},${c.kind},${c.audience},${c.scopes_json},${c.expires_ms},${c.revoked_ms},${c.workspace_id},${c.grant_id},$digest_or_issuer_ref)")?)?
+}
+
+pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE credentials SET revoked_ms=$now WHERE credential_id=$credential_id AND actor_id=$actor_id AND (workspace_id IS NULL OR workspace_id=$ws) AND revoked_ms IS NULL")? == 1
+}
+
+pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
+}
+
+// The trusted service must already authorize exact channel. All pagination is
+// bounded; tie breaks use created_ms/message_id from same transaction.
+pub fn list_channel_messages(scope:Scope,channel_id:str,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
+}
+
+pub fn list_thread_messages(scope:Scope,root_id:str,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
+}
+
+pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    if m.root_id is .Some(root_id) {
+        let .Some(root)=message(scope,root_id)? else { fail sql.Error.NotFound }
+        if root.root_id is .Some(_) || root.channel_id!=m.channel_id || root.thread_id!=m.thread_id { fail Error.InvalidInput }
+        if m.reply_to_id is .Some(parent_id) {
+            let .Some(parent)=message(scope,parent_id)? else { fail sql.Error.NotFound }
+            if parent.root_id!=m.root_id || parent.channel_id!=m.channel_id || parent.thread_id!=m.thread_id { fail Error.InvalidInput }
+        }
+    } else {
+        if m.reply_to_id is .Some(_) { fail Error.InvalidInput }
+        if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=${m.thread_id} AND root_id IS NULL")? != 0 { fail Error.Conflict }
+    }
+    require_one(execute(scope,sql"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms) VALUES($ws,${m.message_id},${m.channel_id},${m.thread_id},${m.root_id},${m.reply_to_id},${m.actor_id},${m.credential_id},${m.grant_id},${m.on_behalf_of_user_id},${m.text},$now)")?)?
+}
+
+pub fn update_message(scope:Scope,id:str,revision:i64,text:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE messages SET text=$text,edited_ms=$now,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=0 AND version<9223372036854775807")? == 1
+}
+
+pub fn touch_message(scope:Scope,id:str,version:i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE messages SET version=version+1 WHERE workspace_id=$ws AND message_id=$id AND version=$version AND deleted=0 AND version<9223372036854775807")? == 1
+}
+
+// B2/B4 own authorization and task fencing; this refuses deletion of a live
+// task lease to ensure a deleted root cannot remain claimable.
+pub fn tombstone_message(scope:Scope,id:str,revision:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM tasks WHERE workspace_id=$ws AND root_message_id=$id AND state IN ('ready','waiting','claimed','blocked')")? != 0 { fail Error.Conflict }
+    let n=execute(scope,sql"UPDATE messages SET text='',deleted=1,edited_ms=$now,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=0 AND version<9223372036854775807")?
+    if n != 1 { return false }
+    let _=execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id")?
+    let _=execute(scope,sql"DELETE FROM labels WHERE workspace_id=$ws AND message_id=$id")?
+    let _=execute(scope,sql"DELETE FROM mentions WHERE workspace_id=$ws AND message_id=$id")?
+    let _=execute(scope,sql"UPDATE attachments SET message_id=NULL,status='orphan' WHERE workspace_id=$ws AND message_id=$id")?
+    remove_search(scope,id)?
+    true
+}
+
+pub fn add_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO reactions(workspace_id,message_id,emoji,actor_id) VALUES($ws,$id,$emoji,$actor_id) ON CONFLICT DO NOTHING")? == 1
+}
+
+pub fn remove_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id AND emoji=$emoji AND actor_id=$actor_id")? == 1
+}
+
+pub fn set_label(scope:Scope,id:str,key:str,value:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO labels(workspace_id,message_id,key,value) VALUES($ws,$id,$key,$value) ON CONFLICT(workspace_id,message_id,key) DO UPDATE SET value=excluded.value WHERE labels.value<>excluded.value")? == 1
+}
+
+pub fn unset_label(scope:Scope,id:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"DELETE FROM labels WHERE workspace_id=$ws AND message_id=$id AND key=$key")? == 1
+}

@@ -1,0 +1,94 @@
+namespace board.db.sqlite
+
+// E1 supplies validated producer, payload and actor/policy reference. This
+// storage primitive does not register unimplemented event kinds.
+pub struct EventInput {
+    pub event_id: str,
+    pub kind: str,
+    pub channel_id: Option<str>,
+    pub actor_id: str,
+    pub subject_type: str,
+    pub subject_id: str,
+    pub data_json: str,
+    pub policy_ref: str,
+}
+
+@derive(sql.Row)
+pub struct StoredEvent {
+    pub seq: i64,
+    pub event_id: str,
+    pub kind: str,
+    pub channel_id: Option<str>,
+    pub actor_id: str,
+    pub occurred_ms: i64,
+    pub subject_type: str,
+    pub subject_id: str,
+    pub data_json: str,
+    pub policy_ref: str,
+}
+
+pub struct EventScan {
+    pub head: Head,
+    pub events: Vec<StoredEvent>,
+    pub scanned_through: i64,
+}
+
+// Each event is appended only inside the same write scope as its domain
+// mutation. Sequence head update + immutable event insert are atomic.
+pub fn append_event(scope:Scope,e:EventInput) -> i64 needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let h=head(scope)?
+    if h.last_seq==9223372036854775807 { fail Error.Corrupt }
+    let seq=h.last_seq+1
+    let now=h.last_wall_ms
+    require_one(execute(scope,sql"UPDATE stream_heads SET last_seq=$seq WHERE workspace_id=$ws AND last_seq=${h.last_seq}")?)?
+    require_one(execute(scope,sql"INSERT INTO events(workspace_id,seq,event_id,kind,channel_id,actor_id,occurred_ms,subject_type,subject_id,data_json,policy_ref) VALUES($ws,$seq,${e.event_id},${e.kind},${e.channel_id},${e.actor_id},$now,${e.subject_type},${e.subject_id},${e.data_json},${e.policy_ref})")?)?
+    seq
+}
+
+// Internal E2 scan only: unfiltered rows are not client-safe. E2 applies
+// current auth/policy and event filter, and signs cursor at *actual* scan point.
+pub fn scan_events(scope:Scope,after:i64,limit:i64) -> EventScan needs { sql.Db } fails { sql.Error,Error } {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let h=head(scope)?
+    if after<h.retention_floor { fail Error.CursorExpired }
+    if after>h.last_seq || after<0 { fail Error.InvalidInput }
+    let events=select<StoredEvent>(scope,sql"SELECT seq,event_id,kind,channel_id,actor_id,occurred_ms,subject_type,subject_id,data_json,policy_ref FROM events WHERE workspace_id=$ws AND seq>$after AND seq<=${h.last_seq} ORDER BY seq LIMIT $limit")?
+    let scanned=after
+    for e in events.view_of() {
+        if scanned==9223372036854775807 || e.seq!=scanned+1 { fail Error.Corrupt }
+        scanned=e.seq
+    }
+    if events.len()<limit.to_u64() && scanned!=h.last_seq { fail Error.Corrupt }
+    EventScan { head:h,events:events,scanned_through:scanned }
+}
+
+pub fn retain_through(scope:Scope,through:i64) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let h=head(scope)?
+    if through<h.retention_floor || through>h.last_seq { fail Error.InvalidInput }
+    if through==h.retention_floor { return }
+    let deleted=execute(scope,sql"DELETE FROM events WHERE workspace_id=$ws AND seq<= $through")?
+    if deleted!=through-h.retention_floor { fail Error.Corrupt }
+    require_one(execute(scope,sql"UPDATE stream_heads SET retention_floor=$through WHERE workspace_id=$ws AND retention_floor=${h.retention_floor}")?)?
+}
+
+@derive(sql.Row)
+pub struct Idempotency {
+    pub request_digest: str,
+    pub result_ref: str,
+}
+
+// Scope is tied to trusted actor and operation; result_ref MUST be a safe
+// immutable result reference, not a plaintext credential or claim response.
+pub fn idempotency(scope:Scope,actor:str,operation:str,key:str) -> Option<Idempotency> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Idempotency>(scope,sql"SELECT request_digest,result_ref FROM idempotency WHERE workspace_id=$ws AND actor_id=$actor AND operation=$operation AND idempotency_key=$key")?
+}
+
+pub fn insert_idempotency(scope:Scope,actor:str,operation:str,key:str,value:Idempotency) needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(value.request_digest) { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO idempotency(workspace_id,actor_id,operation,idempotency_key,request_digest,result_ref) VALUES($ws,$actor,$operation,$key,${value.request_digest},${value.result_ref})")?)?
+}
