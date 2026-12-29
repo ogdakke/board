@@ -88,14 +88,14 @@ export function App(){
     if(!signed)return
     if(route.page==="sign-in")navigate({page:"workspaces"},true)
   },[signed,route.page])
-  if(session.view.kind==="loading")return <div className="gate"><section className="gate-card" role="status"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><h1>Loading Board…</h1><p>Checking your session.</p></section></div>
+  if(session.view.kind==="loading")return <main className="gate"><section className="gate-card" role="status"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><h1>Loading Board…</h1><p>Checking your session.</p></section></main>
   if(session.view.kind==="error"){
     const missing=session.view.error instanceof ApiError&&session.view.error.kind==="unsupported"
-    return <div className="gate"><section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Board · Workspace</div><h1>{missing?"Board is not connected yet.":"Connection unavailable."}</h1><p>{missing?"The native server hasn’t supplied its session endpoint. No workspace data is available.":"The session could not be verified. Your private workspace remains closed."}</p><Button variant="outline" onClick={reset}><IconArrowsClockwise aria-hidden="true"/>Check connection</Button><Mode {...theme}/></section></div>
+    return <main className="gate"><section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Board · Workspace</div><h1>{missing?"Board is not connected yet.":"Connection unavailable."}</h1><p>{missing?"The native server hasn’t supplied its session endpoint. No workspace data is available.":"The session could not be verified. Your private workspace remains closed."}</p><Button variant="outline" onClick={reset}><IconArrowsClockwise aria-hidden="true"/>Check connection</Button><Mode {...theme}/></section></main>
   }
-  if(session.view.data.state==="signedOut")return <div className="gate"><SignIn session={session.view.data}/></div>
+  if(session.view.data.state==="signedOut")return <main className="gate"><SignIn session={session.view.data}/></main>
   if(!signed)return null
   if(route.page==="workspaces"||!route.workspace||route.page==="sign-in")return <AccountShell key={"account:"+revision} session={signed} theme={theme} onSessionEnd={reset}/>
-  if(!workspace)return <div className="gate"><section className="gate-card"><Empty title="Workspace unavailable" description="Not found or no longer available."/><Button asChild><RouteLink to={{page:"workspaces"}}><IconArrowLeft aria-hidden="true"/> Workspaces</RouteLink></Button></section></div>
+  if(!workspace)return <main className="gate"><section className="gate-card"><Empty title="Workspace unavailable" description="Not found or no longer available."/><Button asChild><RouteLink to={{page:"workspaces"}}><IconArrowLeft aria-hidden="true"/> Workspaces</RouteLink></Button></section></main>
   return <WorkspaceShell key={revision+"|"+signed.actor.id+"|"+workspace.id} session={signed} workspace={workspace} route={route} theme={theme} onSessionEnd={reset}/>
 }

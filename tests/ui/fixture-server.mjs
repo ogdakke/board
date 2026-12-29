@@ -31,7 +31,14 @@ export async function makeFixture(){
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
     recorded.push({path:pathname,method:req.method,query:u.search});
-    if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",signInUrl:"/fixture/sign-in"}))}
+    if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",signInUrl:"/fixture/sign-in",csrf:"fixture-only-csrf"}))}
+    if(pathname==="/fixture/sign-in"){
+      if(req.method!=="POST"||req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
+      let b="";for await(const chunk of req)b+=chunk;let data;try{data=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
+      if(!["existing","invite","bootstrap"].includes(data.enrollment)||data.enrollment==="invite"&&(!data.workspaceId||!data.token)||data.enrollment==="bootstrap"&&(!data.token||data.workspaceId)||data.enrollment==="existing"&&(data.workspaceId||data.token))return failure(res,400,"invalid_request")
+      // Synthetic URL; UI test intercepts the external navigation and never contacts Google.
+      return reply(res,{authorizationUrl:data.token==="reject-url"?"https://invalid.invalid/": "https://accounts.google.com/o/oauth2/v2/auth?fixture=1"})
+    }
     if(pathname==="/fixture/sign-out"){signed=false;return reply(res,null,204)}
     if(pathname.startsWith("/fixture/w")){
       if(!signed)return failure(res,401,"unauthorized")

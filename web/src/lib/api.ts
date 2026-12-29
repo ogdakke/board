@@ -3,7 +3,7 @@
  * Never log raw responses, credentials, queries or mutation errors. */
 export type Actor = { id: string; name: string; kind: "person" | "agent" | "service" }
 export type Workspace = { id:string; name:string; apiBase:string; operations:string[] }
-export type Session = { state:"signedOut"; signInUrl?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
+export type Session = { state:"signedOut"; signInUrl?:string;csrf?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
 export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
 export type Task = {state:TaskState;epoch:number;owner?:string;for?:string|null;needs:string[];claim?:{actor:string;until:string}|null;reason?:string|null;result?:string|null;blocked?:unknown}
 export type Attachment = {id:string;name:string;type:string;size:number}
@@ -37,7 +37,8 @@ export function localPath(value:unknown, base = false):string {
 }
 function parseSession(x:unknown):Session {
   if (!obj(x)) return bad()
-  if (x.state === "signedOut") return {state:"signedOut",signInUrl:x.signInUrl===undefined?undefined:localPath(x.signInUrl)}
+  if (x.csrf!==undefined && (!nonempty(x.csrf) || x.csrf.length>4096 || /[\r\n]/.test(String(x.csrf)))) return bad()
+  if (x.state === "signedOut") return {state:"signedOut",signInUrl:x.signInUrl===undefined?undefined:localPath(x.signInUrl),csrf:x.csrf as string|undefined}
   if (x.state !== "signedIn" || !obj(x.actor) || !nonempty(x.actor.id) || !nonempty(x.actor.name) || !["person","agent","service"].includes(String(x.actor.kind)) || !Array.isArray(x.workspaces)) return bad()
   const actor = x.actor as Actor
   const workspaces:Workspace[] = x.workspaces.map(w=>{
@@ -45,7 +46,6 @@ function parseSession(x:unknown):Session {
     return {id:w.id,name:w.name,apiBase:localPath(w.apiBase,true),operations:[...new Set(w.operations)]}
   })
   if (new Set(workspaces.map(w=>w.id)).size !== workspaces.length || new Set(workspaces.map(w=>w.apiBase)).size !== workspaces.length) return bad()
-  if (x.csrf!==undefined && (!nonempty(x.csrf) || x.csrf.length>4096 || /[\r\n]/.test(x.csrf))) return bad()
   return {state:"signedIn",actor,workspaces,csrf:x.csrf as string|undefined,signOutUrl:x.signOutUrl===undefined?undefined:localPath(x.signOutUrl)}
 }
 async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:string):Promise<unknown> {
@@ -70,6 +70,15 @@ export async function getSession(signal:AbortSignal) {
   const v=document.querySelector<HTMLMetaElement>('meta[name="board-session-endpoint"]')?.content
   if(!v) throw new ApiError("unsupported")
   return parseSession(await request(localPath(v),signal))
+}
+export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
+export async function startGoogle(session:Extract<Session,{state:"signedOut"}>,enrollment:Enrollment,signal:AbortSignal){
+  if(!session.signInUrl||!session.csrf)throw new ApiError("unsupported")
+  const r=await request(session.signInUrl,signal,enrollment,session.csrf)
+  if(!obj(r)||!nonempty(r.authorizationUrl))throw new ApiError("unavailable")
+  let uri:URL;try{uri=new URL(r.authorizationUrl)}catch{throw new ApiError("unavailable")}
+  if(uri.origin!=="https://accounts.google.com"||uri.username||uri.password||uri.hash||uri.pathname!=="/o/oauth2/v2/auth")throw new ApiError("unavailable")
+  return uri.href
 }
 export async function signOut(session:Extract<Session,{state:"signedIn"}>, signal:AbortSignal){if(!session.signOutUrl) throw new ApiError("unsupported"); await request(session.signOutUrl,signal,{},session.csrf)}
 const idPath=(id:string)=>{if(!nonempty(id)||id==="."||id===".."||/[\\/]/.test(id))throw new ApiError("invalid");return encodeURIComponent(id)}

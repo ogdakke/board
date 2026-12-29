@@ -19,8 +19,11 @@ try {
  fixture.setInject(false);
  await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await page.getByRole("heading",{name:"Board is not connected yet."}).waitFor();assert(!await page.getByText("Release notes", {exact:false}).count());
  fixture.setInject(true);fixture.setSigned(false);
- await page.reload();await page.getByRole("heading",{name:"Welcome to Board."}).waitFor();await page.getByRole("link",{name:/Continue with Google/}).waitFor();
- fixture.setSigned(true);await page.reload();
+ await page.reload();await page.getByRole("heading",{name:"Welcome to Board."}).waitFor();await page.getByRole("button",{name:/Continue with Google/}).waitFor();await axe(page,"signed out");if(output)await page.screenshot({path:output+"/desktop-signin.png"});
+ await page.getByLabel("Sign-in method").selectOption("invite");await page.getByLabel("Workspace ID").fill("w1");await page.getByLabel("Invitation token").fill("reject-url");await page.getByRole("button",{name:/Continue with Google/}).click();await page.getByRole("alert").waitFor();assert(!page.url().includes("reject-url"));
+ await page.getByLabel("Sign-in method").selectOption("bootstrap");assert.equal(await page.getByLabel("Workspace ID").count(),0);assert.equal(await page.getByLabel("One-time setup token").inputValue(),"");await page.getByLabel("One-time setup token").fill("fixture-bootstrap");
+ await page.route("https://accounts.google.com/**",route=>route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>Fixture Google navigation</title>"}));await page.getByRole("button",{name:/Continue with Google/}).click();await page.waitForURL("https://accounts.google.com/o/oauth2/v2/auth?fixture=1");assert(!page.url().includes("fixture-bootstrap"));assert(outside.every(url=>url==="https://accounts.google.com/o/oauth2/v2/auth?fixture=1"));outside.splice(0);await page.unroute("https://accounts.google.com/**");
+ fixture.setSigned(true);await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");
  await page.getByRole("heading",{name:/engineering/}).waitFor();await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
  await checkOverflow(page,1280);await axe(page,"desktop channel");
  if(output)await page.screenshot({path:output+"/desktop-channel.png",fullPage:true});

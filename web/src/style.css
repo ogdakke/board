@@ -269,3 +269,5 @@ select{max-width:100%;height:44px;border:1px solid var(--input);border-radius:7p
 .compact-list .row-meta{margin-left:auto;justify-content:flex-end;gap:8px}
 .compact-list .row-title strong{font-size:14px}
 @media(max-width:719px){.compact-list .thread-summary{display:grid;gap:4px}.compact-list .row-meta{margin-left:0;justify-content:flex-start}.compact-list .row-title{min-width:0}.compact-list .thread-row{min-height:58px}}
+
+.signin-form{display:grid;gap:8px}.signin-form label{font-size:13px;font-weight:650}.signin-form p{font-size:13px}.signin-form select{width:100%}.signin-form [data-slot=button]{margin-top:5px}.signin-form [data-slot=input]{font-size:16px}
