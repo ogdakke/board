@@ -1,0 +1,679 @@
+Source guard: 59 Lean source files scanned
+ℹ [26/60] Replayed Challenge.F16Commit
+info: ././././Challenge/F16Commit.lean:48:0: 'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:49:0: 'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:50:0: 'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:51:0: 'Plasma.Challenge.synchronousCommit' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:52:0: 'Plasma.Challenge.rejectMissingEvents' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:53:0: 'Plasma.Challenge.rejectMissingReceipts' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:54:0: 'Plasma.Challenge.rejectOldProjection' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:55:0: 'Plasma.Challenge.rejectOldDomain' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:56:0: 'Plasma.Challenge.rejectSkippedHead' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:57:0: 'Plasma.Challenge.rejectReorderedEvents' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:58:0: 'Plasma.Challenge.rejectWrongWorkspace' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:59:0: 'Plasma.Challenge.rejectGhostReceiptAfterRollback' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:60:0: 'Plasma.Challenge.rejectUnknownAsDefiniteSuccess' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:61:0: 'Plasma.Challenge.rejectUnknownAsDefiniteAbort' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:62:0: 'Plasma.Challenge.rejectCommitDisappearsAfterRestart' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:63:0: 'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:64:0: 'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
+info: ././././Challenge/F16Commit.lean:65:0: 'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
+ℹ [27/60] Replayed Challenge.F16ModelMutants
+info: ././././Challenge/F16ModelMutants.lean:87:0: 'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:88:0: 'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:89:0: 'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:90:0: 'Plasma.Challenge.killsAuthority' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:91:0: 'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
+info: ././././Challenge/F16ModelMutants.lean:92:0: 'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
+info: ././././Challenge/F16ModelMutants.lean:93:0: 'Plasma.Challenge.killsAckMutation' does not depend on any axioms
+ℹ [28/60] Replayed Challenge.F16AmendedDisposition
+info: ././././Challenge/F16AmendedDisposition.lean:56:0: 'Plasma.Challenge.Amended.commitSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:57:0: 'Plasma.Challenge.Amended.rollbackNotDefinite' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:58:0: 'Plasma.Challenge.Amended.unknownCommitRealEffect' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:59:0: 'Plasma.Challenge.Amended.unknownRollbackNoEffect' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:60:0: 'Plasma.Challenge.Amended.unknownPublicAmbiguous' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:61:0: 'Plasma.Challenge.Amended.rollbackThenBackwardsWork' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:62:0: 'Plasma.Challenge.Amended.committedThenBackwardsNoWork' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:63:0: 'Plasma.Challenge.Amended.malformedNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:64:0: 'Plasma.Challenge.Amended.wrongEpochNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:65:0: 'Plasma.Challenge.Amended.wrongActorNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:66:0: 'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:67:0: 'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
+info: ././././Challenge/F16AmendedDisposition.lean:68:0: 'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
+ℹ [31/60] Replayed F2.Examples
+info: ././././F2/Examples.lean:73:0: 0
+✔ [59/60] Built Spec
+Build completed successfully.
+6
+16
+true
+true
+F10 sequential witness controls: 10/10 passed
+F15 initial finite model exploration: {'transitions': 30940, 'leaves': 28561, 'firstFailure': None, 'denied': 20688, 'accepted': 10252}
+F12: 6 traces, 97 records with valid v1 envelopes
+F12 exact stored actual adapter single claim witness accepted; actual expiry-mutant witness rejected
+F12: 2 traces, 52 records with valid v1 envelopes
+F12 sealed-expiry: exact stored v2 accepted; unchanged legacy and counterfactual retag rejected
+F12 cas-crossing: exact stored v2 accepted; unchanged legacy and counterfactual retag rejected
+actual F12 concurrent CAS accepted nodes 3 pruned 2
+actual witness validation accepted nodes 0 pruned 0
+invalid reverse invalid_witness nodes 0 pruned 0
+duplicate invocation invalid_witness nodes 0 pruned 0
+two winners impossible rejected_exhaustive nodes 3 pruned 10
+contradictory causal order rejected_exhaustive nodes 1 pruned 4
+lost before winning invocation rejected_exhaustive nodes 1 pruned 4
+unknown commit must be performed accepted nodes 3 pruned 2
+unknown may be absent accepted nodes 0 pruned 0
+known cannot disappear invalid_witness nodes 0 pruned 0
+nonexact clock inconclusive nodes 0 pruned 0
+missing known response inconclusive nodes 0 pruned 0
+above six invocations inconclusive nodes 0 pruned 0
+32/32
+lost-ack-committed accepted PASS
+force-absent-invalid invalid_witness PASS
+lost-ack-absent accepted PASS
+force-performed-invalid invalid_witness PASS
+unknown-commit-recovery accepted PASS
+wrong-order-recovery invalid_witness PASS
+straddled-time-inconclusive inconclusive PASS
+overlap-legal-reorder accepted PASS
+wrong-overlap-witness invalid_witness PASS
+real-time-order-impossible rejected_exhaustive PASS
+barrier-order-impossible rejected_exhaustive PASS
+two-winners-no-linearization rejected_exhaustive PASS
+missing-event-no-linearization rejected_exhaustive PASS
+partial-response-full-readback accepted PASS
+scope-no-event-observation accepted PASS
+unknown-response-not-invented inconclusive PASS
+legacy-revival-accepted accepted PASS
+9/9 legacy mismatch, new oracle NOT_RUN
+known-expiry-seal-at-equality accepted PASS
+backward-sample-after-known-seal-denial accepted PASS
+expiry-event-once-then-reclaim accepted PASS
+stale-token-at-equality-no-effect accepted PASS
+unauthorized-proof-at-equality-no-effect accepted PASS
+definite-denial-without-seal rejected PASS
+revival-after-known-seal rejected PASS
+stale-proof-seals-others-lease rejected PASS
+duplicate-expiry rejected PASS
+wrong-renewal-rule contract_mismatch PASS
+old-contract-pin contract_mismatch PASS
+old-envelope-version unsupported_version PASS
+F10 v2: 12/12 known-commit controls passed
+known-expiry-seal-at-equality expected=accepted observed=accepted
+backward-sample-after-known-seal-denial expected=accepted observed=accepted
+expiry-event-once-then-reclaim expected=accepted observed=accepted
+stale-token-at-equality-no-effect expected=accepted observed=accepted
+unauthorized-proof-at-equality-no-effect expected=accepted observed=accepted
+definite-denial-without-seal expected=rejected observed=rejected
+revival-after-known-seal expected=rejected observed=rejected
+stale-proof-seals-others-lease expected=rejected observed=rejected
+duplicate-expiry expected=rejected observed=rejected
+passed=9 total=9
+13/13 v2; 9/9 legacy mismatch
+unknown committed with durable effect accepted accepted
+unknown rolled back with absent effect accepted accepted
+statement rollback accepted accepted
+known expiry accepted accepted
+unknown commit followed by backward retry accepted accepted
+malformed before expiry accepted accepted
+unknown commit contradicted by readback rejected rejected
+unknown rollback cannot assert definite denial rejected rejected
+missing committed expiry event rejected rejected
+rolled back with definitive expired response rejected rejected
+unauthorized expiry no uncertain branch rejected rejected
+unknown ordinary work outside scope rejected rejected
+final readback contradicts unknown branch rejected rejected
+missing final independent readback inconclusive_missing_readback inconclusive_missing_readback
+wrong kind contract_mismatch contract_mismatch
+wrong rule contract_mismatch contract_mismatch
+wrong version unsupported_version unsupported_version
+F10 exact disposition: 17/17 passed
+F12 actual sealed disposition capture: five-step candidate accepted
+F12: 3 traces, 80 records with valid v1 envelopes
+F13 sealed-expiry: exact stored PG v2 accepted; unchanged legacy and retag rejected
+F13 cas-crossing: exact stored PG v2 accepted; unchanged legacy and retag rejected
+F13 actual PG concurrent/race/lost response: raw evidence only; no F11 replay
+F13 actual PG sealed disposition capture: five-step candidate accepted
+lease-replay: baseline accepted
+lease-replay: same-value duplicate root invalid_json
+lease-replay: conflicting duplicate root invalid_json
+lease-replay: escaped duplicate root invalid_json
+lease-replay: nested duplicate status invalid_json
+lease-replay: huge exponent invalid_json
+lease-replay: depth bound invalid_json
+lease-replay: legitimate escaped field accepted
+lease-replay: outside schema fraction invalid_json
+sealed-lease-replay: baseline accepted
+sealed-lease-replay: same-value duplicate root invalid_json
+sealed-lease-replay: conflicting duplicate root invalid_json
+sealed-lease-replay: escaped duplicate root invalid_json
+sealed-lease-replay: nested duplicate status invalid_json
+sealed-lease-replay: huge exponent invalid_json
+sealed-lease-replay: depth bound invalid_json
+sealed-lease-replay: legitimate escaped field accepted
+sealed-lease-replay: outside schema fraction invalid_json
+disposition-replay: baseline accepted
+disposition-replay: same-value duplicate root invalid_json
+disposition-replay: conflicting duplicate root invalid_json
+disposition-replay: escaped duplicate root invalid_json
+disposition-replay: nested duplicate status invalid_json
+disposition-replay: huge exponent invalid_json
+disposition-replay: depth bound invalid_json
+disposition-replay: legitimate escaped field accepted
+disposition-replay: outside schema fraction invalid_json
+Strict witness decoder: 27/27 cross-version controls passed
+F16 independent disposition/strict decoder: 79/79 passed
+F3 kernel audit: 47 theorem reports accepted; 47 oracle cases passed
+generated corpus sha256: 2151515d591aed55c4a11fd5794d5071f30b8ad8ef9e39c307d75a2a30ab3171
+F9 kernel audit: 56 theorem reports accepted; 58 oracle cases passed
+generated corpus sha256: 5382fe3722e1f54df4f9ebf1b5f116af32c2dede3607909c575147fea02b0031
+Build completed successfully.
+F7: 37 exact named kernel reports, 648 finite cases, 19440 ticks, six projected trace mutations rejected
+'Plasma.public_claim_token_independent' does not depend on any axioms
+'Plasma.clock_monotone' depends on axioms: [propext]
+'Plasma.clock_sample_floor' depends on axioms: [propext]
+'Plasma.interval_boundary_disjoint' depends on axioms: [propext]
+'Plasma.Leases.decideGood_sound' depends on axioms: [propext]
+'Plasma.Leases.decideGood_complete' depends on axioms: [propext]
+'Plasma.Leases.denialReason_sound' depends on axioms: [propext]
+'Plasma.Leases.denialReason_complete' depends on axioms: [propext]
+'Plasma.Leases.step_sound' depends on axioms: [propext]
+'Plasma.Leases.step_complete' depends on axioms: [propext]
+'Plasma.Leases.exclusive_effective_authority' depends on axioms: [propext]
+'Plasma.Leases.effective_authority_epoch' does not depend on any axioms
+'Plasma.Leases.effective_authority_current' does not depend on any axioms
+'Plasma.Leases.exact_deadline_no_authority' does not depend on any axioms
+'Plasma.Leases.committed_expiry_never_resurrects' depends on axioms: [propext]
+'Plasma.Leases.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.step_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.step_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.rejected_no_effect' depends on axioms: [propext]
+'Plasma.Leases.acquisition_fresh_epoch' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.explicit_reclaim' depends on axioms: [propext]
+'Plasma.Leases.expired_renew_rejected' depends on axioms: [propext]
+'Plasma.Leases.explicit_expire_once' depends on axioms: [propext]
+'Plasma.Leases.revoked_caller_no_authority' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.delete_fences_claim' depends on axioms: [propext]
+'Plasma.Leases.nonshortening_deadline' depends on axioms: [propext]
+'Plasma.Leases.renew_never_changes_generation' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.nonshortening_renewal' depends on axioms: [propext]
+'Plasma.Leases.unchanged_renewal_no_event' depends on axioms: [propext]
+'Plasma.Leases.run_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.run_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.run_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.stale_epoch_fenced_forever' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.initial_valid' depends on axioms: [propext]
+'Plasma.Leases.ready_claim_enabled' depends on axioms: [propext]
+'Plasma.Leases.live_same_token_recovery' depends on axioms: [propext]
+'Plasma.Leases.live_competitor_denied' depends on axioms: [propext]
+'Plasma.Leases.stale_expirer_denied' depends on axioms: [propext]
+'Plasma.Leases.live_work_enabled' depends on axioms: [propext]
+'Plasma.Leases.live_renew_preserves_deadline' depends on axioms: [propext]
+'Plasma.Leases.Examples.initial_claim_reachable' depends on axioms: [propext]
+'Plasma.Leases.Examples.competitor_before_deadline_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.same_token_recovery_reachable' depends on axioms: [propext]
+'Plasma.Leases.Examples.equality_boundary_renew_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.equality_boundary_complete_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.exact_reclaim_reachable' depends on axioms: [propext]
+'Plasma.Leases.Examples.stale_actor_denied_after_reclaim' depends on axioms: [propext]
+'Plasma.Leases.Examples.same_actor_token_reclaim_fenced' depends on axioms: [propext]
+'Plasma.Leases.Examples.stale_expiration_after_reclaim_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.new_proof_can_complete' depends on axioms: [propext]
+'Plasma.Leases.Examples.revoked_exact_proof_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.deleted_root_denies_acquisition' depends on axioms: [propext]
+'Plasma.Leases.Examples.unauthorized_ready_denied' depends on axioms: [propext]
+'Plasma.Leases.Examples.old_baseline_shortens_amendment_never_shortens' depends on axioms: [propext]
+'Plasma.Leases.Examples.extending_renewal_emits_one_event' depends on axioms: [propext]
+'Plasma.Leases.Examples.invalid_duration_no_effect' depends on axioms: [propext]
+'Plasma.Leases.Examples.assigned_actor_exactly_required' depends on axioms: [propext]
+'Plasma.Leases.Examples.expire_clears_and_second_expiry_does_not_emit' depends on axioms: [propext]
+'Plasma.Leases.Examples.release_clears_and_new_claim_has_new_generation' depends on axioms: [propext]
+'Plasma.Commit.stamp_sound' does not depend on any axioms
+'Plasma.Commit.consecutive_unique' depends on axioms: [propext]
+'Plasma.Commit.stamp_length' depends on axioms: [propext]
+'Plasma.Commit.stamp_index' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.apply_sound' does not depend on any axioms
+'Plasma.Commit.applies_unique' depends on axioms: [propext]
+'Plasma.Commit.step_sound' depends on axioms: [propext]
+'Plasma.Commit.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.initial_coherent' does not depend on any axioms
+'Plasma.Commit.coherent_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_coherent' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.genesis_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.apply_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.numbering_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_numbered' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.event_prefix' depends on axioms: [propext]
+'Plasma.Commit.trace_prefix' depends on axioms: [propext]
+'Plasma.Commit.noncommit_unchanged' does not depend on any axioms
+'Plasma.Commit.read_durable' depends on axioms: [propext]
+'Plasma.Commit.crash_reopen_preserves' depends on axioms: [propext]
+'Plasma.Commit.loss_is_ambiguous' depends on axioms: [propext]
+'Plasma.Commit.initial_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.valid_preserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.trace_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.replay_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.replay_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.checkedRun_safe' depends on axioms: [propext, Quot.sound]
+'Plasma.LeaseReplay.valid_initial_sound' depends on axioms: [propext]
+'Plasma.LeaseReplay.replay_sound' depends on axioms: [propext]
+'Plasma.LeaseReplay.replay_complete' depends on axioms: [propext]
+'Plasma.LeaseReplay.accepted_witness_legal' depends on axioms: [propext]
+'Plasma.Commit.checkReadback_iff' depends on axioms: [propext, Quot.sound]
+'Plasma.Commit.initial_offlineEmpty' depends on axioms: [propext]
+'Plasma.Commit.offlineEmpty_preserved' depends on axioms: [propext]
+'Plasma.Commit.prefix_trans' depends on axioms: [propext]
+'Plasma.Leases.absent_claim_no_authority' depends on axioms: [propext]
+'Plasma.Leases.deleted_root_no_authority' does not depend on any axioms
+'Plasma.Leases.good_clock_eq' does not depend on any axioms
+'Plasma.Leases.live_not_expired' does not depend on any axioms
+'Plasma.Leases.good_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.good_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.History.matchesB_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.readback_sound' depends on axioms: [propext]
+'Plasma.History.available_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.advance_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.traverse_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.History.accepted_history_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
+'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
+'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
+'Plasma.Challenge.synchronousCommit' does not depend on any axioms
+'Plasma.Challenge.rejectMissingEvents' does not depend on any axioms
+'Plasma.Challenge.rejectMissingReceipts' does not depend on any axioms
+'Plasma.Challenge.rejectOldProjection' does not depend on any axioms
+'Plasma.Challenge.rejectOldDomain' does not depend on any axioms
+'Plasma.Challenge.rejectSkippedHead' does not depend on any axioms
+'Plasma.Challenge.rejectReorderedEvents' does not depend on any axioms
+'Plasma.Challenge.rejectWrongWorkspace' does not depend on any axioms
+'Plasma.Challenge.rejectGhostReceiptAfterRollback' does not depend on any axioms
+'Plasma.Challenge.rejectUnknownAsDefiniteSuccess' does not depend on any axioms
+'Plasma.Challenge.rejectUnknownAsDefiniteAbort' does not depend on any axioms
+'Plasma.Challenge.rejectCommitDisappearsAfterRestart' does not depend on any axioms
+'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
+'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
+'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
+'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
+'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
+'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
+'Plasma.Challenge.killsAuthority' depends on axioms: [propext]
+'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
+'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
+'Plasma.Challenge.killsAckMutation' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.eligible_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_iff' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.eligible_exact_current' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.knownStep_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.knownStep_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_sound' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_complete' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.committed_step_matches_known' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.committed_expiry_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.failed_expiry_rollback_is_unavailable' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.unknown_expiry_observation_not_definite' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.unknown_expiry_distinct_hidden_effects' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.malformed_never_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.ineligible_falls_back' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.expired_seal_never_executes_work' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.wrong_binding_ineligible' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.wrong_binding_no_work_authority' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.legacy_no_authority_no_work' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.wrong_binding_no_expiry_effect' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.invalid_action_ineligible' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.invalid_expired_action_no_effect' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.sealed_valid' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.step_exclusive_effective_authority' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_no_authority' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_no_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.sealed_fences_epoch' does not depend on any axioms
+'Plasma.Leases.SealedExpiry.legacy_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.step_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_preserves_fenced' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.run_clock_monotone' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_no_revival' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.fenced_expire_no_event' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.fenced_work_no_event' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.reclaim_after_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.knownStep_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.knownStep_epoch_monotone' depends on axioms: [propext, Quot.sound]
+'Plasma.Leases.SealedExpiry.sealed_denial_effect_iff' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.known_expiry_persists_floor' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.reclaim_first_fences_old_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.legacy_denial_then_backward_revival' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_exact_deadline_seals' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_backward_sample_does_not_revive' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_duplicate_due_expiry_denied' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_reclaim_after_seal_same_actor_token' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.amended_reclaim_first_no_duplicate_expiry' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.predeadline_work_still_enabled' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_actor_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_token_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.stale_epoch_cannot_seal_current_claim' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.wrong_principal_cannot_seal_same_actor' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.revoked_caller_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.malformed_payload_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.invalid_renewal_duration_cannot_seal' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.exact_deadline_renewal_seals_not_renews' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.rollback_unavailable_not_definitive' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_observations_equal_hidden_durable_effects_differ' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_committed_backward_sample_fenced' depends on axioms: [propext]
+'Plasma.Leases.SealedExpiry.Examples.unknown_rolled_back_backward_sample_can_work' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.replay_sound' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.replay_complete' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.accepted_witness_legal' depends on axioms: [propext]
+'Plasma.SealedLeaseReplay.accepted_contract_pinned' depends on axioms: [propext, Quot.sound]
+'Plasma.Challenge.Amended.commitSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.rollbackNotDefinite' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownCommitRealEffect' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownRollbackNoEffect' depends on axioms: [propext]
+'Plasma.Challenge.Amended.unknownPublicAmbiguous' depends on axioms: [propext]
+'Plasma.Challenge.Amended.rollbackThenBackwardsWork' depends on axioms: [propext]
+'Plasma.Challenge.Amended.committedThenBackwardsNoWork' depends on axioms: [propext]
+'Plasma.Challenge.Amended.malformedNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongEpochNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongActorNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
+'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
+'Plasma.DispositionReplay.allowed_sound' depends on axioms: [propext]
+'Plasma.DispositionReplay.allowed_complete' depends on axioms: [propext]
+'Plasma.DispositionReplay.matches_iff' depends on axioms: [propext]
+'Plasma.DispositionReplay.replay_sound' depends on axioms: [propext]
+'Plasma.DispositionReplay.replay_complete' depends on axioms: [propext]
+'Plasma.DispositionReplay.accepted_witness_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.DispositionReplay.accepted_metadata_pinned' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.mem_vertices' depends on axioms: [propext]
+'Plasma.Dependencies.every_eq' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.mem_subsets' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.closedB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.separated_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.closed_path' does not depend on any axioms
+'Plasma.Dependencies.separated_no_path' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.path_append_edge' does not depend on any axioms
+'Plasma.Dependencies.grow_mono' depends on axioms: [propext]
+'Plasma.Dependencies.grow_edge' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.count_mono' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.count_strict' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.all_false_witness' depends on axioms: [propext]
+'Plasma.Dependencies.not_closed_grows' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_closed' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_includes' depends on axioms: [propext]
+'Plasma.Dependencies.grow_reachable' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_reachable' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.no_path_separated' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.acyclicB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.allDone_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.completed_normalize' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.allDone_normalize' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_ineligible' depends on axioms: [propext]
+'Plasma.Dependencies.editGuardB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.raw_satisfies' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.raw_unique' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_satisfies' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_unique' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.guard_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_ready_requires_completed' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.denied_no_effect' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.terminal_edit_denied' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.ready_events_exact' depends on axioms: [propext]
+'Plasma.Dependencies.blocked_dependent_stays_blocked' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.opposing_edits_not_both_accepted' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.canceled_prerequisite_never_ready' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.terminal_unchanged' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.run_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.base_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.first_accepted' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.opposing_second_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.reverse_first_accepted' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.reverse_second_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.transitive_cycle_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.self_cycle_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.duplicate_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.completing_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.completion_wakes_once' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.no_duplicate_event' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.repeated_completion_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.terminal_edit_rejected' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.unauthorized_completion_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.canceled_does_not_unlock' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.canceled_reference_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.hidden_reference_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.all_three_vertex_graphs_match' depends on axioms: [propext]
+'Plasma.Identity.binding_present' does not depend on any axioms
+'Plasma.Identity.authenticate_sound' depends on axioms: [propext]
+'Plasma.Identity.authenticate_complete' depends on axioms: [propext]
+'Plasma.Identity.authenticated_current' depends on axioms: [propext]
+'Plasma.Identity.visible_iff' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.authorize_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.authorize_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.allowed_requires_current' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.permitted_same_workspace' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.permitted_scope_intersection' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.permit_bound_to_tx_and_operation' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.permit_exact_actor_and_delegator' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.no_delegated_grant_or_actor_directory' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.no_stale_at_credential_boundary' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.no_stale_at_grant_boundary' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.revoked_grant_no_permit' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.revoked_credential_no_permit' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.removed_delegator_no_permit' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.demoted_delegator_no_work' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.step_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.denied_preserves_all' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.effect_requires_current' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.read_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.read_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.read_noninterference' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.filter_hidden_nil' depends on axioms: [propext]
+'Plasma.Identity.hidden_insertion_noninterference' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.foreign_row_invisible' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.exact_self_actor' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.restricted_requires_explicit' depends on axioms: [propext]
+'Plasma.Identity.empty_allowlist_no_channel' depends on axioms: [propext]
+'Plasma.Identity.visible_item_from_authorized_row' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.enabled_authorization_progress' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Replay.transition_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Replay.transition_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Replay.replay_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Replay.replay_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Replay.accepted_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.reachable_self_edit' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.reachable_filtered_read' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.reachable_revocation_retry' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.stale_grant_negative' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.foreign_hidden_same_error' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.unreachable_hidden_page' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.paired_noninterference_get' depends on axioms: [propext, Quot.sound]
+'Plasma.Identity.Fixtures.paired_noninterference_search' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.private_recipient_not_public' does not depend on any axioms
+'Plasma.Delivery.eligible_workspace' depends on axioms: [propext]
+'Plasma.Delivery.eligible_recipient' depends on axioms: [propext]
+'Plasma.Delivery.scan_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_complete' depends on axioms: [propext]
+'Plasma.Delivery.acknowledged_no_skip' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.checkpoint_no_skip' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.init_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.closed_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.stop_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_filtered_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_queued_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_page_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_legal_no_wire' does not depend on any axioms
+'Plasma.Delivery.scan_no_wire' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.emit_queued_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.emit_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.emit_current_authorized' depends on axioms: [propext]
+'Plasma.Delivery.checkpoint_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.checkpoint_requires_drained' depends on axioms: [propext]
+'Plasma.Delivery.ack_valid' does not depend on any axioms
+'Plasma.Delivery.ack_monotone' does not depend on any axioms
+'Plasma.Delivery.no_ack_unsent_token' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.heartbeat_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.heartbeat_no_advance' depends on axioms: [propext]
+'Plasma.Delivery.prune_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.prune_overtake_explicit' depends on axioms: [propext]
+'Plasma.Delivery.resume_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.step_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.run_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.trace_acknowledged_no_skip' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.emit_sound' does not depend on any axioms
+'Plasma.Delivery.emit_complete' depends on axioms: [propext]
+'Plasma.Delivery.revoked_drops_buffer' depends on axioms: [propext]
+'Plasma.Delivery.ordered_append' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.scan_ordered' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.emit_ordered' depends on axioms: [propext]
+'Plasma.Delivery.step_ordered' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.trace_ordered' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.first_before_rest' does not depend on any axioms
+'Plasma.Delivery.cursor_floor_equal_valid' depends on axioms: [propext]
+'Plasma.Delivery.cursor_floor_overtaken' depends on axioms: [propext]
+'Plasma.Delivery.unauthorized_cursor_denied' depends on axioms: [propext]
+'Plasma.Delivery.cursor_validation_sound' depends on axioms: [propext]
+'Plasma.Delivery.opened_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.full_queue_blocks_visible' depends on axioms: [propext]
+'Plasma.Delivery.queued_blocks_checkpoint' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.disconnect_retains_ack' depends on axioms: [propext]
+'Plasma.Delivery.Examples.start_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.Examples.start_ordered' depends on axioms: [propext]
+'Plasma.Delivery.Examples.valid_open' does not depend on any axioms
+'Plasma.Delivery.Examples.hidden_empty_checkpoint' does not depend on any axioms
+'Plasma.Delivery.Examples.acknowledged_filtered_only' does not depend on any axioms
+'Plasma.Delivery.Examples.unissued_token_no_advance' does not depend on any axioms
+'Plasma.Delivery.Examples.unprocessed_token_no_advance' does not depend on any axioms
+'Plasma.Delivery.Examples.cap_stops_before_visible' does not depend on any axioms
+'Plasma.Delivery.Examples.queued_no_checkpoint' does not depend on any axioms
+'Plasma.Delivery.Examples.queue_zero_never_consumes_visible' does not depend on any axioms
+'Plasma.Delivery.Examples.first_frame_exact' does not depend on any axioms
+'Plasma.Delivery.Examples.both_visible_sent_in_order' does not depend on any axioms
+'Plasma.Delivery.Examples.checkpoint_token_reuse_denied' does not depend on any axioms
+'Plasma.Delivery.Examples.revoked_queued_no_leak' does not depend on any axioms
+'Plasma.Delivery.Examples.epoch_changed_no_leak' does not depend on any axioms
+'Plasma.Delivery.Examples.visibility_changed_no_leak' does not depend on any axioms
+'Plasma.Delivery.Examples.transport_failure_no_sent' does not depend on any axioms
+'Plasma.Delivery.Examples.checkpoint_write_failure_no_advance' does not depend on any axioms
+'Plasma.Delivery.Examples.reconnect_duplicates_and_no_skip' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_resume_token_denied' does not depend on any axioms
+'Plasma.Delivery.Examples.retention_overtake_closes' does not depend on any axioms
+'Plasma.Delivery.Examples.retention_floor_equal_valid' does not depend on any axioms
+'Plasma.Delivery.Examples.retention_floor_minus_one_expired' does not depend on any axioms
+'Plasma.Delivery.Examples.expiry_equality_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.ahead_head_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_filter_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_workspace_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_principal_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_scope_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.wrong_namespace_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.forged_cursor_invalid' does not depend on any axioms
+'Plasma.Delivery.Examples.old_epoch_scope_changed' does not depend on any axioms
+'Plasma.Delivery.Examples.heartbeat_cannot_advance' does not depend on any axioms
+'Plasma.Delivery.Examples.skipped_queue_invalid' depends on axioms: [propext, Quot.sound]
+'Plasma.Delivery.Examples.repeated_id_stable' does not depend on any axioms
+'Plasma.Progress.event_exists' depends on axioms: [propext]
+'Plasma.Progress.productive_decreases' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_preserves_context' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.schedule_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.potential_nonincreasing' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.eventually_persisted' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_enabled' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.schedule_context' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.eventually_delivered' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.bounded_implies_fair' does not depend on any axioms
+'Plasma.Progress.bounded_eventually_persisted' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.initial_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.begin_ready' does not depend on any axioms
+'Plasma.Progress.Examples.examined_ready' does not depend on any axioms
+'Plasma.Progress.Examples.sent_ready' does not depend on any axioms
+'Plasma.Progress.Examples.issued_ready' does not depend on any axioms
+'Plasma.Progress.Examples.scan_choice' does not depend on any axioms
+'Plasma.Progress.Examples.emit_choice' does not depend on any axioms
+'Plasma.Progress.Examples.checkpoint_choice' does not depend on any axioms
+'Plasma.Progress.Examples.persist_choice' does not depend on any axioms
+'Plasma.Progress.Examples.schedule_legal' does not depend on any axioms
+'Plasma.Progress.Examples.schedule_bounded_fair' does not depend on any axioms
+'Plasma.Progress.Examples.actual_eventual_target' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.exact_after_five' does not depend on any axioms
+'Plasma.Progress.Examples.not_yet_processed_at_four' does not depend on any axioms
+'Plasma.Progress.Examples.unfair_idle_legal' does not depend on any axioms
+'Plasma.Progress.Examples.unfair_idle_no_delivery' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.unfair_idle_not_fair' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.retention_overtake_counterexample' does not depend on any axioms
+'Plasma.Progress.Examples.repeated_after_overtake_no_progress' depends on axioms: [propext]
+'Plasma.Progress.Examples.zero_capacity_stall' does not depend on any axioms
+'Plasma.Progress.Examples.transport_loss_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.revocation_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.scope_change_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.unprocessed_ack_stalls' does not depend on any axioms
+'Plasma.Progress.Examples.disconnected_then_resumed' does not depend on any axioms
+'Plasma.Blobs.initial_valid' depends on axioms: [propext]
+'Plasma.Blobs.step_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.denied_no_effect' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.effect_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.attached_has_verified_owned_bytes' does not depend on any axioms
+'Plasma.Blobs.staged_has_verified_owned_bytes' does not depend on any axioms
+'Plasma.Blobs.attached_after_step_verified' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.current_link_scope' does not depend on any axioms
+'Plasma.Blobs.no_reassignment_of_attached' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.no_foreign_link' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.only_uploader_can_link' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.open_requires_current_authority' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.unready_inaccessible' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.staged_not_owner_hidden' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.attached_foreign_hidden' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.no_early_gc' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.collect_requires_owned_orphan_and_barrier' does not depend on any axioms
+'Plasma.Blobs.attached_cannot_collect' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.unknown_put_no_blind_retry' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.unknown_put_no_blind_delete' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.reconcile_needs_full_owned_expected' does not depend on any axioms
+'Plasma.Blobs.metadata_only_cannot_reconcile' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.missing_expected_cannot_reconcile' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.same_digest_foreign_not_owned' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.already_reserved_never_reallocated' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.identity_no_reassignment' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.foreign_bytes_never_changed' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.reserved_keys_retained' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.link_commit_atomic' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.unlink_commit_atomic' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.unknown_link_disposition_same_reply' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.live_lease_blocks_gc' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.enabled_finalize_progress' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.cleanup_cannot_abort_staged_after_unknown_sql' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.physical_removal_requires_gc' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.closed_reader_cannot_continue' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.previously_opened_capability_expires' does not depend on any axioms
+'Plasma.Blobs.retired_read_id_cannot_reopen' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.retired_read_ids_retained' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.replay_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.replay_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.trace_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.trace_preserves_reserved' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.trace_preserves_identity' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.trace_preserves_foreign' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Replay.initial_sound' depends on axioms: [propext]
+'Plasma.Blobs.Replay.accepted_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.reachable_link' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.reachable_unknown_recovery' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.reachable_guarded_gc' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.collision_mutant_rejected' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.link_event_mutant_rejected' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.pending_private' depends on axioms: [propext, Quot.sound]
+'Plasma.Blobs.Fixtures.staged_owner_exception' depends on axioms: [propext, Quot.sound]
+Kernel axiom audit: 505 named theorem reports accepted
+Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)

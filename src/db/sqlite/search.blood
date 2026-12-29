@@ -45,7 +45,7 @@ priv fn valid_terms(terms:str, max_tokens:u64, allow_empty:bool) -> bool {
 pub fn remove_search(scope:Scope,id:str) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     if search_key(scope,id)? is .Some(key) {
-        require_one(execute(scope,sql"DELETE FROM search_fts WHERE rowid=${key.doc_no}")?)?
+        if !is_pg() {require_one(execute(scope,sql"DELETE FROM search_fts WHERE rowid=${key.doc_no}")?)?}
         require_one(execute(scope,sql"DELETE FROM search_documents WHERE workspace_id=$ws AND message_id=$id")?)?
     }
 }
@@ -60,7 +60,7 @@ pub fn put_search(scope:Scope,id:str,terms:str) needs { sql.Db } fails { sql.Err
     require_one(execute(scope,sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,terms,updated_ms) VALUES($ws,${m.channel_id},$id,$terms,$now)")?)?
     let .Some(key)=search_key(scope,id)? else { fail Error.Corrupt }
     // same transaction as document and message; any index failure aborts.
-    require_one(execute(scope,sql"INSERT INTO search_fts(rowid,terms) VALUES(${key.doc_no},$terms)")?)?
+    if !is_pg() {require_one(execute(scope,sql"INSERT INTO search_fts(rowid,terms) VALUES(${key.doc_no},$terms)")?)?}
 }
 
 pub fn search(scope:Scope,authorized_channels:Vec<str>,literal_terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs { sql.Db } fails { sql.Error,Error } {
@@ -70,5 +70,8 @@ pub fn search(scope:Scope,authorized_channels:Vec<str>,literal_terms:str,before:
     let ws=scope.workspace_id
     // Filter workspace and allowed stable channel IDs BEFORE order/limit.
     // No snippets or count are returned. The FTS index supplies matching rowids.
+    if is_pg() {
+        return select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$literal_terms) AND d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
+    }
     select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no WHERE search_fts MATCH $literal_terms AND d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
 }

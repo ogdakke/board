@@ -1,0 +1,193 @@
+namespace board
+@derive(std.Json)
+priv struct Input {
+   host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+   action:str,statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+   workspace:Option<str>,actor:Option<str>,digest:Option<str>,epoch:Option<i64>,until:Option<i64>,ms:Option<u64>,text:Option<str>,
+}
+@derive(std.Json)
+priv struct State {task:str,epoch:i64,owner:Option<str>,until:Option<i64>,text:str,head:i64,events:Vec<str>}
+priv fn locks(ws:str,which:str) -> board.db.postgres.AuthLocks {
+    board.db.postgres.AuthLocks {credential_ids:["${ws}-c${which}"],actor_ids:["${ws}-${which}"],user_ids:["${ws}-u${which}"]}
+}
+priv fn maintenance() -> board.db.postgres.AuthLocks {
+    board.db.postgres.AuthLocks {credential_ids:[],actor_ids:[],user_ids:[]}
+}
+priv fn add_person(scope:board.db.postgres.Scope,ws:str,which:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    let user="${ws}-u${which}"
+    let actor="${ws}-${which}"
+    let cred="${ws}-c${which}"
+    board.db.postgres.insert_user(scope,user,user)?
+    board.db.postgres.insert_actor(scope,board.db.postgres.Actor {actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:actor.clone(),avatar:.None,active:true})?
+    board.db.postgres.insert_membership(scope,board.db.postgres.Membership {membership_id:actor.clone(),user_id:user.clone(),role:"owner",active:true})?
+    board.db.postgres.insert_credential(scope,board.db.postgres.Credential {credential_id:cred.clone(),actor_id:actor.clone(),kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807i64,revoked_ms:.None,workspace_id:.None,grant_id:.None},cred)?
+}
+priv fn append(scope:board.db.postgres.Scope,id:str,kind:str,subject:str,actor:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    let _=board.db.postgres.append_event(scope,board.db.postgres.EventInput {event_id:id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"fixture"})?
+}
+priv fn message(scope:board.db.postgres.Scope,ws:str,id:str,channel:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    board.db.postgres.insert_message(scope,board.db.postgres.NewMessage {message_id:id.clone(),channel_id:channel.clone(),thread_id:"thread-${id}",root_id:.None,reply_to_id:.None,actor_id:"${ws}-a",credential_id:"${ws}-ca",grant_id:.None,on_behalf_of_user_id:.None,text:"original"})?
+    board.db.postgres.put_search(scope,id,"t666f6f")?
+}
+priv fn schema() needs {sql.Db} fails {sql.Error} {
+    if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+    defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+    let id=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+    for s in board.db.postgres.initial_schema() {
+        let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
+    }
+    sql.Db.commit(id)?
+    closed=true
+}
+priv fn seed(ws:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    board.db.postgres.create_workspace(ws,ws,"Fixture",maintenance(),|scope:board.db.postgres.Scope| -> () {
+        add_person(scope,ws,"a")?
+        add_person(scope,ws,"b")?
+        board.db.postgres.insert_channel(scope,"public","public","workspace")?
+        board.db.postgres.insert_channel(scope,"hidden","hidden","restricted")?
+        message(scope,ws,"task","public")?
+        board.db.postgres.insert_task(scope,"task","${ws}-ua","${ws}-a","ready",.None)?
+        message(scope,ws,"dependent","public")?
+        board.db.postgres.insert_task(scope,"dependent","${ws}-ua","${ws}-a","ready",.None)?
+        message(scope,ws,"private-doc","hidden")?
+        append(scope,"${ws}-created","task.created","task","${ws}-a")?
+    })?
+}
+priv fn smoke() -> str needs {sql.Db} fails {sql.Error} {
+    let n=sql.scalar<i64>("SELECT 42::bigint",[])?
+    let b=sql.scalar<bool>("SELECT $1::boolean",[sql.Val.Bool(true)])?
+    let s=sql.scalar<str>("SELECT $1::text",[sql.Val.Text("hello 🌍")])?
+    let f=sql.scalar<f64>("SELECT $1::double precision",[sql.Val.Real(3.125)])?
+    let raw=sql.scalar<Vec<u8>>("SELECT $1::bytea",[sql.bytes([0u8,255u8,1u8])])?
+    let no=sql.scalar<Option<str>>("SELECT $1::text",[sql.Val.Null])?
+    if n!=42i64 || !b || s!="hello 🌍" || f!=3.125 || raw.view_of()!=[0u8,255u8,1u8] || !(no is .None) {fail sql.Error.Decode}
+    "OK"
+}
+priv fn nap(ms:u64) {
+    let f=std.sync.WaitFlag.new()
+    defer f.close()
+    let _=f.wait_timeout(ms*1_000_000u64)
+}
+priv fn inspect(ws:str) -> str needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    board.db.postgres.read(ws,|scope:board.db.postgres.Scope| -> str {
+        let .Some(t)=board.db.postgres.task(scope,"task")? else {fail sql.Error.NotFound}
+        let .Some(m)=board.db.postgres.message(scope,"task")? else {fail sql.Error.NotFound}
+        let scan=board.db.postgres.scan_events(scope,0i64,100i64)?
+        let names:Vec<str>=[]
+        for e in scan.events.view_of(){names.push(e.event_id.clone())}
+        std.json.encode(State {task:t.state.clone(),epoch:t.epoch,owner:t.claim_actor_id.clone(),until:t.claim_until_ms.clone(),text:m.text.clone(),head:scan.head.last_seq,events:names})
+    })?
+}
+priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.postgres.Error} {
+    let ws=i.workspace ?? "alpha"
+    let who=i.actor ?? "a"
+    let actor="${ws}-${who}"
+    let digest=i.digest ?? "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    match i.action {
+        "smoke"=>smoke()?,
+        "identity"=>sql.scalar<str>("SHOW data_directory",[])?,
+        "schema"=>{schema()?;"OK"},
+        "seed"=>{seed(ws)?;"OK"},
+        "inspect"=>inspect(ws)?,
+        "claim"=>{
+            let won=board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> bool {
+                let .Some(proof)=board.db.postgres.lease_proof(s,"task")? else {fail sql.Error.NotFound}
+                if board.db.postgres.claim(s,"task",proof,actor,digest,30000i64)? {
+                    append(s,"${ws}-claim-${who}-${proof.epoch}","task.claimed","task",actor)?
+                    true
+                } else {false}
+            })?
+            if won {"WON"} else {"LOST"}
+        },
+        "finish"=>{
+            let won=board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> bool {
+                let proof=board.db.postgres.LeaseProof {state:"claimed",epoch:i.epoch ?? 0i64,claim_actor_id:.Some(actor.clone()),claim_token_digest:.Some(digest.clone()),claim_until_ms:i.until.clone()}
+                if board.db.postgres.finish_claim(s,"task",proof,actor,digest,"completed",.Some("done"),.None)? {
+                    append(s,"${ws}-finish-${who}","task.completed","task",actor)?
+                    true
+                } else {false}
+            })?
+            if won {"WON"} else {"LOST"}
+        },
+        "update"|"hold"|"fail"|"unknown"=>{
+            let text=i.text ?? "changed"
+            board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> () {
+                let .Some(m)=board.db.postgres.message(s,"task")? else {fail sql.Error.NotFound}
+                if !board.db.postgres.update_message(s,"task",m.revision,text)? {fail board.db.postgres.Error.Conflict}
+                append(s,"${ws}-${text}","message.updated","task",actor)?
+                if i.action=="hold" {
+                    std.sys.Stdio.eprintln("HELD")
+                    nap(i.ms ?? 1500u64)
+                }
+                if i.action=="fail" {fail board.db.postgres.Error.InvalidInput}
+            })?
+            "OK"
+        },
+        "snapshot"=>{
+            board.db.postgres.read(ws,|s:board.db.postgres.Scope| -> str {
+                let before=board.db.postgres.scan_events(s,0i64,100i64)?
+                std.sys.Stdio.eprintln("SNAPSHOT")
+                nap(i.ms ?? 1500u64)
+                let after=board.db.postgres.scan_events(s,0i64,100i64)?
+                if before.head.last_seq!=after.head.last_seq || before.events.len()!=after.events.len() {fail board.db.postgres.Error.Corrupt}
+                "STABLE"
+            })?
+        },
+        "search"=>{
+            board.db.postgres.read(ws,|s:board.db.postgres.Scope| -> str {
+                let hit=board.db.postgres.search_human(s,"${ws}-u${who}",actor,"t666f6f",board.db.postgres.TimelineKey {ms:9223372036854775807i64,id:""},100i64)?
+                let names:Vec<str>=[]
+                for h in hit.view_of(){names.push(h.message_id.clone())}
+                std.json.encode(names)
+            })?
+        },
+        "fill_search"=>{
+            board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> () {
+                for n in 0u64..505u64 {
+                    board.db.postgres.insert_channel(s,"channel-${n}","channel-${n}","workspace")?
+                }
+                message(s,ws,"last-visible","channel-504")?
+            })?
+            "OK"
+        },
+        "shared_lock"|"exclusive_lock"=>{
+            let exclusive=i.action=="exclusive_lock"
+            if !board.db.postgres.try_migration_lock(exclusive)? {return "BUSY"}
+            defer {let _=(try board.db.postgres.release_migration_lock(exclusive)).ok()}
+            if (i.ms ?? 0u64)>0u64 {std.sys.Stdio.eprintln("LOCKED");nap(i.ms ?? 0u64)}
+            "OK"
+        },
+        "timeout"=>{let _=sql.scalar<str>("SELECT pg_sleep(2)::text",[])?;"UNEXPECTED"},
+        _=>fail sql.Error.Usage,
+    }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad} {
+   provide {std.sys.Host,board.db.postgres.Native} {
+      let i=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(8192u64)?.view_of())?
+      let c=board.db.postgres.Config {host:i.host.clone(),hostaddr:i.hostaddr.clone(),port:i.port,database:i.database.clone(),user:i.user.clone(),password:i.password.clone(),tls_ca_file:i.ca.clone(),connect_ms:3000u32,statement_ms:i.statement_ms,lock_ms:i.lock_ms,transaction_ms:i.transaction_ms}
+      let result=try {
+        provide {board.db.postgres.Open(c)} {dispatch(i)?}
+      } catch {
+          sql.Error.Connection=>"CONNECTION",
+          sql.Error.Timeout=>"TIMEOUT",
+          sql.Error.Usage=>"USAGE",
+          sql.Error.Busy=>"BUSY",
+          sql.Error.Syntax {..}=>"SYNTAX",
+          sql.Error.UniqueViolation=>"UNIQUE",
+          sql.Error.ForeignKeyViolation=>"FK",
+          sql.Error.Constraint=>"CONSTRAINT",
+          sql.Error.Transaction=>"TRANSACTION",
+          sql.Error.Decode=>"DECODE",
+          sql.Error.NotFound=>"NOT_FOUND",
+          board.db.postgres.Error.CommitUnknown=>"COMMIT_UNKNOWN",
+          board.db.postgres.Error.InvalidInput=>"INVALID",
+          board.db.postgres.Error.Conflict=>"CONFLICT",
+          board.db.postgres.Error.Corrupt=>"CORRUPT",
+          _=>"ERROR",
+      }
+      std.sys.Stdio.write_out(result)?
+      0u8
+   }
+}

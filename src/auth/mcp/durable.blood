@@ -1,0 +1,309 @@
+namespace board.auth.mcp
+
+@derive(std.Json)
+priv struct ClientWire {client_id:str,display_name:str,redirect_uris:Vec<str>,scopes:Vec<str>,active:bool}
+@derive(std.Json)
+priv struct GrantWire {grant_id:str,actor_id:str,kind:str,workspace_id:str,scopes:Vec<str>,expires_at:i64,on_behalf_of_user_id:Option<str>}
+@derive(std.Json)
+priv struct ConsentWire {approved:bool,grant:Option<GrantWire>}
+@derive(std.Json)
+priv struct CodeWire {digest:str,client_id:str,redirect_uri:str,scopes:Vec<str>,resource:str,grant_id:str,actor_id:str,kind:str,workspace_id:str,on_behalf_of_user_id:Option<str>,code_challenge:str,issued_at:i64,expires_at:i64,code_challenge_method:str,consumed:bool}
+@derive(std.Json)
+priv struct AccessWire {digest:str,credential_id:str,client_id:str,code_digest:str,grant_id:str,actor_id:str,kind:str,workspace_id:str,on_behalf_of_user_id:Option<str>,audience:str,issuer:str,scopes:Vec<str>,issued_at:i64,expires_at:i64,revoked:bool,now:i64}
+@derive(std.Json)
+priv struct PreviewWire {client_id:str,display_name:str,scopes:Vec<str>,audience:str,request_digest:str}
+@derive(std.Json)
+priv struct PrincipalWire {actor_id:str,kind:str,workspace_id:str,grant_id:str,credential_id:str,audience:str,scopes:Vec<str>,expires_at:i64,on_behalf_of_user_id:Option<str>,credential_kind:str}
+@derive(std.Json)
+priv struct QueryArg {raw_query:str}
+@derive(std.Json)
+priv struct FormArg {raw_form:str}
+@derive(std.Json)
+priv struct AuthorizeArg {raw_query:str,session_digest:str,approval_digest:str}
+@derive(std.Json)
+priv struct AuthenticateArg {authorization:Option<str>,expected_resource:str,required_scopes:Vec<str>}
+
+priv fn json<T:std.Json>(v:T) -> std.json.Value fails {Error} {
+    try {std.json.Value.parse(std.json.encode(v))?} catch {_=>fail Error.AuthUnavailable}
+}
+priv fn decode<T:std.Json>(v:std.json.Value) -> T fails {Error} {
+    try {std.json.decode<T>(v.encode())?} catch {_=>fail Error.AuthUnavailable}
+}
+priv fn string_list(s:str) -> Vec<str> fails {Error} {
+    try {std.json.decode<Vec<str>>(s)?} catch {_=>fail Error.AuthUnavailable}
+}
+priv fn has_scope(list:Vec<str>,s:str) -> bool {
+    for x in list {if x==s {return true}}
+    false
+}
+priv fn subset(scopes:Vec<str>,ceiling:Vec<str>) -> bool {
+    if scopes.len()==0u64||scopes.len()>16u64 {return false}
+    let seen:Vec<str>=[]
+    for s in scopes {if has_scope(seen,s)||!has_scope(ceiling,s) {return false};seen.push(s.clone())}
+    true
+}
+priv fn grant_wire(s:board.auth.agents.GrantSnapshot) -> GrantWire {
+    GrantWire{grant_id:s.grant_id.clone(),actor_id:s.actor_id.clone(),kind:s.kind.clone(),workspace_id:s.workspace_id.clone(),scopes:s.scopes.clone(),expires_at:s.expires_ms/1000i64,on_behalf_of_user_id:s.on_behalf_of_user_id.clone()}
+}
+priv fn get_live(g:board.db.sqlite.GlobalScope,ws:str,id:str) -> Option<GrantWire> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    try {
+        board.db.sqlite.oauth_workspace(g,ws,|s:board.db.sqlite.Scope| -> Option<GrantWire> {
+            .Some(grant_wire(board.auth.agents.current_grant(s,id)?))
+        })?
+    } catch {
+        board.auth.agents.Error.NotFound | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.InvalidCredential | sql.Error.NotFound => .None,
+        _=>fail Error.AuthUnavailable,
+    }
+}
+priv fn code_row(c:CodeWire) -> board.db.sqlite.OAuthCode {
+    board.db.sqlite.OAuthCode{digest:c.digest.clone(),client_id:c.client_id.clone(),workspace_id:c.workspace_id.clone(),grant_id:c.grant_id.clone(),actor_id:c.actor_id.clone(),kind:c.kind.clone(),on_behalf_of_user_id:c.on_behalf_of_user_id.clone(),redirect_uri:c.redirect_uri.clone(),scopes_json:std.json.encode(c.scopes),resource:c.resource.clone(),code_challenge:c.code_challenge.clone(),issued_at:c.issued_at,expires_at:c.expires_at,consumed_ms:.None}
+}
+priv fn code_wire(c:board.db.sqlite.OAuthCode) -> CodeWire fails {Error} {
+    CodeWire{digest:c.digest.clone(),client_id:c.client_id.clone(),workspace_id:c.workspace_id.clone(),grant_id:c.grant_id.clone(),actor_id:c.actor_id.clone(),kind:c.kind.clone(),on_behalf_of_user_id:c.on_behalf_of_user_id.clone(),redirect_uri:c.redirect_uri.clone(),scopes:string_list(c.scopes_json)?,resource:c.resource.clone(),code_challenge:c.code_challenge.clone(),issued_at:c.issued_at,expires_at:c.expires_at,code_challenge_method:"S256",consumed:c.consumed_ms is .Some(_)}
+}
+priv fn bound(c:CodeWire,s:GrantWire,client:board.db.sqlite.OAuthClient) -> bool {
+    client.active&&client.actor_id==s.actor_id&&c.actor_id==s.actor_id&&c.kind==s.kind&&c.grant_id==s.grant_id&&c.workspace_id==s.workspace_id&&c.on_behalf_of_user_id==s.on_behalf_of_user_id&&subset(c.scopes,s.scopes)
+}
+priv fn durable_dispatch(g:board.db.sqlite.GlobalScope,config:Config,op:str,a:std.json.Value) -> std.json.Value needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let now=board.db.sqlite.global_now(g)/1000i64
+    let resource="${config.origin}/mcp"
+    match op {
+        "clock"=>json(now)?,
+        "client"=>{
+            let .Some(c)=board.db.sqlite.oauth_client(g,str_field(a,"client_id")?)? else {return std.json.Value.Null}
+            json(ClientWire{client_id:c.client_id.clone(),display_name:c.display_name.clone(),redirect_uris:string_list(c.redirect_uris_json)?,scopes:string_list(c.scopes_json)?,active:c.active})?
+        },
+        "current_grant"=>{
+            let .Some(s)=get_live(g,str_field(a,"workspace_id")?,str_field(a,"grant_id")?)? else {return std.json.Value.Null}
+            json(s)?
+        },
+        "consume_consent"=>{
+            let scopes=decode<Vec<str>>(field(a,"scopes")?)?
+            let client=str_field(a,"client_id")?
+            let audience=str_field(a,"resource")?
+            if audience!=resource {return std.json.Value.Null}
+            let .Some(c)=board.db.sqlite.oauth_consume_consent(g,str_field(a,"approval_digest")?,str_field(a,"session_digest")?,str_field(a,"request_digest")?,client,std.json.encode(scopes),audience)? else {return std.json.Value.Null}
+            if !c.approved {return json(ConsentWire{approved:false,grant:.None})?}
+            let .Some(s)=get_live(g,c.workspace_id,c.grant_id)? else {return std.json.Value.Null}
+            let .Some(cl)=board.db.sqlite.oauth_client(g,client)? else {return std.json.Value.Null}
+            if !cl.active||cl.actor_id!=s.actor_id||!subset(scopes,s.scopes)||!subset(scopes,string_list(cl.scopes_json)?) {return std.json.Value.Null}
+            json(ConsentWire{approved:true,grant:.Some(s)})?
+        },
+        "save_code"=>{
+            let c=decode<CodeWire>(field(a,"code")?)?
+            let .Some(s)=get_live(g,c.workspace_id,c.grant_id)? else {fail Error.AuthUnavailable}
+            let .Some(cl)=board.db.sqlite.oauth_client(g,c.client_id)? else {fail Error.AuthUnavailable}
+            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.code_challenge_method!="S256"||c.consumed||c.issued_at!=now||c.expires_at>s.expires_at||c.expires_at<=now {fail Error.AuthUnavailable}
+            board.db.sqlite.oauth_save_code(g,code_row(c))?
+            std.json.Value.Null
+        },
+        "code"=>{
+            let .Some(c)=board.db.sqlite.oauth_code(g,str_field(a,"digest")?,str_field(a,"client_id")?)? else {return std.json.Value.Null}
+            json(code_wire(c)?)?
+        },
+        "consume_code_and_issue"=>{
+            let c=decode<CodeWire>(field(a,"code")?)?
+            let t=decode<AccessWire>(field(a,"token")?)?
+            let .Some(s)=get_live(g,c.workspace_id,c.grant_id)? else {return json(false)?}
+            let .Some(cl)=board.db.sqlite.oauth_client(g,c.client_id)? else {return json(false)?}
+            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.consumed||c.code_challenge_method!="S256"||t.client_id!=c.client_id||t.code_digest!=c.digest||t.actor_id!=c.actor_id||t.kind!=c.kind||t.grant_id!=c.grant_id||t.workspace_id!=c.workspace_id||t.on_behalf_of_user_id!=c.on_behalf_of_user_id||t.scopes!=c.scopes||t.issuer!=config.origin||t.audience!=resource||t.revoked||t.issued_at!=now||t.expires_at<=now||t.expires_at-now>config.token_ttl.to_i64()||t.expires_at>s.expires_at||t.expires_at>9223372036854775i64 {return json(false)?}
+            if !board.db.sqlite.oauth_take_code(g,code_row(c))? {return json(false)?}
+            board.db.sqlite.oauth_workspace(g,c.workspace_id,|scope:board.db.sqlite.Scope| -> () {
+                board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:t.credential_id.clone(),actor_id:t.actor_id.clone(),kind:"board-access",audience:t.audience.clone(),scopes_json:std.json.encode(t.scopes),expires_ms:t.expires_at*1000i64,revoked_ms:.None,workspace_id:.Some(t.workspace_id.clone()),grant_id:.Some(t.grant_id.clone())},t.digest)?
+            })?
+            board.db.sqlite.oauth_link_access(g,t.credential_id,t.code_digest,t.client_id,t.issuer,t.issued_at)?
+            json(true)?
+        },
+        "revoke_code_tokens"=>{
+            board.db.sqlite.oauth_revoke_code_tokens(g,str_field(a,"digest")?,str_field(a,"client_id")?)?
+            std.json.Value.Null
+        },
+        "credential"=>{
+            let .Some(c)=board.db.sqlite.oauth_access(g,str_field(a,"digest")?)? else {return std.json.Value.Null}
+            json(AccessWire{digest:c.digest.clone(),credential_id:c.credential_id.clone(),client_id:c.client_id.clone(),code_digest:c.code_digest.clone(),grant_id:c.grant_id.clone(),actor_id:c.actor_id.clone(),kind:c.kind.clone(),workspace_id:c.workspace_id.clone(),on_behalf_of_user_id:c.on_behalf_of_user_id.clone(),audience:c.audience.clone(),issuer:c.issuer.clone(),scopes:string_list(c.scopes_json)?,issued_at:c.issued_at,expires_at:c.expires_ms/1000i64,revoked:c.revoked_ms is .Some(_),now})?
+        },
+        "revoke_credential"=>{
+            board.db.sqlite.oauth_revoke_access(g,str_field(a,"digest")?,str_field(a,"client_id")?)?
+            std.json.Value.Null
+        },
+        _=>fail Error.AuthUnavailable,
+    }
+}
+
+priv fn invoke_in_transaction(g:board.db.sqlite.GlobalScope,installation: Installation, config: Config, operation: Operation, arguments: std.json.Value) -> std.json.Value needs { std.sys.Process, sql.Db } fails { Error } {
+    if !installation.python.starts_with("/") || !installation.helper.starts_with("/") || !arguments.is_object() {
+        fail Error.InvalidInput
+    }
+    let payload = std.json.encode(Command { version: 1u64, operation: operation.wire(), config: config.clone(), arguments: arguments.clone() })
+    payload.push("\n")
+    if payload.len() > cap { fail Error.InvalidInput }
+    let cmd = std.sys.command(installation.python)
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, installation.helper)
+    cmd.env = .Some(Vec.new<str>())
+    cmd.stderr = std.sys.Stream.Null
+    std.sys.timeout(mut cmd, timeout)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { _ => fail Error.AuthUnavailable }
+    let active = false
+    let began = false
+    let count = 0u64
+    let handled: Result<std.json.Value,Error> = try {
+        try { child.write_all(payload)? } catch { _ => fail Error.AuthUnavailable }
+        let value: std.json.Value = loop {
+            let msg = frame(mut child)?
+            count += 1u64
+            if count > 97u64 { fail Error.AuthUnavailable }
+            if !msg.is_object() || msg.len() != 3u64 { fail Error.AuthUnavailable }
+            let kind = str_field(msg,"kind")?
+            if kind == "result" {
+                if active || !(field(msg,"ok")?.as_bool() ?? false) { fail Error.AuthUnavailable }
+                break field(msg,"value")?
+            }
+            if kind != "store" { fail Error.AuthUnavailable }
+            let op = str_field(msg,"operation")?
+            let args = field(msg,"arguments")?
+            if !allowed(op) || !args.is_object() { fail Error.AuthUnavailable }
+            if op == "begin" {
+                if active || began || args.len() != 0u64 { fail Error.AuthUnavailable }
+                // Mark before dispatch so failure still invokes abort.
+                active = true
+                began = true
+            } else if !active { fail Error.AuthUnavailable }
+            // "commit" means helper protocol completed; the outer native writer
+            // alone returns the result after durable SQLite commit. A helper
+            // rollback causes the entire native transaction to roll back.
+            if op=="rollback" && operation!=.Authenticate && operation!=.Preview {fail Error.AuthUnavailable}
+            // Read-only OAuth errors legitimately roll back the bridge context;
+            // it is safe to preserve their standards-compliant 401/403 response.
+            if (operation==.Authenticate||operation==.Preview) && op!="begin"&&op!="commit"&&op!="rollback"&&op!="clock"&&op!="client"&&op!="credential"&&op!="current_grant" {fail Error.AuthUnavailable}
+            let answer=if op=="begin"||op=="commit"||op=="rollback" {std.json.Value.Null} else {try {durable_dispatch(g,config,op,args)?} catch {_=>fail Error.AuthUnavailable}}
+            if op == "commit" || op == "rollback" { active = false }
+            reply(mut child,answer)?
+        }
+        .Ok(value)
+    } catch { e => .Err(e) }
+    match handled {
+        .Err(e) => {
+            child.abort()
+            fail e
+        },
+        .Ok(value) => {
+            child.close_stdin()
+            let extra = std.bytes.Bytes.new()
+            let more = try { child.read_some(mut extra)? } catch { _ => { child.abort(); fail Error.AuthUnavailable } }
+            if more != 0u64 { child.abort(); fail Error.AuthUnavailable }
+            let status = try { child.close_exit()? } catch { _ => {
+                    fail Error.AuthUnavailable
+            } }
+            if !(status is std.sys.Exit.Code { code: 0u8 }) {
+                    fail Error.AuthUnavailable
+            }
+            value
+        },
+    }
+}
+
+// Operator-only installation and client registration. No public registration
+// nor HTTP endpoint. The active actor and immutable registered redirect/scope
+// binding belong to the authoritative database. Authlib validates syntax on
+// use; an invalid operator registration can never authorize.
+pub fn register_client(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if id.len()==0u64||id.len()>128u64||actor.len()==0u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
+    for r in redirects {if r.len()==0u64||r.len()>2048u64 {fail Error.InvalidInput}}
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
+        board.db.sqlite.oauth_register_client(g,board.db.sqlite.OAuthClient{client_id:id.clone(),actor_id:actor.clone(),display_name:name.clone(),redirect_uris_json:std.json.encode(redirects),scopes_json:std.json.encode(scopes),active:true})?
+    })?
+}
+pub fn disable_client(id:str) -> bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> bool {board.db.sqlite.oauth_disable_client(g,id)?})?
+}
+
+pub fn preview_durable(inst:Installation,config:Config,raw_query:str) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+        invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
+    })?
+}
+priv fn authorize_durable_impl(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,workspace_id:str,grant_id:str,approved:bool,rid:str,reviewed:Option<ReviewChoice>,expected_request:Option<str>) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    // Caller H2 MUST authenticate unsafe verb with actual Origin + CSRF first.
+    // Revalidate the actual private A2 session and active membership in this
+    // transaction; this authority is narrower than admin impersonation:
+    // agent grants require the human owner, service grants require admin.
+    let nonce=try {board.auth.trust.new_token()?} catch {_=>fail Error.AuthUnavailable}
+    let approval=try {board.auth.trust.token_digest(nonce)?} catch {_=>fail Error.AuthUnavailable}
+    let session=try {board.auth.trust.sha256(h.credential_id)?} catch {_=>fail Error.AuthUnavailable}
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+        let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
+        // The helper may return a protocol error response instead of preview.
+        if (try {field(v,"status")?}).is_ok() {return v}
+        let p=decode<PreviewWire>(v)?
+        if expected_request is .Some(d) {if p.request_digest!=d {fail Error.InvalidInput}}
+        let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
+        if !c.active||p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
+        board.db.sqlite.oauth_lock_human(g,board.auth.accounts.auth_locks(h))?
+        try {
+            board.db.sqlite.oauth_workspace(g,workspace_id,|s:board.db.sqlite.Scope| -> () {
+                let ctx=board.workspaces.browser_context(s,h,rid)?
+                let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                let grant=board.auth.agents.current_grant(s,grant_id)?
+                if reviewed is .Some(confirmed) {
+                    if confirmed.workspace_id!=grant.workspace_id||confirmed.grant_id!=grant.grant_id||confirmed.actor_id!=grant.actor_id||confirmed.expires_ms!=grant.expires_ms||confirmed.scopes!=grant.scopes||confirmed.channel_ids!=grant.channel_ids {fail Error.InvalidInput}
+                }
+                let .Some(m)=ctx.membership else {fail Error.InvalidInput}
+                if c.actor_id!=grant.actor_id||!subset(p.scopes,grant.scopes)||!subset(p.scopes,string_list(c.scopes_json)?)||m.role=="viewer" {fail Error.InvalidInput}
+                if grant.kind=="agent" {
+                    if grant.on_behalf_of_user_id!=.Some(h.user_id.clone()) {fail Error.InvalidInput}
+                } else if grant.kind=="service" {
+                    if m.role!="owner"&&m.role!="admin" {fail Error.InvalidInput}
+                } else {fail Error.InvalidInput}
+            })?
+        } catch {_=>fail Error.InvalidInput}
+        let expiry=board.db.sqlite.global_now(g)+300000i64
+        board.db.sqlite.oauth_save_consent(g,board.db.sqlite.OAuthConsent{approval_digest:approval.clone(),session_digest:session.clone(),session_credential_id:h.credential_id.clone(),request_digest:p.request_digest.clone(),client_id:p.client_id.clone(),workspace_id:workspace_id.clone(),grant_id:grant_id.clone(),scopes_json:std.json.encode(p.scopes),resource:p.audience.clone(),approved,expires_ms:expiry})?
+        invoke_in_transaction(g,inst,config,.Authorize,json(AuthorizeArg{raw_query:raw_query.clone(),session_digest:session.clone(),approval_digest:approval.clone()})?)?
+    })?
+}
+pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,workspace_id:str,grant_id:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    authorize_durable_impl(inst,config,h,raw_query,workspace_id,grant_id,approved,rid,.None,.None)?
+}
+// Browser-facing consent must use this stricter path: reject even harmless
+// selected-grant snapshot drift between the displayed review and writer.
+pub fn authorize_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:ReviewChoice,request_digest:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    authorize_durable_impl(inst,config,h,raw_query,choice.workspace_id,choice.grant_id,approved,rid,.Some(choice.clone()),.Some(request_digest.clone()))?
+}
+pub fn token_durable(inst:Installation,config:Config,raw_form:str) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+        invoke_in_transaction(g,inst,config,.Token,json(FormArg{raw_form:raw_form.clone()})?)?
+    })?
+}
+pub fn revoke_durable(inst:Installation,config:Config,raw_form:str) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+        invoke_in_transaction(g,inst,config,.Revoke,json(FormArg{raw_form:raw_form.clone()})?)?
+    })?
+}
+pub struct DurableAccess {pub verified:Option<board.auth.agents.VerifiedAccess>,pub response:Option<std.json.Value>}
+pub fn authenticate_durable(inst:Installation,config:Config,authorization:Option<str>,required_scopes:Vec<str>,rid:str) -> DurableAccess needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> DurableAccess {
+        let v=invoke_in_transaction(g,inst,config,.Authenticate,json(AuthenticateArg{authorization:authorization.clone(),expected_resource:"${config.origin}/mcp",required_scopes:required_scopes.clone()})?)?
+        let p=field(v,"principal")?
+        if p is std.json.Value.Null {return DurableAccess{verified:.None,response:.Some(field(v,"error")?)}}
+        let principal=decode<PrincipalWire>(p)?
+        let .Some(header)=authorization else {fail Error.AuthUnavailable}
+        let b:[u8]=header
+        if b.len()!=80u64 {fail Error.AuthUnavailable}
+        let raw=std.text.from_utf8_slice(b[7u64..b.len()]) ?? fail Error.AuthUnavailable
+        // A0 token_digest currently accepts only 43-char canonical local
+        // handles; Authlib has already validated this different wire format.
+        // Use the same maintained native SHA-256 with exact MCP namespace.
+        let msg=std.bytes.Bytes.new()
+        msg.push_str("board-mcp:access")
+        msg.push_byte(0u8)
+        msg.push_str(raw)
+        let digest=try {board.auth.trust.sha256(msg.view_of())?} catch {_=>fail Error.AuthUnavailable}
+        let verified=try {
+            board.db.sqlite.oauth_workspace(g,principal.workspace_id,|s:board.db.sqlite.Scope| -> board.auth.agents.VerifiedAccess {
+                board.auth.agents.verify_mcp_digest(s,digest,principal.credential_id,"${config.origin}/mcp",rid)?
+            })?
+        } catch {_=>fail Error.AuthUnavailable}
+        DurableAccess{verified:.Some(verified),response:.None}
+    })?
+}

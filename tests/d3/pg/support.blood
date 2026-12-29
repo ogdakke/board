@@ -1,0 +1,36 @@
+namespace board.db.migrate
+
+priv fn pg_fixture_plan() -> Vec<Migration> {
+    let plan=pg_manifest_v1()
+    plan.push(Migration {
+        version:2,
+        checksum:"0f531d9fdb16421a597eed6ca9ab8fc17e95a6afa6cd08a0760ba3a396498d61",
+        catalog_hash:"581c254124f5153b9027ffbcac803286237c1f05726c7ca9543bd88ab7eec690",
+        statements:["CREATE TABLE d3_upgrade_fixture(id BIGINT PRIMARY KEY, label TEXT COLLATE \"C\" NOT NULL)","INSERT INTO d3_upgrade_fixture(id,label) VALUES(1,'upgrade')"],
+    })
+    plan
+}
+priv layer PgDiagnostic: Observer needs {std.sys.Stdio} {
+    fn before_commit() {}
+    fn phase(label:str) {std.sys.Stdio.write_err_bytes("D3 phase: ${label}\n") ?? ()}
+}
+priv layer PgPaused: Observer needs {std.sys.Stdio,std.sys.Clock} {
+    fn before_commit() {
+        std.sys.Stdio.write_out("paused\n") ?? ()
+        std.sys.Clock.sleep(std.time.Duration {ns:20000000000})
+    }
+    fn phase(label:str) {std.sys.Stdio.write_err_bytes("D3 phase: ${label}\n") ?? ()}
+}
+pub fn pg_fixture_acquire(action:str) -> (PostgresGuard,ResultInfo) needs {Native,sql.Db,std.sys.Stdio,std.sys.Clock} fails {sql.Error,Error} {
+    if action=="production-pause" {
+        provide {PgPaused} {pg_gate(.Auto,pg_manifest())?}
+    } else if action=="production-check" {
+        provide {PgDiagnostic} {pg_gate(.Check,pg_manifest())?}
+    } else if action=="pause" {
+        provide {PgPaused} {pg_gate(.Auto,pg_fixture_plan())?}
+    } else if action=="upgrade" {
+        provide {PgDiagnostic} {pg_gate(.Auto,pg_fixture_plan())?}
+    } else {
+        provide {PgDiagnostic} {pg_gate(if action=="check" {.Check} else {.Auto},pg_manifest_v1())?}
+    }
+}

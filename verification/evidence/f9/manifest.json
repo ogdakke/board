@@ -1,0 +1,43 @@
+{
+  "evidenceLayer": "syntheticModel",
+  "productContractRevision": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+  "contracts": {
+    "C2": "de75ecfb9effbcef768b115d43f24f8a6597ebcbc3c2f5e9e6d5a17cf1135c19",
+    "C3": "5841baf4ccd496127b8673a9d7e9050a1e26bba43c5883e54d57846569acb8fc",
+    "C4": "28720fdf226e6e101ac7ae0abf6756b2da0234aed515d538704222b2221f7f02",
+    "C5": "6d3ad4b6ef313e54dd2659bd17f9fe03dc69a9bb57739d2f6c7f753d50b4726d",
+    "C8": "3bb275222fac36a08f69fa1261c219969bab6a42554b056a3cc5efe16d66d963"
+  },
+  "sharedVerificationBase": "094341470b850aff28c9abd038c37ee835afc828",
+  "toolchain": "leanprover/lean4:v4.19.0",
+  "theoremsAudited": 56,
+  "oracleCases": 58,
+  "verdictCounts": {
+    "accepted": 37,
+    "rejected": 14,
+    "contract_mismatch": 1,
+    "unsupported_version": 1,
+    "invalid_json": 2,
+    "noncanonical_schema": 1,
+    "unsupported_or_invalid_schema": 2
+  },
+  "allExpected": true,
+  "generatedCorpusSha256": "5382fe3722e1f54df4f9ebf1b5f116af32c2dede3607909c575147fea02b0031",
+  "hashes": {
+    "Spec/Blobs.lean": "f20e8d70290bb7c2b8c1d197e3980a295904a6104399c98fa0c450f9cfe88d86",
+    "Spec/Blobs/Replay.lean": "f5f868777abffcb2d30fe40223448d7d4f66edc12b8953ab478180d74adebbaa",
+    "Spec/Core.lean": "958a1411c4610710e231452e40069905b209cbe2dfde739b1f6629e4aed3e5b6",
+    "Spec/StrictJson.lean": "dd3dc331d0bb9c7a3cee0bebff53b46c44e0864722fe66efbeecfe5cf53c27a9",
+    "tests/f9/Fixtures.lean": "4626f37a60f7ae1d28d7facab39e98f25ed97bc6ce3cd2ff9c1c271bf8b623cb",
+    "tests/f9/OracleMain.lean": "c267c0027e3ed97b52582ff447f78a9d50f495d4897b522d20b09d9be7b9989f",
+    "tests/f9/Audit.lean": "81e23bcd60561434f191be08ab3ca4adf3c90a83994d1ed58c12213776a0a837",
+    "tests/f9/check.sh": "636b80796ceaedceb35e6f80111aa59868cef820a852ba25bc7b372909b9a119",
+    "tests/f9/check.py": "ee7e32503811901aad6cb6e9f87df4e81b389769e42eda3fc91c7fa49dc1cea6",
+    "tests/f9/proof-inventory.tsv": "5e7f91c24519f41c15ab0956840692b4de9082f0d96ab5ed0e2b72dad29c2289",
+    "evidence/f9/audit.txt": "6c51f8789181f12c20ad3f666cca0279f97e5143844183cac8a1872f85cc1a43",
+    "evidence/f9/verdicts.json": "2a2108ed7e83fbf3d9f1bcd9bf8e2de03d6348df16d8f287b2295cdabfee6a82",
+    "evidence/f9/corpus-sha256.txt": "30b83e5854363ca6d3f4d265462955737ea1df79c3ad2ca2adbcca3e8c376cae"
+  },
+  "replayCommand": "LEAN=lean sh tests/f9/check.sh",
+  "implementationEvidence": "NOT_RUN in F9; S3 native provider tests separately reported; GC/O2 model-only"
+}

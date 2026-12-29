@@ -1,0 +1,22 @@
+{
+  "evidenceClass": "local-diagnostic",
+  "productSha": "2505abfb3b81e35e844da2c2c82b648ef3db6a84",
+  "verificationSha": "52c944940e21cb27e3b7a3392cfd3558d7373dc1",
+  "nativeBinarySha256": "8e4bee38b9e8c28e70dc3497e96d5b9c74ce0f5cb19f11123f71eacf3c00968a",
+  "traceSha256": "a42ebf1405f28de0b270db3951d351e27ef610d767dca03a76e4dacaa45c329b",
+  "records": 32,
+  "provider": {
+    "a1_provider_sha256": "b7e440f52f4602238b762f5a5467e466b624a56009fcf0449c06884e9eb33202",
+    "signed_fixture_helper_sha256": "bb6d789146cfa18c3f45e52acf499ee4c45e5efd18e67ed4f14a4409c7833d24",
+    "fixture_python_version": "Python 3.12.16",
+    "fixture_python_packages": {
+      "joserfc": "1.8.0",
+      "cryptography": "51.0.1",
+      "requests": "2.34.2",
+      "certifi": "2026.11.20"
+    }
+  },
+  "status": "captured-not-release",
+  "scenario": "task-lifecycle",
+  "limitations": "signed synthetic fixture only; not trusted same-run CI artifact; raw observation only; F4/F10 normalization pending"
+}

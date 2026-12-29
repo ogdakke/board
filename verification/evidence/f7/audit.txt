@@ -1,0 +1,37 @@
+'Plasma.Progress.event_exists' depends on axioms: [propext]
+'Plasma.Progress.productive_decreases' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_preserves_context' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.schedule_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.potential_nonincreasing' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.eventually_persisted' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.productive_enabled' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.schedule_context' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.eventually_delivered' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.bounded_implies_fair' does not depend on any axioms
+'Plasma.Progress.bounded_eventually_persisted' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.initial_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.begin_ready' does not depend on any axioms
+'Plasma.Progress.Examples.examined_ready' does not depend on any axioms
+'Plasma.Progress.Examples.sent_ready' does not depend on any axioms
+'Plasma.Progress.Examples.issued_ready' does not depend on any axioms
+'Plasma.Progress.Examples.scan_choice' does not depend on any axioms
+'Plasma.Progress.Examples.emit_choice' does not depend on any axioms
+'Plasma.Progress.Examples.checkpoint_choice' does not depend on any axioms
+'Plasma.Progress.Examples.persist_choice' does not depend on any axioms
+'Plasma.Progress.Examples.schedule_legal' does not depend on any axioms
+'Plasma.Progress.Examples.schedule_bounded_fair' does not depend on any axioms
+'Plasma.Progress.Examples.actual_eventual_target' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.exact_after_five' does not depend on any axioms
+'Plasma.Progress.Examples.not_yet_processed_at_four' does not depend on any axioms
+'Plasma.Progress.Examples.unfair_idle_legal' does not depend on any axioms
+'Plasma.Progress.Examples.unfair_idle_no_delivery' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.unfair_idle_not_fair' depends on axioms: [propext, Quot.sound]
+'Plasma.Progress.Examples.retention_overtake_counterexample' does not depend on any axioms
+'Plasma.Progress.Examples.repeated_after_overtake_no_progress' depends on axioms: [propext]
+'Plasma.Progress.Examples.zero_capacity_stall' does not depend on any axioms
+'Plasma.Progress.Examples.transport_loss_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.revocation_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.scope_change_no_delivery' does not depend on any axioms
+'Plasma.Progress.Examples.unprocessed_ack_stalls' does not depend on any axioms
+'Plasma.Progress.Examples.disconnected_then_resumed' does not depend on any axioms

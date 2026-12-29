@@ -170,7 +170,7 @@ pub fn auth_actor(scope:Scope,actor_id:str) -> Option<Actor> needs { sql.Db } fa
 }
 
 pub fn auth_user_active(scope:Scope,user_id:str) -> bool needs { sql.Db } fails { sql.Error } {
-    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users WHERE user_id=$user_id AND active=1")? == 1
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users WHERE user_id=$user_id AND active=${db_bool(true)}")? == 1
 }
 
 pub fn auth_credential(scope:Scope,credential_id:str,actor_id:str) -> Option<Credential> needs { sql.Db } fails { sql.Error } {
@@ -189,10 +189,12 @@ pub fn auth_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs
 }
 
 pub fn insert_user(scope:Scope,user_id:str,display:str) needs { sql.Db } fails { sql.Error,Error } {
-    require_one(execute(scope,sql"INSERT INTO users(user_id,active,display_name) VALUES($user_id,1,$display)")?)?
+    require_global_write(scope)?
+    require_one(execute(scope,sql"INSERT INTO users(user_id,active,display_name) VALUES($user_id,${db_bool(true)},$display)")?)?
 }
 
 pub fn insert_actor(scope:Scope,a:Actor) needs { sql.Db } fails { sql.Error,Error } {
+    require_global_write(scope)?
     require_one(execute(scope,sql"INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(${a.actor_id},${a.kind},${a.user_id},${a.handle},${a.display_name},${a.avatar},${a.active})")?)?
 }
 
@@ -263,12 +265,12 @@ pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Err
 pub fn update_message(scope:Scope,id:str,revision:i64,text:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"UPDATE messages SET text=$text,edited_ms=CASE WHEN created_ms>$now THEN created_ms ELSE $now END,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=0 AND version<9223372036854775807")? == 1
+    execute(scope,sql"UPDATE messages SET text=$text,edited_ms=CASE WHEN created_ms>$now THEN created_ms ELSE $now END,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=${db_bool(false)} AND version<9223372036854775807")? == 1
 }
 
 pub fn touch_message(scope:Scope,id:str,version:i64) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    execute(scope,sql"UPDATE messages SET version=version+1 WHERE workspace_id=$ws AND message_id=$id AND version=$version AND deleted=0 AND version<9223372036854775807")? == 1
+    execute(scope,sql"UPDATE messages SET version=version+1 WHERE workspace_id=$ws AND message_id=$id AND version=$version AND deleted=${db_bool(false)} AND version<9223372036854775807")? == 1
 }
 
 // B2/B4 own authorization and task fencing; this refuses deletion of a live
@@ -277,7 +279,7 @@ pub fn tombstone_message(scope:Scope,id:str,revision:i64) -> bool needs { sql.Db
     let ws=scope.workspace_id
     let now=scope.now_ms
     if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM tasks WHERE workspace_id=$ws AND root_message_id=$id AND state IN ('ready','waiting','claimed','blocked')")? != 0 { fail Error.Conflict }
-    let n=execute(scope,sql"UPDATE messages SET text='',deleted=1,edited_ms=$now,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=0 AND version<9223372036854775807")?
+    let n=execute(scope,sql"UPDATE messages SET text='',deleted=${db_bool(true)},edited_ms=$now,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=${db_bool(false)} AND version<9223372036854775807")?
     if n != 1 { return false }
     let _=execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id")?
     let _=execute(scope,sql"DELETE FROM labels WHERE workspace_id=$ws AND message_id=$id")?
@@ -348,7 +350,7 @@ pub fn list_visible_channels(scope:Scope,authorized_channels:Vec<str>,after_path
 pub fn list_visible_human_channels(scope:Scope,user_id:str,actor_id:str,prefix:str,after_path:str,limit:i64) -> Vec<Channel> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Channel>(scope,sql"SELECT c.channel_id,c.path,c.created_ms,c.visibility FROM channels c CROSS JOIN (SELECT $prefix AS filter, $actor_id AS actor) f JOIN memberships m ON m.workspace_id=c.workspace_id AND m.user_id=$user_id AND m.active=1 JOIN users u ON u.user_id=m.user_id AND u.active=1 JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=1 LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE c.workspace_id=$ws AND c.path>$after_path AND (f.filter='' OR c.path=f.filter OR (substr(f.filter,-1)='/' AND substr(c.path,1,length(f.filter))=f.filter)) AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) ORDER BY c.path LIMIT $limit")?
+    select<Channel>(scope,sql"SELECT c.channel_id,c.path,c.created_ms,c.visibility FROM channels c CROSS JOIN (SELECT $prefix AS filter, $actor_id AS actor) f JOIN memberships m ON m.workspace_id=c.workspace_id AND m.user_id=$user_id AND m.active=${db_bool(true)} JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE c.workspace_id=$ws AND c.path>$after_path AND (f.filter='' OR c.path=f.filter OR (substr(f.filter,length(f.filter),1)='/' AND substr(c.path,1,length(f.filter))=f.filter)) AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) ORDER BY c.path LIMIT $limit")?
 }
 
 // Newest bounded slices are returned in ascending display order. Scope caller
@@ -387,5 +389,5 @@ pub struct ThreadSummaryRow {
 pub fn list_channel_threads(scope:Scope,channel_id:str,before:TimelineKey,limit:i64) -> Vec<ThreadSummaryRow> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<ThreadSummaryRow>(scope,sql"WITH activity AS (SELECT COALESCE(root_id,message_id) AS thread_root,message_id,created_ms FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (root_id IS NULL OR deleted=0)), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
+    select<ThreadSummaryRow>(scope,sql"WITH activity AS (SELECT COALESCE(root_id,message_id) AS thread_root,message_id,created_ms FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (root_id IS NULL OR deleted=${db_bool(false)})), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
 }

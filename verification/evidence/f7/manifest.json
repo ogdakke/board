@@ -1,0 +1,27 @@
+{
+  "scope": "F7 model only, F6 fixed retained log and explicit productive class fairness",
+  "parentVerification": "e702b1af460f56e211e8a197377cf56f7ff8262b",
+  "lean": "4.19.0 / 6caaee842e94",
+  "status": "pass",
+  "namedProofs": 37,
+  "filesSha256": {
+    "Spec/Delivery.lean": "8e288465b6ec20630e26eefe81b09b5d1b9dbdc440d2d3256038711d0293ab44",
+    "Spec/Progress.lean": "1e3ee5a9d9fb627a3e4e67cc2c38101ef9614415952572ffa377c310f01e6b12",
+    "Spec/Progress/Examples.lean": "288bcacb65056ec6d45f416bcd98c5e97eea42dd301d0843494361fa83710597",
+    "tests/f7/Explore.lean": "0f59dd3c4242443088b0a9e3a33e2f88c87e17d52cd8faa0597897a50f054f57",
+    "tests/f7/Audit.lean": "892bd8bab56869252a37a016d57fd92b415e98702ef796443bdc51d025e49ea4",
+    "tests/f7/check.py": "a35cd4b4642c488e2218a60ae6191a500c3a05998868450470e1b54bca3a2b8b",
+    "tests/f7/check.sh": "af1c6721dffe5c14387f3fe3cfd25d719708db67b405b4a0c552fcb0ce5d4819",
+    "tests/f7/proof-inventory.tsv": "f26574207e87de99ee73dfc913063357a372c7d97d4a4ed761c1e6ae6871c57f",
+    "evidence/f7/audit.txt": "c98ea1b725d726f8bcf9b8f2b00049aeb66ee7f78e98a61bb2068ba28a4c5870",
+    "evidence/f7/explore.json": "249cc428e67fdf350f6e8c8054d3b527308a05569230a2939a94a60deec66c47",
+    "evidence/f7/corpus-sha256.txt": "230add121299a2b51337b37214fa96fc66514dd0f24777fa8aa8061676650932"
+  },
+  "contractsPinSourceSha256": "5161dbc9b825698d3e3bca7885340242a021003884e1c410e2f4cd504eff6a3c",
+  "contractPinSource": {
+    "revision": "505a5ec10e7b107bdec6e32f15860e8551de3fb8",
+    "C3": "5841baf4ccd496127b8673a9d7e9050a1e26bba43c5883e54d57846569acb8fc",
+    "C8": "3bb275222fac36a08f69fa1261c219969bab6a42554b056a3cc5efe16d66d963",
+    "scope": "inherited F3/F6 model pins; excludes native current contract refinement"
+  }
+}

@@ -1,0 +1,66 @@
+namespace board.db.postgres
+
+@derive(sql.Row)
+pub struct SearchHit {
+    pub message_id: str,
+    pub channel_id: str,
+    pub updated_ms: i64,
+}
+
+// Only pre-normalized ASCII literal tokens ('t' + even lowercase hex digits),
+// whitespace separated, not raw FTS syntax. C2 owns Unicode normalization.
+priv fn valid_terms(terms:str, max_tokens:u64, allow_empty:bool) -> bool {
+    let bytes:[u8]=terms
+    if bytes.len==0u64 { return allow_empty }
+    if bytes.len>65536u64 { return false }
+    let tokens=0u64
+    let pos=0u64
+    for b in bytes {
+        if b==32u8 {
+            if pos<3u64 || pos%2u64!=1u64 { return false }
+            pos=0u64
+        } else if pos==0u64 {
+            if b!=116u8 { return false }
+            tokens+=1u64
+            if tokens>max_tokens { return false }
+            pos+=1u64
+            if pos>1023u64 {return false}
+        } else {
+            if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)) { return false }
+            pos+=1u64
+            if pos>1023u64 {return false}
+        }
+    }
+    pos>=3u64 && pos%2u64==1u64
+}
+
+pub fn remove_search(scope:Scope,id:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let n=execute(scope,sql"DELETE FROM search_documents WHERE workspace_id=$ws AND message_id=$id")?
+    if n>1i64 {fail Error.Corrupt}
+}
+pub fn put_search(scope:Scope,id:str,terms:str) needs {sql.Db} fails {sql.Error,Error} {
+    if !valid_terms(terms,10000u64,true) {fail Error.InvalidInput}
+    let .Some(m)=message(scope,id)? else {fail sql.Error.NotFound}
+    if m.deleted {fail Error.Conflict}
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    require_one(execute(scope,sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,terms,updated_ms) VALUES($ws,${m.channel_id},$id,$terms,$now) ON CONFLICT(workspace_id,message_id) DO UPDATE SET channel_id=EXCLUDED.channel_id,terms=EXCLUDED.terms,updated_ms=EXCLUDED.updated_ms")?)?
+}
+pub fn search(scope:Scope,authorized_channels:Vec<str>,literal_terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    if !valid_terms(literal_terms,32u64,false) || authorized_channels.len()>1000u64 {fail Error.InvalidInput}
+    if authorized_channels.len()==0u64 {return []}
+    let ws=scope.workspace_id
+    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$literal_terms) AND d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
+}
+// Browser-human projection: no materialized ID list or 500-channel ceiling.
+// Caller must first revalidate exact principal + authorized search operation
+// inside this same read scope. Current membership/actor/channel visibility
+// join is applied before paging; no hidden row/snippet/count is returned.
+pub fn search_human(scope:Scope,user_id:str,actor_id:str,literal_terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    if !valid_terms(literal_terms,32u64,false) {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d JOIN channels c ON c.workspace_id=d.workspace_id AND c.channel_id=d.channel_id JOIN memberships m ON m.workspace_id=d.workspace_id AND m.user_id=$user_id AND m.active=TRUE JOIN users u ON u.user_id=m.user_id AND u.active=TRUE JOIN actors a ON a.actor_id=$actor_id AND a.user_id=u.user_id AND a.kind='human' AND a.active=TRUE WHERE d.workspace_id=$ws AND d.search_vector @@ plainto_tsquery('simple'::regconfig,$literal_terms) AND (c.visibility='workspace' OR EXISTS(SELECT 1 FROM channel_access ca WHERE ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id)) AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
+}

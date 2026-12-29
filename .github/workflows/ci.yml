@@ -20,6 +20,23 @@ jobs:
           sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
           echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
           clang --version
+      - name: Prepare maintained libpq and pinned disposable providers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y libpq-dev
+          sh toolchain/prepare-libpq.sh
+          mkdir -p "$RUNNER_TEMP/pg-fixture" "$RUNNER_TEMP/seaweed"
+          curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
+          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
+          tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
+          node "$RUNNER_TEMP/pg-fixture/package/scripts/hydrate-symlinks.js"
+          curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/seaweed/weed.tar.gz"
+          printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/seaweed/weed.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/seaweed/weed.tar.gz" -C "$RUNNER_TEMP/seaweed" weed
+          echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
       - name: Native root checks
         run: |
           blood pkg fetch
@@ -53,6 +70,14 @@ jobs:
           npx playwright install --with-deps chromium
           cd ..
           python3 tests/coordinator/live_web.py "$RUNNER_TEMP/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
+      - name: Actual native four-provider service matrix
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/s3-test"
+          "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
+          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$RUNNER_TEMP/board" --revision "$(git rev-parse HEAD)" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native "$D2_PG_NATIVE" --weed "$RUNNER_TEMP/seaweed/weed" --scratch "$RUNNER_TEMP/service-smoke"
+      - name: Required actual native C2 HTTP cases
+        run: python3 tests/c2/live_native.py "$RUNNER_TEMP/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Design acceptance contract
         run: node --test tests/c9/contract.test.mjs
   native-contracts:
@@ -72,7 +97,7 @@ jobs:
       - name: Toolchain and concurrent HTTP proof
         run: sh tests/c1/run.sh
       - name: Domain contract fixtures
-        run: node --test tests/c2/*.test.mjs
+        run: node --test tests/c2/contract.test.mjs
       - name: Durable event contract fixtures
         run: python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
       - name: Authentication library feasibility

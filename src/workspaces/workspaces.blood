@@ -172,7 +172,7 @@ pub fn read_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:s
 pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     if !valid_path(path) { fail Error.InvalidPath }
     if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
+    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
         let _=authorize_workspace(scope,p,request_id,"channel.create")?
         if board.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
         board.db.sqlite.insert_channel(scope,id,path,"workspace")?
@@ -183,7 +183,7 @@ pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:s
 
 pub fn rename_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,old_path:str,new_path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     if !valid_path(new_path) { fail Error.InvalidPath }
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
+    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
         let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
         if old_path==new_path { return a.channel }
         if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }

@@ -41,6 +41,7 @@ pub struct MessageView {
     pub actor_id:str,
     pub author:AuthorView,
     pub reactions:Vec<ReactionView>,
+    pub task:Option<board.tasks.TaskView>,
     pub text:str,
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
@@ -206,7 +207,7 @@ pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,target:PostT
         .None=>.None,
     }
     let prepared=board.interactions.prepare_mentions(text)?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),prepared.tokens.len()>0u64,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let b=bind_post(scope,p,request_id,target,thread_id)?
         match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
             .Replay(result)=>{
@@ -267,7 +268,7 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
     valid_text(text)?
     let prepared=board.interactions.prepare_mentions(text)?
     let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),prepared.tokens.len()>0u64,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let a=authorize_change(scope,p,request_id,id,false)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let msg=find_message(scope,id)?
@@ -278,6 +279,11 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
             if !board.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
             board.db.sqlite.put_search(scope,id,terms)?
         let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
+        try {board.tasks.after_root_edit(scope,id,a.actor_id,p.user_id)?} catch {
+                board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
+                board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+                _=>?,
+            }
         let result=board.events.log.finish_message(scope,plan,true,event_id)?
         board.interactions.append_mention_events(scope,a.actor_id,changes,prepared)?
         result
@@ -286,10 +292,15 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
 
 pub fn delete(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,revision:Option<i64>) -> board.events.log.WriteResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let a=authorize_change(scope,p,request_id,id,true)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let r=revision_check(find_message(scope,id)?,revision)?
+            try {board.tasks.before_root_delete(scope,id,a.actor_id)?} catch {
+                board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
+                board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+                _=>?,
+            }
             if !board.db.sqlite.tombstone_message(scope,id,r)? {fail Error.RevisionConflict}
         board.events.log.finish_message(scope,plan,true,event_id)?
     })?
@@ -332,21 +343,19 @@ priv fn reaction_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,bud
     result
 }
 
-priv fn view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    // This profile is derived from the exact server-persisted attributed actor,
-    // after authorization of the message. It is not proof of current membership.
     let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
-priv fn page(scope:board.db.sqlite.Scope,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let messages:Vec<MessageView>=[]
     let next:Option<str>=.None
     let remaining=budget
     for m in rows {
-        let v=view(scope,m,remaining)?
+        let v=view(scope,p,rid,m,remaining)?
         remaining-=used_reaction_budget(v)
         messages.push(v)
         next=.Some(m.message_id.clone())
@@ -364,7 +373,7 @@ pub fn list_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:s
             board.db.sqlite.list_channel_messages(scope,auth.channel.channel_id,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},limit)?
         } else {board.db.sqlite.latest_channel_messages(scope,auth.channel.channel_id,limit)?}
         for m in rows {let _=authorize_message(scope,p,request_id,m,"message.read")?}
-        page(scope,rows,reaction_budget())?
+        page(scope,p,request_id,rows,reaction_budget())?
     })?
 }
 
@@ -381,9 +390,9 @@ pub fn read_thread(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,
             board.db.sqlite.list_thread_replies(scope,root.message_id,board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()},limit)?
         } else {board.db.sqlite.latest_thread_replies(scope,root.message_id,limit)?}
         for row in rows {let _=authorize_message(scope,p,request_id,row,"message.read")?}
-        let v=view(scope,root,reaction_budget())?
+        let v=view(scope,p,request_id,root,reaction_budget())?
         let remaining=reaction_budget()-used_reaction_budget(v)
-        ThreadPage{root:v,page:page(scope,rows,remaining)?}
+        ThreadPage{root:v,page:page(scope,p,request_id,rows,remaining)?}
     })?
 }
 
@@ -400,7 +409,7 @@ pub fn read_post(p:board.auth.accounts.Principal,request_id:str,ws:str,key:str) 
         let m=find_message(scope,old.result_ref)?
         let _=authorize_message(scope,p,request_id,m,"message.read")?
         if m.actor_id!=a.actor_id {fail Error.Corrupt}
-        view(scope,m,reaction_budget())?
+        view(scope,p,request_id,m,reaction_budget())?
     })?
 }
 
@@ -408,7 +417,7 @@ pub fn read_message(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> MessageView {
         let m=find_message(scope,id)?
         let _=authorize_message(scope,p,request_id,m,"message.read")?
-        view(scope,m,reaction_budget())?
+        view(scope,p,request_id,m,reaction_budget())?
     })?
 }
 
@@ -455,9 +464,9 @@ pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             if root.channel_id!=auth.channel.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) {fail Error.Corrupt}
             let _=authorize_message(scope,p,request_id,root,"thread.read")?
             let _=authorize_message(scope,p,request_id,last,"message.read")?
-            let first=view(scope,root,remaining)?
+            let first=view(scope,p,request_id,root,remaining)?
             remaining-=used_reaction_budget(first)
-            let final=view(scope,last,remaining)?
+            let final=view(scope,p,request_id,last,remaining)?
             remaining-=used_reaction_budget(final)
             summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
             next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
@@ -470,5 +479,30 @@ pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+    })?
+}
+
+@derive(std.Json)
+pub struct TaskSummaryPage {
+    pub tasks:Vec<ThreadSummary>,
+    pub next_after:Option<board.tasks.TaskCursor>,
+}
+pub fn task_summaries(p:board.auth.accounts.Principal,rid:str,ws:str,filter:board.tasks.Filter,after:Option<board.tasks.TaskCursor>,limit:i64) -> TaskSummaryPage needs {sql.Db} fails {Error,board.tasks.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> TaskSummaryPage {
+        let task_page=board.tasks.list_current(scope,p,rid,filter,after,limit)?
+        let summaries:Vec<ThreadSummary>=[]
+        let remaining=reaction_budget()
+        for task in task_page.tasks {
+            let root=find_message(scope,task.id)?
+            let last=board.db.sqlite.task_latest_reply(scope,task.id)? ?? root.clone()
+            let _=authorize_message(scope,p,rid,root,"thread.read")?
+            let _=authorize_message(scope,p,rid,last,"message.read")?
+            let first=view(scope,p,rid,root,remaining)?
+            remaining-=used_reaction_budget(first)
+            let final=view(scope,p,rid,last,remaining)?
+            remaining-=used_reaction_budget(final)
+            summaries.push(ThreadSummary{message:first,replies:board.db.sqlite.task_reply_count(scope,task.id)?,last:final})
+        }
+        TaskSummaryPage{tasks:summaries,next_after:task_page.next_after}
     })?
 }

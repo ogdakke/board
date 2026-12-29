@@ -1,0 +1,182 @@
+namespace board.db.postgres
+
+@derive(Copy,Eq,Show)
+pub enum Error {CommitUnknown,Conflict,CursorExpired,InvalidInput,Corrupt}
+
+@derive(sql.Row)
+pub struct Head {
+    pub last_seq:i64,
+    pub retention_floor:i64,
+    pub last_wall_ms:i64,
+}
+pub linear struct Scope {
+    priv workspace_id:str,
+    priv transaction_id:u64,
+    priv now_ms:i64,
+    priv writable:bool,
+}
+// Global lock references are derived server-side from an already resolved
+// principal. This is not a permission: caller MUST revalidate active credential,
+// actor, user, membership, delegation, channel and operation inside callback.
+// Empty list is only for explicit trusted maintenance, never browser/MCP auth.
+pub struct AuthLocks {
+    pub credential_ids:Vec<str>,
+    pub actor_ids:Vec<str>,
+    pub user_ids:Vec<str>,
+}
+pub fn workspace(scope:Scope) -> str {scope.workspace_id.clone()}
+pub fn clock_ms(scope:Scope) -> i64 {scope.now_ms}
+pub fn scope_transaction_id(scope:Scope) -> u64 {scope.transaction_id}
+priv fn rows(id:u64,q:sql.Query) -> sql.Rows needs {sql.Db} fails {sql.Error} {
+    let (s,p)=q.build(.Postgres)?
+    match sql.Db.run(sql.TxScope.In(id),.Query,s,p.view_of(),0u64)? {
+        .Rows {rows}=>move rows,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn statement(id:u64,q:sql.Query) -> i64 needs {sql.Db} fails {sql.Error} {
+    let (s,p)=q.build(.Postgres)?
+    match sql.Db.run(sql.TxScope.In(id),.Exec,s,p.view_of(),0u64)? {
+        .Exec {changes}=>changes,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn select<T:sql.Row>(scope:Scope,q:sql.Query) -> Vec<T> needs {sql.Db} fails {sql.Error} {
+    let r=rows(scope.transaction_id,q)?
+    let out:Vec<T>=Vec.with_capacity<T>(r.items.len())
+    if r.items.len()==0u64 {return out}
+    let cols=T.columns()
+    let map=sql.resolve_columns(cols.view_of(),r.columns.view_of())?
+    for row in r.items.view_of() {out.push(T.from_indexed(row,map.view_of())?)}
+    out
+}
+priv fn one<T:sql.Row>(scope:Scope,q:sql.Query) -> Option<T> needs {sql.Db} fails {sql.Error} {
+    let r=select<T>(scope,q)?
+    if r.len()==0u64 {return .None}
+    if r.len()!=1u64 {fail sql.Error.Decode}
+    let .Ok(v)=try r.pop() else {fail sql.Error.Internal}
+    .Some(v)
+}
+priv fn scalar<T:sql.FromVal>(id:u64,q:sql.Query) -> T needs {sql.Db} fails {sql.Error} {
+    let r=rows(id,q)?
+    if r.items.len()==0u64 {fail sql.Error.NotFound}
+    if r.items.len()!=1u64 || r.items[0].vals.len()!=1u64 {fail sql.Error.Decode}
+    T.from_val(r.items[0].vals[0])?
+}
+priv fn require_one(n:i64) fails {Error} {if n!=1i64 {fail Error.Conflict}}
+priv fn check_limit(limit:i64) fails {Error} {if limit<1i64 || limit>500i64 {fail Error.InvalidInput}}
+priv fn execute(scope:Scope,q:sql.Query) -> i64 needs {sql.Db} fails {sql.Error} {
+    if !scope.writable {fail sql.Error.Usage}
+    statement(scope.transaction_id,q)?
+}
+priv fn dialect() needs {sql.Db} fails {sql.Error} {if sql.Db.dialect()!=.Postgres {fail sql.Error.Usage}}
+priv fn check_head_exists(id:u64,ws:str) needs {sql.Db} fails {sql.Error,Error} {
+    if scalar<i64>(id,sql"SELECT count(*) FROM stream_heads WHERE workspace_id=$ws")?!=0i64 {return}
+    if scalar<i64>(id,sql"SELECT count(*) FROM workspaces WHERE workspace_id=$ws")?!=0i64 {fail Error.Corrupt}
+    fail sql.Error.NotFound
+}
+// Lock globally referenced IDs in the mandatory table order: credentials,
+// actors, users; rows within each table sorted by opaque primary key (C collation).
+// Every revoker requiring a workspace must follow the same global-before-workspace
+// order. SQL-bound list is not interpolated identifiers or user SQL.
+priv fn lock_auth(id:u64,a:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
+    if a.credential_ids.len()>32u64 || a.actor_ids.len()>32u64 || a.user_ids.len()>32u64 {fail Error.InvalidInput}
+    if a.credential_ids.len()>0u64 {
+        let r=rows(id,sql"SELECT credential_id FROM credentials WHERE credential_id IN ${sql.list(a.credential_ids)} ORDER BY credential_id FOR SHARE")?
+        if r.items.len()!=a.credential_ids.len() {fail sql.Error.NotFound}
+    }
+    if a.actor_ids.len()>0u64 {
+        let r=rows(id,sql"SELECT actor_id FROM actors WHERE actor_id IN ${sql.list(a.actor_ids)} ORDER BY actor_id FOR SHARE")?
+        if r.items.len()!=a.actor_ids.len() {fail sql.Error.NotFound}
+    }
+    if a.user_ids.len()>0u64 {
+        let r=rows(id,sql"SELECT user_id FROM users WHERE user_id IN ${sql.list(a.user_ids)} ORDER BY user_id FOR SHARE")?
+        if r.items.len()!=a.user_ids.len() {fail sql.Error.NotFound}
+    }
+}
+priv fn lock_workspace(id:u64,ws:str) needs {sql.Db} fails {sql.Error,Error} {
+    let r=rows(id,sql"SELECT workspace_id FROM stream_heads WHERE workspace_id=$ws FOR UPDATE")?
+    if r.items.len()==0u64 {check_head_exists(id,ws)?;fail Error.Corrupt}
+    if r.items.len()!=1u64 {fail Error.Corrupt}
+}
+priv fn previous_clock(id:u64,ws:str) -> i64 needs {sql.Db} fails {sql.Error,Error} {
+    check_head_exists(id,ws)?
+    let w=scalar<i64>(id,sql"SELECT last_wall_ms FROM stream_heads WHERE workspace_id=$ws")?
+    let g=scalar<i64>(id,sql"SELECT last_wall_ms FROM auth_clock WHERE singleton=1")?
+    if w>g {w} else {g}
+}
+priv fn sampled_clock(id:u64,previous:i64) -> i64 needs {sql.Db} fails {sql.Error} {
+    let now=scalar<i64>(id,sql"SELECT floor(extract(epoch from clock_timestamp())*1000)::BIGINT")?
+    if now<0i64 {fail sql.Error.Internal}
+    if previous>now {previous} else {now}
+}
+pub fn head(scope:Scope) -> Head needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let .Some(h)=one<Head>(scope,sql"SELECT last_seq,retention_floor,last_wall_ms FROM stream_heads WHERE workspace_id=$ws")? else {fail Error.Corrupt}
+    h
+}
+@inline
+pub fn read<T>(ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    dialect()?
+    let id=sql.Db.begin(.ReadOnly)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+    let now=sampled_clock(id,previous_clock(id,ws)?)?
+    let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:false}
+    defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_}=move scope}
+    let result=body(scope)?
+    sql.Db.commit(id)?
+    closed=true
+    result
+}
+@inline
+pub fn write<T>(ws:str,locks:AuthLocks,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    dialect()?
+    let id=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+    lock_auth(id,locks)?
+    lock_workspace(id,ws)?
+    let now=sampled_clock(id,previous_clock(id,ws)?)?
+    require_one(statement(id,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?)?
+    let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true}
+    defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_}=move scope}
+    let result=body(scope)?
+    if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
+    closed=true
+    result
+}
+// Workspace creation is an internal primitive only, not a public bootstrap
+// endpoint. C3 enrollment proof, identity creation and owner invariant remain
+// mandatory in a future PostgreSQL A2 orchestration, not claimed by D2 slice.
+@inline
+pub fn create_workspace<T>(ws:str,slug:str,display:str,locks:AuthLocks,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    dialect()?
+    let id=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+    lock_auth(id,locks)?
+    let g=scalar<i64>(id,sql"SELECT last_wall_ms FROM auth_clock WHERE singleton=1")?
+    let now=sampled_clock(id,g)?
+    require_one(statement(id,sql"INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES($ws,$slug,$display,$now)")?)?
+    require_one(statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?)?
+    let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true}
+    defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_}=move scope}
+    let result=body(scope)?
+    if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
+    closed=true
+    result
+}
+
+pub fn authorization_epoch(scope:Scope) -> i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM stream_heads WHERE workspace_id=$ws")?
+}
+pub fn bump_authorization_epoch(scope:Scope) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"UPDATE stream_heads SET auth_epoch=auth_epoch+1 WHERE workspace_id=$ws AND auth_epoch<9223372036854775807")?)?
+}
+pub struct AuthorizationEpochs {pub workspace:i64,pub global:i64}
+pub fn auth_epochs(scope:Scope) -> AuthorizationEpochs needs {sql.Db} fails {sql.Error} {
+    AuthorizationEpochs {workspace:authorization_epoch(scope)?,global:scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM auth_clock WHERE singleton=1")?}
+}

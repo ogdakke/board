@@ -1,0 +1,155 @@
+namespace board.messages
+
+// Narrow delegated B2 adapter. Shares the original text validation, message
+// lookup/root consistency, semantic digest, E1 transaction and D1 search.
+// No human Principal construction or browser-cookie bridge.
+
+@derive(std.Json)
+pub struct DelegatedMessage {
+    pub id:str,pub channel:str,pub thread_id:str,pub root_id:Option<str>,
+    pub reply_to_id:Option<str>,pub actor_id:str,pub on_behalf_of:Option<str>,
+    pub text:str,pub deleted:bool,pub created_ms:i64,pub revision:i64,pub version:i64,
+}
+@derive(std.Json)
+pub struct DelegatedPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>}
+@derive(std.Json)
+pub struct DelegatedThread {pub root:DelegatedMessage,pub replies:Vec<DelegatedMessage>,pub next:Option<str>}
+@derive(std.Json)
+pub struct DelegatedPost {pub message_id:str,pub replayed:bool}
+
+priv fn delegated_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {board.auth.agents.Error,sql.Error} {
+    let t=board.auth.agents.channel_target(scope,ctx,m.channel_id)?
+    t.object_id=.Some(m.message_id.clone())
+    t.owner_actor_id=.Some(m.actor_id.clone())
+    t
+}
+priv fn delegated_ref(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {board.auth.agents.Error,sql.Error} {
+    let t=delegated_target(scope,ctx,m)?
+    board.auth.policy.ScopedReference{object_id:m.message_id.clone(),exists:true,visible:true,workspace_id:board.db.sqlite.workspace(scope),channel_id:t.channel_id.clone(),channel:t.channel}
+}
+priv fn delegated_allow(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    board.workspaces.consume(ctx,op,delegated_target(scope,ctx,m)?)?
+}
+priv fn delegated_channel(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:str,op:str) -> board.workspaces.AuthorizedChannel needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let .Some(ch)=board.db.sqlite.channel_path(scope,path)? else {fail Error.MessageNotFound}
+    let a=board.workspaces.consume(ctx,op,board.auth.agents.channel_target(scope,ctx,ch.channel_id)?)?
+    board.workspaces.AuthorizedChannel{channel:ch,actor:a}
+}
+priv fn delegated_view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> DelegatedMessage needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version}
+}
+priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    match target {
+        .Channel(path)=>{
+            let a=delegated_channel(scope,ctx,path,"message.create")?
+            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
+        },
+        .Reply{parent_id,after:_}=>{
+            let parent=find_message(scope,parent_id)?
+            let root=root_of(scope,parent)?
+            let t=delegated_target(scope,ctx,parent)?
+            t.references.push(delegated_ref(scope,ctx,root)?)
+            if parent.message_id!=root.message_id {t.references.push(delegated_ref(scope,ctx,parent)?)}
+            let a=board.workspaces.consume(ctx,"message.reply",t)?
+            PostBinding{channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
+        },
+    }
+}
+pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,target:PostTarget,text:str,key:Option<str>) -> DelegatedPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    valid_text(text)?
+    // C3 actor.list is intentionally human-only in this release. Do not
+    // impersonate a human or silently claim mention delivery. Quoted/code/
+    // escaped @ text remains ordinary prose according to existing scanner.
+    if board.interactions.mention_tokens(text)?.len()>0u64 {fail Error.UnsupportedFeature}
+    if target is .Reply{parent_id,after} {
+        if !valid_id(parent_id) {fail Error.InvalidRequest}
+        if after is .Some(a) {if !valid_id(a) {fail Error.InvalidAfter}}
+    }
+    let id=board.auth.trust.new_token()?
+    let thread_id=board.auth.trust.new_token()?
+    let event_id=board.auth.trust.new_token()?
+    let idem:Option<board.events.log.IdempotencyKey>=match key {
+        .Some(k)=>.Some(board.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text)?}),
+        .None=>.None,
+    }
+    board.db.sqlite.write_authorized(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),|scope:board.db.sqlite.Scope| -> DelegatedPost {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        let b=delegated_bind(scope,ctx,target,thread_id)?
+        match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
+            .Replay(result)=>{
+                let m=find_message(scope,result.result_ref)?
+                let a=delegated_allow(scope,ctx,m,"message.read")?
+                if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
+                DelegatedPost{message_id:m.message_id.clone(),replayed:true}
+            },
+            .Proceed(plan)=>{
+                if target is .Reply{parent_id,after} {
+                    let parent=find_message(scope,parent_id)?
+                    let root=root_of(scope,parent)?
+                    if parent.deleted || root.deleted {fail Error.MessageDeleted}
+                    if after is .Some(observed) {
+                        let .Some(anchor)=board.db.sqlite.message(scope,observed)? else {fail Error.InvalidAfter}
+                        if anchor.thread_id!=root.thread_id || anchor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+                        let latest=board.db.sqlite.latest_thread_messages(scope,root.message_id,1i64)?
+                        if latest.len()!=1u64 {fail Error.Corrupt}
+                        if latest[0].message_id!=observed {fail Error.NewerMessage}
+                    }
+                }
+                board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:text.clone()})?
+                board.db.sqlite.put_search(scope,id,literal_terms(text)?)?
+                let _=board.events.log.finish_message(scope,plan,true,event_id)?
+                DelegatedPost{message_id:id.clone(),replayed:false}
+            },
+        }
+    })?
+}
+priv fn bounded_page(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,rows:Vec<board.db.sqlite.Message>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    let result:Vec<DelegatedMessage>=[]
+    let cursor:Option<str>=.None
+    let bytes=0u64
+    for m in rows {
+        let _=delegated_allow(scope,ctx,m,"message.read")?
+        if result.len()>=limit.to_u64() || (result.len()>0u64 && bytes+6u64*m.text.len+1024u64>200000u64) {return DelegatedPage{messages:result,next:cursor}}
+        bytes+=6u64*m.text.len+1024u64
+        result.push(delegated_view(scope,m)?)
+        cursor=.Some(m.message_id.clone())
+    }
+    DelegatedPage{messages:result,next:.None}
+}
+pub fn channel_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:str,after:Option<str>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>50 {fail Error.InvalidRequest}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|scope:board.db.sqlite.Scope| -> DelegatedPage {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        let ch=delegated_channel(scope,ctx,path,"channel.read")?
+        // Forward chronological pages, beginning at earliest; no hidden key
+        // or fabricated ID accepted as cursor by the transport.
+        let k=if after is .Some(id) {
+            let m=find_message(scope,id)?
+            if m.channel_id!=ch.channel.channel_id {fail Error.InvalidAfter}
+            let _=delegated_allow(scope,ctx,m,"message.read")?
+            board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()}
+        } else {board.db.sqlite.TimelineKey{ms:-1,id:""}}
+        bounded_page(scope,ctx,board.db.sqlite.list_channel_messages(scope,ch.channel.channel_id,k,limit+1i64)?,limit)?
+    })?
+}
+pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:Option<str>,limit:i64) -> DelegatedThread needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>50 {fail Error.InvalidRequest}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|scope:board.db.sqlite.Scope| -> DelegatedThread {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        let m=find_message(scope,id)?
+        let _=delegated_allow(scope,ctx,m,"thread.read")?
+        let root=root_of(scope,m)?
+        let _=delegated_allow(scope,ctx,root,"thread.read")?
+        let k=if after is .Some(a) {
+            let cursor=find_message(scope,a)?
+            if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+            let _=delegated_allow(scope,ctx,cursor,"message.read")?
+            board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()}
+        } else {board.db.sqlite.TimelineKey{ms:-1,id:""}}
+        let page=bounded_page(scope,ctx,board.db.sqlite.list_thread_replies(scope,root.message_id,k,limit+1i64)?,limit)?
+        DelegatedThread{root:delegated_view(scope,root)?,replies:page.messages.clone(),next:page.next.clone()}
+    })?
+}

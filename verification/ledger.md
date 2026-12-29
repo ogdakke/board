@@ -10,20 +10,26 @@ The Git revision containing this ledger is the integrated verification snapshot
 source/binary hashes and local gate results are in
 [evidence/f0/combined-manifest.json](evidence/f0/combined-manifest.json) and
 [evidence/f0/combined-check.txt](evidence/f0/combined-check.txt).
+The F9 supplementary integration rerun is recorded in
+[evidence/f0/f9-integration-manifest.json](evidence/f0/f9-integration-manifest.json) and
+[evidence/f0/f9-integration-check.txt](evidence/f0/f9-integration-check.txt).
+The F7 supplementary integration rerun is recorded in
+[evidence/f0/f7-integration-manifest.json](evidence/f0/f7-integration-manifest.json) and
+[evidence/f0/f7-integration-check.txt](evidence/f0/f7-integration-check.txt).
 No deployment evidence claimed.
 
 | ID | Owner | State | Exact evidence / next gate |
 |---|---|---|---|
-| F0 | F0 | core + combined gate passed; integration active | [d30973c](https://github.com/ogdakke/plasma/commit/d30973cacf739a988a46752901c72ffba738fb76); shared core/trace, 4 named kernel reports; combined `verification/check.sh` 412 exact model/helper/challenge declaration reports accepted, stored-evidence replay and independent challenge. |
+| F0 | F0 | core + combined gate passed; integration active | [d30973c](https://github.com/ogdakke/plasma/commit/d30973cacf739a988a46752901c72ffba738fb76); shared core/trace, 4 named kernel reports; combined `verification/check.sh` 505 exact model/helper/challenge declaration reports accepted, stored-evidence replay and independent challenge. |
 | F1 | F1 | integrated model proofs verified | [2c88ebd](https://github.com/ogdakke/plasma/commit/2c88ebd15174c29c41a8f57eda2eb01111000bed), `Spec/Leases.lean`, independent legal acceptance/denial guards, executable soundness/coverage, 36 general proofs + 19 named reachable controls. [F1 assumptions](F1/README.md); reviewed exact C2 rule. Product behavior not proved. New separate [SealedExpiry](F1/SealedExpiry.md) module ([77484e36](https://github.com/ogdakke/plasma/commit/77484e36b27c2ef8cf6ec342ad736cad0046972c)) has 65 named reports (46 general +19 reachable controls); exact C2 pin and arbitrary finite trace no-revival theorem when expiry commits. |
 | F2 | F2 | dependency model passed | [df3f3cf9](https://github.com/ogdakke/plasma/commit/df3f3cf9433f1004f4a8b28ab490c17b019b6616), constructive general finite path/acyclicity equivalence; both opposing-edit serializations reject second edge; readiness and per-task ready-event preservation; 61 named reports and 512/512 three-vertex graphs match independent short-cycle checker. [Assumptions](evidence/f2/README.md); native capture/refinement open. |
 | F3 | F12 agent | selected identity model passed | [81c0d9b](https://github.com/ogdakke/plasma/commit/81c0d9b58d221523e6b1fc996eb99b2a0570e4a8): 47 named reports and 47 strict witness controls; exact current delegated authority and selected get/search visible projection noninterference; [limits](tests/f3/README.md). C3 crypto/provider/actual A4/A5 implementation evidence separate. |
 | F4 | unassigned | queued | Authorized keyed retry, conflicting key, revision/tombstone, competing replies. H1/B2 real native fixtures exist but no replay witness yet. |
 | F5 | F5 | integrated model proofs verified | [a8a25a6](https://github.com/ogdakke/plasma/commit/a8a25a68ad39efdf5c443b906dd502bae76366c3), `Spec/Commit.lean`, 27 named proofs + accepted six/rejected sixteen independently authored model examples. [F5 assumptions](evidence/f5/README.md); actual commit/readback capture replay still open. |
 | F6 | F0 | bounded delivery model passed | Spec/Delivery.lean, 49 general +35 reachable named reports; independent scan/emit guards sound/complete, arbitrary finite no eligible unsent event crossed by acknowledged/issued cursor, FIFO queue order, capacity, current authorization, explicit cursor scope/floor boundaries, disconnect and duplicate replay; [scope](tests/f6/README.md). Fixed authoritative log snapshot; actual E1/E2/M6/F14 capture open. |
-| F7 | unassigned | queued | Conditional progress under fairness, counterexample when retention overtakes. |
+| F7 | F0 | standalone model proof, finite reference and integrated historical rerun passed | `Spec/Progress.lean`: productive enabledness, natural potential decrease, arbitrary stable suffix eventual persistence/delivery theorem under explicit weak fairness, optional bounded ticks; 37 reports and 648 finite cases/19,440 steps incl 214 expected stalls, six projected trace mutations rejected. [Limits](tests/f7/README.md); native E2/M6 and independent F16 review pending. |
 | F8 | unassigned | queued | Discovery authorization bundle, packaged skill bytes; wire interop separate. |
-| F9 | unassigned | queued | Blob staging/link/delete/cleanup; no previously issued read lifetime assumed. |
+| F9 | F12 agent | independent blob model, checker and integrated historical rerun passed | [d7bc011](https://github.com/ogdakke/plasma/commit/d7bc011fee237cd21de5dfb6107f95914212817b): 56 named reports, 58 strict oracle controls. One tracked immutable reservation and durable global reserved inventory, current C3/C4 supplied, stage/link atomic, verified ownership/unknown PUT/collision, unknown SQL/delete dispositions, no reassign/foreign read, retired reader IDs/lease and backup grace barrier. [Scope and assumptions](tests/f9/README.md); native O2 GC not implemented. |
 | F10 | F0, starter | actual sequential checker built | `Spec/LeaseReplay.lean`, `lease-replay`, four named theorem reports (legal initial, replay sound/complete, accepted witness legality), 10/10 independent expected inputs accepted/rejected as intended. Actual F12 claim witness accepted/mutant rejected against final merged F1. Separate v2 known-commit executable 12/12 controls: 9 independent held-out cases + 3 rule/pin/version; four legality and pin statements kernel checked. Separate exact generalized disposition witness checker seven named reports, 17/17 authored controls; actual F12 known v2 witnesses from two traces accepted; separate five-step actual B4 disposition explanatory candidate accepted (statement rollback and deferred FK COMMIT_UNKNOWN with readback unchanged, known seal/retry). Full cross-domain raw parser and v2 concurrent/interval search remain open. |
 | F11 | F11 | bounded checker + actual repository race replay passed | [49b514f](https://github.com/ogdakke/plasma/commit/49b514fa73b22e097bf0f000b14c81aa6e15b798), checked exact-once schedule coverage, real-time/barrier order and observable outcomes/readback, accepted witness legality; 13/13 controls incl actual overlapping two-process D1 CAS projected success/denial with assumed eligible fixture callers. Bound six invocations; algorithmic exhaustive search, not kernel completeness theorem; normalized capture assumptions explicit. [History review](History/README.md). |
 | F12 | F12 | native repository and B4 SQLite capture; partial replay | [f4c95a7](https://github.com/ogdakke/plasma/commit/f4c95a791b65db4c1c712e8e6a41313920a56402), not full service; actual D1+D3 native five scenarios plus isolated compiled comparator mutant, 6 traces/97 records valid envelope, actual single-claim derived witness accepted and expired-completion mutant rejected. Exact original [capture manifest](evidence/f12/manifest.json), [replay limitations/reproduction](Capture/SQLite/README.md). F11 actual overlapping CAS capture witness now passes; F5 crash replay/full-domain service event & auth still open. [d51a56f](https://github.com/ogdakke/plasma/commit/d51a56fdf055f9e26af27848eefb36e01218ef0b) actual B4 amended native SQLite 2 traces/52 records, both known-v2 sequential witnesses passed; exact legacy version mismatch and semantic retag rejected. [B4 capture](Capture/B4SQLite/README.md); final [e5752e2](https://github.com/ogdakke/plasma/commit/e5752e2ca81f3fbeba9744fb3a8a254d03b4f5b0) supplies separate actual 5-step disposition witness and unchanged raw traces. |
@@ -35,9 +41,9 @@ No deployment evidence claimed.
 ## Baseline reviewed assumptions
 
 - Lean 4.19.0 kernel commit 6caaee842e94. Successful Lake build, no external deps.
-  Combined audit has 412 exact named declaration reports (100 identified
+  Combined audit has 505 exact named declaration reports (100 identified
   declarations across the original model and example sources, including ten
-  independently discovered helpers; six F11, 25 F16, 65 new F1, four new known-commit F10, 13 amended F16 challenge, 61 F2, seven generalized disposition F10, 47 F3 and 84 F6), only standard `propext` and `Quot.sound` as specifically reviewed
+  independently discovered helpers; six F11, 25 F16, 65 new F1, four new known-commit F10, 13 amended F16 challenge, 61 F2, seven generalized disposition F10, 47 F3, 84 F6, 56 F9 and 37 F7), only standard `propext` and `Quot.sound` as specifically reviewed
   per named declaration in [proof-inventory.tsv](proof-inventory.tsv). Some
   declarations depend on no axioms. No custom axioms, admitted proofs,
   unchecked shortcuts. Names are not a quality score; the proof statements,
@@ -100,3 +106,22 @@ preserved as scope controls, not security exploits or successes of omitted
 proof obligations. Record exact product and verification revisions of
 subsequent replay and never convert these bounded results into a blanket
 statement that Plasma is formally verified.
+
+## Shared-revision release gate (fresh evidence, separate)
+
+The immutable main revision `1bfee608b5b6cfb2c111c038f51d2dd7d283d068`
+contains the historical verification subtree
+`44a26430be0526184efb27e689448f27c84aec15` (412 audited theorem reports).
+[CI run 52528983728](https://github.com/ogdakke/plasma/actions/runs/52528983728)
+passed its Lean verification job, but the overall run failed in the optimized
+native browser smoke (a detached reaction target while the message was being
+committed). The release gate is **not passed** by that CI run.
+
+The new [fresh gate](fresh/README.md) implements strict same-revision evidence
+joining, separate from the historical proof/regression gate: independent
+same-run artifact provenance; exact contract, runtime and model pins; raw
+capture/response/readback to reconstructed replay witness; independent control
+and mutant evidence. Its synthetic seam and 45 fail-closed controls pass.
+This is gate infrastructure only: production producer jobs, reviewed live
+normalizers and fresh release evidence are not yet registered. Mandatory
+unsupported/missing cases remain RED; no full refinement or release claim.

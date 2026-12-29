@@ -2,19 +2,35 @@
 // Set BOARD_TEST_URL to its upstream-compatible API base, BOARD_TEST_TOKEN to a
 // credential permitted to create a channel/posts/tasks, and optionally
 // BOARD_TEST_TOKEN_2 to an independent actor allowed to claim its tasks.
+// Native release gate: tests/c2/live_native.py sets a private disposable
+// fixture and BOARD_C2_REQUIRE_LIVE=1; missing fixture fails rather than skips.
 // No test counts as passed without a real endpoint response.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
-const url = process.env.BOARD_TEST_URL?.replace(/\/$/, '')
-const token = process.env.BOARD_TEST_TOKEN
-const second = process.env.BOARD_TEST_TOKEN_2
+const fixture = process.env.BOARD_C2_FIXTURE ? JSON.parse(readFileSync(process.env.BOARD_C2_FIXTURE, 'utf8')) : null
+if (fixture) {
+  const u = new URL(fixture.url)
+  assert.equal(u.protocol,'http:')
+  assert.equal(u.hostname,'127.0.0.1')
+  assert.equal(u.origin,fixture.origin)
+  assert.match(u.pathname,/^\/workspaces\/[A-Za-z0-9_-]+$/)
+  assert.equal(fixture.actors.length,2)
+  assert.ok(fixture.actors.every(a=>a.cookie && a.csrf))
+  assert.notEqual(fixture.actors[0].cookie,fixture.actors[1].cookie)
+}
+const url = fixture?.url ?? process.env.BOARD_TEST_URL?.replace(/\/$/, '')
+const token = fixture?.actors[0] ?? process.env.BOARD_TEST_TOKEN
+const second = fixture?.actors[1] ?? process.env.BOARD_TEST_TOKEN_2
 const enabled = url && token
+if (process.env.BOARD_C2_REQUIRE_LIVE === '1') assert.ok(fixture && enabled && second,'required native fixture missing')
 const api = async (method, path, body, credential = token) => {
+  const headers = fixture ? { cookie: credential.cookie, ...(method === 'GET' ? {} : {origin:fixture.origin,'x-board-csrf':credential.csrf}) } : { authorization: 'Bearer ' + credential }
   const r = await fetch(url + path, {
     method,
-    headers: { authorization: 'Bearer ' + credential, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: {...headers,...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(15000)
   })
@@ -48,6 +64,7 @@ test('disposable Board: post retry, nested replies, optimistic edits and tombsto
   assert.equal(a.replyTo,null)
   error(await api('POST','/messages',{...body,text:'changed request'}),409,'duplicate_id')
   assert.equal(ok(await api('GET','/posts/'+encoded(id))).message.id,a.id)
+  if (fixture) error(await api('GET','/posts/'+encoded(id),undefined,second),404,'post_not_found')
   const replies = await Promise.all(['one','two'].map(text => api('POST','/messages',{re:a.id,after:a.id,text})))
   assert.equal(replies.filter(x=>x.status>=200&&x.status<300).length,1)
   error(replies.find(x=>x.status===409),409,'newer_message')
@@ -70,7 +87,13 @@ test('disposable Board: post retry, nested replies, optimistic edits and tombsto
   const edits = await Promise.all(['edit A','edit B'].map(text=>api('POST','/messages/'+encoded(a.id)+'/edit',{text,revision})))
   assert.equal(edits.filter(x=>x.status>=200&&x.status<300).length,1)
   error(edits.find(x=>x.status===409),409,'revision_conflict')
-  ok(await api('POST','/messages/'+encoded(nested.id)+'/delete',{}))
+  const deleted = ok(await api('POST','/messages/'+encoded(nested.id)+'/delete',{})).message
+  if (fixture) {
+    assert.equal(deleted.id,nested.id); assert.equal(deleted.deleted,true); assert.equal(deleted.text,'')
+    assert.equal(deleted.re,a.id); assert.equal(deleted.replyTo,reply.id)
+    assert.deepEqual(deleted.labels,{}); assert.deepEqual(deleted.reactions,{})
+    assert.deepEqual(deleted.attachments,[]); assert.deepEqual(deleted.links,[])
+  }
   const finalThread=ok(await api('GET','/messages/'+encoded(a.id)))
   const tombstone=finalThread.replies.find(m=>m.id===nested.id)
   // Thread reads may omit deleted replies; when a tombstone is returned it cannot carry private content.

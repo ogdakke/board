@@ -1,0 +1,58 @@
+namespace board.events.log
+
+// Closed C8 registry for actual task producers. Minimal facts only.
+@derive(Copy,Eq,Show)
+pub enum TaskOp { Created, Ready, Claimed, Renewed, Released, Completed, Failed, Canceled, DependenciesChanged, Expired, Blocked, Unblocked, Reopened, Assigned }
+
+pub fn task_kind(op:TaskOp) -> str {
+    match op {
+        .Created=>"task.created", .Ready=>"task.ready", .Claimed=>"task.claimed",
+        .Renewed=>"task.renewed", .Released=>"task.released", .Completed=>"task.completed",
+        .Failed=>"task.failed", .Canceled=>"task.canceled", .DependenciesChanged=>"task.dependencies.changed",
+        .Expired=>"task.expired", .Blocked=>"task.blocked", .Unblocked=>"task.unblocked",
+        .Reopened=>"task.reopened", .Assigned=>"task.assigned",
+    }
+}
+
+pub fn append_task(scope:board.db.sqlite.Scope,op:TaskOp,id:str,actor_id:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+    if !token(event_id) || !safe_id(actor_id,256u64) || !safe_id(id,128u64) {fail Error.InvalidInput}
+    let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.Integrity}
+    let .Some(t)=board.db.sqlite.task(scope,id)? else {fail Error.Integrity}
+    if m.root_id is .Some(_) || m.deleted || m.version<1 || !safe_id(m.channel_id,128u64) {fail Error.Integrity}
+    let state=t.state
+    let valid=match op {
+        .Created=>state=="ready" || state=="waiting",
+        .Ready | .Released | .Expired | .Reopened => state=="ready",
+        .Claimed | .Renewed=>state=="claimed",
+        .Completed=>state=="completed", .Failed=>state=="failed", .Canceled=>state=="canceled",
+        .Blocked=>state=="blocked", .Unblocked=>state=="waiting" || state=="ready",
+        .DependenciesChanged=>state=="waiting" || state=="ready" || state=="blocked",
+        .Assigned=>state=="waiting" || state=="ready" || state=="claimed" || state=="blocked",
+    }
+    if !valid {fail Error.Integrity}
+    let data="{\"state\":\"$state\",\"version\":${m.version}}"
+    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+        event_id:event_id.clone(),kind:task_kind(op),channel_id:.Some(m.channel_id.clone()),actor_id:actor_id.clone(),
+        subject_type:"task",subject_id:id.clone(),data_json:data,policy_ref:m.channel_id.clone(),
+    })?
+}
+
+// B4 recipient-only task inbox signal. For system expiry, the exact internal
+// actor literal is permitted only at this producer with validated task/item
+// state and current visible recipient. No arbitrary request sender.
+pub fn append_task_inbox(scope:board.db.sqlite.Scope,recipient:str,id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(id,128u64) || version<1 {fail Error.InvalidInput}
+    if actor!="system:expiry" {
+        let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
+        if !author.active {fail Error.PermissionDenied}
+    }
+    let .Some(t)=board.db.sqlite.task(scope,id)? else {fail Error.Integrity}
+    let .Some(root)=board.db.sqlite.message(scope,id)? else {fail Error.Integrity}
+    let .Some(item)=board.db.sqlite.inbox_item(scope,recipient,id)? else {fail Error.Integrity}
+    if root.deleted || root.root_id.is_some() || t.root_message_id!=root.message_id || item.actor_id!=recipient || item.item_id!=id || item.root_id!=id || item.version!=version {fail Error.Integrity}
+    if board.db.sqlite.visible_actors(scope,root.channel_id,"id",recipient,"","",2i64)?.len()!=1u64 {fail Error.PermissionDenied}
+    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+        event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
+        subject_type:"inbox",subject_id:id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),
+    })?
+}

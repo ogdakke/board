@@ -1,0 +1,198 @@
+namespace board.db.postgres
+
+// Only trusted operator configuration. host is the TLS certificate name;
+// hostaddr is its already-resolved numeric IP to bound libpq's worker I/O.
+// No browser/client DSN, unverified TLS switch or automatic engine fallback.
+pub struct Config {
+    pub host:str,
+    pub hostaddr:str,
+    pub port:u32,
+    pub database:str,
+    pub user:str,
+    pub password:str,
+    pub tls_ca_file:str,
+    pub connect_ms:u32,
+    pub statement_ms:u32,
+    pub lock_ms:u32,
+    pub transaction_ms:u32,
+}
+
+shareable extern service Native {
+    fn open(host:[u8],addr:[u8],port:u32,db:[u8],user:[u8],password:[u8],ca:[u8],connect_ms:u32,statement_ms:u32,lock_ms:u32,tx_ms:u32,mut out:u64) -> i32 = "board_d2_open"
+    fn close(handle:u64) -> () = "board_d2_close"
+    fn begin(handle:u64,mode:i32,mut out:u64) -> i32 = "board_d2_begin"
+    fn end(handle:u64,id:u64,commit:i32) -> i32 = "board_d2_end"
+    fn run(handle:u64,id:u64,kind:i32,sql:[u8],params:[u8],mut affected:i64,mut frame:u64,mut frame_len:u64) -> i32 = "board_d2_run"
+    fn frame_copy(handle:u64,size:u64,mut out:[u8]) -> i32 = "board_d2_frame_copy"
+    fn frame_free(handle:u64) -> () = "board_d2_frame_free"
+}
+priv fn check(code:i32) fails {sql.Error} {
+    match code {
+        0=>(),
+        1=>fail sql.Error.Connection,
+        2=>fail sql.Error.Busy,
+        3=>fail sql.Error.Timeout,
+        4=>fail sql.Error.UniqueViolation,
+        5=>fail sql.Error.ForeignKeyViolation,
+        6=>fail sql.Error.Constraint,
+        7=>fail sql.Error.Syntax {at:0u64},
+        8=>fail sql.Error.Decode,
+        9=>fail sql.Error.Transaction,
+        10=>fail sql.Error.Usage,
+        _=>fail sql.Error.Internal,
+    }
+}
+priv fn open_handle(c:Config) -> u64 needs {Native} fails {sql.Error} {
+    let h=0u64
+    check(Native.open(c.host,c.hostaddr,c.port,c.database,c.user,c.password,c.tls_ca_file,c.connect_ms,c.statement_ms,c.lock_ms,c.transaction_ms,mut h))?
+    if h==0u64 {fail sql.Error.Internal}
+    h
+}
+priv fn frame_value(mut b:std.bytes.Bytes,tag:u8,payload:[u8]) fails {sql.Error} {
+    if payload.len()>4194304u64 || b.len()+payload.len()+5u64>4194304u64 {fail sql.Error.Usage}
+    b.push_byte(tag)
+    b.push_u32_le(payload.len().to_u32())
+    b.push_bytes(payload)
+}
+priv fn encode_parameters(params:[sql.Val]) -> std.bytes.Bytes fails {sql.Error} {
+    if params.len()>1024u64 {fail sql.Error.Usage}
+    let b=std.bytes.Bytes.with_capacity(128u64)
+    b.push_u32_le(params.len().to_u32())
+    for p in params {
+        match p {
+            .Null=>frame_value(mut b,0u8,b"")?,
+            .Bool(v)=>frame_value(mut b,1u8,if v {b"t"} else {b"f"})?,
+            .Int(v)=>{let s="${v}";frame_value(mut b,2u8,s)?},
+            .Real(v)=>{
+                if !v.is_finite() {fail sql.Error.Usage}
+                let s="${v}"
+                frame_value(mut b,3u8,s)?
+            },
+            .Text(v)=>frame_value(mut b,4u8,v)?,
+            .Bytes(v)=>frame_value(mut b,5u8,v.view_of())?,
+            .Ext {..}=>fail sql.Error.Usage,
+        }
+    }
+    b
+}
+priv fn read32(raw:[u8],mut at:u64) -> u64 fails {sql.Error} {
+    if at>raw.len() || raw.len()-at<4u64 {fail sql.Error.Decode}
+    let n=std.bytes.load_u32_le(raw,at).to_u64()
+    at+=4u64
+    n
+}
+priv fn decode_text(raw:[u8]) -> str fails {sql.Error} {
+    std.text.from_utf8_slice(raw) ?? fail sql.Error.Decode
+}
+priv fn decode_value(tag:u8,raw:[u8]) -> sql.Val fails {sql.Error} {
+    match tag {
+        0u8=>{if raw.len()!=0u64 {fail sql.Error.Decode};.Null},
+        1u8=>{if raw==b"t" {.Bool(true)} else if raw==b"f" {.Bool(false)} else {fail sql.Error.Decode}},
+        2u8=>.Int(try {std.num.parse_i64_bytes(raw)?} catch {_=>fail sql.Error.Decode}),
+        3u8=>{
+            let v=try {std.num.parse_f64_bytes(raw)?} catch {_=>fail sql.Error.Decode}
+            if !v.is_finite() {fail sql.Error.Decode}
+            .Real(v)
+        },
+        4u8=>.Text(decode_text(raw)?),
+        5u8=>sql.bytes(raw),
+        _=>fail sql.Error.Decode,
+    }
+}
+priv fn decode_rows(raw:[u8]) -> sql.Rows fails {sql.Error} {
+    let at=0u64
+    let nc=read32(raw,mut at)?
+    if nc>128u64 {fail sql.Error.Decode}
+    let columns:Vec<str>=Vec.with_capacity(nc)
+    for _ in 0u64..nc {
+        let n=read32(raw,mut at)?
+        if n>1024u64 || at>raw.len() || n>raw.len()-at {fail sql.Error.Decode}
+        columns.push(decode_text(raw[at..at+n])?)
+        at+=n
+    }
+    let count=read32(raw,mut at)?
+    if count>4096u64 {fail sql.Error.Decode}
+    let items:Vec<sql.Record>=Vec.with_capacity(count)
+    for _ in 0u64..count {
+        let vals:Vec<sql.Val>=Vec.with_capacity(nc)
+        for _ in 0u64..nc {
+            if at>=raw.len() {fail sql.Error.Decode}
+            let tag=raw[at]
+            at+=1u64
+            let n=read32(raw,mut at)?
+            if at>raw.len() || n>raw.len()-at {fail sql.Error.Decode}
+            vals.push(decode_value(tag,raw[at..at+n])?)
+            at+=n
+        }
+        items.push(sql.Record {vals})
+    }
+    if at!=raw.len() {fail sql.Error.Decode}
+    sql.Rows {columns,items}
+}
+priv fn run_handle(h:u64,tx:sql.TxScope,kind:sql.BatchKind,s:str,params:[sql.Val]) -> sql.BatchOut needs {Native} fails {sql.Error} {
+    let id=match tx {.Auto=>0u64,.In(id)=>{if id==0u64 {fail sql.Error.Usage};id}}
+    let mode:i32=if kind==.Exec {0} else {1}
+    let p=encode_parameters(params)?
+    let affected=0i64
+    let frame=0u64
+    let len=0u64
+    check(Native.run(h,id,mode,s,p.view_of(),mut affected,mut frame,mut len))?
+    if mode==0 {
+        if frame!=0u64 {Native.frame_free(frame);fail sql.Error.Internal}
+        return .Exec {changes:affected}
+    }
+    if frame==0u64 {fail sql.Error.Internal}
+    defer Native.frame_free(frame)
+    if len==0u64 || len>8388608u64 {fail sql.Error.Decode}
+    let b=std.bytes.Bytes.with_capacity(len)
+    b.resize(len,0u8)
+    check(Native.frame_copy(frame,len,mut b.slice_mut(0u64,len)))?
+    .Rows {rows:decode_rows(b.view_of())?}
+}
+
+// Each worker opens one physical verified connection per bounded layer scope.
+// Never share a layer across requests or pool poisoned connections. The native
+// backend does not cache prepared statements; stmt_id is deliberately ignored.
+priv fn close_handle(h:u64) needs {Native} {Native.close(h)}
+pub layer Open(c:Config):sql.Db needs {Native} fails {sql.Error} {
+    let handle:u64=open_handle(c)?
+    defer close_handle(handle)
+    fn dialect() -> sql.Dialect {.Postgres}
+    fn run(tx:sql.TxScope,kind:sql.BatchKind,s:str,params:[sql.Val],_stmt_id:u64) -> sql.BatchOut fails {sql.Error} {
+        run_handle(handle,tx,kind,s,params)?
+    }
+    // No ambiguous multi-statement script/autocommit. D3 applies each immutable
+    // statement with Db.run In(transaction) on the dedicated lock session.
+    fn exec_script(_s:str) fails {sql.Error} {fail sql.Error.Usage}
+    fn begin(mode:sql.TxMode) -> u64 fails {sql.Error} {
+        let m:i32=match mode {.ReadOnly=>1,.Deferred|.Immediate=>0,.Exclusive=>fail sql.Error.Usage}
+        let id=0u64
+        check(Native.begin(handle,m,mut id))?
+        if id==0u64 {fail sql.Error.Internal}
+        id
+    }
+    fn commit(id:u64) fails {sql.Error} {check(Native.end(handle,id,1))?}
+    fn rollback(id:u64) fails {sql.Error} {check(Native.end(handle,id,0))?}
+}
+
+// Fixed application namespace, not a caller-supplied advisory lock key.
+// Use a dedicated Open layer for the exclusive migration lock; hold a shared
+// lock on a separate dedicated live session for each serving process. Connection
+// loss invalidates readiness. D3 must check existing history before reporting
+// ready and coordinate compatible rollout.
+pub fn try_migration_lock(exclusive:bool) -> bool needs {sql.Db} fails {sql.Error} {
+    if sql.Db.dialect()!=.Postgres {fail sql.Error.Usage}
+    if exclusive {
+        sql.scalar<bool>("SELECT pg_try_advisory_lock(1112490322, 1)",[])?
+    } else {
+        sql.scalar<bool>("SELECT pg_try_advisory_lock_shared(1112490322, 1)",[])?
+    }
+}
+pub fn release_migration_lock(exclusive:bool) -> bool needs {sql.Db} fails {sql.Error} {
+    if sql.Db.dialect()!=.Postgres {fail sql.Error.Usage}
+    if exclusive {
+        sql.scalar<bool>("SELECT pg_advisory_unlock(1112490322, 1)",[])?
+    } else {
+        sql.scalar<bool>("SELECT pg_advisory_unlock_shared(1112490322, 1)",[])?
+    }
+}

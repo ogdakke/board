@@ -29,7 +29,7 @@ pub fn delegated_human_actor(scope:Scope,uid:str) -> Option<Actor> needs {sql.Db
 pub fn delegated_actor_binding(scope:Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> (bool,bool) needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     let total=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor_id")?
-    let matching=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor_id AND workspace_id=$ws AND owner_user_id IS $owner AND service_actor_id IS $service")?
+    let matching=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations WHERE actor_id=$actor_id AND workspace_id=$ws AND owner_user_id ${null_eq()} $owner AND service_actor_id ${null_eq()} $service")?
     (total>0i64,total==matching)
 }
 
@@ -37,4 +37,64 @@ pub fn delegated_service_single_workspace(scope:Scope,actor_id:str) -> bool need
     let ws=scope.workspace_id
     let n=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM service_identities WHERE actor_id=$actor_id AND workspace_id<>$ws")?
     n==0i64
+}
+
+// Borrow only from an already-held global writer (PG auth_clock FOR UPDATE)
+// or repeatable-read global snapshot. The caller first locks the actual
+// human credential, actor and user or has a trusted global code binding.
+// PG workspace rows lock before any membership, grant, channel or domain
+// mutation. The immutable global writer serializes cross-workspace bindings.
+@inline
+pub fn delegated_workspace<T>(g:GlobalScope,ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    if g.writable {lock_workspace(g.transaction_id,ws)?}
+    let now=sampled_clock(g.transaction_id,previous_clock(g.transaction_id,ws)?)?
+    let s=Scope{workspace_id:ws.clone(),transaction_id:g.transaction_id,now_ms:now,writable:g.writable,global_writable:g.writable,global_identity_stable:g.writable}
+    defer {let Scope{workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move s}
+    if g.writable {require_one(execute(s,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?)?}
+    body(s)?
+}
+
+// The global lock precedes every identity row lock. For credential revoke,
+// acquire both credential rows in sorted order FOR UPDATE before touching
+// the workspace; never upgrade a row lock while holding the workspace.
+priv fn delegated_lock_human(g:GlobalScope,verified:AuthLocks,target:Option<str>) needs {sql.Db} fails {sql.Error,Error} {
+    if !g.writable {fail sql.Error.Usage}
+    if !is_pg() {return}
+    let locks=verified.clone()
+    if target is .Some(cid) {
+        let exists=false
+        for c in locks.credential_ids {if c==cid {exists=true}}
+        if !exists {locks.credential_ids.push(cid.clone())}
+        let rr=rows(g.transaction_id,sql"SELECT credential_id FROM credentials WHERE credential_id IN ${sql.list(locks.credential_ids)} ORDER BY credential_id FOR UPDATE")?
+        if rr.items.len()!=locks.credential_ids.len() {fail sql.Error.NotFound}
+    }
+    lock_auth(g.transaction_id,locks)?
+}
+@inline
+pub fn delegated_write<T>(ws:str,locks:AuthLocks,target:Option<str>,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    let tx=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(tx)).ok()}}
+    check_writer(tx)?
+    lock_global_clock(tx)?
+    let global_now=global_clock(tx)?
+    require_one(statement(tx,sql"UPDATE auth_clock SET last_wall_ms=$global_now WHERE singleton=1")?)?
+    let g=GlobalScope{transaction_id:tx,now_ms:global_now,writable:true}
+    defer {let GlobalScope{transaction_id:_,now_ms:_,writable:_}=move g}
+    if target is .Some(cid) {
+        // Do not distinguish foreign from absent credential or take locks
+        // on an arbitrary unscoped ID. Actual grant/role is rechecked below.
+        let n=scalar<i64>(tx,sql"SELECT count(*) FROM credentials WHERE credential_id=$cid AND workspace_id=$ws AND kind IN ('board-access','local-cli')")?
+        if n!=1i64 {fail sql.Error.NotFound}
+    }
+    delegated_lock_human(g,locks,target)?
+    lock_workspace(tx,ws)?
+    let now=sampled_clock(tx,previous_clock(tx,ws)?)?
+    require_one(statement(tx,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?)?
+    let scope=Scope{workspace_id:ws.clone(),transaction_id:tx,now_ms:now,writable:true,global_writable:true,global_identity_stable:true}
+    defer {let Scope{workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move scope}
+    let result=body(scope)?
+    if (try sql.Db.commit(tx)).is_err() {fail Error.CommitUnknown}
+    closed=true
+    result
 }

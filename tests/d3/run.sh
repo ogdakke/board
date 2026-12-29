@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p "$scratch/src/db/migrate" "$scratch/src/db/sqlite"
-cp "$root"/src/db/migrate/* "$scratch/src/db/migrate/"
+cp "$root/src/db/migrate/migrate.blood" "$root/src/db/migrate/native.c" "$scratch/src/db/migrate/"
 cp "$root/src/db/sqlite/schema.blood" "$scratch/src/db/sqlite/"
 cp "$root/tests/d3/test_support.blood" "$scratch/src/db/migrate/"
 cp "$root/tests/d3/main.blood" "$scratch/src/"

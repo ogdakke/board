@@ -11,7 +11,7 @@ priv fn mutate_reaction(p:board.auth.accounts.Principal,request_id:str,ws:str,id
     if bytes.len==0u64 || bytes.len>128u64 {fail Error.InvalidRequest}
     for b in bytes {if b==0u8 {fail Error.InvalidRequest}}
     let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
+    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.events.log.WriteResult {
         let ctx=board.workspaces.browser_context(scope,p,request_id)?
         let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
         let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.MessageNotFound}

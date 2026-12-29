@@ -1,0 +1,777 @@
+namespace board.tasks
+
+// Browser-authorized native B4. A2 authenticates origin/CSRF before entry;
+// every current principal and object is resolved again in the D1 transaction.
+// No TaskView includes raw lease proof, its digest or a credential.
+@derive(Copy,Eq,Show)
+pub enum Error { InvalidRequest, InvalidNeeds, NotFound, AlreadyTask, TaskClaimed, TaskWaiting, TaskBlocked, TaskFinished, TaskAssigned, ClaimLost, Corrupt }
+
+@derive(std.Json)
+pub struct ClaimView {
+    pub actor:str,
+    pub until_ms:i64,
+}
+@derive(std.Json)
+pub struct TaskView {
+    pub id:str,
+    pub channel:str,
+    pub channel_id:str,
+    pub owner:str,
+    pub by:str,
+    pub assigned:Option<str>,
+    pub needs:Vec<str>,
+    pub state:str,
+    pub epoch:i64,
+    pub claim:Option<ClaimView>,
+    pub blocked:Option<str>,
+    pub result:Option<str>,
+    pub reason:Option<str>,
+    pub version:i64,
+    pub revision:i64,
+    pub created_ms:i64,
+    pub text:str,
+}
+@derive(std.Json)
+pub struct TaskPage {
+    pub tasks:Vec<TaskView>,
+    pub next_after:Option<TaskCursor>,
+}
+@derive(std.Json)
+pub struct TaskCursor { pub ms:i64, pub id:str }
+@derive(std.Json)
+pub struct ClaimResult {
+    pub task:TaskView,
+    // secret returned ONLY to successful current claim holder.
+    pub token:str,
+    pub epoch:i64,
+}
+@derive(std.Json)
+pub struct CreateResult {
+    pub task:TaskView,
+    pub replayed:bool,
+    pub claim:Option<ClaimResult>,
+}
+pub enum CreateTarget { New {channel:str,text:str}, Existing(str) }
+pub struct InitialClaim {pub lease_ms:i64,pub caller_token:Option<str>}
+pub enum Work { Renew(i64), Release, Complete(Option<str>), Fail(str), Block {reason:str,kind:Option<str>} }
+pub enum Manage { Assign(Option<str>), Needs(Vec<str>), Cancel(str), Block {reason:str,kind:Option<str>}, Unblock, Reopen }
+pub struct Filter {pub channel:Option<str>,pub state:str,pub owner:Option<str>,pub by:Option<str>,pub assigned:Option<str>}
+
+priv fn open(state:str) -> bool {state=="waiting" || state=="ready" || state=="claimed" || state=="blocked"}
+priv fn valid_id(s:str) -> bool {
+    let bs:[u8]=s
+    if bs.len==0u64 || bs.len>128u64 {return false}
+    for b in bs {if b==0u8 {return false}}
+    true
+}
+priv fn normalized_needs(ids:Vec<str>) -> Vec<str> fails {Error} {
+    if ids.len()>20u64 {fail Error.InvalidNeeds}
+    let sorted=ids.clone()
+    sorted.sort()
+    let last=""
+    for id in sorted {
+        if !valid_id(id) || id==last {fail Error.InvalidNeeds}
+        last=id.clone()
+    }
+    sorted
+}
+priv fn nonblank_units(s:str,limit:u64) -> bool {
+    let bs:[u8]=s
+    let units=0u64
+    let content=false
+    let cp=0u32
+    let left=0u8
+    for b in bs {
+        if b==0u8 {return false}
+        if b<128u8 {cp=b.to_u32();left=0u8;units+=1u64}
+        else if b>=240u8 {cp=(b&7u8).to_u32();left=3u8;units+=2u64}
+        else if b>=224u8 {cp=(b&15u8).to_u32();left=2u8;units+=1u64}
+        else if b>=192u8 {cp=(b&31u8).to_u32();left=1u8;units+=1u64}
+        else {cp=cp*64u32+(b&63u8).to_u32();left-=1u8}
+        if units>limit {return false}
+        if left==0u8 {
+            let white=cp==32u32 || (cp>=9u32 && cp<=13u32) || cp==133u32 || cp==160u32 || cp==5760u32 || (cp>=8192u32 && cp<=8202u32) || cp==8232u32 || cp==8233u32 || cp==8239u32 || cp==8287u32 || cp==12288u32 || cp==65279u32
+            if !white {content=true}
+        }
+    }
+    content
+}
+priv fn valid_detail(s:str) -> bool {nonblank_units(s,1000u64)}
+priv fn validate_text(s:str) fails {Error} {
+    if !nonblank_units(s,10000u64) {fail Error.InvalidRequest}
+}
+priv fn message(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,sql.Error} {
+    if !valid_id(id) {fail Error.InvalidRequest}
+    let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.NotFound}
+    if m.root_id is .Some(_) || m.deleted {fail Error.NotFound}
+    m
+}
+priv fn task(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Task needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(t)=board.db.sqlite.task(scope,id)? else {fail Error.NotFound}
+    t
+}
+priv fn target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+    let .Some(principal)=ctx.principal else {fail Error.Corrupt}
+    let t=if principal.kind==board.auth.policy.PrincipalKind.Human {board.workspaces.channel_target(scope,ctx,ch)?} else {
+        try {board.auth.agents.channel_target(scope,ctx,m.channel_id)?} catch {
+            board.auth.agents.Error.NotFound=>fail Error.NotFound,
+            board.auth.agents.Error.AuthRequired | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.InvalidCredential=>fail Error.NotFound,
+            board.auth.agents.Error.InvalidInput | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.agents.Error.ExpiredCredential=>fail Error.Corrupt,
+            _=>?,
+        }
+    }
+    t.object_id=.Some(m.message_id.clone())
+    t.owner_actor_id=.Some(m.actor_id.clone())
+    t
+}
+priv fn task_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,t:board.db.sqlite.Task,proof_verified:bool) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+    let x=target(scope,ctx,m)?
+    let lease:Option<board.auth.policy.Lease>=if t.state=="claimed" {
+        let .Some(actor)=t.claim_actor_id else {fail Error.Corrupt}
+        let .Some(until)=t.claim_until_ms else {fail Error.Corrupt}
+        .Some(board.auth.policy.Lease {actor_id:actor.clone(),epoch:t.epoch,until:until,proof_verified})
+    } else {.None}
+    x.task=.Some(board.auth.policy.TaskAccess {owner_user_id:t.owner_user_id.clone(),assigned_actor_id:t.assigned_actor_id.clone(),state:t.state.clone(),lease})
+    x.owner_user_id=.Some(t.owner_user_id.clone())
+    x
+}
+priv fn read_access(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,t:board.db.sqlite.Task) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    board.workspaces.consume(ctx,"task.read",task_target(scope,ctx,m,t,false)?)?
+}
+priv fn check_assignment(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,id:Option<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if id is .Some(actor_id) {
+        board.db.sqlite.require_global_identity_stability(scope)?
+        let .Some(a)=board.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.InvalidRequest}
+        if !a.active {fail Error.InvalidRequest}
+        let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+        if a.kind=="human" {
+            let .Some(uid)=a.user_id else {fail Error.InvalidRequest}
+            if !board.db.sqlite.auth_user_active(scope,uid)? {fail Error.InvalidRequest}
+            let .Some(mem)=board.db.sqlite.membership(scope,uid)? else {fail Error.InvalidRequest}
+            if !mem.active || mem.role=="viewer" {fail Error.InvalidRequest}
+            if ch.visibility=="restricted" && !board.db.sqlite.channel_access(scope,m.channel_id,actor_id)? {fail Error.InvalidRequest}
+            return
+        }
+        // A4 computes current role-bounded effective scope; actor must have
+        // some active exact-workspace grant allowing this exact channel.
+        if a.kind!="agent" && a.kind!="service" {fail Error.InvalidRequest}
+        for row in board.db.sqlite.active_task_grants(scope,actor_id)? {
+            let snap=try {board.auth.agents.current_grant(scope,row.grant_id)?} catch {
+                board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.ExpiredCredential=>continue,
+                board.auth.agents.Error.NotFound | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict=>fail Error.Corrupt,
+                _=>?,
+            }
+            if snap.actor_id!=actor_id {fail Error.Corrupt}
+            let has_work=false
+            let has_read=false
+            for sc in snap.scopes {if sc=="task:work" {has_work=true};if sc=="task:read" {has_read=true}}
+            if !has_work || !has_read {continue}
+            if snap.channel_ids is .Some(ids) {
+                let allowed=false
+                for c in ids {if c==m.channel_id {allowed=true}}
+                if !allowed {continue}
+            }
+            if ch.visibility=="restricted" {
+                let allowed=if a.kind=="agent" {
+                    let .Some(uid)=snap.on_behalf_of_user_id else {fail Error.Corrupt}
+                    let .Some(h)=board.db.sqlite.delegated_human_actor(scope,uid)? else {continue}
+                    h.active && board.db.sqlite.channel_access(scope,m.channel_id,h.actor_id)?
+                } else {board.db.sqlite.channel_access(scope,m.channel_id,actor_id)?}
+                if !allowed {continue}
+            }
+            return
+        }
+        fail Error.InvalidRequest
+    }
+}
+priv fn confirm_dependencies(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,needs_ids:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    for dep in needs_ids {
+        if dep==id {fail Error.InvalidNeeds}
+        let m=message(scope,dep)?
+        let t=task(scope,dep)?
+        let _=read_access(scope,ctx,m,t)?
+        if t.state=="canceled" {fail Error.InvalidNeeds}
+    }
+}
+priv fn set_edges(scope:board.db.sqlite.Scope,id:str,needs_ids:Vec<str>) -> bool needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let changed=false
+    let current=board.db.sqlite.dependencies(scope,id)?
+    for old in current {
+        let keep=false
+        for n in needs_ids {if n==old.depends_on_id {keep=true}}
+        if !keep {if !board.db.sqlite.remove_dependency(scope,id,old.depends_on_id)? {fail Error.Corrupt};changed=true}
+    }
+    for n in needs_ids {
+        let added=try {board.db.sqlite.add_dependency(scope,id,n)?} catch {
+            board.db.sqlite.Error.InvalidInput=>fail Error.InvalidNeeds,
+            sql.Error.NotFound=>fail Error.InvalidNeeds,
+            _=>?,
+        }
+        if added {changed=true}
+    }
+    changed
+}
+priv fn view(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str) -> TaskView needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    let m=message(scope,id)?
+    let t=task(scope,id)?
+    let _=read_access(scope,ctx,m,t)?
+    let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
+    let deps:Vec<str>=[]
+    for dep in board.db.sqlite.dependencies(scope,id)? {
+        // A later channel revocation must not expose hidden prerequisite IDs.
+        if board.db.sqlite.message(scope,dep.depends_on_id)? is .Some(dm) {
+            if !dm.deleted {
+                if board.db.sqlite.task(scope,dep.depends_on_id)? is .Some(dt) {
+                    let dtgt=task_target(scope,ctx,dm,dt,false)?
+                    if board.auth.policy.authorize(ctx,"task.read",dtgt) is .Allowed(permit) {
+                        let .Some(binding)=board.auth.policy.request_binding(ctx,"task.read",dtgt) else {fail Error.Corrupt}
+                        if board.auth.policy.consume_permit(move permit,binding).is_none() {fail Error.Corrupt}
+                        deps.push(dep.depends_on_id.clone())
+                    }
+                }
+            }
+        }
+    }
+    let claim:Option<ClaimView>=if t.state=="claimed" {
+        let .Some(actor)=t.claim_actor_id else {fail Error.Corrupt}
+        let .Some(until)=t.claim_until_ms else {fail Error.Corrupt}
+        if until>board.db.sqlite.clock_ms(scope) {.Some(ClaimView {actor:actor.clone(),until_ms:until})} else {.None}
+    } else {.None}
+    TaskView {id:id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),owner:t.owner_user_id.clone(),by:t.by_actor_id.clone(),assigned:t.assigned_actor_id.clone(),needs:deps,
+        state:if t.state=="claimed" && claim.is_none() {"ready"} else {t.state.clone()},epoch:t.epoch,claim,blocked:t.blocked_kind.clone(),result:t.result.clone(),reason:t.reason.clone(),
+        version:m.version,revision:m.revision,created_ms:m.created_ms,text:m.text.clone()}
+}
+// Update the task-specific unread indicator without overwriting existing
+// mention/thread unread data. A stale/hidden assignment never receives new
+// notification and must not break dependency completion.
+priv fn task_badge(scope:board.db.sqlite.Scope,id:str,recipient:str,actor:str,badge:Option<str>) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    board.db.sqlite.require_global_identity_stability(scope)?
+    let m=message(scope,id)?
+    if board.db.sqlite.visible_actors(scope,m.channel_id,"id",recipient,"","",2i64)?.len()!=1u64 {return}
+    let now=board.db.sqlite.clock_ms(scope)
+    let at=if m.created_ms>now {m.created_ms} else {now}
+    let version=1i64
+    if board.db.sqlite.inbox_item(scope,recipient,id)? is .Some(old) {
+        if old.root_id!=id || old.reply_id.is_some() || old.version>=9223372036854775807 {fail Error.Corrupt}
+        if badge.is_none() && old.unread_task.is_none() {return}
+        let reasons=try {std.json.decode<Vec<str>>(old.reasons_json)?} catch {_=>fail Error.Corrupt}
+        let has=false
+        for reason in reasons {if reason=="task" {has=true}}
+        if !has && badge.is_some() {reasons.push("task")}
+        let next=old.clone()
+        next.reasons_json=std.json.encode(reasons)
+        next.unread_task=badge.clone()
+        if badge.is_some() {next.snoozed_until_ms=.None;next.at_ms=at}
+        if !board.db.sqlite.update_inbox(scope,next)? {fail Error.Corrupt}
+        version=old.version+1i64
+    } else {
+        if badge.is_none() {return}
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem{actor_id:recipient.clone(),item_id:id.clone(),root_id:id.clone(),reply_id:.None,reasons_json:"[\"task\"]",unread_from:.None,unread_count:0i64,unread_task:badge.clone(),snoozed_until_ms:.None,at_ms:at,version:1i64})?
+    }
+    let _=board.events.log.append_task_inbox(scope,recipient,id,version,actor,board.auth.trust.new_token()?)?
+}
+priv fn emit(scope:board.db.sqlite.Scope,op:board.events.log.TaskOp,id:str,actor:str,touch:bool) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    let m=message(scope,id)?
+    let t=task(scope,id)?
+    let _=board.db.sqlite.set_label(scope,id,"board.task",t.state)?
+    if touch {if !board.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}}
+    let _=board.events.log.append_task(scope,op,id,actor,board.auth.trust.new_token()?)?
+    if op==.Created || op==.Assigned {
+        if t.assigned_actor_id is .Some(recipient) {task_badge(scope,id,recipient,actor,.Some("assigned"))?}
+    } else if op==.Ready || op==.Expired {
+        let recipient=t.assigned_actor_id??t.by_actor_id
+        if recipient!=actor {task_badge(scope,id,recipient,actor,.Some("ready"))?}
+    } else if op==.Completed || op==.Failed || op==.Canceled {
+        let recipient=t.assigned_actor_id??t.by_actor_id
+        task_badge(scope,id,recipient,actor,.None)?
+    }
+}
+priv fn expire_if_needed(scope:board.db.sqlite.Scope,id:str,actor:str) -> bool needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+    if old.state=="claimed" && (old.claim_until_ms ?? fail Error.Corrupt)<=board.db.sqlite.clock_ms(scope) {
+        if !board.db.sqlite.expire_claim(scope,id,old)? {fail Error.ClaimLost}
+        emit(scope,.Expired,id,actor,true)?
+        return true
+    }
+    false
+}
+
+pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+    create_with_claim(p,request_id,ws,which,needs_ids,assigned,key,.None)?
+}
+
+pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+    let deps=normalized_needs(needs_ids)?
+    let id=match which {.New{channel:_,text:_}=>board.auth.trust.new_token()?,.Existing(old)=>old.clone()}
+    let thread=board.auth.trust.new_token()?
+    let initial_token:Option<str>=if initial is .Some(i) {
+        if i.lease_ms<30000 || i.lease_ms>3600000 {fail Error.InvalidRequest}
+        .Some(i.caller_token.clone()??board.auth.trust.new_token()?)
+    } else {.None}
+    // Normalize explicit token by digest; generated proof is not part of the
+    // requested idempotency key and cannot change the retry digest.
+    let requested_claim=if initial is .Some(i) {
+        let d=if i.caller_token is .Some(t) {board.auth.trust.token_digest(t)?} else {""}
+        let claim_fields:Vec<str>=[std.json.encode(i.lease_ms),d]
+        std.json.encode(claim_fields)
+    } else {""}
+    let fields:Vec<str>=match which {.New{channel,text}=>["task.create","new",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned),requested_claim.clone()],.Existing(old)=>["task.create","existing",old.clone(),std.json.encode(deps),std.json.encode(assigned),requested_claim.clone()]}
+    let idem:Option<board.events.log.IdempotencyKey>=match key {
+        .Some(k)=>.Some(board.events.log.IdempotencyKey {key:k.clone(),digest:board.auth.trust.sha256(std.json.encode(fields))?}),
+        .None=>.None,
+    }
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> CreateResult {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let a=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        // Own post.create replay namespace, with current task visibility.
+        // For existing root create, no message.created event; use same key
+        // validation as creation plan via trusted helper (see below).
+        if idem is .Some(k) {
+            if board.db.sqlite.idempotency(scope,a.actor_id,"post.create",k.key)? is .Some(old) {
+                if old.request_digest!=k.digest {fail board.events.log.Error.DuplicateId}
+                return CreateResult {task:view(scope,ctx,old.result_ref)?,replayed:true,claim:.None}
+            }
+        }
+        confirm_dependencies(scope,ctx,id,deps)?
+        match which {
+            .New{channel,text}=>{
+                validate_text(text)?
+                let ch=board.workspaces.authorize_channel(scope,p,request_id,channel,"task.create")?
+                let _=board.workspaces.consume(ctx,"message.create",board.workspaces.channel_target(scope,ctx,ch.channel)?)?
+                let .Proceed(plan)=board.events.log.begin_message(scope,.Created,id,idem,ch.actor.actor_id)? else {fail Error.Corrupt}
+                let prepared=board.interactions.prepare_mentions(text)?
+                let resolved=board.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared)?
+                validate_text(resolved.text)?
+                board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
+                board.db.sqlite.put_search(scope,id,board.messages.literal_terms(resolved.text)?)?
+                let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
+                let _=board.events.log.finish_message(scope,plan,true,board.auth.trust.new_token()?)?
+                board.interactions.append_mention_events(scope,ch.actor.actor_id,changes,prepared)?
+            },
+            .Existing(_)=>{
+                let m=message(scope,id)?
+                let t=target(scope,ctx,m)?
+                let _=board.workspaces.consume(ctx,"task.create",t)?
+                let op=if m.actor_id==p.actor_id {"message.edit_self"} else {"message.moderate"}
+                let _=board.workspaces.consume(ctx,op,t)?
+                if board.db.sqlite.task(scope,id)? is .Some(_) {fail Error.AlreadyTask}
+                if idem is .Some(k) {
+                    let bs:[u8]=k.key
+                    let count=0u64
+                    for b in bs {if b==0u8 {fail Error.InvalidRequest};if b<128u8 || b>=192u8 {count+=1u64}}
+                    if count==0u64 || count>200u64 {fail Error.InvalidRequest}
+                    board.db.sqlite.insert_idempotency(scope,a.actor_id,"post.create",k.key,board.db.sqlite.Idempotency {request_digest:k.digest.clone(),result_ref:id.clone()})?
+                }
+            },
+        }
+        let m=message(scope,id)?
+        check_assignment(scope,m,assigned)?
+        board.db.sqlite.insert_task(scope,id,p.user_id,a.actor_id,"waiting",assigned)?
+        let _=set_edges(scope,id,deps)?
+        if board.db.sqlite.dependencies_complete(scope,id)? {
+            if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {fail Error.Corrupt}
+        }
+        emit(scope,.Created,id,a.actor_id,which is .Existing(_))?
+        if initial is .Some(i) {
+            let token=initial_token??fail Error.Corrupt
+            let proof=prepare_claim(scope,ctx,id,token,board.auth.trust.token_digest(token)?,i.lease_ms)?
+            return CreateResult {task:proof.task.clone(),replayed:false,claim:.Some(proof)}
+        }
+        CreateResult {task:view(scope,ctx,id)?,replayed:false,claim:.None}
+    })?
+}
+
+priv fn prepare_claim(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,token:str,digest:str,lease_ms:i64) -> ClaimResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let m=message(scope,id)?
+    let t=task(scope,id)?
+    let a=read_access(scope,ctx,m,t)?
+    let .Some(principal)=ctx.principal else {fail Error.Corrupt}
+    let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+    if t.state=="claimed" && (t.claim_until_ms ?? fail Error.Corrupt)>board.db.sqlite.clock_ms(scope) {
+        if t.claim_actor_id==.Some(principal.actor_id.clone()) && board.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {
+            let _=board.workspaces.consume(ctx,"task.renew",task_target(scope,ctx,m,t,true)?)?
+            return ClaimResult {task:view(scope,ctx,id)?,token:token.clone(),epoch:t.epoch}
+        }
+        fail Error.TaskClaimed
+    }
+    if t.state=="waiting" {fail Error.TaskWaiting}
+    if t.state=="blocked" {fail Error.TaskBlocked}
+    if !open(t.state) {fail Error.TaskFinished}
+    if t.assigned_actor_id is .Some(assign) {if assign!=principal.actor_id {fail Error.TaskAssigned}}
+    let _=board.workspaces.consume(ctx,"task.claim",task_target(scope,ctx,m,t,false)?)?
+    let _=expire_if_needed(scope,id,a.actor_id)?
+    let .Some(claimable)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+    if !board.db.sqlite.claim(scope,id,claimable,a.actor_id,digest,lease_ms)? {fail Error.TaskClaimed}
+    emit(scope,.Claimed,id,a.actor_id,true)?
+    let v=view(scope,ctx,id)?
+    let epoch=v.epoch
+    ClaimResult {task:v,token:token.clone(),epoch:epoch}
+}
+
+pub fn claim(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,lease_ms:i64,caller_token:Option<str>) -> ClaimResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
+    let token=caller_token ?? board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> ClaimResult {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        prepare_claim(scope,ctx,id,token,digest,lease_ms)?
+    })?
+}
+
+// Recalculate all dependents in the same writer. Keyset bounded batches, no
+// hard ceiling that silently suppresses a task.ready transition.
+priv fn wake_dependents(scope:board.db.sqlite.Scope,id:str,actor:str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    let after=""
+    while true {
+        let rows=board.db.sqlite.dependents(scope,id,after,100i64)?
+        for dep in rows {
+            let t=task(scope,dep.task_id)?
+            if t.state=="waiting" && board.db.sqlite.dependencies_complete(scope,dep.task_id)? {
+                if !board.db.sqlite.set_task_state(scope,dep.task_id,"waiting",t.epoch,"ready",.None,.None)? {fail Error.Corrupt}
+                emit(scope,.Ready,dep.task_id,actor,true)?
+            }
+            after=dep.task_id.clone()
+        }
+        if rows.len()<100u64 {break}
+    }
+}
+enum WorkOutcome { Done(TaskView), Expired }
+
+priv fn work_outcome(out:WorkOutcome) -> TaskView fails {Error} {
+    match out {.Done(v)=>v.clone(),.Expired=>fail Error.ClaimLost}
+}
+
+priv fn validate_work(action:Work) fails {Error} {
+    match action {
+        .Renew(ms)=>{if ms<30000 || ms>3600000 {fail Error.InvalidRequest}},
+        .Complete(res)=>{if res is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}},
+        .Fail(r)=>{if !valid_detail(r) {fail Error.InvalidRequest}},
+        .Block{reason,kind}=>{
+            if !valid_detail(reason) {fail Error.InvalidRequest}
+            if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
+        },
+        .Release=>{},
+    }
+}
+
+// A3 receives the actual latest same-transaction CAS clock, not a caller
+// timestamp. Revalidate exact proof state and use a disjoint expiry permit.
+priv fn seal_work_expiry(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,t:board.db.sqlite.Task,old:board.db.sqlite.LeaseProof,now:i64) -> WorkOutcome needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let .Some(until)=old.claim_until_ms else {fail Error.Corrupt}
+    if now<until {fail Error.ClaimLost}
+    let .Some(current)=board.db.sqlite.lease_proof(scope,m.message_id)? else {fail Error.Corrupt}
+    if current.state!="claimed" || current.epoch!=old.epoch || current.claim_actor_id!=old.claim_actor_id || current.claim_token_digest!=old.claim_token_digest || current.claim_until_ms!=old.claim_until_ms {fail Error.ClaimLost}
+    let fresh=ctx.clone()
+    fresh.now=now
+    let _=board.workspaces.consume(fresh,"task.observe_expiry",task_target(scope,fresh,m,t,true)?)?
+    if !board.db.sqlite.expire_claim(scope,m.message_id,old)? {fail Error.Corrupt}
+    emit(scope,.Expired,m.message_id,"system:expiry",true)?
+    // Only the transaction commit can turn this value into a definitive
+    // outward denial. A failed event or commit is not claim_lost.
+    .Expired
+}
+
+priv fn perform_work(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,epoch:i64,digest:str,action:Work) -> WorkOutcome needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+        let m=message(scope,id)?
+        let t=task(scope,id)?
+        let a=read_access(scope,ctx,m,t)?
+        let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+        if t.state!="claimed" || old.epoch!=epoch || old.claim_actor_id!=.Some(a.actor_id.clone()) || !board.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {fail Error.ClaimLost}
+        validate_work(action)?
+        let .Some(until)=old.claim_until_ms else {fail Error.Corrupt}
+        if until<=board.db.sqlite.clock_ms(scope) {
+            return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.clock_ms(scope))?
+        }
+        let op=match action {.Renew(_)=>"task.renew",.Release=>"task.release",.Complete(_)=>"task.complete",.Fail(_)=>"task.fail",.Block{reason:_,kind:_}=>"task.block_claimed"}
+        let _=board.workspaces.consume(ctx,op,task_target(scope,ctx,m,t,true)?)?
+        if action is .Renew(ms) {
+            if ms<30000 || ms>3600000 {fail Error.InvalidRequest}
+            if !board.db.sqlite.renew_claim(scope,id,old,a.actor_id,digest,ms)? {
+                // D1 re-samples immediately before CAS. The deadline may
+                // have crossed since the initial scope decision time.
+                return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.head(scope)?.last_wall_ms)?
+            }
+            let next=task(scope,id)?
+            if next.claim_until_ms!=old.claim_until_ms {emit(scope,.Renewed,id,a.actor_id,true)?}
+        } else {
+            let state=match action {.Release=>"ready",.Complete(_)=>"completed",.Fail(_)=>"failed",.Block{reason:_,kind:_}=>"blocked",_=>""}
+            let result:Option<str>=match action {.Complete(res)=>res.clone(),_=>.None}
+            let reason:Option<str>=match action {.Fail(msg)=>.Some(msg.clone()),.Block{reason,kind:_}=>.Some(reason.clone()),_=>.None}
+            if result is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}
+            if reason is .Some(r) {if !valid_detail(r) {fail Error.InvalidRequest}}
+            if !board.db.sqlite.finish_claim(scope,id,old,a.actor_id,digest,state,result,reason)? {
+                return seal_work_expiry(scope,ctx,m,t,old,board.db.sqlite.head(scope)?.last_wall_ms)?
+            }
+            if action is .Block{reason:_,kind} {
+                if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
+                if !board.db.sqlite.set_task_blocked_kind(scope,id,kind)? {fail Error.Corrupt}
+            }
+            let ev:board.events.log.TaskOp=match action {.Release=>.Released,.Complete(_)=>.Completed,.Fail(_)=>.Failed,.Block{reason:_,kind:_}=>.Blocked,_=>.Released}
+            emit(scope,ev,id,a.actor_id,true)?
+            if state=="completed" {wake_dependents(scope,id,a.actor_id)?}
+        }
+        .Done(view(scope,ctx,id)?)
+}
+
+pub fn work(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,epoch:i64,token:str,action:Work) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if epoch<1 {fail Error.ClaimLost}
+    let digest=try {board.auth.trust.token_digest(token)?} catch {_=>fail Error.ClaimLost}
+    let outcome=board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> WorkOutcome {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        perform_work(scope,ctx,id,epoch,digest,action)?
+    })?
+    work_outcome(outcome)?
+}
+
+pub fn manage(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,action:Manage) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> TaskView {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let m=message(scope,id)?
+        let t=task(scope,id)?
+        let _=read_access(scope,ctx,m,t)?
+        let op=match action {.Assign(_)=>"task.assign",.Needs(_)=>"task.dependency.edit",.Cancel(_)=>"task.cancel",.Block{reason:_,kind:_}=>"task.block",.Unblock=>"task.unblock",.Reopen=>"task.reopen"}
+        let a=board.workspaces.consume(ctx,op,task_target(scope,ctx,m,t,false)?)?
+        let _=expire_if_needed(scope,id,a.actor_id)?
+        let t=task(scope,id)?
+        match action {
+            .Assign(assigned)=>{
+                if !open(t.state) {fail Error.TaskFinished}
+                check_assignment(scope,m,assigned)?
+                if t.assigned_actor_id!=assigned {
+                    if !board.db.sqlite.assign_task(scope,id,t.epoch,t.assigned_actor_id,assigned)? {fail Error.Corrupt}
+                    if t.assigned_actor_id is .Some(previous) {task_badge(scope,id,previous,a.actor_id,.None)?}
+                    emit(scope,.Assigned,id,a.actor_id,true)?
+                }
+            },
+            .Needs(ids)=>{
+                if !open(t.state) {fail Error.TaskFinished}
+                if t.state=="claimed" {fail Error.TaskClaimed}
+                let deps=normalized_needs(ids)?
+                confirm_dependencies(scope,ctx,id,deps)?
+                if set_edges(scope,id,deps)? {
+                    let next=if t.state=="blocked" {"blocked"} else {if board.db.sqlite.dependencies_complete(scope,id)? {"ready"} else {"waiting"}}
+                    if t.state!=next {
+                        if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,next,.None,.None)? {fail Error.Corrupt}
+                    }
+                    emit(scope,.DependenciesChanged,id,a.actor_id,true)?
+                    if t.state=="waiting" && next=="ready" {emit(scope,.Ready,id,a.actor_id,false)?}
+                }
+            },
+            .Cancel(reason)=>{
+                if !valid_detail(reason) {fail Error.InvalidRequest}
+                if t.state=="completed" || t.state=="canceled" {fail Error.TaskFinished}
+                if t.state=="claimed" {
+                    let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+                    if !board.db.sqlite.fence_claim(scope,id,old,"canceled",.Some(reason.clone()))? {fail Error.ClaimLost}
+                } else {
+                    if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"canceled",.Some(reason.clone()),.None)? {fail Error.Corrupt}
+                }
+                emit(scope,.Canceled,id,a.actor_id,true)?
+            },
+            .Block{reason,kind}=>{
+                if !valid_detail(reason) {fail Error.InvalidRequest}
+                if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
+                if t.state=="claimed" {fail Error.TaskClaimed}
+                if t.state!="waiting" && t.state!="ready" {fail Error.TaskFinished}
+                if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"blocked",.Some(reason.clone()),kind.clone())? {fail Error.Corrupt}
+                emit(scope,.Blocked,id,a.actor_id,true)?
+            },
+            .Unblock=>{
+                if !open(t.state) {fail Error.TaskFinished}
+                if t.state=="blocked" {
+                    let next=if board.db.sqlite.dependencies_complete(scope,id)? {"ready"} else {"waiting"}
+                    if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,next,.None,.None)? {fail Error.Corrupt}
+                    emit(scope,.Unblocked,id,a.actor_id,true)?
+                    if next=="ready" {emit(scope,.Ready,id,a.actor_id,false)?}
+                }
+            },
+            .Reopen=>{
+                if t.state=="completed" || t.state=="canceled" {fail Error.TaskFinished}
+                if t.state=="failed" {
+                    if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"ready",.None,.None)? {fail Error.Corrupt}
+                    emit(scope,.Reopened,id,a.actor_id,true)?
+                    emit(scope,.Ready,id,a.actor_id,false)?
+                }
+            },
+        }
+        view(scope,ctx,id)?
+    })?
+}
+pub fn read(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str) -> TaskView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> TaskView {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        view(scope,ctx,id)?
+    })?
+}
+priv fn require_task_scope(ctx:board.auth.policy.AuthContext,required:str,working:bool) fails {board.auth.policy.AuthError} {
+    let .Some(p)=ctx.principal else {fail board.auth.policy.AuthError.AuthRequired}
+    let allowed=false
+    for scope in p.scopes {if scope==required {allowed=true}}
+    if !allowed {fail board.auth.policy.AuthError.Forbidden}
+    if working {
+        let .Some(m)=ctx.membership else {fail board.auth.policy.AuthError.Forbidden}
+        if !m.active || m.role=="viewer" {fail board.auth.policy.AuthError.Forbidden}
+    }
+}
+// Called only from the same authoritative read Scope by B2 summary adapter.
+pub fn list_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,filter:Filter,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 || (filter.state!="all" && filter.state!="open" && !open(filter.state) && filter.state!="completed" && filter.state!="failed" && filter.state!="canceled") {fail Error.InvalidRequest}
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        require_task_scope(ctx,"task:read",false)?
+        let channel=if filter.channel is .Some(path) {board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}
+        let cursor=after ?? TaskCursor{ms:-1,id:""}
+        let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,channel,filter.state,filter.owner??"",filter.by??"",filter.assigned??"",board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit)?
+        let tasks:Vec<TaskView>=[]
+        let next:Option<TaskCursor>=.None
+        for row in rows {
+            tasks.push(view(scope,ctx,row.root_message_id)?)
+            next=.Some(TaskCursor {ms:row.created_ms,id:row.root_message_id.clone()})
+        }
+        TaskPage {tasks,next_after:next}
+}
+
+pub fn list(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:Filter,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> TaskPage {
+        list_current(scope,p,request_id,filter,after,limit)?
+    })?
+}
+// Claim polling: authorized exact channel or all visible channels. Search
+// assigned-to-self first; then oldest unassigned. A repeated caller token
+// recovers the single live current claim before picking any new work.
+pub fn claim_ready(p:board.auth.accounts.Principal,request_id:str,ws:str,channel:Option<str>,lease_ms:i64,caller_token:Option<str>) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
+    let token=caller_token ?? board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> Option<ClaimResult> {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        require_task_scope(ctx,"task:work",true)?
+        let ch=if channel is .Some(path) {board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}
+        // Recovery uses authoritative visible task pages, not an unscoped
+        // credential/claim lookup. A distinct id with same token is rejected.
+        if caller_token is .Some(_) {
+            let after=board.db.sqlite.TimelineKey{ms:-1,id:""}
+            let found:Option<str>=.None
+            while true {
+                let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"claimed","","","",after,100i64)?
+                for row in rows {
+                    let .Some(old)=board.db.sqlite.lease_proof(scope,row.root_message_id)? else {fail Error.Corrupt}
+                    if old.claim_actor_id==.Some(p.actor_id.clone()) && board.auth.trust.same_digest(old.claim_token_digest??"",digest) {
+                        if found is .Some(_) {fail Error.ClaimLost}
+                        found=.Some(row.root_message_id.clone())
+                    }
+                    after=board.db.sqlite.TimelineKey{ms:row.created_ms,id:row.root_message_id.clone()}
+                }
+                if rows.len()<100u64 {break}
+            }
+            if found is .Some(id) { return .Some(prepare_claim(scope,ctx,id,token,digest,lease_ms)?) }
+        }
+        let choices=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"ready","","",p.actor_id,board.db.sqlite.TimelineKey{ms:-1,id:""},1i64)?
+        if choices.len()>0u64 {return .Some(prepare_claim(scope,ctx,choices[0].root_message_id,token,digest,lease_ms)?)}
+        let after=board.db.sqlite.TimelineKey{ms:-1,id:""}
+        while true {
+            let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"ready","","","",after,100i64)?
+            for row in rows {
+                let t=task(scope,row.root_message_id)?
+                if t.assigned_actor_id.is_none() {
+                    return .Some(prepare_claim(scope,ctx,row.root_message_id,token,digest,lease_ms)?)
+                }
+                after=board.db.sqlite.TimelineKey{ms:row.created_ms,id:row.root_message_id.clone()}
+            }
+            if rows.len()<100u64 {break}
+        }
+        .None
+    })?
+}
+
+// Trusted internal B2 hooks. Invoke ONLY after B2's actual edit/delete permit
+// in the SAME Scope, never directly from transport. Root deletion fences open
+// work before tombstoning (D1 otherwise rejects it), and a non-owner edit
+// forces a blocked/edited task rather than silently retaining a live claim.
+pub fn before_root_delete(scope:board.db.sqlite.Scope,id:str,actor:str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    if board.db.sqlite.task(scope,id)? is .Some(t) {
+        if open(t.state) {
+            if t.state=="claimed" {
+                let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+                if !board.db.sqlite.fence_claim(scope,id,old,"canceled",.Some("root_deleted"))? {fail Error.ClaimLost}
+            } else {
+                if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"canceled",.Some("root_deleted"),.None)? {fail Error.Corrupt}
+            }
+            emit(scope,.Canceled,id,actor,true)?
+        }
+    }
+}
+pub fn after_root_edit(scope:board.db.sqlite.Scope,id:str,actor:str,user_id:str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    if board.db.sqlite.task(scope,id)? is .Some(t) {
+        if open(t.state) && t.owner_user_id!=user_id {
+            if t.state=="claimed" {
+                let .Some(old)=board.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+                if !board.db.sqlite.fence_claim(scope,id,old,"blocked",.Some("root_edited"))? {fail Error.ClaimLost}
+                if !board.db.sqlite.set_task_blocked_kind(scope,id,.Some("edited"))? {fail Error.Corrupt}
+            } else {
+                if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"blocked",.Some("root_edited"),.Some("edited"))? {fail Error.Corrupt}
+            }
+            emit(scope,.Blocked,id,actor,true)?
+        }
+    }
+}
+
+// Trusted runtime housekeeping only. The runtime owns enumerating workspace
+// IDs and bounded scheduling; no HTTP/MCP operation accepts system authority.
+// All expiry state and task.expired publication commit together.
+pub fn expire_due_workspace(ws:str,limit:i64) -> i64 needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.write_maintenance(ws,|scope:board.db.sqlite.Scope| -> i64 {
+        let count=0i64
+        for row in board.db.sqlite.due_claims(scope,limit)? {
+            if expire_if_needed(scope,row.root_message_id,"system:expiry")? {count+=1i64}
+        }
+        count
+    })?
+}
+
+// A4 verified access values have private construction. Each operation
+// revalidates the credential/grant/tenant scope inside D1 and consumes actual
+// A3 task.read and task.work permits using the same domain CAS as browsers.
+pub fn read_delegated(v:board.auth.agents.VerifiedAccess,rid:str,ws:str,id:str) -> TaskView needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> TaskView {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        view(scope,ctx,id)?
+    })?
+}
+pub fn claim_delegated(v:board.auth.agents.VerifiedAccess,rid:str,ws:str,id:str,lease_ms:i64,caller_token:Option<str>) -> ClaimResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
+    let token=caller_token ?? board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.agents.auth_locks(v),true,|scope:board.db.sqlite.Scope| -> ClaimResult {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        prepare_claim(scope,ctx,id,token,digest,lease_ms)?
+    })?
+}
+pub fn work_delegated(v:board.auth.agents.VerifiedAccess,rid:str,ws:str,id:str,epoch:i64,token:str,action:Work) -> TaskView needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if epoch<1 {fail Error.ClaimLost}
+    let digest=try {board.auth.trust.token_digest(token)?} catch {_=>fail Error.ClaimLost}
+    let outcome=board.db.sqlite.write_authorized_mentions(ws,board.auth.agents.auth_locks(v),true,|scope:board.db.sqlite.Scope| -> WorkOutcome {
+        let ctx=board.auth.agents.revalidate(scope,v,rid)?
+        perform_work(scope,ctx,id,epoch,digest,action)?
+    })?
+    work_outcome(outcome)?
+}
+
+// Same-snapshot projection for B2. Missing task or absence of task.read
+// permission omits the optional field; never return separate stale state.
+pub fn project(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,m:board.db.sqlite.Message) -> Option<TaskView> needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if m.deleted || m.root_id.is_some() {return .None}
+    let .Some(t)=board.db.sqlite.task(scope,m.message_id)? else {return .None}
+    let ctx=board.workspaces.browser_context(scope,p,rid)?
+    let tgt=task_target(scope,ctx,m,t,false)?
+    let seen:Option<bool>=try {board.workspaces.consume(ctx,"task.read",tgt)?;.Some(true)} catch {
+        board.auth.policy.AuthError.Forbidden=>.None,
+        board.auth.policy.AuthError.NotFound=>.None,
+        e=>fail e,
+    }
+    if seen.is_none() {return .None}
+    .Some(view(scope,ctx,m.message_id)?)
+}

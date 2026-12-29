@@ -74,6 +74,11 @@ pub struct Principal {
     priv credential_digest: str,
 }
 
+// Trusted server-side row references from the authenticated browser principal.
+pub fn auth_locks(p:Principal) -> board.db.sqlite.AuthLocks {
+    board.db.sqlite.AuthLocks {credential_ids:[p.credential_id.clone()],actor_ids:[p.actor_id.clone()],user_ids:[p.user_id.clone()]}
+}
+
 pub struct IssuedSession {
     pub principal: Principal,
     pub session_handle: str,
@@ -402,7 +407,7 @@ priv fn verify_target(inv:board.db.sqlite.Invitation,id:board.auth.google.Identi
 }
 
 priv fn invited_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,ids:AccountIds,t:SessionTokens,ws:str,proof_digest:str) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> IssuedSession {
+    board.db.sqlite.write_enrollment(ws,|scope:board.db.sqlite.Scope| -> IssuedSession {
         let .Some(inv)=board.db.sqlite.lookup_invitation(scope,proof_digest)? else { fail Error.NotFound }
         if inv.accepted_ms is .Some(_) || inv.revoked_ms is .Some(_) || inv.expires_ms<=board.db.sqlite.clock_ms(scope) { fail Error.NotFound }
         let verified=verify_target(inv,id)?
@@ -516,7 +521,7 @@ pub fn issue_invitation(installation:board.auth.google.Installation,config:board
     let token=random(installation,config)?
     let h=digest(installation,config,token)?
     let iid=random(installation,config)?
-    board.db.sqlite.write(workspace_id,|scope:board.db.sqlite.Scope| -> IssuedInvite {
+    board.db.sqlite.write_authorized(workspace_id,auth_locks(p),|scope:board.db.sqlite.Scope| -> IssuedInvite {
         check_admin(scope,p,role)?
         let expiry=plus_ms(board.db.sqlite.clock_ms(scope),invite_ms)?
         board.db.sqlite.create_invitation(scope,iid,h,role,expiry,target)?
@@ -528,7 +533,7 @@ pub fn issue_invitation(installation:board.auth.google.Installation,config:board
 pub fn revoke_invitation(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str,workspace_id:str,invitation_id:str) needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if !valid_id(invitation_id) { fail Error.InvalidInput }
     let p=authenticate_unsafe(installation,config,session_handle,csrf_token,origin)?
-    board.db.sqlite.write(workspace_id,|scope:board.db.sqlite.Scope| -> () {
+    board.db.sqlite.write_authorized(workspace_id,auth_locks(p),|scope:board.db.sqlite.Scope| -> () {
         check_admin(scope,p,"member")?
         if !board.db.sqlite.revoke_invitation(scope,invitation_id)? { fail Error.NotFound }
     })?

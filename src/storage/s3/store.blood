@@ -1,0 +1,504 @@
+namespace board.storage.s3
+
+// Same behavioral interface as local S1; root constructs provider-specific
+// variants and never exposes these configuration/IPC types to an HTTP caller.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidKey, InvalidRange, LimitExceeded, InvalidContent, AlreadyExists,
+    NotFound, Corrupt, Forbidden, ResourceExhausted, Unavailable,
+    UnknownCommit, Cancelled, Unsupported,
+}
+pub fn error_code(e: Error) -> str {
+    match e {
+        .InvalidKey => "INVALID_KEY", .InvalidRange => "INVALID_RANGE",
+        .LimitExceeded => "LIMIT_EXCEEDED", .InvalidContent => "INVALID_CONTENT",
+        .AlreadyExists => "ALREADY_EXISTS", .NotFound => "NOT_FOUND",
+        .Corrupt => "CORRUPT", .Forbidden => "FORBIDDEN",
+        .ResourceExhausted => "RESOURCE_EXHAUSTED", .Unavailable => "UNAVAILABLE",
+        .UnknownCommit => "UNKNOWN_COMMIT", .Cancelled => "CANCELLED",
+        .Unsupported => "UNSUPPORTED",
+    }
+}
+priv fn parse_error(s: str) -> Error {
+    match s {
+        "INVALID_KEY" => .InvalidKey, "INVALID_RANGE" => .InvalidRange,
+        "LIMIT_EXCEEDED" => .LimitExceeded, "INVALID_CONTENT" => .InvalidContent,
+        "ALREADY_EXISTS" => .AlreadyExists, "NOT_FOUND" => .NotFound,
+        "CORRUPT" => .Corrupt, "FORBIDDEN" => .Forbidden,
+        "RESOURCE_EXHAUSTED" => .ResourceExhausted, "UNKNOWN_COMMIT" => .UnknownCommit,
+        "CANCELLED" => .Cancelled, "UNSUPPORTED" => .Unsupported, _ => .Unavailable,
+    }
+}
+@derive(std.Json)
+pub struct Config {
+    pub endpoint: str,
+    @std.Json(rename: "region") pub r#region: str,
+    pub bucket: str,
+    pub addressing: str,
+    pub prefix: Option<str>,
+    pub access_key_id: str,
+    pub secret_access_key: str,
+    pub session_token: Option<str>,
+    pub local_development: bool,
+    pub max_bytes: u64,
+    pub chunk_bytes: u64,
+}
+pub struct Installation {
+    pub python: str,
+    pub helper: str,
+}
+@derive(Copy)
+pub struct Limits {
+    pub staging_quota_bytes: u64,
+    pub max_concurrent: u64,
+    pub operation_timeout_seconds: u64,
+}
+@derive(Copy)
+struct Budget { active: u64, reserved: u64 }
+pub linear struct Store {
+    priv config: Config,
+    priv installation: Installation,
+    priv limits: Limits,
+    priv budget: std.sync.Mutex<Budget>,
+}
+@derive(Copy)
+pub struct StoreAccess {
+    priv config: view Config,
+    priv installation: view Installation,
+    priv limits: Limits,
+    priv budget: view std.sync.Mutex<Budget>,
+}
+pub fn open_store(move config: Config, move installation: Installation, limits: Limits) -> Store fails { Error } {
+    if config.max_bytes == 0 || config.max_bytes > 67108864 ||
+        config.chunk_bytes < 1024 || config.chunk_bytes > 1048576 ||
+        limits.staging_quota_bytes < config.max_bytes || limits.staging_quota_bytes > 1099511627776 ||
+        limits.max_concurrent == 0 || limits.max_concurrent > 128 ||
+        limits.operation_timeout_seconds == 0 || limits.operation_timeout_seconds > 600 ||
+        !installation.python.starts_with("/") || !installation.helper.starts_with("/") ||
+        (config.addressing != "path" && config.addressing != "virtual") {
+        fail .Unsupported
+    }
+    Store { config: move config, installation: move installation, limits,
+        budget: std.sync.Mutex.new(Budget { active: 0, reserved: 0 }) }
+}
+pub fn borrow_store(store: view Store) -> StoreAccess from { store } {
+    StoreAccess { config: store.config, installation: store.installation, limits: store.limits, budget: store.budget }
+}
+pub fn close_store(move store: Store) {
+    let Store { budget, .. } = move store
+    let _ = std.sync.Mutex.into_inner(move budget)
+}
+@derive(std.Json)
+pub struct ObjectInfo {
+    pub key: str, pub size: u64, pub sha256: str,
+}
+pub struct PutRequest {
+    pub key: str, pub size: Option<u64>, pub expected_sha256: Option<str>, pub limit: u64,
+}
+@derive(Copy, std.Json)
+pub struct ByteRange { pub offset: u64, pub length: u64 }
+pub enum Chunk { Data(std.bytes.Bytes), Eof }
+@derive(std.Json)
+priv struct PutArgs { size: Option<u64>, expected_sha256: Option<str>, limit: u64 }
+@derive(std.Json)
+priv struct Command {
+    version: u64,
+    operation: str,
+    config: Option<Config>,
+    key: Option<str>,
+    put: Option<PutArgs>,
+    expected: Option<ObjectInfo>,
+    range: Option<ByteRange>,
+    timeout_ms: u64,
+}
+@derive(std.Json)
+priv struct Reply {
+    ok: bool,
+    error: Option<str>,
+    info: Option<ObjectInfo>,
+}
+pub linear struct Reader {
+    priv child: Option<std.sys.PipeChild>,
+    priv info: ObjectInfo,
+    priv offset: u64,
+    priv length: u64,
+    priv read_bytes: u64,
+    priv deadline: u64,
+    priv chunk_bytes: u64,
+    priv budget: view std.sync.Mutex<Budget>,
+    priv admitted: bool,
+    priv done: bool,
+}
+priv const control_cap: u64 = 131072u64
+priv const raw_cap: u64 = 1048576u64
+
+priv fn hex_digit(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 102) }
+priv fn hex(s: [u8]) -> bool {
+    for c in s { if !hex_digit(c) { return false } }
+    true
+}
+pub fn valid_key(key: str) -> bool {
+    let b: [u8] = key
+    if b.len() != 46 { return false }
+    if std.bytes.cmp(b[..11], b"objects/v1/") != .Equal || b[13] != 47 { return false }
+    hex(b[11..13]) && hex(b[14..46]) && b[11] == b[14] && b[12] == b[15]
+}
+pub fn valid_sha256(s: str) -> bool {
+    let b: [u8] = s
+    b.len() == 64 && hex(b)
+}
+priv fn same_info(a: ObjectInfo, b: ObjectInfo) -> bool {
+    a.key == b.key && a.size == b.size && a.sha256 == b.sha256
+}
+priv fn validate_info(info: ObjectInfo, key: str, max: u64) fails { Error } {
+    if info.key != key || !valid_key(info.key) || info.size > max || !valid_sha256(info.sha256) { fail .Corrupt }
+}
+priv fn reserve(store: StoreAccess, amount: u64) fails { Error } {
+    let ok = store.budget.with { mut b =>
+        if b.active >= store.limits.max_concurrent || amount > store.limits.staging_quota_bytes - b.reserved {
+            false
+        } else {
+            b.active += 1
+            b.reserved += amount
+            true
+        }
+    }
+    if !ok { fail .ResourceExhausted }
+}
+priv fn release(budget: view std.sync.Mutex<Budget>, amount: u64) {
+    budget.with { mut b => b.active -= 1; b.reserved -= amount }
+}
+pub fn admission_ok(store: StoreAccess) -> bool {
+    store.budget.with { b => b.active <= store.limits.max_concurrent && b.reserved <= store.limits.staging_quota_bytes }
+}
+priv fn deadline(store: StoreAccess, requested: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let dur = store.limits.operation_timeout_seconds * 1000000000
+    let end = if now > 18446744073709551615 - dur { 18446744073709551615 } else { now + dur }
+    if requested == 0 || requested > end { end } else { requested }
+}
+priv fn remaining(until: u64) -> u64 needs { std.sys.Clock } fails { Error } {
+    let now = std.sys.Clock.now()
+    if now >= until { fail .Unavailable }
+    until - now
+}
+priv fn guard(until: u64, cancelled: () -> bool from { cancelled }) needs { std.sys.Clock } fails { Error } {
+    if cancelled() { fail .Cancelled }
+    let _ = remaining(until)?
+}
+priv fn request(store: StoreAccess, op: str, key: Option<str>, until: u64) -> Command needs { std.sys.Clock } fails { Error } {
+    let ns = remaining(until)?
+    let ms = (ns + 999999) / 1000000
+    Command { version: 1, operation: op.clone(),
+        config: if op == "allocate" { .None } else { .Some(store.config.to_owned()) },
+        key: key.clone(), put: .None, expected: .None, range: .None, timeout_ms: ms }
+}
+priv fn spawn(store: StoreAccess, until: u64) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let cmd = std.sys.command(store.installation.python)
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, store.installation.helper)
+    cmd.env = .Some(Vec.new<str>())
+    cmd.stderr = std.sys.Stream.Null
+    // A hard end-to-end child deadline covers stalled reads and blocked writes.
+    std.sys.timeout(mut cmd, remaining(until)?)
+    try { std.sys.spawn_stdin(cmd)? } catch { _ => fail .Unavailable }
+}
+priv fn send_frame(mut child: std.sys.PipeChild, tag: u8, data: [u8]) needs { std.sys.Process } fails { Error } {
+    if data.len() > raw_cap { fail .Unavailable }
+    let frame = std.bytes.Bytes.with_capacity(data.len() + 5)
+    frame.push_u32_be((data.len() + 1).to_u32())
+    frame.push_byte(tag)
+    frame.push_bytes(data)
+    try { child.write_all(frame)? } catch { _ => fail .Unavailable }
+}
+priv fn begin(mut child: std.sys.PipeChild, req: Command) needs { std.sys.Process } fails { Error } {
+    let payload = std.json.encode(req)
+    if payload.len > control_cap - 1 { fail .Unsupported }
+    send_frame(mut child, 74, payload)?
+}
+priv fn frame(mut child: std.sys.PipeChild, limit: u64, until: u64, cancelled: () -> bool from { cancelled }) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let data = std.bytes.Bytes.with_capacity(4096)
+    let target: Option<u64> = .None
+    loop {
+        guard(until, cancelled)?
+        let left = remaining(until)?
+        let interval = if left < 200_000_000u64 { left } else { 200_000_000u64 }
+        let n = try { child.read_within(mut data, interval)? } catch { e => {
+            if e.kind is .TimedOut { continue }
+            fail Error.Unavailable
+        } }
+        if n == 0 || data.len() > limit + 4 { fail .Unavailable }
+        if data.len() >= 4 && target.is_none() {
+            let len = data.byte(0).to_u64() * 16777216 + data.byte(1).to_u64() * 65536 +
+                data.byte(2).to_u64() * 256 + data.byte(3).to_u64()
+            if len == 0 || len > limit { fail .Unavailable }
+            target = .Some(len + 4)
+        }
+        if target is .Some(end) {
+            if data.len() > end { fail .Unavailable }
+            if data.len() == end {
+                let out = std.bytes.Bytes.with_capacity(end - 4)
+                out.push_bytes(data.view_range(4, end))
+                return out
+            }
+        }
+    }
+}
+priv fn decode(data: [u8]) -> Option<ObjectInfo> fails { Error } {
+    if data.len() < 2 || data[0] != 74 || data.len() > control_cap { fail .Unavailable }
+    let r = try { std.json.decode_bytes<Reply>(data[1..])? } catch { _ => fail .Unavailable }
+    if !r.ok {
+        if r.info.is_some() { fail .Unavailable }
+        fail parse_error(r.error ?? "UNAVAILABLE")
+    }
+    if r.error.is_some() { fail .Unavailable }
+    r.info.clone()
+}
+priv fn reply(mut child: std.sys.PipeChild, until: u64, cancelled: () -> bool from { cancelled }) -> Option<ObjectInfo> needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let data = frame(mut child, control_cap, until, cancelled)?
+    decode(data.view_of())?
+}
+priv fn ack(mut child: std.sys.PipeChild, until: u64, cancelled: () -> bool from { cancelled }) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if reply(mut child, until, cancelled)?.is_some() { fail .Unavailable }
+}
+priv fn finish(move child: std.sys.PipeChild) needs { std.sys.Process } fails { Error } {
+    child.close_stdin()
+    let status = try { child.close_exit()? } catch { _ => fail .Unavailable }
+    if !(status is std.sys.Exit.Code { code: 0u8 }) { fail .Unavailable }
+}
+priv fn ambiguous(e: Error) -> Error {
+    // Definitive provider rejections are preserved; unknown IPC/transport
+    // after explicit commit authorization is never a successful retry.
+    match e {
+        .AlreadyExists => .AlreadyExists, .Forbidden => .Forbidden,
+        .Unsupported => .Unsupported, .NotFound => .NotFound,
+        _ => .UnknownCommit,
+    }
+}
+priv fn single(store: StoreAccess, req: Command, until: u64, cancelled: () -> bool from { cancelled }) -> Option<ObjectInfo> needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let child = spawn(store, until)?
+    let result: Result<Option<ObjectInfo>, Error> = try {
+        begin(mut child, req)?
+        reply(mut child, until, cancelled)?
+    }
+    match move result {
+        .Ok(v) => { finish(move child)?; v },
+        .Err(e) => { child.abort(); fail e },
+    }
+}
+pub fn allocate_key(store: StoreAccess, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled }) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, 0)?
+    defer release(store.budget, 0)
+    let info = single(store, request(store, "allocate", .None, until)?, until, cancelled)? ?? fail .Unavailable
+    guard(until, cancelled)?
+    if !valid_key(info.key) { fail .Unavailable }
+    info.key.clone()
+}
+pub fn check_ready(store: StoreAccess, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled }) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, 0)?
+    defer release(store.budget, 0)
+    if single(store, request(store, "ready", .None, until)?, until, cancelled)?.is_some() { fail .Unavailable }
+    guard(until, cancelled)?
+}
+pub fn put_new(store: StoreAccess, req: PutRequest, requested_deadline: u64,
+    source: u64 -> Result<Chunk, Error> from { source }, cancelled: () -> bool from { cancelled },
+) -> ObjectInfo needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if !valid_key(req.key) { fail .InvalidKey }
+    if req.limit == 0 || req.limit > store.config.max_bytes { fail .LimitExceeded }
+    if req.size is .Some(n) { if n > req.limit { fail .LimitExceeded } }
+    if req.expected_sha256 is .Some(d) { if !valid_sha256(d) { fail .InvalidContent } }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, req.limit)?
+    defer release(store.budget, req.limit)
+    let cmd = request(store, "put", .Some(req.key.clone()), until)?
+    cmd.put = .Some(PutArgs { size: req.size, expected_sha256: req.expected_sha256.clone(), limit: req.limit })
+    let child = spawn(store, until)?
+    let committed = false
+    let result: Result<ObjectInfo, Error> = try {
+        begin(mut child, cmd)?
+        ack(mut child, until, cancelled)?
+        let count = 0u64
+        loop {
+            guard(until, cancelled)?
+            let room = req.limit - count
+            let want = if room < store.config.chunk_bytes { room + 1 } else { store.config.chunk_bytes }
+            let piece = source(want)?
+            guard(until, cancelled)?
+            match move piece {
+                .Eof => { send_frame(mut child, 69, b"")?; break },
+                .Data(data) => {
+                    if data.len() == 0 || data.len() > want { fail .InvalidContent }
+                    if data.len() > room { fail .LimitExceeded }
+                    send_frame(mut child, 68, data.view_of())?
+                    ack(mut child, until, cancelled)?
+                    count += data.len()
+                },
+            }
+        }
+        if req.size is .Some(n) { if n != count { fail .InvalidContent } }
+        let staged = reply(mut child, until, cancelled)? ?? fail .Unavailable
+        validate_info(staged, req.key, req.limit)?
+        if staged.size != count { fail .InvalidContent }
+        if req.expected_sha256 is .Some(d) { if staged.sha256 != d { fail .InvalidContent } }
+        guard(until, cancelled)?
+        committed = true
+        send_frame(mut child, 67, b"")?
+        let info = reply(mut child, until, cancelled)? ?? fail .Unavailable
+        if !same_info(staged, info) { fail .Corrupt }
+        guard(until, cancelled)?
+        info
+    }
+    match move result {
+        .Ok(info) => {
+            try { finish(move child)? } catch { _ => fail .UnknownCommit }
+            if cancelled() || std.sys.Clock.now() >= until { fail .UnknownCommit }
+            info
+        },
+        .Err(e) => { child.abort(); fail if committed { ambiguous(e) } else { e } },
+    }
+}
+pub fn stat(store: StoreAccess, key: str, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled }) -> ObjectInfo needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if !valid_key(key) { fail .InvalidKey }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, 0)?
+    defer release(store.budget, 0)
+    let info = single(store, request(store, "stat", .Some(key.clone()), until)?, until, cancelled)? ?? fail .Unavailable
+    validate_info(info, key, 67108864)?
+    guard(until, cancelled)?
+    info
+}
+pub fn delete(store: StoreAccess, key: str, requested_deadline: u64,
+    cancelled: () -> bool from { cancelled }) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if !valid_key(key) { fail .InvalidKey }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, 0)?
+    defer release(store.budget, 0)
+    let cmd = request(store, "delete", .Some(key.clone()), until)?
+    let child = spawn(store, until)?
+    let committed = false
+    let result: Result<(), Error> = try {
+        begin(mut child, cmd)?
+        ack(mut child, until, cancelled)?
+        guard(until, cancelled)?
+        committed = true
+        send_frame(mut child, 67, b"")?
+        ack(mut child, until, cancelled)?
+        guard(until, cancelled)?
+    }
+    match result {
+        .Ok(_) => {
+            try { finish(move child)? } catch { _ => fail .UnknownCommit }
+            if cancelled() || std.sys.Clock.now() >= until { fail .UnknownCommit }
+        },
+        .Err(e) => { child.abort(); fail if committed { ambiguous(e) } else { e } },
+    }
+}
+pub fn open(store: StoreAccess, key: str, expected: ObjectInfo, range: Option<ByteRange>,
+    requested_deadline: u64, cancelled: () -> bool from { cancelled }) -> Reader from { store } needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if !valid_key(key) { fail .InvalidKey }
+    validate_info(expected, key, 67108864)?
+    let (offset,length) = match range {
+        .None => (0u64,expected.size),
+        .Some(r) => {
+            if r.length == 0 || r.offset >= expected.size || r.length > expected.size-r.offset { fail .InvalidRange }
+            (r.offset,r.length)
+        },
+    }
+    let until = deadline(store, requested_deadline)
+    guard(until, cancelled)?
+    reserve(store, 0)?
+    errdefer release(store.budget, 0)
+    let cmd = request(store, "open", .Some(key.clone()), until)?
+    cmd.expected = .Some(expected.clone())
+    cmd.range = range
+    let child = spawn(store, until)?
+    let result: Result<ObjectInfo,Error> = try {
+        begin(mut child, cmd)?
+        let info = reply(mut child, until, cancelled)? ?? fail .Unavailable
+        if !same_info(expected, info) { fail .Corrupt }
+        guard(until, cancelled)?
+        info
+    }
+    match move result {
+        .Err(e) => { child.abort(); fail e },
+        .Ok(info) => Reader { child: .Some(move child), info, offset, length, read_bytes: 0,
+            deadline: until, chunk_bytes: store.config.chunk_bytes, budget: store.budget,
+            admitted: true, done: false },
+    }
+}
+pub fn reader_info(r: Reader) -> ObjectInfo { r.info.clone() }
+pub fn reader_range(r: Reader) -> ByteRange { ByteRange { offset: r.offset, length: r.length } }
+priv fn release_reader(mut r: Reader) {
+    if r.admitted {
+        release(r.budget,0)
+        r.admitted = false
+    }
+}
+priv fn abort_reader(mut r: Reader) needs { std.sys.Process } {
+    let child = r.child.take()
+    match move child { .Some(c) => c.abort(), .None => () }
+    release_reader(mut r)
+}
+pub fn close_reader(move r: Reader) needs { std.sys.Process } {
+    let Reader { child, budget, admitted, .. } = move r
+    match move child { .Some(c) => c.abort(), .None => () }
+    if admitted { release(budget,0) }
+}
+priv fn finish_reader(mut r: Reader) needs { std.sys.Process } fails { Error } {
+    let child = r.child.take()
+    let .Some(c) = child else { fail .Unavailable }
+    let result: Result<(),Error> = try { finish(move c)? }
+    release_reader(mut r)
+    result?
+    r.done = true
+}
+pub fn read(mut r: Reader, max_bytes: u64, cancelled: () -> bool from { cancelled }) -> Chunk needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if r.done { return .Eof }
+    if !r.admitted { fail .Cancelled }
+    errdefer abort_reader(mut r)
+    guard(r.deadline, cancelled)?
+    if max_bytes == 0 { fail .InvalidRange }
+    let want = if max_bytes < r.chunk_bytes { max_bytes } else { r.chunk_bytes }
+    let child = r.child.take()
+    let .Some(c) = child else { fail .Unavailable }
+    let result: Result<std.bytes.Bytes,Error> = try {
+        let bytes = std.bytes.Bytes.with_capacity(4)
+        bytes.push_u32_be(want.to_u32())
+        send_frame(mut c, 82, bytes.view_of())?
+        // The helper yields exactly one frame and waits for next read command
+        // or exits after the final integrity-checked byte.
+        frame(mut c, raw_cap + 1, r.deadline, cancelled)?
+    }
+    let old = std.mem.replace(mut r.child, .Some(move c))
+    match move old { .Some(extra) => extra.abort(), .None => () }
+    let data = result?
+    guard(r.deadline, cancelled)?
+    if data.byte(0) == 74 {
+        let _ = decode(data.view_of())?
+        fail .Unavailable
+    }
+    if data.byte(0) == 69 {
+        if data.len() != 1 || r.read_bytes != r.length { fail .Corrupt }
+        finish_reader(mut r)?
+        return .Eof
+    }
+    if data.byte(0) != 68 || data.len() <= 1 { fail .Corrupt }
+    let n = data.len()-1
+    if n > want || n > r.length-r.read_bytes { fail .Corrupt }
+    r.read_bytes += n
+    if r.read_bytes == r.length { finish_reader(mut r)? }
+    guard(r.deadline, cancelled)?
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_bytes(data.view_range(1,data.len()))
+    .Data(out)
+}

@@ -1,0 +1,292 @@
+[
+  {
+    "name": "authorized staged upload + owner read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "pending upload no read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "verified pending still no read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "staged nonowner hidden",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "staged foreign tenant hidden",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "staged wrong attachment ID hidden",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "authorized attachment linked and peer read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "attached message read permission required",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "attached not reassignable",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "foreign parent link denied",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "wrong owner link denied",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "dead parent link denied",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "link rollback preserves state and events",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "uncertain link committed candidate",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "uncertain link rolled-back candidate",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "revocation before SQL publication -> verified orphan",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown PUT exact full verify same key",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown PUT forbids blind retries and new key",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "metadata-only SHA cannot prove recovery",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "missing trusted ownership provenance",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "mismatched full read digest",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown SQL committed retained staged",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown SQL rolled back retains pending",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "known collision no delete even matching bytes",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown collision full digest match still foreign",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unknown no stored bytes cannot verify",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "missing durable expected digest cannot settle",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "trusted staged expected info recovered then full verification",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "live reference prevents GC",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "unlink atomically orphan and no fresh read",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "live read + backup pin defer collection",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "closed lease ID cannot reopen same handle",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "uncertain delete retained and exact retry",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "uncertain delete removed and exact reconciliation",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "expiry equality hides stage, grace required",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "foreign keys in durable SQL inventory cannot allocate",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "oversize PUT denied",
+    "expected": "accepted",
+    "observed": "accepted"
+  },
+  {
+    "name": "forged visible pending read",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "forged link without verified bytes",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "forged unowned collision deletion",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "forged expected info from metadata alone",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "forged new key after unknown PUT",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "cross tenant linked mutant",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "link lost event mutant",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "rollback incorrectly causes link",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "unknown SQL outcome wrongly assumed rollback",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "GC while still referenced",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "GC despite active lease",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "GC despite backup pin",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "GC before grace",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "reject everything violates enabled upload",
+    "expected": "rejected",
+    "observed": "rejected"
+  },
+  {
+    "name": "wrong C5 contract",
+    "expected": "contract_mismatch",
+    "observed": "contract_mismatch"
+  },
+  {
+    "name": "wrong witness version",
+    "expected": "unsupported_version",
+    "observed": "unsupported_version"
+  },
+  {
+    "name": "duplicate-field rejection",
+    "expected": "invalid_json",
+    "observed": "invalid_json"
+  },
+  {
+    "name": "extra-field rejection",
+    "expected": "noncanonical_schema",
+    "observed": "noncanonical_schema"
+  },
+  {
+    "name": "missing fields",
+    "expected": "unsupported_or_invalid_schema",
+    "observed": "unsupported_or_invalid_schema"
+  },
+  {
+    "name": "unknown command rejection",
+    "expected": "unsupported_or_invalid_schema",
+    "observed": "unsupported_or_invalid_schema"
+  },
+  {
+    "name": "nested duplicate field",
+    "expected": "invalid_json",
+    "observed": "invalid_json"
+  }
+]

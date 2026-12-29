@@ -31,6 +31,8 @@ pub struct VerifiedAccess {
     priv audience:str,
     priv transport:board.auth.policy.Transport,
     priv digest:str,
+    priv owner_user_id:Option<str>,
+    priv owner_human_actor_id:Option<str>,
 }
 
 @derive(std.Json)
@@ -184,7 +186,7 @@ pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequ
     if !valid_id(req.actor_id) {fail Error.InvalidInput}
     input_scopes(req.scopes)?
     let id=board.auth.trust.new_token()?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> GrantSnapshot {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {
         let ctx=board.workspaces.browser_context(scope,h,rid)?
         let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
         let service:Option<str>=if req.owner_user_id is .None {.Some(req.actor_id.clone())} else {.None}
@@ -214,7 +216,7 @@ pub fn issue_local(h:board.auth.accounts.Principal,rid:str,ws:str,id:str,audienc
     let token=board.auth.trust.new_token()?
     let cid=board.auth.trust.new_token()?
     let digest=board.auth.trust.token_digest(token)?
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> IssuedCredential {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> IssuedCredential {
         let ctx=board.workspaces.browser_context(scope,h,rid)?
         let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
         let (g,r)=live_grant(scope,id)?
@@ -239,13 +241,13 @@ priv fn revoke_authority(scope:board.db.sqlite.Scope,h:board.auth.accounts.Princ
     g
 }
 pub fn revoke_grant(h:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> bool {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> bool {
         let _=revoke_authority(scope,h,rid,id)?
         board.db.sqlite.revoke_grant(scope,id)?
     })?
 }
 pub fn revoke_credential(h:board.auth.accounts.Principal,rid:str,ws:str,grant_id:str,cid:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> bool {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.Some(cid.clone()),|scope:board.db.sqlite.Scope| -> bool {
         let g=revoke_authority(scope,h,rid,grant_id)?
         let .Some(c)=board.db.sqlite.auth_credential(scope,cid,g.actor_id)? else {fail Error.NotFound}
         if c.grant_id!=.Some(g.id.clone()) || c.workspace_id!=.Some(ws.clone()) || (c.kind!="local-cli" && c.kind!="board-access") {fail Error.NotFound}
@@ -267,7 +269,7 @@ priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> b
         _=>fail Error.InvalidCredential,
     }
     let (g,r)=live_grant(scope,v.grant_id)?
-    if g.actor_id!=c.actor_id || c.expires_ms>g.expires_at {fail Error.InvalidCredential}
+    if g.actor_id!=c.actor_id || c.expires_ms>g.expires_at || g.owner_user_id!=v.owner_user_id || r.human_actor!=v.owner_human_actor_id {fail Error.InvalidCredential}
     let scopes=parse_scopes(c.scopes_json)?
     for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
     let user:Option<board.auth.policy.User>=match r.owner {.Some(m)=>.Some(board.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
@@ -282,7 +284,8 @@ priv fn verify_digest(scope:board.db.sqlite.Scope,digest:str,audience:str,transp
     if audience.len()==0u64 || audience.len()>2048u64 {fail Error.InvalidCredential}
     let .Some(c)=board.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
     let .Some(gid)=c.grant_id else {fail Error.InvalidCredential}
-    let v=VerifiedAccess{workspace_id:board.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone()}
+    let (g,r)=live_grant(scope,gid)?
+    let v=VerifiedAccess{workspace_id:board.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone()}
     let _=check_context(scope,v,rid)?
     v
 }
@@ -306,6 +309,16 @@ pub fn verify_mcp_digest(scope:board.db.sqlite.Scope,digest:str,credential_id:st
     let v=verify_digest(scope,digest,audience,.McpHttp,rid)?
     if v.credential_id!=credential_id {fail Error.InvalidCredential}
     v
+}
+// Lock references come exclusively from the private verified grant snapshot.
+// Caller still revalidates the live credential, owner and actor in the same
+// domain transaction. Never accept these IDs from an MCP request.
+pub fn auth_locks(v:VerifiedAccess) -> board.db.sqlite.AuthLocks {
+    let actors:Vec<str>=[v.actor_id.clone()]
+    if v.owner_human_actor_id is .Some(a) {actors.push(a.clone())}
+    let users:Vec<str>=[]
+    if v.owner_user_id is .Some(u) {users.push(u.clone())}
+    board.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users}
 }
 pub fn revalidate(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     check_context(scope,v,rid)?
@@ -337,3 +350,7 @@ pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id
     let t=channel_target(scope,ctx,id)?
     board.workspaces.consume(ctx,op,t)?
 }
+
+// Verified capability is workspace-bound by A4/A5; this routing reference is
+// not an authority grant and is never supplied by MCP request arguments.
+pub fn verified_workspace(v:VerifiedAccess) -> str {v.workspace_id.clone()}

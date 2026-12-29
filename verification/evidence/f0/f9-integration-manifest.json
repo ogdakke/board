@@ -1,0 +1,29 @@
+{
+  "scope": "historical model regression and prior adapter replay only; not fresh product release evidence",
+  "parent": "71d9db332dd5129d7541f97a5aeba47e997ea334",
+  "exactF9Producer": "d7bc011fee237cd21de5dfb6107f95914212817b",
+  "lean": "4.19.0 / 6caaee842e94 / pinned official SHA-256 verified",
+  "run": "bash verification/check.sh",
+  "status": "pass",
+  "namedAuditReports": 468,
+  "f9AuditReports": 56,
+  "f9OracleCases": 58,
+  "sourceSha256": {
+    "Spec.lean": "e17c0e14e4c01304f0264f65656477720f0bde900ac3ba74ba58141aae5ffb8f",
+    "Spec/Audit.lean": "8d042eb263fd333d81f46e1d3b20cf8ebe8a44fec40548869a8e3fb7ccf3df7a",
+    "Spec/Blobs.lean": "f20e8d70290bb7c2b8c1d197e3980a295904a6104399c98fa0c450f9cfe88d86",
+    "Spec/Blobs/Replay.lean": "f5f868777abffcb2d30fe40223448d7d4f66edc12b8953ab478180d74adebbaa",
+    "lakefile.toml": "c3327fd1140266432f4ac9784ef1eb80fd60caa12bf187b5637788db82af2694",
+    "check.sh": "9601911decdda83e298edec9e4516ddc629241172641f410ac546bb0d0bd6f0c",
+    "proof-inventory.tsv": "8452d7f7f63dc4178696cbcd79f216a3e27eb907ffafd67229c9172424c3a4e8",
+    "tests/f9/Audit.lean": "81e23bcd60561434f191be08ab3ca4adf3c90a83994d1ed58c12213776a0a837",
+    "tests/f9/Fixtures.lean": "4626f37a60f7ae1d28d7facab39e98f25ed97bc6ce3cd2ff9c1c271bf8b623cb",
+    "tests/f9/OracleMain.lean": "c267c0027e3ed97b52582ff447f78a9d50f495d4897b522d20b09d9be7b9989f",
+    "tests/f9/check.py": "ee7e32503811901aad6cb6e9f87df4e81b389769e42eda3fc91c7fa49dc1cea6",
+    "tests/f9/check.sh": "636b80796ceaedceb35e6f80111aa59868cef820a852ba25bc7b372909b9a119",
+    "tests/f9/proof-inventory.tsv": "5e7f91c24519f41c15ab0956840692b4de9082f0d96ab5ed0e2b72dad29c2289",
+    "evidence/f9/corpus-sha256.txt": "30b83e5854363ca6d3f4d265462955737ea1df79c3ad2ca2adbcca3e8c376cae",
+    "evidence/f9/verdicts.json": "2a2108ed7e83fbf3d9f1bcd9bf8e2de03d6348df16d8f287b2295cdabfee6a82",
+    "evidence/f0/f9-integration-check.txt": "954d0dd50c3c8c7d7c66dad7c2ac27d75ded56d16b49f0ea1e939bb41c75818a"
+  }
+}

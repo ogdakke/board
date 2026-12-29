@@ -137,6 +137,12 @@ priv fn open_dir(parent: i32, name: [u8], create: bool) -> i32 needs { Native } 
     check(Native.dir(parent, name, if create { 1 } else { 0 }, mut fd))?
     fd
 }
+// Securely create or verify the final operator-selected private directory.
+pub fn prepare_directory(path:str) needs {Native} fails {Error} {
+    let fd = -1
+    check(Native.root(path,mut fd))?
+    Native.close(fd)
+}
 pub fn open_store(move config: Config) -> Store needs { Native } fails { Error } {
     if config.max_bytes == 0 || config.max_bytes > MAX_OBJECT ||
        config.staging_quota_bytes < config.max_bytes ||

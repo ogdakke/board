@@ -9,7 +9,7 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runt
     let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
     let python="${google.provider_root}/google/venv/bin/python"
     let helper="${google.provider_root}/google/helper.py"
-    board.auth.trust.verify_package_tree(google.provider_root,mode)?
+    board.auth.trust.verify_package_tree("${google.provider_root}/google",mode)?
     board.auth.trust.verify_installation(python,helper,mode)?
     board.api.admin.Config {
         installation:board.auth.google.Installation {python,helper},
@@ -17,7 +17,7 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runt
             client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
             public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
         },
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"],
     }
 }
 
@@ -72,69 +72,196 @@ pub layer Routes: http.Exchange {
         .Reply(http.Response.status(503u16))
     }
 }
-priv layer Worker(config:board.api.board.Config,path:str,host:str,web_root:Option<str>):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native} {
-    fn handle(_meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
+// PG guard independently owns its physical advisory-lock session.
+// 0 starting, 1 ready, 2 failed, 3 stop requested, 4 closed, 5 failed close.
+priv struct PgFlag { inner:std.sync.Shared<std.sync.Mutex<u64>> }
+priv fn PgFlag.new()->PgFlag {PgFlag {inner:std.sync.Shared.new(std.sync.Mutex.new(0u64))}}
+priv fn PgFlag.share(f:PgFlag)->PgFlag {PgFlag {inner:std.sync.Shared.share(f.inner)}}
+priv fn PgFlag.release(move f:PgFlag) {
+    let PgFlag {inner}=move f
+    std.sync.Shared.release_with(move inner,|move m:std.sync.Mutex<u64>| {let _=std.sync.Mutex.into_inner(move m)})
+}
+priv fn PgFlag.get(f:PgFlag)->u64 {
+    std.sync.Shared.with(f.inner,|m:std.sync.Mutex<u64>|->u64 {std.sync.Mutex.with(m,|mut v:u64|->u64 {v})})
+}
+priv fn PgFlag.set(f:PgFlag,n:u64) {
+    std.sync.Shared.with(f.inner,|m:std.sync.Mutex<u64>| {std.sync.Mutex.with(m,|mut v:u64| {if v<3u64 || n>=4u64 {v=n}})})
+}
+priv enum Db {
+    Sqlite {path:str},
+    Pg {config:board.db.postgres.Config,flag:PgFlag},
+}
+priv linear enum DbOwner {
+    Sqlite(board.db.migrate.SqliteLock),
+    Pg(PgFlag),
+}
+priv linear enum BlobOwner {
+    Local(board.storage.local.Store),
+    Remote {store:board.storage.s3.Store,probe:str},
+}
+priv enum BlobAccess {
+    Local(board.storage.local.StoreAccess),
+    Remote {store:board.storage.s3.StoreAccess,probe:str},
+}
+priv fn route_db(config:board.api.board.Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    if req.route_id>=21001u32 && req.route_id<=21007u32 {board.api.admin.handle(config.admin,req)}
+    else if req.route_id>=22001u32 && req.route_id<=22026u32 {board.api.board.handle(config,req)}
+    else {http.Response.status(404u16)}
+}
+priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native} {
+    fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
         if req.route_id>=board.runtime.web.FIRST && req.route_id<=board.runtime.web.LAST {return .Reply(board.runtime.web.handle(web_root,req))}
         let ans=try {
-            provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
-                board.db.sqlite.configure()?
-                if req.route_id>=21001u32 && req.route_id<=21007u32 {
-                    board.api.admin.handle(config.admin,req)
-                } else if req.route_id>=22001u32 && req.route_id<=22012u32 {
-                    board.api.board.handle(config,req)
-                } else {http.Response.status(404u16)}
+            match db {
+                .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
+                    board.db.sqlite.configure()?
+                    route_db(config,req)
+                },
+                .Pg {config:pg,flag}=>{
+                    if flag.get()!=1u64 {return .Reply(http.Response.status(503u16))}
+                    provide {board.db.postgres.Open(pg)} {route_db(config,req)}
+                },
             }
         }
         let response=ans.ok() ?? http.Response.error_json(503u16,"unavailable","Dependency unavailable").with_header("Cache-Control","no-store")
         .Reply(move response)
     }
 }
-
 priv fn nap(ms:u64) {
     let flag=std.sync.WaitFlag.new()
     defer flag.close()
     let _=flag.wait_timeout(ms*1_000_000u64)
 }
-
-priv fn check_database(path:str) -> bool needs {std.sys.Fs,std.sys.Clock} {
-    (try {
-        provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
-            board.db.sqlite.configure()?
-            let version=sql.scalar<i64>("SELECT version FROM schema_migrations WHERE version=1 AND driver='sqlite' AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100'",[])?
-            version==1
+priv fn pg_guard(pg:board.db.postgres.Config,flag:PgFlag,auto:bool) needs {board.db.postgres.Native,board.db.migrate.Native,std.sys.Stdio} {
+    let ok:Option<bool>=try {
+        provide {board.db.postgres.Open(pg)} {
+            let (g,_)=board.db.migrate.acquire_postgres(if auto {.Auto} else {.Check})?
+            let healthy=true
+            flag.set(1u64)
+            while flag.get()==1u64 {
+                let verified:Option<bool>=try {board.db.migrate.verify_postgres_guard(g)?;true}
+                if !(verified ?? false) {healthy=false;flag.set(2u64);break}
+                nap(250u64)
+            }
+            board.db.migrate.release_postgres(move g)?
+            healthy
         }
-    }).ok() ?? false
+    }
+    if !(ok ?? false) {let _=(try std.sys.Stdio.write_err_bytes("serve: POSTGRES_GUARD_FAILED\n")).ok()}
+    flag.set(if ok ?? false {4u64} else {5u64})
 }
-priv fn check_dependencies(config:board.api.admin.Config,path:str,store:board.storage.local.StoreAccess) -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native} {
-    if !check_database(path) {return false}
-    if (try board.storage.local.check_ready(store,std.sys.Clock.now()+3_000_000_000u64,{=>false})).is_err() {return false}
-    (try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
+priv fn drop_db(move db:Db) {
+    match move db {.Sqlite {path:_}=>(),.Pg {config:_,flag}=>PgFlag.release(move flag)}
 }
-
-priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,path:str,store:board.storage.local.StoreAccess) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native} {
+priv fn close_db(move owner:DbOwner)->bool needs {board.db.migrate.Native} {
+    match move owner {
+        .Sqlite(lock)=>{board.db.migrate.release_sqlite(move lock);true},
+        .Pg(flag)=>{
+            flag.set(3u64)
+            let ticks=0u64
+            while flag.get()<4u64 && ticks<240u64 {nap(100u64);ticks+=1u64}
+            let ok=flag.get()==4u64
+            PgFlag.release(move flag)
+            ok
+        },
+    }
+}
+priv fn open_blob(config:board.runtime.config.ValidatedConfig,local:bool)->BlobOwner needs {std.sys.Process,std.sys.Clock,board.storage.local.Native,board.auth.trust.Native} fails {board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error} {
+    let storage=config.storage ?? fail board.storage.local.Error.Unsupported
+    let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
+    match storage {
+        .Local {path}=>{
+            if config.database is .Postgres {dsn:_} {
+                if path==std.path.join(config.data_dir,"objects") {board.storage.local.prepare_directory(config.data_dir)?}
+            }
+            .Local(board.storage.local.open_store(board.storage.local.Config {
+                root_path:path.clone(),max_bytes:uploads.max_bytes,staging_quota_bytes:uploads.staging_quota_bytes,
+                max_concurrent:uploads.max_concurrent,chunk_bytes:uploads.chunk_bytes,operation_timeout_seconds:uploads.operation_timeout_seconds,
+            })?)
+        },
+        .S3 {endpoint,r#region,bucket,addressing,prefix,access_key_id,secret_access_key,session_token}=>{
+            let google=config.google ?? fail board.storage.s3.Error.Unsupported
+            let root="${google.provider_root}/s3"
+            let install=board.storage.s3.Installation {python:"${root}/venv/bin/python",helper:"${root}/helper.py"}
+            let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
+            board.auth.trust.verify_package_tree(root,mode)?
+            board.auth.trust.verify_installation(install.python,install.helper,mode)?
+            let session:Option<str>=match session_token {.Some(s)=>.Some(std.Redacted.expose(s).to_owned()),.None=>.None}
+            let store=board.storage.s3.open_store(board.storage.s3.Config {
+                endpoint:endpoint.clone(),r#region:r#region.clone(),bucket:bucket.clone(),
+                addressing:if addressing==.Path {"path"} else {"virtual"},prefix:prefix.clone(),
+                access_key_id:std.Redacted.expose(access_key_id).to_owned(),secret_access_key:std.Redacted.expose(secret_access_key).to_owned(),
+                session_token:session,local_development:local,max_bytes:uploads.max_bytes,chunk_bytes:uploads.chunk_bytes,
+            },install,board.storage.s3.Limits {staging_quota_bytes:uploads.staging_quota_bytes,max_concurrent:uploads.max_concurrent,operation_timeout_seconds:uploads.operation_timeout_seconds})?
+            errdefer board.storage.s3.close_store(move store)
+            // Startup real conditional write/read/delete; periodic HEAD only.
+            board.storage.s3.check_ready(board.storage.s3.borrow_store(store),0u64,{=>false})?
+            let probe=board.storage.s3.allocate_key(board.storage.s3.borrow_store(store),0u64,{=>false})?
+            .Remote {store:move store,probe}
+        },
+    }
+}
+priv fn blob_access(owner:view BlobOwner)->BlobAccess from {owner} {
+    match owner {
+        .Local(store)=>.Local(board.storage.local.borrow_store(store)),
+        .Remote {store,probe}=>.Remote {store:board.storage.s3.borrow_store(store),probe:probe.clone()},
+    }
+}
+priv fn close_blob(move owner:BlobOwner) needs {board.storage.local.Native} {
+    match move owner {.Local(store)=>board.storage.local.close_store(move store),.Remote {store,probe:_}=>board.storage.s3.close_store(move store)}
+}
+priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.postgres.Native} {
+    let ok=try {
+        match db {
+            .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
+                board.db.sqlite.configure()?
+                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843'))",[])?==2i64
+            },
+            .Pg {config,flag}=>{
+                if flag.get()!=1u64 {return false}
+                provide {board.db.postgres.Open(config)} {
+                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457'))",[])?==2i64 && flag.get()==1u64
+                }
+            },
+        }
+    }
+    ok.ok() ?? false
+}
+priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:BlobAccess)->bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
+    if !check_database(db) {return false}
+    let until=std.sys.Clock.now()+3_000_000_000u64
+    let blob_ok=match store {
+        .Local(local)=>(try board.storage.local.check_ready(local,until,{=>false})).is_ok(),
+        .Remote {store,probe}=>match try board.storage.s3.stat(store,probe,until,{=>false}) {
+            .Err(board.storage.s3.Error.NotFound)=>true,_=>false,
+        },
+    }
+    if !blob_ok {return false}
+    let auth_ok=(try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
+    auth_ok && match db {.Pg {config:_,flag}=>flag.get()==1u64,_=>true}
+}
+priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:BlobAccess) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
     while c.snapshot().phase==.Starting || c.snapshot().phase==.Serving {
-        c.report(check_dependencies(config,path,store))
+        c.report(check_dependencies(config,db,store))
         let ticks=0u64
         while ticks<100u64 && (c.snapshot().phase==.Starting || c.snapshot().phase==.Serving) {
+            if db is .Pg {config:_,flag} {if flag.get()!=1u64 {c.report(false)}}
             nap(100u64)
             ticks+=1u64
         }
     }
 }
-
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
-    config:board.api.board.Config,path:str,host:str,store:board.storage.local.StoreAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>)
-    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
-    let timeout=limits.request_ms*1_000_000u64
-    provide {Worker(config,path,host,web_root),board.runtime.http.WorkerGate(c,handle,timeout)} {
+    config:board.api.board.Config,db:Db,host:str,store:BlobAccess,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>)
+    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
+    let timeout=limits.request_ms*1000000u64
+    provide {Worker(config,db,host,web_root),board.runtime.http.WorkerGate(c,handle,timeout)} {
         scope {
-            let checker=fork {monitor(c,config.admin,path,store)}
+            let checker=fork {monitor(c,config.admin,db,store)}
             let t_pool=fork {pool.run()}
             let result:Option<bool>=try {
-                provide {board.runtime.http.Gate(c,handle,timeout),http.WorkerLane.FromPool(pool),http.Ticker.None} {
-                    server.run()?
-                }
+                provide {board.runtime.http.Gate(c,handle,timeout),http.WorkerLane.FromPool(pool),http.Ticker.None} {server.run()?}
                 true
             }
             let _=c.begin_drain()
@@ -145,39 +272,22 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
         }
     }
 }
-
-// Check all configured providers before listener enters Serving. Holding the
-// D3 lock and S1 owner across the complete lifetime prevents concurrent local
-// processes accessing one SQLite/blob store. No implicit PG/S3 fallback.
-priv fn with_providers(config:board.runtime.config.ValidatedConfig,
-    api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits)
-    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
-    fails {board.db.migrate.Error,board.storage.local.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
-    let .Sqlite {path}=config.database else {fail board.db.migrate.Error.Unsupported}
-    let .Some(.Local {path:blob_path})=config.storage else {fail board.storage.local.Error.Unsupported}
-    let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
+priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,move db:Db,move db_owner:DbOwner)
+    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    fails {board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
+    errdefer drop_db(move db)
+    errdefer {let _=close_db(move db_owner)}
     if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.storage.local.Error.Unavailable}
-    let auto=config.migrations==.Auto
-    let lock=board.db.migrate.acquire_sqlite(path,auto)?
-    errdefer board.db.migrate.release_sqlite(move lock)
-    let db_path=board.db.migrate.database_path(lock)
-    provide {sql.sqlite.Open(db_path,busy_ms:3000u64)} {
-        let _=board.db.migrate.apply_sqlite(lock,if auto {.Auto} else {.Check})?
-    }
-    let store=board.storage.local.open_store(board.storage.local.Config {
-        root_path:blob_path.clone(),max_bytes:uploads.max_bytes,staging_quota_bytes:uploads.staging_quota_bytes,
-        max_concurrent:uploads.max_concurrent,chunk_bytes:uploads.chunk_bytes,operation_timeout_seconds:uploads.operation_timeout_seconds,
-    })?
-    errdefer board.storage.local.close_store(move store)
-    if !check_dependencies(api.admin,db_path,board.storage.local.borrow_store(store)) {fail board.storage.local.Error.Unavailable}
-    let pool=http.WorkerPool.new(http.WorkerConfig {
-        workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)},
-    })?
+    let store=open_blob(config,api.admin.google.local_development)?
+    errdefer close_blob(move store)
+    if !check_database(db) {let _=(try std.sys.Stdio.write_err_bytes("serve: DATABASE_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
+    if !check_dependencies(api.admin,db,blob_access(store)) {let _=(try std.sys.Stdio.write_err_bytes("serve: PROVIDER_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
+    let pool=http.WorkerPool.new(http.WorkerConfig {workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)}})?
     defer pool.release()
     let (server,handle)=http.BoundServer.bind(limits.native()?)?
     defer handle.release()
     c.report(true)
-    if !c.start_serving() {server.close(); fail board.storage.local.Error.Unavailable}
+    if !c.start_serving() {server.close();fail board.storage.local.Error.Unavailable}
     scope {
         let supervisor=fork {
             provide {std.sys.Signals.Live,std.sys.SystemProcess,std.sys.Clock.Live} {
@@ -188,26 +298,59 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,
                 }
             }
         }
-        let clean=run_workers(move server,handle,c,api,db_path,authority(api.admin.google.public_origin),board.storage.local.borrow_store(store),limits,pool,config.web_root)
+        let clean=run_workers(move server,handle,c,api,db,authority(api.admin.google.public_origin),blob_access(store),limits,pool,config.web_root)
         if !handle.is_stopping() {c.request_stop(handle)}
-        // Provider owners close only after all request/checker workers join.
-        board.storage.local.close_store(move store)
-        board.db.migrate.release_sqlite(move lock)
-        let code=c.finish_shutdown(clean && handle.is_stopping() && handle.is_done(),pool.in_flight())
+        close_blob(move store)
+        drop_db(move db)
+        let db_closed=close_db(move db_owner)
+        let code=c.finish_shutdown(clean && db_closed && handle.is_stopping() && handle.is_done(),pool.in_flight())
         supervisor.join_ok()
         code
     }
 }
-
-pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits)
+    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    fails {board.runtime.pg_config.Error,board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
+    let auto=config.migrations==.Auto
+    match config.database {
+        .Sqlite {path}=>{
+            let lock=board.db.migrate.acquire_sqlite(path,auto)?
+            let db_path=board.db.migrate.database_path(lock)
+            let migrated:Option<bool>=try {
+                provide {sql.sqlite.Open(db_path,busy_ms:3000u64)} {let _=board.db.migrate.apply_sqlite(lock,if auto {.Auto} else {.Check})?}
+                true
+            }
+            if !(migrated ?? false) {board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.Unavailable}
+            with_resources(config,api,c,limits,.Sqlite {path:db_path},.Sqlite(move lock))?
+        },
+        .Postgres {dsn}=>{
+            let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),limits.request_ms)?
+            let flag=PgFlag.new()
+            defer PgFlag.release(move flag)
+            scope {
+                let guard_pg=pg.clone()
+                let guard=fork {pg_guard(guard_pg,flag,auto)}
+                let ticks=0u64
+                while flag.get()==0u64 && ticks<600u64 {nap(100u64);ticks+=1u64}
+                if flag.get()!=1u64 {
+                    let _=(try std.sys.Stdio.write_err_bytes("serve: POSTGRES_GUARD_START_FAILED\n")).ok()
+                    flag.set(3u64)
+                    guard.join_ok()
+                    return 70u8
+                }
+                let code:Option<u8>=try {with_resources(config,api,c,limits,.Pg {config:pg,flag:flag.share()},.Pg(flag.share()))?}
+                flag.set(3u64)
+                guard.join_ok()
+                code ?? 70u8
+            }
+        },
+    }
+}
+pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let google=config.google ?? return 78u8
     let limits=board.runtime.limits.for_server(s) ?? return 78u8
-    if !(config.database is .Sqlite {..}) || !(config.storage is .Some(.Local {..})) {
-        std.sys.Stdio.write_err_bytes("serve: DRIVER_UNAVAILABLE\n")?
-        return 70u8
-    }
     let admin=try {admin_config(s,google)?} catch {
         _=>{std.sys.Stdio.write_err_bytes("serve: PROVIDER_INSTALLATION_UNAVAILABLE\n")?;return 70u8}
     }
@@ -221,26 +364,32 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
     if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STARTUP_OR_RUNTIME_UNAVAILABLE\n")?}
     code
 }
-
-pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native} fails {std.sys.IoError} {
+pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let google=config.google ?? return 78u8
-    let .Sqlite {path}=config.database else {return 70u8}
-    provide {board.auth.trust.Native,board.db.migrate.Native} {
-        let proof=try {
-            let admin=admin_config(s,google)?
-            let lock=board.db.migrate.acquire_sqlite(path,false)?
-            defer board.db.migrate.release_sqlite(move lock)
-            provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
-                let _=board.db.migrate.apply_sqlite(lock,.Check)?
-                board.auth.accounts.seed_bootstrap(admin.installation,admin.google)?
-            }
-        } catch {
-            _=>{std.sys.Stdio.write_err_bytes("bootstrap: UNAVAILABLE_OR_ALREADY_SEEDED\n")?;return 70u8}
+    let proof=try {
+        let admin=admin_config(s,google)?
+        match config.database {
+            .Sqlite {path}=>{
+                let lock=board.db.migrate.acquire_sqlite(path,false)?
+                defer board.db.migrate.release_sqlite(move lock)
+                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
+                    let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                    board.auth.accounts.seed_bootstrap(admin.installation,admin.google)?
+                }
+            },
+            .Postgres {dsn}=>{
+                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
+                provide {board.db.postgres.Open(pg)} {
+                    let (guard,_)=board.db.migrate.acquire_postgres(.Check)?
+                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                    board.auth.accounts.seed_bootstrap(admin.installation,admin.google)?
+                }
+            },
         }
-        // One-time proof deliberately delivered only to the local operator;
-        // never logged, exposed to HTTP, or printed by readiness.
-        std.sys.Stdio.write_out("${proof.token}\n")?
-        0u8
+    } catch {
+        _=>{std.sys.Stdio.write_err_bytes("bootstrap: UNAVAILABLE_OR_ALREADY_SEEDED\n")?;return 70u8}
     }
+    std.sys.Stdio.write_out("${proof.token}\n")?
+    0u8
 }

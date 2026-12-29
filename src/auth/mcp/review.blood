@@ -1,0 +1,93 @@
+namespace board.auth.mcp
+
+@derive(std.Json)
+pub struct ReviewChoice {
+    pub workspace_id:str,pub workspace_name:str,pub grant_id:str,pub actor_id:str,pub actor_name:str,
+    pub expires_ms:i64,pub scopes:Vec<str>,pub channel_ids:Option<Vec<str>>,
+}
+@derive(std.Json)
+pub struct Review {
+    pub client_id:str,pub client_name:str,pub resource:str,pub request_digest:str,pub requested_scopes:Vec<str>,
+    pub choices:Vec<ReviewChoice>,pub expires_ms:i64,
+}
+pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,rid:str) -> Review needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Review {
+        let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
+        let p=try {decode<PreviewWire>(v)?} catch {_=>fail Error.InvalidInput}
+        if p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
+        let rows=board.db.sqlite.oauth_choices(g,p.client_id,h.user_id)?
+        if rows.len()>32u64 {fail Error.AuthUnavailable}
+        let choices:Vec<ReviewChoice>=[]
+        for row in rows {
+            if row.workspace_name.len()>256u64||row.actor_name.len()>256u64 {fail Error.AuthUnavailable}
+            let item=try {
+                board.db.sqlite.oauth_workspace(g,row.workspace_id,|s:board.db.sqlite.Scope| -> Option<ReviewChoice> {
+                    let ctx=board.workspaces.browser_context(s,h,rid)?
+                    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                    let grant=board.auth.agents.current_grant(s,row.grant_id)?
+                    let .Some(m)=ctx.membership else {return .None}
+                    if grant.actor_id!=row.actor_id||!subset(p.scopes,grant.scopes)||m.role=="viewer" {return .None}
+                    if grant.kind=="agent" {
+                        if grant.on_behalf_of_user_id!=.Some(h.user_id.clone()) {return .None}
+                    } else if grant.kind=="service" {
+                        if m.role!="owner"&&m.role!="admin" {return .None}
+                    } else {return .None}
+                    .Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:row.grant_id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:grant.expires_ms,scopes:grant.scopes.clone(),channel_ids:grant.channel_ids.clone()})
+                })?
+            } catch {
+                board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden |
+                board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Forbidden |
+                board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden |
+                board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden |
+                sql.Error.NotFound=>.None,
+                _=>fail Error.AuthUnavailable,
+            }
+            if item is .Some(c) {choices.push(c.clone())}
+        }
+        let now=board.db.sqlite.global_now(g)
+        let expiry=now+300000i64
+        Review{client_id:p.client_id.clone(),client_name:p.display_name.clone(),resource:p.audience.clone(),request_digest:p.request_digest.clone(),requested_scopes:p.scopes.clone(),choices,expires_ms:if h.expires_ms<expiry {h.expires_ms} else {expiry}}
+    })?
+}
+
+// Internal transport reference. Never expose this as public token
+// introspection or accept it in lieu of raw Bearer at an ingress boundary.
+// Initial access MUST have passed actual Authlib authenticate_durable.
+// Rechecks actual linked row, immutable code/client/issuer, role/grant scope
+// and native credential on every delivery, then a domain writer revalidates
+// the private A4 proof again in its own transaction.
+pub struct TransportSession {
+    pub proof:board.auth.agents.VerifiedAccess,pub credential_ref:str,
+    pub workspace_id:str,pub actor_id:str,pub scopes:Vec<str>,
+}
+priv fn reference_session(g:board.db.sqlite.GlobalScope,config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let .Some(row)=board.db.sqlite.oauth_access_ref(g,id)? else {fail Error.InvalidInput}
+    let .Some(client)=board.db.sqlite.oauth_client(g,row.client_id)? else {fail Error.InvalidInput}
+    let now=board.db.sqlite.global_now(g)
+    let scopes=string_list(row.scopes_json)?
+    if row.credential_id!=id||row.audience!="${config.origin}/mcp"||row.issuer!=config.origin||row.revoked_ms is .Some(_)||row.issued_at>now/1000i64||row.expires_ms<=now||!client.active||client.actor_id!=row.actor_id||!subset(scopes,string_list(client.scopes_json)?) {fail Error.InvalidInput}
+    let .Some(grant)=get_live(g,row.workspace_id,row.grant_id)? else {fail Error.InvalidInput}
+    if grant.actor_id!=row.actor_id||grant.kind!=row.kind||grant.on_behalf_of_user_id!=row.on_behalf_of_user_id||!subset(scopes,grant.scopes) {fail Error.InvalidInput}
+    let proof=try {
+        board.db.sqlite.oauth_workspace(g,row.workspace_id,|s:board.db.sqlite.Scope| -> board.auth.agents.VerifiedAccess {
+            board.auth.agents.verify_mcp_digest(s,row.digest,row.credential_id,row.audience,rid)?
+        })?
+    } catch {board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.AuthRequired=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
+    TransportSession{proof,credential_ref:id.clone(),workspace_id:row.workspace_id.clone(),actor_id:row.actor_id.clone(),scopes}
+}
+pub fn transport_reference(config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> TransportSession {reference_session(g,config,id,rid)?})?
+}
+pub fn transport_initial(inst:Installation,config:Config,header:str,rid:str) -> TransportSession needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let result=authenticate_durable(inst,config,.Some(header.clone()),[],rid)?
+    let .Some(v)=result.verified else {
+        // Preserve distinction between an unavailable authority and bad access.
+        let .Some(r)=result.response else {fail Error.AuthUnavailable}
+        let status=field(r,"status")?.encode()
+        if status=="503" {fail Error.AuthUnavailable}
+        fail Error.InvalidInput
+    }
+    let locks=board.auth.agents.auth_locks(v)
+    if locks.credential_ids.len()!=1u64 {fail Error.AuthUnavailable}
+    transport_reference(config,locks.credential_ids[0],rid)?
+}

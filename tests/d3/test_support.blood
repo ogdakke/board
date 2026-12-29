@@ -1,7 +1,7 @@
 namespace board.db.migrate
 
 priv fn fixture_plan() -> Vec<Migration> {
-    let plan=sqlite_manifest()
+    let plan=sqlite_manifest_v1()
     plan.push(Migration {
         version:2,
         checksum:"c9140c6835a1da6fef0611b22e220b12dd44274a55527afbf77f0b50a823abd5",
@@ -22,7 +22,7 @@ priv layer Diagnostic: Observer needs { std.sys.Stdio } {
     fn phase(label:str) { std.sys.Stdio.write_err_bytes("D3 phase: ${label}\n") ?? () }
 }
 pub fn fixture_v1(lock:view SqliteLock,mode:Mode) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio } fails { sql.Error,Error } {
-    provide { Diagnostic } { run_sqlite(lock,mode,sqlite_manifest())? }
+    provide { Diagnostic } { run_sqlite(lock,mode,sqlite_manifest_v1())? }
 }
 pub fn fixture_apply(lock:view SqliteLock,pause:bool) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio } fails { sql.Error,Error } {
     if pause {
@@ -30,4 +30,7 @@ pub fn fixture_apply(lock:view SqliteLock,pause:bool) -> ResultInfo needs { sql.
     } else {
         provide { Diagnostic } { run_sqlite(lock,.Auto,fixture_plan())? }
     }
+}
+pub fn fixture_production_pause(lock:view SqliteLock) -> ResultInfo needs {sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio} fails {sql.Error,Error} {
+    provide {Paused} {run_sqlite(lock,.Auto,sqlite_manifest())?}
 }

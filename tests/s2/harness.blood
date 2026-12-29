@@ -1,0 +1,222 @@
+namespace board.s2_probe
+
+// Test-only adapter of generated synthetic content to real S1 API.
+fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<board.storage.s3.Chunk, board.storage.s3.Error> {
+    if position == size { return .Ok(.Eof) }
+    let n = if size - position < want { size - position } else { want }
+    let pattern = std.bytes.Bytes.zeroed(256)
+    for i in 0u64..256u64 { pattern.set(i, (((position + i) * 17 + 13) % 256).to_u8()) }
+    let b = std.bytes.Bytes.with_capacity(n)
+    let room = n
+    while room > 0 {
+        let take = if room < 256 { room } else { 256 }
+        b.push_bytes(pattern.view_range(0, take))
+        room -= take
+    }
+    position += n
+    .Ok(.Data(move b))
+}
+fn put_generated(store: board.storage.s3.StoreAccess, key: str, size: u64, limit: u64,
+    declared: Option<u64>, hash: Option<str>,
+) -> board.storage.s3.ObjectInfo needs { std.sys.Process, std.sys.Clock } fails { board.storage.s3.Error } {
+    let pos = 0u64
+    let req = board.storage.s3.PutRequest { key: key.clone(), size: declared, expected_sha256: hash.clone(), limit }
+    board.storage.s3.put_new(store, req, 0,
+        { want => generated_piece(want, size, mut pos) }, { => false })?
+}
+fn number(s: str) -> u64 fails { board.storage.s3.Error } {
+    std.num.parse_u64(s) ?? { fail .InvalidContent }
+}
+fn emit(s: str) needs { std.sys.Stdio } fails { board.storage.s3.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => { fail .Unavailable } }
+}
+fn print_info(info: board.storage.s3.ObjectInfo) needs { std.sys.Stdio } fails { board.storage.s3.Error } {
+    emit("${info.size} ${info.sha256}\n")?
+}
+fn output(mut reader: board.storage.s3.Reader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { board.storage.s3.Error } {
+    while true {
+        let chunk = board.storage.s3.read(mut reader, 65536, { => false })?
+        match move chunk {
+            .Eof => { break },
+            .Data(data) => {
+                if data.len() == 0 || data.len() > 65536 { fail .Corrupt }
+                try { std.sys.Stdio.write_out(data)? } catch { _ => { fail .Unavailable } }
+            },
+        }
+    }
+}
+fn request(key: str, limit: u64) -> board.storage.s3.PutRequest {
+    board.storage.s3.PutRequest { key: key.clone(), size: .None, expected_sha256: .None, limit }
+}
+fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { board.storage.s3.Error } {
+    let op = args[1]
+    if op == "ready" {
+        board.storage.s3.check_ready(store, 0, { => false })?
+        return
+    }
+    if op == "key" { emit(board.storage.s3.allocate_key(store, 0, { => false })?)?; return }
+    if op == "nul_key" {
+        let b = std.bytes.Bytes.with_capacity(46)
+        b.push_bytes(b"objects/v1/ab/ab00000000000000000000000000000")
+        b.push_byte(0)
+        let key = b.into_str() ?? ""
+        if board.storage.s3.valid_key(key) { fail .Corrupt }
+        return
+    }
+    if op == "hold" { emit("holding\n")?; std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }); return }
+    if args.len() < 3 { fail .InvalidContent }
+    let key = args[2]
+    match op {
+        "put" => {
+            if args.len() != 7 { fail .InvalidContent }
+            let size = number(args[3])?
+            let limit = number(args[4])?
+            let declared: Option<u64> = if args[5] == "-" { .None } else { .Some(number(args[5])?) }
+            let hash: Option<str> = if args[6] == "-" { .None } else { .Some(args[6].clone()) }
+            print_info(put_generated(store, key, size, limit, declared, hash)?)?
+        },
+        "stat" => print_info(board.storage.s3.stat(store, key, 0, { => false })?)?,
+        "read" => {
+            if args.len() != 5 && args.len() != 7 { fail .InvalidContent }
+            let expected = board.storage.s3.ObjectInfo { key: key.clone(), size: number(args[3])?, sha256: args[4].clone() }
+            let range: Option<board.storage.s3.ByteRange> = if args.len() == 7 {
+                .Some(board.storage.s3.ByteRange { offset: number(args[5])?, length: number(args[6])? })
+            } else { .None }
+            let reader = board.storage.s3.open(store, key, expected, range, 0, { => false })?
+            defer board.storage.s3.close_reader(move reader)
+            output(mut reader)?
+        },
+        "delete" => board.storage.s3.delete(store, key, 0, { => false })?,
+        "cancel" => {
+            let pos = 0u64
+            let cancelled = std.sync.Atomic.new(false)
+            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+                { want =>
+                    if pos > 0 { cancelled.store(true, .Release) }
+                    generated_piece(want, 4096, mut pos)
+                },
+                { => cancelled.load(.Acquire) })?
+        },
+        "source_error" => {
+            let pos = 0u64
+            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+                { want => if pos > 0 { .Err(.Unavailable) } else { generated_piece(want, 4096, mut pos) } },
+                { => false })?
+        },
+        "bad_chunk" => {
+            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+                { _want => .Ok(.Data(std.bytes.Bytes.new())) }, { => false })?
+        },
+        "deadline" => {
+            let _ = board.storage.s3.put_new(store, request(key, 4096), 1,
+                { _want => .Ok(.Eof) }, { => false })?
+        },
+        "interrupt" => {
+            let pos = 0u64
+            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+                { want =>
+                    if pos > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }) }
+                    generated_piece(want, 4096, mut pos)
+                }, { => false })?
+        },
+        "delete_open" => {
+            let info = put_generated(store, key, 4096, 4096, .None, .None)?
+            let reader = board.storage.s3.open(store, key, info, .None, 0, { => false })?
+            defer board.storage.s3.close_reader(move reader)
+            board.storage.s3.delete(store, key, 0, { => false })?
+            output(mut reader)?
+        },
+        "cancel_inflight" => {
+            let cancellation = std.sync.Atomic.new(false)
+            scope {
+                let t = fork {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000i64 })
+                    cancellation.store(true, .Release)
+                }
+                let result = try board.storage.s3.stat(store, key, 0, { => cancellation.load(.Acquire) })
+                t.join_ok()
+                if !(result is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
+            }
+        },
+        "cancel_read" => {
+            let info = board.storage.s3.stat(store, key, 0, { => false })?
+            let reader = board.storage.s3.open(store, key, info, .None, 0, { => false })?
+            defer board.storage.s3.close_reader(move reader)
+            let result = try board.storage.s3.read(mut reader, 1024, { => true })
+            if !(result is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
+            let later = try board.storage.s3.read(mut reader, 1024, { => false })
+            if !(later is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
+        },
+        "quota" | "concurrency" => {
+            let next = board.storage.s3.allocate_key(store, 0, { => false })?
+            let tested = false
+            let _ = board.storage.s3.put_new(store, request(key, 67108864), 0,
+                { _want =>
+                    let result = try put_generated(store, next, 1, 67108864, .None, .None)
+                    if !(result is .Err(board.storage.s3.Error.ResourceExhausted)) { .Err(.Corrupt) }
+                    else { tested = true; .Ok(.Eof) }
+                }, { => false })?
+            if !tested { fail .Corrupt }
+            // Reservation is released after outer operation; a full-size reservation now succeeds.
+            let _ = put_generated(store, next, 1, 67108864, .None, .None)?
+            board.storage.s3.delete(store, next, 0, { => false })?
+        },
+        "race" => {
+            let barrier = std.sync.Barrier.new(2)
+            scope {
+                let one = fork {
+                    let pos = 0u64
+                    board.storage.s3.put_new(store, request(key, 4096), 0,
+                        { want =>
+                            if pos == 0 { let _ = barrier.wait() }
+                            generated_piece(want, 4096, mut pos)
+                        }, { => false })?
+                }
+                let two = fork {
+                    let pos = 0u64
+                    board.storage.s3.put_new(store, request(key, 4096), 0,
+                        { want =>
+                            if pos == 0 { let _ = barrier.wait() }
+                            generated_piece(want, 4096, mut pos)
+                        }, { => false })?
+                }
+                let a = std.tasks.Task.join(move one)
+                let b = std.tasks.Task.join(move two)
+                if a is .Ok(_) {
+                    if !(b is .Err(board.storage.s3.Error.AlreadyExists)) { fail .Corrupt }
+                } else {
+                    if !(a is .Err(board.storage.s3.Error.AlreadyExists)) || !(b is .Ok(_)) { fail .Corrupt }
+                }
+            }
+        },
+        _ => { fail .InvalidContent },
+    }
+}
+@derive(std.Json)
+priv struct Spec {
+    config: board.storage.s3.Config,
+    python: str,
+    helper: str,
+    timeout_seconds: u64,
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let args = std.os.args()
+            if args.len() < 2 { return 2 }
+            let raw = try { std.sys.Stdio.read_all_bytes(131072)? } catch { _ => fail board.storage.s3.Error.InvalidContent }
+            let spec = try { std.json.decode_bytes<Spec>(raw.view_of())? } catch { _ => fail board.storage.s3.Error.InvalidContent }
+            let limits = board.storage.s3.Limits {
+                staging_quota_bytes: if args[1] == "quota" { 67108864 } else { 134217728 },
+                max_concurrent: if args[1] == "concurrency" { 1 } else { 4 }, operation_timeout_seconds: spec.timeout_seconds,
+            }
+            let store = board.storage.s3.open_store(spec.config.clone(), board.storage.s3.Installation { python: spec.python.clone(), helper: spec.helper.clone() }, limits)?
+            defer board.storage.s3.close_store(move store)
+            run(board.storage.s3.borrow_store(store), args)?
+            0
+        } catch { e => {
+            std.sys.Stdio.eprintln(board.storage.s3.error_code(e))
+            1
+        } }
+    }
+}

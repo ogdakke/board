@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 lean --version | grep -q 'version 4\.19\.0, .*commit 6caaee842e94, Release'
 lake --version | grep -q 'Lake version 5\.0\.0-6caaee8 (Lean version 4\.19\.0)'
 python3 check-source.py
-lake --wfail build Spec Spec.Leases.Examples Spec.Leases.SealedExpiryExamples Spec.Delivery.Examples History Challenge F2 F3Fixtures lease-replay lease-explore sealed-lease-replay disposition-replay
+lake --wfail build Spec Spec.Leases.Examples Spec.Leases.SealedExpiryExamples Spec.Delivery.Examples Spec.Progress.Examples History Challenge F2 F3Fixtures F9Fixtures lease-replay lease-explore sealed-lease-replay disposition-replay
 lake env lean -DwarningAsError=true tests/f0/examples.lean
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -59,7 +59,13 @@ PYGATE
 LEAN=lean F3_CAPTURE_RESULTS="$work/f3" sh tests/f3/check.sh
 cmp "$work/f3/corpus-sha256.txt" evidence/f3/corpus-sha256.txt
 cmp "$work/f3/verdicts.json" evidence/f3/verdicts.json
+LEAN=lean F9_CAPTURE_RESULTS="$work/f9" sh tests/f9/check.sh
+cmp "$work/f9/corpus-sha256.txt" evidence/f9/corpus-sha256.txt
+cmp "$work/f9/verdicts.json" evidence/f9/verdicts.json
+bash tests/f7/check.sh
 audit="$work/axioms.txt"
 lake env lean -DwarningAsError=true Spec/Audit.lean | tee "$audit"
+# F3 and F9 executable fixture modules both expose main; audit independently.
+lake env lean -DwarningAsError=true tests/f9/Audit.lean | tee -a "$audit"
 python3 check-axioms.py "$audit"
 echo "Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)"

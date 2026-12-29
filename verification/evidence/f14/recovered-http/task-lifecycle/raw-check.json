@@ -1,0 +1,1 @@
+{"modelVerdict": "inconclusive", "rawConsistency": "pass", "reason": "actual HTTP no authoritative decision-time per operation; raw state, response and event checks only, no F10 witness", "records": 32, "traceSha256": "a42ebf1405f28de0b270db3951d351e27ef610d767dca03a76e4dacaa45c329b"}

@@ -140,6 +140,7 @@ priv fn has_actor(ids:Vec<str>,id:str) -> bool {
 pub fn resolve_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,channel_id:str,text:str,prepared:PreparedMentions) -> ResolvedMentions needs {sql.Db} fails {MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let recipients:Vec<str>=[]
     if prepared.tokens.len()==0u64 {return ResolvedMentions{text:text.clone(),recipients:recipients}}
+    board.db.sqlite.require_global_identity_stability(scope)?
     let ctx=board.workspaces.browser_context(scope,p,request_id)?
     let .Some(ch)=board.db.sqlite.channel(scope,channel_id)? else {fail MentionError.Corrupt}
     let _=board.workspaces.consume(ctx,"actor.list",board.workspaces.channel_target(scope,ctx,ch)?)?
@@ -228,6 +229,7 @@ pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
             if !board.db.sqlite.remove_mention(scope,id,item.actor_id)? {fail MentionError.Corrupt}
         }
     }
+    if resolved.recipients.len()>0u64 {board.db.sqlite.require_global_identity_stability(scope)?}
     for recipient in resolved.recipients {
         // Recheck exact recipient visibility under the same authoritative
         // writer lock (no caller-fabricated target or cross-tenant relation).

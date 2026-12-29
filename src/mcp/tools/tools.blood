@@ -1,0 +1,380 @@
+namespace board.mcp.tools
+
+// Atomic M1 tools/list + tools/call producer. Only trusted A4/A5 VerifiedAccess
+// enters domain work; no workspace/actor/credential from request arguments.
+pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
+@derive(Copy,Eq,Show)
+pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
+@derive(Copy,Eq)
+priv enum Kind {Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch}
+priv struct Field {name:str,kind:Kind,required:bool}
+priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
+priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
+priv fn specs()->Vec<Spec> {
+    [
+      Spec{name:"board_workspace_get",description:"Read the exact workspace bound to this credential.",scope:"board:read",read:true,fields:[],output:["workspace"]},
+      Spec{name:"board_channels_list",description:"List currently visible channels in path order, with an opaque next cursor.",scope:"board:read",read:true,fields:[f("limit",.Page,false),f("cursor",.Cursor,false)],output:["channels","nextCursor"]},
+      Spec{name:"board_channel_messages",description:"Read chronological messages in one visible channel. Use nextCursor for the next page.",scope:"board:read",read:true,fields:[f("channel",.Path,true),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
+      Spec{name:"board_thread_get",description:"Read a visible thread root and chronological replies. Use nextCursor for next replies.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["root","replies","nextCursor"]},
+      Spec{name:"board_post",description:"Create a plain text root in a permitted channel. Use idempotencyKey for safe retry. Parsed mention syntax is not supported in delegated posts.",scope:"message:write",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,false)],output:["message_id","replayed"]},
+      Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. Plain text, no delegated mentions.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false)],output:["message_id","replayed"]},
+      Spec{name:"board_task_get",description:"Read a visible task and its safe current lease state. No raw proof in read result.",scope:"task:read",read:true,fields:[f("id",.Id,true)],output:["task"]},
+      Spec{name:"board_task_claim",description:"Claim one ready permitted task. Returns private lease proof to the claimant; preserve exact epoch and token. Lease is seconds.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("lease",.Lease,false),f("token",.Token,false)],output:["task","token","epoch"]},
+      Spec{name:"board_task_renew",description:"Renew exact live proof; never shortens lease. Lease is seconds.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true),f("lease",.Lease,false)],output:["task"]},
+      Spec{name:"board_task_release",description:"Release exact live proof to ready.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true)],output:["task"]},
+      Spec{name:"board_task_complete",description:"Complete exact live task; dependent readiness commits atomically.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true),f("result",.Detail,false)],output:["task"]},
+      Spec{name:"board_task_fail",description:"Fail exact live task with reason.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true),f("reason",.Detail,true)],output:["task"]},
+      Spec{name:"board_task_block",description:"Block exact live task with reason; releases the lease.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true),f("reason",.Detail,true),f("kind",.Detail,false)],output:["task"]},
+    ]
+}
+priv fn jstr(v:str)->std.json.Value {.Str{value:v.clone()}}
+priv fn jbool(v:bool)->std.json.Value {.Bool{value:v}}
+priv fn jint(v:i64)->std.json.Value {.Number{value:std.json.Number{text:std.json.encode(v)}}}
+priv fn obj()->std.json.Value {std.json.object().finish()}
+priv fn lookup(v:std.json.Value,key:str)->Option<std.json.Value> {(try v.get(key)).ok()}
+priv fn strings(v:Vec<str>)->std.json.Value {
+    let b=std.buf.new<std.json.Value>()
+    for s in v {b.push(jstr(s))}
+    .List{items:b}
+}
+priv fn array(v:Vec<std.json.Value>)->std.json.Value {
+    let b=std.buf.new<std.json.Value>()
+    for item in v {b.push(item.clone())}
+    .List{items:b}
+}
+priv fn has(v:Vec<str>,want:str)->bool {for x in v {if x==want {return true}};false}
+priv fn field_schema(k:Kind)->std.json.Value {
+    let b=std.json.object()
+    if k==.Page || k==.Lease || k==.Epoch {
+        b.push("type",jstr("integer"))
+        b.push("minimum",jint(if k==.Lease {30i64} else {1i64}))
+        b.push("maximum",jint(if k==.Page {50i64} else if k==.Lease {3600i64} else {9007199254740991i64}))
+    } else {
+        b.push("type",jstr("string"))
+        b.push("minLength",jint(if k==.Token {43i64} else {1i64}))
+        let max=match k {.Path=>2048i64,.Text=>10000i64,.Detail=>1000i64,.Key=>200i64,.Cursor=>5500i64,.Token=>43i64,_=>128i64}
+        b.push("maxLength",jint(max))
+        if k==.Path {b.push("pattern",jstr("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$"))}
+        if k==.Token {b.push("pattern",jstr("^[A-Za-z0-9_-]{43}$"))}
+    }
+    b.finish()
+}
+priv fn input_schema(spec:Spec)->std.json.Value {
+    let props=std.json.object();let req:Vec<str>=[]
+    for field in spec.fields {
+        props.push(field.name,field_schema(field.kind))
+        if field.required {req.push(field.name.clone())}
+    }
+    let b=std.json.object()
+    b.push("$$schema",jstr("https://json-schema.org/draft/2020-12/schema"))
+    b.push("type",jstr("object"));b.push("properties",props.finish());b.push("required",strings(req));b.push("additionalProperties",jbool(false))
+    b.finish()
+}
+priv fn output_schema(spec:Spec)->std.json.Value {
+    let props=std.json.object()
+    for key in spec.output {
+        let field=std.json.object()
+        if key=="channels" || key=="messages" || key=="replies" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("object"));field.push("items",item.finish())}
+        else if key=="nextCursor" {field.push("type",strings(["string","null"]))}
+        else if key=="epoch" {field.push("type",jstr("integer"))}
+        else if key=="token" || key=="message_id" {field.push("type",jstr("string"))}
+        else if key=="replayed" {field.push("type",jstr("boolean"))}
+        else {field.push("type",jstr("object"))}
+        props.push(key,field.finish())
+    }
+    let b=std.json.object()
+    b.push("$$schema",jstr("https://json-schema.org/draft/2020-12/schema"));b.push("type",jstr("object"));b.push("properties",props.finish());b.push("required",strings(spec.output));b.push("additionalProperties",jbool(false));b.finish()
+}
+priv fn descriptor(spec:Spec)->std.json.Value {
+    let b=std.json.object();b.push("name",jstr(spec.name));b.push("description",jstr(spec.description))
+    b.push("inputSchema",input_schema(spec));b.push("outputSchema",output_schema(spec))
+    let hint=std.json.object();hint.push("readOnlyHint",jbool(spec.read));hint.push("destructiveHint",jbool(spec.name=="board_task_release" || spec.name=="board_task_complete" || spec.name=="board_task_fail" || spec.name=="board_task_block"));hint.push("idempotentHint",jbool(spec.read));hint.push("openWorldHint",jbool(false));b.push("annotations",hint.finish());b.finish()
+}
+priv fn allowed_keys(v:std.json.Value,keys:Vec<str>)->bool {
+    match v {
+        .Object{keys:actual,..}=>{
+            let seen:Vec<str>=[]
+            for i in 0u64..actual.len() {
+                let key=actual.get(i)
+                if !has(keys,key) || has(seen,key) {return false};seen.push(key.clone())
+            }
+            true
+        },
+        _=>false,
+    }
+}
+priv fn validate_field(v:std.json.Value,k:Kind)->bool {
+    if k==.Page || k==.Lease || k==.Epoch {
+        let .Some(n)=v.as_i64() else {return false}
+        return if k==.Page {n>=1 && n<=50} else if k==.Lease {n>=30 && n<=3600} else {n>=1 && n<=9007199254740991i64}
+    }
+    let .Some(s)=v.as_str() else {return false}
+    if s=="" {return false}
+    let bs:[u8]=s
+    for byte in bs {if byte==0u8 {return false}}
+    if k==.Path {return board.workspaces.valid_path(s)}
+    if k==.Token {
+        if bs.len!=43u64 {return false}
+        for c in bs {if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==45u8||c==95u8) {return false}}
+        return true
+    }
+    // C2 text/description byte/UTF16 validation is repeated by domain.
+    let max=match k {.Text=>40000u64,.Detail=>4000u64,.Key=>800u64,.Cursor=>5500u64,_=>128u64}
+    bs.len<=max
+}
+priv fn validate_args(spec:Spec,v:std.json.Value)->bool {
+    let keys:Vec<str>=[];for field in spec.fields {keys.push(field.name.clone())}
+    if !allowed_keys(v,keys) {return false}
+    for field in spec.fields {
+        if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
+        else if field.required {return false}
+    }
+    true
+}
+priv fn valid_list(p:std.json.Value)->bool {allowed_keys(p,["_meta"])}
+priv fn valid_call(p:std.json.Value)->bool {
+    if !allowed_keys(p,["_meta","name","arguments"]) {return false}
+    let .Some(name)=lookup(p,"name") else {return false}
+    let .Some(s)=name.as_str() else {return false}
+    for spec in specs() {if spec.name==s {return validate_args(spec,lookup(p,"arguments")??obj())}}
+    false
+}
+priv fn valid_list_result(v:std.json.Value)->bool {
+    let .Some(x)=lookup(v,"tools") else {return false}
+    let seen:Vec<str>=[]
+    match x {
+        .List{items}=>{
+            if items.len()>13u64 {return false}
+            for i in 0u64..items.len() {
+                let item=items.get(i)
+                let .Some(n)=lookup(item,"name") else {return false}
+                let name=n.as_str()??""
+                if has(seen,name) {return false}
+                let matched=false
+                for spec in specs() {if spec.name==name && descriptor(spec)==item {matched=true}}
+                if !matched {return false}
+                seen.push(name.clone())
+            }
+            true
+        },
+        _=>false,
+    }
+}
+priv fn valid_call_result(v:std.json.Value)->bool {
+    let .Some(x)=lookup(v,"content") else {return false}
+    let body_ok=match x {
+        .List{items}=>{
+            if items.len()!=1u64 {false} else {
+                let item=items.get(0u64)
+                lookup(item,"type")==.Some(jstr("text")) && (lookup(item,"text")??.Null).as_str().is_some()
+            }
+        },
+        _=>false,
+    }
+    let is_error=(lookup(v,"isError")??.Null).as_bool()
+    if !body_ok || is_error.is_none() {return false}
+    if is_error==.Some(true) {lookup(v,"structuredContent").is_none()}
+    else {(lookup(v,"structuredContent")??.Null).is_object()}
+}
+pub fn methods()->Vec<board.mcp.protocol.Method> {
+    let list=std.json.object();list.push("type",jstr("object"))
+    let call=std.json.object();call.push("type",jstr("object"));call.push("required",strings(["name"]))
+    let list_result=std.json.object();list_result.push("type",jstr("object"));list_result.push("required",strings(["tools","resultType","cacheScope","ttlMs"]))
+    let call_result=std.json.object();call_result.push("type",jstr("object"));call_result.push("required",strings(["content","resultType"]))
+    [board.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"board:read",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
+     board.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"board:read",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
+}
+priv struct Catalog {workspace:str,credential:str,scopes:Vec<str>}
+priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.Db} fails {Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let ws=board.auth.agents.verified_workspace(v)
+    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> Catalog {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let .Some(p)=ctx.principal else {fail Error.Denied}
+        let .Some(g)=p.grant_id else {fail Error.Denied}
+        let grant=board.auth.agents.current_grant(s,g)?
+        let effective:Vec<str>=[]
+        for scope in p.scopes {if has(grant.scopes,scope) {effective.push(scope.clone())}}
+        Catalog{workspace:ws.clone(),credential:p.credential_id.clone(),scopes:effective}
+    })?
+}
+priv fn permitted(c:Catalog,s:Spec)->bool {
+    has(c.scopes,"board:read") && has(c.scopes,s.scope) && (s.scope!="task:work" || has(c.scopes,"task:read"))
+}
+pub fn access(v:board.auth.agents.VerifiedAccess,rid:str)->Option<board.mcp.protocol.AccessView> needs {sql.Db} {
+    try {
+        let c=current(v,rid)?
+        .Some(board.mcp.protocol.AccessView{principal_key:c.credential.clone(),allowed_methods:if has(c.scopes,"board:read") {["tools/list","tools/call"]} else {[]}})
+    } catch {
+        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>.None
+    }
+}
+@derive(std.Json)
+priv struct Cursor {workspace:str,credential:str,tool:str,filter:str,after:str}
+priv fn open(key:str,c:Catalog,tool:str,filter:str,raw:Option<str>)->Option<str> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(token)=raw else {return .None}
+    let bytes=try {board.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
+    let cursor=try {std.json.decode_bytes<Cursor>(bytes.view_of())?} catch {_=>fail Error.InvalidArgs}
+    if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool || cursor.filter!=filter {fail Error.InvalidArgs}
+    .Some(cursor.after.clone())
+}
+priv fn seal(key:str,c:Catalog,tool:str,filter:str,after:Option<str>)->std.json.Value needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    if after is .Some(a) {
+        jstr(board.auth.trust.seal_cursor(key,std.json.encode(Cursor{workspace:c.workspace.clone(),credential:c.credential.clone(),tool:tool.clone(),filter:filter.clone(),after:a.clone()}))?)
+    } else {.Null}
+}
+@derive(std.Json)
+priv struct Workspace {id:str,slug:str,name:str,created_ms:i64}
+@derive(std.Json)
+priv struct Channel {id:str,path:str,visibility:str,created_ms:i64}
+priv struct Channels {items:Vec<Channel>,next:Option<str>}
+priv fn workspace(v:board.auth.agents.VerifiedAccess,rid:str)->Workspace needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> Workspace {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        let .Some(w)=board.db.sqlite.workspace_record(s)? else {fail Error.NotFound}
+        Workspace{id:w.workspace_id.clone(),slug:w.slug.clone(),name:w.display_name.clone(),created_ms:w.created_ms}
+    })?
+}
+priv fn channels(v:board.auth.agents.VerifiedAccess,rid:str,after:Option<str>,limit:i64)->Channels needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> Channels {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        let at=after.clone()??""
+        if after is .Some(path) {
+            let .Some(row)=board.db.sqlite.channel_path(s,path)? else {fail Error.InvalidArgs}
+            let _=board.workspaces.consume(ctx,"channel.read",board.auth.agents.channel_target(s,ctx,row.channel_id)?)?
+        }
+        let items:Vec<Channel>=[];let last:Option<str>=.None;let scanned=0u64
+        loop {
+            let rows=board.db.sqlite.list_channels(s,at,100i64)?
+            for row in rows {
+                scanned+=1u64;if scanned>10000u64 {fail Error.Unavailable}
+                let tgt=board.auth.agents.channel_target(s,ctx,row.channel_id)?
+                let permitted=try {let _=board.workspaces.consume(ctx,"channel.read",tgt)?;true} catch {
+                    board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden=>false,
+                    e=>fail e,
+                }
+                if permitted {
+                    if items.len()>=limit.to_u64() {return Channels{items,next:last}}
+                    items.push(Channel{id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),created_ms:row.created_ms})
+                    last=.Some(row.path.clone())
+                }
+                at=row.path.clone()
+            }
+            if rows.len()<100u64 {break}
+        }
+        Channels{items,next:.None}
+    })?
+}
+priv fn opt(v:std.json.Value,key:str)->Option<str> {if lookup(v,key) is .Some(x) {x.as_str()} else {.None}}
+priv fn req(v:std.json.Value,key:str)->str fails {Error} {opt(v,key)??fail Error.InvalidArgs}
+priv fn number(v:std.json.Value,key:str,default:i64)->i64 {if lookup(v,key) is .Some(x) {x.as_i64()??default} else {default}}
+priv fn encode<T:std.Json>(x:T)->std.json.Value fails {Error} {try {std.json.Value.parse(std.json.encode(x))?} catch {_=>fail Error.Unavailable}}
+priv fn wrap(key:str,v:std.json.Value)->std.json.Value {let b=std.json.object();b.push(key,v);b.finish()}
+priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,board.tasks.Error,sql.Error} {
+    let name=s.name
+    let limit=number(args,"limit",20i64)
+    match name {
+        "board_workspace_get"=>wrap("workspace",encode(workspace(v,rid)?)?),
+        "board_channels_list"=>{
+            let after=open(key,c,name,"",opt(args,"cursor"))?
+            let page=channels(v,rid,after,limit)?
+            let b=std.json.object();b.push("channels",encode(page.items)?);b.push("nextCursor",seal(key,c,name,"",page.next)?);b.finish()
+        },
+        "board_channel_messages"=>{
+            let path=req(args,"channel")?
+            let after=open(key,c,name,path,opt(args,"cursor"))?
+            let page=board.messages.channel_delegated(v,rid,path,after,limit)?
+            let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,path,page.next)?);b.finish()
+        },
+        "board_thread_get"=>{
+            let id=req(args,"id")?
+            let after=open(key,c,name,id,opt(args,"cursor"))?
+            let page=board.messages.thread_delegated(v,rid,id,after,limit)?
+            let b=std.json.object();b.push("root",encode(page.root)?);b.push("replies",encode(page.replies)?);b.push("nextCursor",seal(key,c,name,id,page.next)?);b.finish()
+        },
+        "board_post" | "board_reply"=>{
+            let target:board.messages.PostTarget=if name=="board_post" {.Channel(req(args,"channel")?)} else {.Reply{parent_id:req(args,"parent")?,after:opt(args,"after")}}
+            encode(board.messages.create_delegated(v,rid,target,req(args,"text")?,opt(args,"idempotencyKey"))?)?
+        },
+        "board_task_get"=>wrap("task",encode(board.tasks.read_delegated(v,rid,c.workspace,req(args,"id")?)?)?),
+        "board_task_claim"=>encode(board.tasks.claim_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"lease",900i64)*1000i64,opt(args,"token"))?)?,
+        "board_task_renew" | "board_task_release" | "board_task_complete" | "board_task_fail" | "board_task_block"=>{
+            let work:board.tasks.Work=match name {
+                "board_task_renew"=>.Renew(number(args,"lease",900i64)*1000i64),
+                "board_task_release"=>.Release,
+                "board_task_complete"=>.Complete(opt(args,"result")),
+                "board_task_fail"=>.Fail(req(args,"reason")?),
+                _=>.Block{reason:req(args,"reason")?,kind:opt(args,"kind")},
+            }
+            wrap("task",encode(board.tasks.work_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"epoch",0i64),req(args,"token")?,work)?)?)
+        },
+        _=>fail Error.InvalidArgs,
+    }
+}
+priv fn content(text:str)->std.json.Value {
+    let item=std.json.object();item.push("type",jstr("text"));item.push("text",jstr(text));array([item.finish()])
+}
+priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
+    if !allowed_keys(v,s.output) {return .Internal}
+    for key in s.output {
+        let .Some(x)=lookup(v,key) else {return .Internal}
+        let ok=if key=="channels" || key=="messages" || key=="replies" {match x {.List{items:_}=>true,_=>false}}
+            else if key=="nextCursor" {x.is_null() || x.as_str().is_some()}
+            else if key=="epoch" {x.as_i64().is_some()}
+            else if key=="token" || key=="message_id" {x.as_str().is_some()}
+            else if key=="replayed" {x.as_bool().is_some()}
+            else {x.is_object()}
+        if !ok {return .Internal}
+    }
+    let claim=s.name=="board_task_claim"
+    let b=std.json.object()
+    // Raw claim proof is included only once, in structuredContent.
+    b.push("content",content(if claim {"Claim succeeded; preserve the exact epoch and token in structuredContent."} else {std.json.encode(v)}))
+    b.push("structuredContent",v);b.push("isError",jbool(false))
+    .Result{value:b.finish()}
+}
+priv fn tool_error(code:str)->ToolInvocation {
+    let b=std.json.object()
+    b.push("content",content(code));b.push("isError",jbool(true))
+    .Result{value:b.finish()}
+}
+pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.mcp.protocol.Request)->ToolInvocation needs {sql.Db,board.auth.trust.Native} {
+    let c=try {current(v,rid)?} catch {
+        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>return tool_error("unauthorized")
+    }
+    if r.method=="tools/list" {
+        if !valid_list(r.params) {return .InvalidParams}
+        let entries:Vec<std.json.Value>=[]
+        for spec in specs() {if permitted(c,spec) {entries.push(descriptor(spec))}}
+        let b=std.json.object();b.push("tools",array(entries));return .Result{value:b.finish()}
+    }
+    if r.method!="tools/call" || !valid_call(r.params) {return .InvalidParams}
+    let name=opt(r.params,"name")??""
+    for s in specs() {
+        if s.name==name {
+            if !permitted(c,s) {return tool_error("forbidden")}
+            let args=lookup(r.params,"arguments")??obj()
+            return try {successful(execute(v,rid,cursor_key,c,s,args)?,s)} catch {
+                Error.InvalidArgs | board.messages.Error.InvalidRequest | board.tasks.Error.InvalidRequest | board.events.log.Error.InvalidInput | board.auth.trust.Error.InvalidInput=>tool_error("invalid_request"),
+                board.messages.Error.TextTooLong=>tool_error("text_too_long"),
+                Error.NotFound | board.messages.Error.MessageNotFound | board.tasks.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | board.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
+                Error.Denied | board.auth.policy.AuthError.Forbidden | board.auth.agents.Error.Forbidden | board.events.log.Error.PermissionDenied=>tool_error("forbidden"),
+                board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.InvalidCredential=>tool_error("unauthorized"),
+                board.events.log.Error.DuplicateId=>tool_error("duplicate_id"),
+                board.messages.Error.NewerMessage=>tool_error("newer_message"),
+                board.messages.Error.InvalidAfter=>tool_error("invalid_after"),
+                board.messages.Error.MessageDeleted=>tool_error("message_deleted"),
+                board.messages.Error.UnsupportedFeature=>tool_error("unsupported_feature"),
+                board.tasks.Error.TaskClaimed=>tool_error("task_claimed"),
+                board.tasks.Error.TaskWaiting=>tool_error("task_waiting"),
+                board.tasks.Error.TaskBlocked=>tool_error("task_blocked"),
+                board.tasks.Error.TaskFinished=>tool_error("task_finished"),
+                board.tasks.Error.TaskAssigned=>tool_error("task_assigned"),
+                board.tasks.Error.ClaimLost=>tool_error("claim_lost"),
+                Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | board.events.log.Error.Integrity | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | board.messages.Error.RevisionConflict | board.messages.Error.Corrupt | board.messages.Error.ReactionProjectionTooLarge | board.interactions.MentionError.TooManyMentions | board.interactions.MentionError.Corrupt | board.tasks.Error.InvalidNeeds | board.tasks.Error.AlreadyTask | board.tasks.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>tool_error("unavailable"),
+            }
+        }
+    }
+    .InvalidParams
+}

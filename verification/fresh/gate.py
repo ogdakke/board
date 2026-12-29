@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""Same-S fresh release evidence join. Historical evidence is not a release pass."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tarfile
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+CONTRACT_PATHS = {
+    "C1": "toolchain/blood.lock", "C2": "src/contracts/domain/v1.md",
+    "C2.routes": "src/contracts/domain/routes.v1.json", "C3":"src/contracts/auth/v1.md",
+    "C4":"src/contracts/db/CONTRACT.md", "C5":"src/contracts/blob/v1.md",
+    "C6":"src/contracts/mcp/v1.md", "C7":"src/contracts/runtime/v1.md",
+    "C8":"src/contracts/events/v1.md", "C9":"design/v1.md",
+    "C9.schema":"design/contract.v1.json",
+}
+PIN_PATHS = {
+    "bloodLock":"toolchain/blood.lock", "leanToolchain":"verification/lean-toolchain",
+    "leanProvenance":"verification/toolchain.json",
+    "proofInventory":"verification/proof-inventory.tsv",
+    "productPackage":"package.blood", "productLock":"package.lock",
+    "webPackage":"web/package.json", "webLock":"web/package-lock.json",
+    "lakePackage":"verification/lakefile.toml", "freshPolicy":"verification/fresh/policy.json",
+}
+TRACE_CONTRACTS = {"C2", "C3", "C4", "C6", "C8"}
+MAX_MANIFEST = 8*1024*1024
+MAX_LINE = 4*1024*1024
+MAX_TRACE = 128*1024*1024
+MAX_RECORDS = 100_000
+
+class GateError(Exception): pass
+
+def require(cond, reason):
+    if not cond: raise GateError(reason)
+
+def is_nat(x): return type(x) is int and x >= 0
+def is_sha(x,n=64): return isinstance(x,str) and re.fullmatch(r"[0-9a-f]{%d}"%n,x) is not None
+def safe(x): return isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",x) is not None
+def text(x): return isinstance(x,str) and bool(x) and len(x)<=4096
+def obj(x, what):
+    require(type(x) is dict, f"{what}: expected object")
+    return x
+def arr(x, what):
+    require(type(x) is list, f"{what}: expected array")
+    return x
+def fields(d,required,what,optional=()):
+    obj(d,what)
+    require(set(required)<=set(d)<=set(required)|set(optional),f"{what}: missing or unknown fields")
+
+def strict_json(data):
+    def pairs(xs):
+        out={}
+        for k,v in xs:
+            require(k not in out,"duplicate JSON key")
+            out[k]=v
+        return out
+    def bad(_): raise GateError("nonfinite JSON value")
+    def integer(value):
+        require(len(value.lstrip("-"))<=128,"integer bound")
+        return int(value)
+    def decimal(value):
+        require(len(value)<=128,"number bound")
+        n=float(value);require(math.isfinite(n),"nonfinite JSON value")
+        return n
+    return json.loads(data,object_pairs_hook=pairs,parse_constant=bad,
+                      parse_int=integer,parse_float=decimal)
+
+def digest(path):
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""): h.update(chunk)
+    return h.hexdigest()
+def under(root,relative):
+    require(text(relative) and len(relative)<=512,"invalid artifact path")
+    p=pathlib.PurePosixPath(relative)
+    require(not p.is_absolute() and "\\" not in relative and
+            all(x not in {"",".",".."} for x in relative.split("/")),"unsafe artifact path")
+    result=root
+    for part in p.parts:
+        result=result/part
+        require(not result.is_symlink(),"artifact symlink refused")
+    require(result.is_file() and result.resolve().is_relative_to(root.resolve()),
+            "artifact file missing or outside root")
+    return result
+def check_sha(path,sha):
+    require(is_sha(sha),"invalid expected SHA256")
+    require(digest(path)==sha,"file digest mismatch")
+def read_json(path):
+    require(path.is_file() and path.stat().st_size<=MAX_MANIFEST,"manifest missing/oversized")
+    return obj(strict_json(path.read_bytes()),"manifest")
+
+def pins_for(checkout):
+    contracts={k:digest(under(checkout,p)) for k,p in CONTRACT_PATHS.items()}
+    pins={k:digest(under(checkout,p)) for k,p in PIN_PATHS.items()}
+    pairs=[l.split("=",1) for l in under(checkout,"toolchain/blood.lock").read_text().splitlines()
+           if l and not l.startswith("#")]
+    blood=dict(pairs)
+    require(len(blood)==len(pairs),"duplicate compiler pin")
+    lean=read_json(under(checkout,"verification/toolchain.json"))
+    toolchain={"bloodVersion":blood["version"],"bloodCommit":blood["commit"],
+               "bloodLinuxX86Sha256":blood["linux_x86_64_sha256"],
+               "leanToolchain":lean["leanToolchain"],"leanKernelCommit":lean["leanKernelCommit"],
+               "leanReleaseSha256":lean["observedAssetSha256"]}
+    require(under(checkout,"verification/lean-toolchain").read_text().strip()==toolchain["leanToolchain"],
+            "Lean pin files disagree")
+    return contracts,pins,toolchain
+
+def git(root,*args):
+    return subprocess.check_output(["git","-C",str(root),*args],text=True,timeout=30).strip()
+def check_checkout(root,candidate,final=False):
+    require(is_sha(candidate,40) and git(root,"rev-parse","HEAD")==candidate,"checkout SHA mismatch")
+    require(git(root,"status","--porcelain=v1","--untracked-files=all")=="","checkout not clean")
+    if final:
+        require(git(root,"ls-remote","--exit-code","origin","refs/heads/main")==candidate+"\trefs/heads/main",
+                "origin/main moved; rerun")
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+class GitHubRun:
+    """Trusted workflow supplies direct same-run needs outputs; authenticate
+    against provider metadata, never against a trace's self-reported origin."""
+    def __init__(self,repo,run_id,attempt,candidate):
+        require(os.environ.get("GITHUB_ACTIONS")=="true","release gate must run inside Actions")
+        require(repo=="ogdakke/plasma","unexpected repository")
+        for key,value in {"GITHUB_REPOSITORY":repo,"GITHUB_RUN_ID":str(run_id),"GITHUB_RUN_ATTEMPT":str(attempt),
+                          "GITHUB_SHA":candidate,"GITHUB_REF":"refs/heads/main"}.items():
+            require(os.environ.get(key)==value,f"CI environment mismatch: {key}")
+        self.repo,self.run_id,self.candidate=repo,run_id,candidate
+        self.token=os.environ.get("GITHUB_TOKEN")
+        require(bool(self.token),"CI metadata token missing")
+        self.opener=urllib.request.build_opener(NoRedirect)
+        self.jobs=arr(self.get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs"),"CI jobs")
+    def get(self,suffix):
+        req=urllib.request.Request(f"https://api.github.com/repos/{self.repo}/{suffix}",
+            headers={"Authorization":f"Bearer {self.token}","Accept":"application/vnd.github+json",
+                     "X-GitHub-Api-Version":"2022-11-28"})
+        try:
+            with self.opener.open(req,timeout=20) as r: body=r.read(MAX_MANIFEST+1)
+        except (urllib.error.URLError,TimeoutError):
+            raise GateError("authenticated CI artifact metadata unavailable") from None
+        require(len(body)<=MAX_MANIFEST,"CI metadata too large")
+        return obj(strict_json(body),"CI metadata")
+    def verify(self,t):
+        jobs=[j for j in self.jobs if j.get("name")==t["jobName"]]
+        require(len(jobs)==1 and jobs[0].get("conclusion")=="success","producer job missing/ambiguous/non-success")
+        a=self.get(f"actions/artifacts/{t['artifactId']}")
+        w=obj(a.get("workflow_run"),"artifact workflow run")
+        require(a.get("id")==t["artifactId"] and a.get("name")==t["name"] and a.get("expired") is False and
+                a.get("digest")=="sha256:"+t["archiveSha256"] and w.get("id")==self.run_id and
+                w.get("head_sha")==self.candidate,"artifact provider provenance mismatch")
+
+@dataclass
+class Manifest:
+    slot:str
+    root:pathlib.Path
+    trusted:dict
+    data:dict
+    def file(self,p,sha):
+        path=under(self.root,p);check_sha(path,sha);return path
+
+def check_trust(trust):
+    fields(trust,{"candidate","repository","runId","runAttempt","artifacts"},"trusted CI input")
+    require(is_sha(trust["candidate"],40) and trust["repository"]=="ogdakke/plasma" and
+            is_nat(trust["runId"]) and trust["runId"]>0 and is_nat(trust["runAttempt"]) and
+            trust["runAttempt"]>0,"invalid CI candidate/run")
+    obj(trust["artifacts"],"trusted artifacts")
+
+ERR=(GateError,KeyError,ValueError,TypeError,OSError)
+def load_trusted(root,trust,jobs,verify):
+    check_trust(trust)
+    require(set(trust["artifacts"])<=set(jobs),"unknown producer slots")
+    result,errors={},[]
+    ids,names=set(),set()
+    for slot,job in jobs.items():
+        try:
+            t=trust["artifacts"].get(slot);require(t is not None,"mandatory producer artifact missing")
+            fields(t,{"jobName","artifactId","name","archiveSha256","manifestSha256"},slot)
+            expected_name=f"plasma-fresh-{slot}-{trust['runId']}-{trust['runAttempt']}"
+            require(t["jobName"]==job and is_nat(t["artifactId"]) and t["artifactId"]>0 and
+                    t["name"]==expected_name and is_sha(t["archiveSha256"]) and
+                    is_sha(t["manifestSha256"]),"invalid trusted producer output")
+            require(t["artifactId"] not in ids and t["name"] not in names,"artifact reused across slots")
+            ids.add(t["artifactId"]);names.add(t["name"])
+            verify(t)
+            sub=root/slot
+            require(sub.is_dir() and not sub.is_symlink(),"producer directory missing")
+            p=under(sub,"manifest.json");check_sha(p,t["manifestSha256"])
+            result[slot]=Manifest(slot,sub,t,read_json(p))
+        except ERR as e: errors.append({"slot":slot,"status":"blocked","reason":str(e)})
+    return result,errors
+
+COMMON={"schemaVersion","kind","productSha","verificationSha","checkoutSha","runId",
+        "runAttempt","repository","jobName","contracts","pins","toolchain","status"}
+def check_common(m,trust,contracts,pins,toolchain):
+    d=m.data
+    require(COMMON<=set(d),"common provenance fields missing")
+    require(type(d["schemaVersion"]) is int and d["schemaVersion"]==1 and d["kind"]==m.slot and
+            d["productSha"]==d["verificationSha"]==d["checkoutSha"]==trust["candidate"] and
+            is_nat(d["runId"]) and d["runId"]==trust["runId"] and is_nat(d["runAttempt"]) and
+            d["runAttempt"]==trust["runAttempt"] and d["repository"]==trust["repository"] and
+            d["jobName"]==m.trusted["jobName"],"manifest candidate/run/producer mismatch")
+    require(d["contracts"]==contracts,"contract hash map differs from candidate")
+    require(d["pins"]==pins and d["toolchain"]==toolchain,"toolchain/package/proof pins differ")
+    require(d["status"]=="pass","producer failed/skipped/unsupported")
+
+def verify_oci(path,image_digest):
+    require(is_sha(image_digest),"OCI image digest missing")
+    # Inspect the archive in place. Never extract paths or trust a declared digest alone.
+    try:
+        with tarfile.open(path,"r:*") as t:
+            members=t.getmembers()
+            require(len(members)<=100_000,"OCI archive member bound")
+            def member_bytes(name,max_bytes):
+                xs=[m for m in members if m.name==name or m.name=="./"+name]
+                require(len(xs)==1 and xs[0].isfile() and xs[0].size<=max_bytes,"invalid OCI index/manifest member")
+                return t.extractfile(xs[0]).read()
+            index=obj(strict_json(member_bytes("index.json",MAX_MANIFEST)),"OCI index")
+            desc=arr(index.get("manifests"),"OCI manifests")
+            require(any(isinstance(x,dict) and x.get("digest")=="sha256:"+image_digest for x in desc),
+                    "OCI digest not in index")
+            require(hashlib.sha256(member_bytes("blobs/sha256/"+image_digest,MAX_MANIFEST)).hexdigest()==image_digest,
+                    "OCI manifest bytes digest mismatch")
+    except (tarfile.TarError,AttributeError): raise GateError("invalid OCI archive") from None
+
+def product_index(build,policy):
+    fields(build.data,COMMON|{"products"},"build manifest")
+    products=obj(build.data["products"],"build products")
+    require(set(policy["requiredBuildProducts"])<=set(products),"mandatory built products missing")
+    out={}
+    for ident,row in products.items():
+        require(safe(ident),"invalid product id")
+        fields(row,{"kind","path","sha256"},ident,{"imageDigest","baselineProduct","mutationId","sourcePatch","sourcePatchSha256"})
+        actual=build.file(row["path"],row["sha256"])
+        if ident in policy["requiredBuildProducts"]:
+            require(row["kind"]==policy["requiredBuildProducts"][ident],"wrong required artifact kind")
+        if row["kind"]=="container-oci": verify_oci(actual,row.get("imageDigest"))
+        if row["kind"]=="native-mutant":
+            require(safe(row.get("baselineProduct")) and safe(row.get("mutationId")),"mutation provenance missing")
+            build.file(row.get("sourcePatch"),row.get("sourcePatchSha256"))
+        out[ident]=(row,actual)
+    for _,(row,_) in out.items():
+        if row["kind"]=="native-mutant":
+            base=out.get(row["baselineProduct"])
+            require(base is not None and base[0]["kind"]=="native-release" and
+                    base[0]["sha256"]!=row["sha256"],"mutant confused with release")
+    return out
+
+def check_ref(products,ref,sha,kind=None):
+    require(isinstance(ref,str) and ref in products,"unknown/unbuilt artifact")
+    row,path=products[ref]
+    require(is_sha(sha) and sha==row["sha256"],"artifact digest reference mismatch")
+    if kind: require(row["kind"]==kind,"artifact evidence layer mismatch")
+    return path
+
+def by_id(m):
+    result={}
+    for r in arr(m.data.get("cases"),"cases"):
+        obj(r,"case");ident=r.get("id")
+        require(safe(ident) and ident not in result,"duplicate/malformed case id")
+        result[ident]=r
+    return result
+
+def trace_headers(trace,case,trust,contracts):
+    require(0<trace.stat().st_size<=MAX_TRACE,"empty/oversized trace")
+    seen=set();responses=set();allids=set();preds=[];counts={};seq=0
+    with trace.open("rb") as f:
+        while True:
+            line=f.readline(MAX_LINE+1)
+            if not line:break
+            require(len(line)<=MAX_LINE and line.strip(),"empty/oversized record")
+            seq+=1;require(seq<=MAX_RECORDS,"trace record bound")
+            r=obj(strict_json(line),"raw trace record")
+            fields(r,{"header","sequence","kind","opId","caller","operation","args","observation",
+                      "knowledge","decisionTime","happensAfter"},"trace record")
+            h=obj(r["header"],"header")
+            fields(h,{"version","runId","layer","backend","productSha","binarySha256",
+                      "verificationSha","contractSha256","toolchain"},"trace header")
+            require(type(h["version"]) is int and h["version"]==1 and
+                    h["productSha"]==h["verificationSha"]==trust["candidate"] and
+                    h["runId"]==case["traceRunId"] and h["layer"]==case["layer"] and
+                    h["backend"]==case["backend"] and h["binarySha256"]==case["artifactSha256"] and
+                    h["toolchain"]==case["traceToolchain"],"raw trace provenance mismatch")
+            pairs=arr(h["contractSha256"],"trace contracts")
+            require(all(type(p) is list and len(p)==2 and isinstance(p[0],str) and is_sha(p[1]) for p in pairs),
+                    "malformed trace contracts")
+            hm=dict(pairs)
+            require(len(hm)==len(pairs) and TRACE_CONTRACTS<=set(hm) and
+                    all(contracts.get(k)==v for k,v in hm.items()),"trace contract pins mismatch")
+            require(type(r["sequence"]) is int and r["sequence"]==seq and text(r["operation"]) and text(r["opId"]),
+                    "trace sequence/operation invalid")
+            kind=r["kind"]; op=r["opId"]; allids.add(op)
+            require(kind in {"invocation","response","durableReadback","emittedFrame","barrier"},"unsupported raw kind")
+            counts[kind]=counts.get(kind,0)+1
+            if kind=="invocation":
+                require(op not in seen and r["caller"] is not None and r["knowledge"] is None,"invalid invocation")
+                seen.add(op)
+            if kind=="response":
+                require(op in seen and op not in responses and r["knowledge"] in {"success","denial","unknownCommit"},
+                        "invalid/missing/inconclusive response pairing")
+                responses.add(op)
+            dt=r["decisionTime"]
+            if dt is not None:
+                fields(dt,{"lower","upper"},"decision interval")
+                require(is_nat(dt["lower"]) and is_nat(dt["upper"]) and dt["lower"]<=dt["upper"],"invalid time interval")
+            pre=arr(r["happensAfter"],"trace predecessors")
+            require(all(text(x) for x in pre) and len(pre)==len(set(pre)) and op not in pre,"invalid predecessor list")
+            preds.extend(pre)
+    require(seq==case["recordCount"] and seen==responses and seen and counts.get("durableReadback",0)>0 and
+            set(preds)<=allids,"trace count/pairing/readback/predecessor missing")
+    return counts
+
+CAP_FIELDS={"id","scenario","adapter","adapterVersion","backend","storage","client","layer",
+            "artifact","artifactSha256","traceRunId","traceToolchain","trace","traceSha256",
+            "recordCount","evidenceClass","status","command","relatedArtifacts"}
+def check_capture(m,c,req,trust,contracts,products):
+    fields(c,CAP_FIELDS,"capture")
+    require(m.slot==req["captureJob"] and all(c[k]==req[k] for k in
+            {"scenario","adapter","adapterVersion","backend","storage","client","layer","artifact"}),
+            "unsupported adapter/scenario/layer")
+    require(c["evidenceClass"]=="release-artifact" and c["status"]=="captured" and text(c["traceRunId"]) and
+            is_nat(c["recordCount"]) and 0<c["recordCount"]<=MAX_RECORDS and text(c["traceToolchain"]) and text(c["command"]),
+            "capture missing/skipped/instrumented/unsupported")
+    check_ref(products,c["artifact"],c["artifactSha256"],"native-release")
+    related=arr(c["relatedArtifacts"],"related artifacts")
+    related_names=set()
+    for ref in related:
+        fields(ref,{"artifact","sha256"},"related capture artifact")
+        check_ref(products,ref["artifact"],ref["sha256"])
+        require(ref["artifact"] not in related_names,"duplicate related capture artifact")
+        related_names.add(ref["artifact"])
+    if c["client"]=="browser": require("browser-static" in related_names,"browser bundle provenance missing")
+    trace=m.file(c["trace"],c["traceSha256"])
+    return trace,trace_headers(trace,c,trust,contracts)
+
+REPLAY_FIELDS={"id","captureJob","captureManifestSha256","traceRunId","traceSha256","artifactSha256",
+               "adapter","adapterVersion","handler","handlerSha256","modelFiles","oracleArtifact","oracleSha256",
+               "witness","witnessSha256","assumptions","assumptionsSha256","bounds","verdict","reason","command","relatedArtifacts"}
+def run_registered(checkout,handler,args):
+    source=under(checkout,handler)
+    # Only the reviewed policy source path, not manifest commands; no tokens in subprocess env.
+    env={k:os.environ[k] for k in ("PATH","LANG","LC_ALL","HOME") if k in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"]="1"
+    try:
+        p=subprocess.run([sys.executable,str(source),*map(str,args)],cwd=checkout,env=env,
+                         capture_output=True,timeout=120,check=False)
+    except subprocess.TimeoutExpired: raise GateError("registered replay timed out") from None
+    require(p.returncode==0 and len(p.stdout)<=MAX_MANIFEST,"registered replay failed")
+    return obj(strict_json(p.stdout),"registered replay")
+
+def check_replay(checkout,m,r,cm,c,trace,req,products):
+    fields(r,REPLAY_FIELDS,"replay")
+    for k in ("traceRunId","traceSha256","artifactSha256","adapter","adapterVersion","relatedArtifacts"):
+        require(r[k]==c[k],"replay provenance mismatch")
+    require(r["captureJob"]==cm.slot and r["captureManifestSha256"]==cm.trusted["manifestSha256"],
+            "replay capture provenance mismatch")
+    h=req["handler"]
+    require(type(h) is dict,"unsupported live raw-to-witness mapping; no reviewed handler registered")
+    fields(h,{"path","modelFiles","oracleArtifact"},"reviewed handler")
+    require(r["handler"]==h["path"] and r["oracleArtifact"]==h["oracleArtifact"],"unexpected checker/normalizer")
+    check_sha(under(checkout,h["path"]),r["handlerSha256"])
+    models={p:digest(under(checkout,p)) for p in h["modelFiles"]}
+    require(models and r["modelFiles"]==models,"model digest mismatch")
+    oracle=check_ref(products,r["oracleArtifact"],r["oracleSha256"],"lean-oracle")
+    witness=m.file(r["witness"],r["witnessSha256"]);m.file(r["assumptions"],r["assumptionsSha256"])
+    require(r["verdict"]=="accepted" and isinstance(r["bounds"],dict) and r["bounds"] and text(r["command"]) and text(r["reason"]),
+            "replay rejected/inconclusive/unsupported or missing bounds")
+    out=run_registered(checkout,h["path"],["--trace",trace,"--witness",witness,"--oracle",oracle,"--case",r["id"]])
+    require(out=={"id":r["id"],"traceSha256":c["traceSha256"],"witnessSha256":r["witnessSha256"],
+                  "verdict":r["verdict"],"reason":r["reason"]},"registered raw-to-witness rerun differs")
+    return {"verdict":"accepted","traceSha256":c["traceSha256"],"witnessSha256":r["witnessSha256"],
+            "modelFiles":models,"bounds":r["bounds"],"assumptionsSha256":r["assumptionsSha256"],
+            "checker":h["path"],"command":r["command"]}
+
+def check_proof(checkout,m):
+    fields(m.data,COMMON|{"audit","auditSha256","proofInventorySha256","auditCommand",
+                          "historicalRegression","modelChallengeCount"},"proof manifest")
+    d=m.data; inv=under(checkout,"verification/proof-inventory.tsv")
+    check_sha(inv,d["proofInventorySha256"]); audit=m.file(d["audit"],d["auditSha256"])
+    expected={}
+    for line in inv.read_text().splitlines():
+        if not line or line.startswith("#"):continue
+        name,allowed=line.split("\t");require(name not in expected,"duplicate proof inventory name")
+        expected[name]=set() if allowed=="-" else set(allowed.split(","))
+    require(expected,"empty proof inventory")
+    found={}
+    for line in audit.read_text().splitlines():
+        mt=re.fullmatch(r"'([^']+)' (?:does not depend on any axioms|depends on axioms: \[(.*)\])",line)
+        require(mt is not None and mt[1] not in found,"invalid/duplicate proof audit line")
+        found[mt[1]]=set() if mt[2] is None else set(mt[2].replace(" ","").split(","))
+    require(found.keys()==expected.keys() and all(v<=expected[k] and v<={"propext","Quot.sound"} for k,v in found.items()),
+            "proof inventory or axiom audit mismatch")
+    require(d["historicalRegression"]=="pass" and is_nat(d["modelChallengeCount"]) and d["modelChallengeCount"]>0 and
+            text(d["auditCommand"]),"mandatory model challenge/historical regression missing")
+    return {"audited":len(found),"auditSha256":d["auditSha256"],"command":d["auditCommand"],
+            "modelChallengeCount":d["modelChallengeCount"]}
+
+def check_qa(m,policy,products):
+    fields(m.data,COMMON|{"cases"},"QA manifest")
+    cases=by_id(m);require(set(policy["requiredQa"])<=cases.keys(),"mandatory product QA missing")
+    for ident,kinds in policy["requiredQa"].items():
+        r=cases[ident]
+        fields(r,{"id","status","passed","failed","skipped","artifactRefs","command","log","logSha256"},"QA case")
+        require(r["status"]=="pass" and all(is_nat(r[k]) for k in ("passed","failed","skipped")) and
+                r["passed"]>0 and r["failed"]==r["skipped"]==0 and text(r["command"]),"required QA failed/skipped")
+        refs=arr(r["artifactRefs"],"QA refs");found=set()
+        for ref in refs:
+            fields(ref,{"artifact","sha256"},"QA ref");check_ref(products,ref["artifact"],ref["sha256"])
+            found.add(products[ref["artifact"]][0]["kind"])
+        require(set(kinds)<=found,"required QA release artifact kinds missing")
+        m.file(r["log"],r["logSha256"])
+    return {"requiredCases":len(policy["requiredQa"])}
+
+def check_challenge(checkout,m,policy,products):
+    fields(m.data,COMMON|{"cases"},"challenge manifest")
+    cases=by_id(m);out={}
+    for ident,req in policy["requiredChallenges"].items():
+        r=cases.get(ident);require(r is not None,"mandatory independent challenge missing")
+        fields(r,{"id","kind","expectedReason","observedReason","verdict","artifact","artifactSha256",
+                  "input","inputSha256","handler","handlerSha256","command"},"challenge case")
+        require(r["kind"]==req["kind"] and r["expectedReason"]==r["observedReason"]==req["reason"] and
+                r["verdict"]=="rejected","challenge did not fail for intended reason")
+        artifact=check_ref(products,r["artifact"],r["artifactSha256"],
+                           "native-mutant" if req["kind"]=="implementation-mutant" else "lean-oracle")
+        data=m.file(r["input"],r["inputSha256"]);handler=req["handler"]
+        require(isinstance(handler,str) and handler==r["handler"],"unsupported independent challenge handler")
+        check_sha(under(checkout,handler),r["handlerSha256"])
+        result=run_registered(checkout,handler,["--input",data,"--artifact",artifact,"--case",ident])
+        require(result=={"id":ident,"verdict":"rejected","reason":req["reason"],"inputSha256":r["inputSha256"]},
+                "independent challenge rerun differs")
+        out[ident]={"verdict":"rejected","reason":req["reason"]}
+    return out
+
+def historical(checkout):
+    p=checkout/"verification/evidence/f0/combined-manifest.json"
+    n=read_json(p).get("namedAxiomReports") if p.is_file() else None
+    return {"evidenceClass":"historical-or-model","acceptedForRelease":False,
+            "namedAxiomReportsAtRecordedRevision":n,"reason":"not same-run release capture"}
+
+def evaluate(checkout,root,trust,policy,verify):
+    contracts,pins,tools=pins_for(checkout)
+    manifests,errors=load_trusted(root,trust,policy["jobs"],verify)
+    report={"schemaVersion":1,"candidate":trust["candidate"],"runId":trust["runId"],"runAttempt":trust["runAttempt"],
+            "contracts":contracts,"pins":pins,"toolchain":tools,"historical":historical(checkout),
+            "producerArtifacts":{},"properties":{},"blockers":errors}
+    valid={}
+    for slot,m in manifests.items():
+        try:
+            check_common(m,trust,contracts,pins,tools);valid[slot]=m
+            report["producerArtifacts"][slot]={k:m.trusted[k] for k in ("artifactId","archiveSha256","manifestSha256","jobName")}
+        except ERR as e: errors.append({"slot":slot,"status":"blocked","reason":str(e)})
+    def attempt(label,fn):
+        try:return fn()
+        except ERR as e:errors.append({"slot":label,"status":"blocked","reason":str(e)});return None
+    products=attempt("build",lambda:product_index(valid["build"],policy)) or {}
+    report["buildProducts"]={k:{field:v[0][field] for field in ("sha256","kind","imageDigest") if field in v[0]} for k,v in products.items()}
+    report["proof"]=attempt("proof",lambda:check_proof(checkout,valid["proof"]))
+    report["productQA"]=attempt("product",lambda:check_qa(valid["product"],policy,products))
+    report["independentChallenge"]=attempt("challenge",lambda:check_challenge(checkout,valid["challenge"],policy,products))
+    def read_cases(slot):
+        fields(valid[slot].data,COMMON|{"cases"},f"{slot} manifest")
+        return by_id(valid[slot])
+    caprows={k:attempt(k,lambda k=k:read_cases(k)) or {} for k in ("f12","f13","f14") if k in valid}
+    replayrows=attempt("replay",lambda:read_cases("replay")) or {} if "replay" in valid else {}
+    report["additionalCaptures"]=[{"slot":slot,"id":ident,"acceptedForRelease":False}
+        for slot,rows in caprows.items() for ident in rows if ident not in policy["requiredCaptures"]]
+    used_runs=set()
+    for ident,req in policy["requiredCaptures"].items():
+        try:
+            slot=req["captureJob"];c=caprows.get(slot,{}).get(ident)
+            require(c is not None,"required fresh release capture missing")
+            trace,counts=check_capture(valid[slot],c,req,trust,contracts,products)
+            require(c["traceRunId"] not in used_runs,"duplicate independent capture run ID")
+            used_runs.add(c["traceRunId"])
+            r=replayrows.get(ident);require(r is not None,"fresh replay verdict/witness missing")
+            out=check_replay(checkout,valid["replay"],r,valid[slot],c,trace,req,products)
+            report["properties"][ident]={"status":"pass","rawCounts":counts,**out}
+        except ERR as e:
+            report["properties"][ident]={"status":"blocked","reason":str(e)}
+            errors.append({"case":ident,"status":"blocked","reason":str(e)})
+    report["verificationVerdict"]="blocked" if errors else "pass"
+    report["counts"]={"requiredProperties":len(policy["requiredCaptures"]),
+                      "passedProperties":sum(p["status"]=="pass" for p in report["properties"].values()),
+                      "blockers":len(errors)}
+    return report
+
+def cli():
+    p=argparse.ArgumentParser()
+    for flag in ("checkout","artifacts","trusted-input","out"):p.add_argument("--"+flag,type=pathlib.Path,required=True)
+    a=p.parse_args()
+    require(all(not x.resolve().is_relative_to(a.checkout.resolve()) for x in (a.artifacts,a.trusted_input,a.out)),
+            "evidence must be outside clean checkout")
+    try:
+        trust=read_json(a.trusted_input);check_trust(trust)
+        candidate=trust["candidate"];check_checkout(a.checkout,candidate)
+        policy=read_json(a.checkout/"verification/fresh/policy.json")
+        verifier=GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],candidate)
+        report=evaluate(a.checkout,a.artifacts,trust,policy,verifier.verify)
+        try:check_checkout(a.checkout,candidate,final=True)
+        except (GateError,subprocess.SubprocessError,OSError) as exc:
+            report["blockers"].append({"slot":"candidate","status":"blocked","reason":str(exc)})
+            report["verificationVerdict"]="blocked";report["counts"]["blockers"]=len(report["blockers"])
+    except ERR+(subprocess.SubprocessError,) as exc:
+        report={"schemaVersion":1,"verificationVerdict":"blocked","blockers":[{"slot":"CI trust","reason":str(exc)}],
+                "historical":{"acceptedForRelease":False},"candidate":os.environ.get("GITHUB_SHA")}
+    report["signoff"]="F0 verification verdict only; implementation coordinator must independently join and verify same candidate"
+    a.out.write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+    print("Fresh candidate verification:",report["verificationVerdict"],report.get("counts"))
+    return 0 if report["verificationVerdict"]=="pass" else 1
+
+if __name__=="__main__":
+    try:sys.exit(cli())
+    except ERR+(subprocess.SubprocessError,) as e:
+        print("Fresh gate blocked:",str(e),file=sys.stderr);sys.exit(2)

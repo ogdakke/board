@@ -1,0 +1,91 @@
+namespace board
+@derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
+priv struct Input {
+    config:board.auth.google.Config,
+    cursor_key:str,
+    action:str,
+    method:Option<str>,
+    target:Option<str>,
+    headers:Option<str>,
+    body:Option<str>,
+    pg:Option<PgInput>,
+}
+@derive(std.Json)
+priv struct Output {status:u16,headers:str,body:str}
+priv layer Probe(c:board.api.board.Config):http.App needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+        board.api.admin.routes(mut b)?
+        board.api.board.routes(mut b)?
+    }
+    fn handle(mut req:http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {return res}
+        if req.route_id>=22001u32 && req.route_id<=22026u32 {
+            board.api.board.handle(c,req)
+        } else {board.api.admin.handle(c.admin,req)}
+    }
+}
+// Fixture init only: actual D2 dialect schema through native libpq; D3 owns
+// immutable catalog/migration history and readiness for production.
+priv fn schema() needs {sql.Db} fails {sql.Error} {
+    if sql.Db.dialect()==.Postgres {
+        if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+        defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+        let id=sql.Db.begin(.Immediate)?
+        let closed=false
+        defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+        for s in board.db.postgres.initial_schema() {
+            let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
+        }
+        sql.Db.commit(id)?
+        closed=true
+    } else {
+        let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
+            for s in board.db.sqlite.initial_schema() {let _=tx.exec(sql"${sql.frag(s)}")?}
+            0
+        })?
+    }
+}
+priv fn dispatch(input:Input,conf:board.api.admin.Config) -> Output needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {sql.Error,board.db.sqlite.Error,board.auth.accounts.Error} {
+    match input.action {
+        "init"=>{schema()?;Output {status:200u16,headers:"",body:""}},
+        "seed"=>{
+            let proof=board.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
+            Output {status:200u16,headers:"",body:proof.token}
+        },
+        _=>{
+            provide {Probe(board.api.board.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()})} {
+                let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
+                let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
+                let body=match r.body {.Text(s)=>s.clone(),_=>""}
+                Output {status:r.status,headers:r.headers.clone(),body}
+            }
+        },
+    }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error,board.auth.accounts.Error} {
+    provide {std.sys.Host,board.auth.trust.Native,board.db.postgres.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let conf=board.api.admin.Config {google:input.config.clone(),installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"]}
+        let out:Output=match input.pg.clone() {
+            .Some(pg)=>{
+                let c=board.db.postgres.Config {host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {board.db.postgres.Open(c)} {dispatch(input,conf)?}
+            },
+            .None=>{
+                provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                    board.db.sqlite.configure()?
+                    dispatch(input,conf)?
+                }
+            },
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}

@@ -1,7 +1,7 @@
 namespace board
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native } {
+    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native, board.db.postgres.Native } {
         match board.runtime.config.load_host() {
             .Valid(config) => {
                 if config.server is .Some(server) {
@@ -36,9 +36,22 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                             std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
                             0u8
                         },
-                        .Postgres {dsn:_} => {
-                            std.sys.Stdio.write_err_bytes("migration: DRIVER_UNAVAILABLE (PostgreSQL)\n")?
-                            70u8
+                        .Postgres {dsn} => {
+                            let report=try {
+                                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),30000u64)?
+                                provide {board.db.postgres.Open(pg)} {
+                                    let (guard,result)=board.db.migrate.acquire_postgres(mode)?
+                                    board.db.migrate.release_postgres(move guard)?
+                                    result
+                                }
+                            } catch {
+                                board.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?;return 78u8},
+                                board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?;return 78u8},
+                                board.db.migrate.Error.AlreadyRunning | board.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("migration: RETRY_OR_VERIFY\n")?;return 75u8},
+                                _=>{std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?;return 70u8}
+                            }
+                            std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
+                            0u8
                         },
                     }
                 } else if config.command==board.runtime.config.Command.BootstrapOwner {

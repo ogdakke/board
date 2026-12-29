@@ -1,0 +1,6 @@
+Package {
+    name: "board"
+    src: "src"
+    entry: "board.s2_probe.main"
+    toolchain: "0.0.26"
+}

@@ -1,0 +1,736 @@
+{
+  "schemaVersion": 1,
+  "jobs": {
+    "build": "fresh-build",
+    "proof": "fresh-proof",
+    "product": "fresh-product",
+    "f12": "fresh-f12",
+    "f13": "fresh-f13",
+    "f14": "fresh-f14",
+    "replay": "fresh-replay",
+    "challenge": "fresh-challenge"
+  },
+  "requiredBuildProducts": {
+    "native-release": "native-release",
+    "browser-static": "browser-static",
+    "container-oci": "container-oci",
+    "lease-replay": "lean-oracle",
+    "sealed-lease-replay": "lean-oracle",
+    "disposition-replay": "lean-oracle"
+  },
+  "requiredQa": {
+    "Q1": [
+      "native-release"
+    ],
+    "Q2": [
+      "native-release"
+    ],
+    "Q3": [
+      "native-release"
+    ],
+    "Q4": [
+      "native-release"
+    ],
+    "Q5": [
+      "native-release"
+    ],
+    "Q6": [
+      "native-release",
+      "browser-static"
+    ],
+    "provider-sqlite-local": [
+      "native-release"
+    ],
+    "provider-sqlite-s3": [
+      "native-release"
+    ],
+    "provider-postgres-local": [
+      "native-release"
+    ],
+    "provider-postgres-s3": [
+      "native-release"
+    ],
+    "provider-postgres-s3-shared-two-servers": [
+      "native-release"
+    ],
+    "native-clean-install": [
+      "native-release"
+    ],
+    "docker-clean-install": [
+      "container-oci"
+    ],
+    "upgrade": [
+      "native-release"
+    ],
+    "backup-restore": [
+      "native-release"
+    ],
+    "cross-tenant-denial": [
+      "native-release"
+    ],
+    "live-google": [
+      "native-release"
+    ],
+    "mcp-http-real-client": [
+      "native-release"
+    ],
+    "mcp-stdio-real-client": [
+      "native-release"
+    ],
+    "browser-cli-agent-restart": [
+      "native-release",
+      "browser-static"
+    ],
+    "invalid-provider-no-fallback": [
+      "native-release"
+    ]
+  },
+  "requiredCaptures": {
+    "f12.race": {
+      "captureJob": "f12",
+      "scenario": "race",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.exact-expiry": {
+      "captureJob": "f12",
+      "scenario": "exact-expiry",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.backward-after-seal": {
+      "captureJob": "f12",
+      "scenario": "backward-after-seal",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.same-actor-reclaim": {
+      "captureJob": "f12",
+      "scenario": "same-actor-reclaim",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.stale-completion": {
+      "captureJob": "f12",
+      "scenario": "stale-completion",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.response-loss": {
+      "captureJob": "f12",
+      "scenario": "response-loss",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.rollback": {
+      "captureJob": "f12",
+      "scenario": "rollback",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f12.restart": {
+      "captureJob": "f12",
+      "scenario": "restart",
+      "adapter": "sqlite-release-service",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.race": {
+      "captureJob": "f13",
+      "scenario": "race",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.exact-expiry": {
+      "captureJob": "f13",
+      "scenario": "exact-expiry",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.backward-after-seal": {
+      "captureJob": "f13",
+      "scenario": "backward-after-seal",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.same-actor-reclaim": {
+      "captureJob": "f13",
+      "scenario": "same-actor-reclaim",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.stale-completion": {
+      "captureJob": "f13",
+      "scenario": "stale-completion",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.response-loss": {
+      "captureJob": "f13",
+      "scenario": "response-loss",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.rollback": {
+      "captureJob": "f13",
+      "scenario": "rollback",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f13.restart": {
+      "captureJob": "f13",
+      "scenario": "restart",
+      "adapter": "postgres-release-service",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "native",
+      "layer": "nativeService",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.browser.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "sqlite-browser-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.browser.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "sqlite-browser-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.browser.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "sqlite-browser-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.http.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "sqlite-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.http.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "sqlite-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.http.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "sqlite-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.cli.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "sqlite-cli-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.cli.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "sqlite-cli-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.cli.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "sqlite-cli-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-http.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "sqlite-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-http.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "sqlite-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-http.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "sqlite-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-stdio.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "sqlite-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-stdio.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "sqlite-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-stdio.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "sqlite-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.browser.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "postgres-browser-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.browser.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "postgres-browser-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.browser.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "postgres-browser-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.http.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "postgres-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.http.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "postgres-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.http.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "postgres-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.cli.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "postgres-cli-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.cli.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "postgres-cli-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.cli.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "postgres-cli-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "cli",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-http.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "postgres-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-http.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "postgres-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-http.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "postgres-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-stdio.message-roundtrip": {
+      "captureJob": "f14",
+      "scenario": "message-roundtrip",
+      "adapter": "postgres-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-stdio.task-lifecycle": {
+      "captureJob": "f14",
+      "scenario": "task-lifecycle",
+      "adapter": "postgres-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-stdio.restart-readback": {
+      "captureJob": "f14",
+      "scenario": "restart-readback",
+      "adapter": "postgres-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.browser.uncertain-refresh": {
+      "captureJob": "f14",
+      "scenario": "uncertain-refresh",
+      "adapter": "sqlite-browser-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-http.event-replay": {
+      "captureJob": "f14",
+      "scenario": "event-replay",
+      "adapter": "sqlite-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.sqlite.mcp-stdio.event-replay": {
+      "captureJob": "f14",
+      "scenario": "event-replay",
+      "adapter": "sqlite-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "sqlite",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.browser.uncertain-refresh": {
+      "captureJob": "f14",
+      "scenario": "uncertain-refresh",
+      "adapter": "postgres-browser-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "browser",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-http.event-replay": {
+      "captureJob": "f14",
+      "scenario": "event-replay",
+      "adapter": "postgres-mcp-http-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-http",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    },
+    "f14.postgres.mcp-stdio.event-replay": {
+      "captureJob": "f14",
+      "scenario": "event-replay",
+      "adapter": "postgres-mcp-stdio-release",
+      "adapterVersion": "1",
+      "backend": "postgres",
+      "storage": "local",
+      "client": "mcp-stdio",
+      "layer": "clientCapture",
+      "artifact": "native-release",
+      "handler": null
+    }
+  },
+  "requiredChallenges": {
+    "invalid-expired-witness": {
+      "kind": "invalid-witness",
+      "reason": "expired-proof-at-equality",
+      "handler": null
+    },
+    "invalid-stale-generation-witness": {
+      "kind": "invalid-witness",
+      "reason": "stale-generation",
+      "handler": null
+    },
+    "invalid-missing-event-witness": {
+      "kind": "invalid-witness",
+      "reason": "atomic-event-missing",
+      "handler": null
+    },
+    "native-expiry-comparator-mutant": {
+      "kind": "implementation-mutant",
+      "reason": "expired-proof-at-equality",
+      "handler": null
+    }
+  }
+}
