@@ -18,13 +18,15 @@ priv fn decision(d:board.mcp.protocol.Decision,key:str,v:board.auth.agents.Verif
     }
 }
 priv fn auth(ws:str,token:str,audience:str,rid:str)->Option<board.auth.agents.VerifiedAccess> needs {sql.Db,board.auth.trust.Native} {
-    try {.Some(board.auth.agents.authenticate_local(ws,token,audience,.Stdio,rid)?)} catch {_=>.None}
+    try {.Some(board.auth.agents.authenticate_local(ws,token,audience,.Stdio,rid)?)} catch {
+        board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>.None
+    }
 }
 priv fn line(raw:[u8],ws:str,token:str,audience:str,key:str,reg:board.mcp.protocol.Registry)->bool needs {sql.Db,std.sys.Stdio,board.auth.trust.Native} fails {std.sys.IoError} {
     let .Some(rid)=(try board.auth.trust.new_token()).ok() else {return false}
     let .Some(v)=auth(ws,token,audience,rid) else {return false}
     let .Some(access)=board.mcp.tools.access(v,rid) else {return false}
-    let input=try {std.bytes.to_str(raw)?} catch {_=>"!"}
+    let input=try {std.bytes.to_str(raw)?} catch {std.Malformed{..}=>"!"}
     let d=board.mcp.protocol.route(board.mcp.protocol.decode(input),reg,access,[])
     if decision(d,key,v,rid) is .Some(body) {
         if body.len()>1048576u64 {return false}
