@@ -624,3 +624,11 @@ Plasma.BrowserMessages.legal_complete	propext,Quot.sound
 Plasma.BrowserMessages.step_sound	propext,Quot.sound
 Plasma.BrowserMessages.replay_sound	propext,Quot.sound
 Plasma.BrowserMessages.witness_sound	propext,Quot.sound
+
+# Reviewed selected browser uncertainty, keyed recovery and explicit client knowledge
+Plasma.BrowserUncertain.legal_complete	propext
+Plasma.BrowserUncertain.step_sound	propext
+Plasma.BrowserUncertain.replay_sound	propext
+Plasma.BrowserUncertain.witness_sound	propext
+Plasma.BrowserUncertain.loss_is_unknown	-
+Plasma.BrowserUncertain.retry_requires_review	-

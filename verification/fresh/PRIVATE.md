@@ -1,13 +1,11 @@
 # Private synthetic verification runner — v2 trust architecture
 
-**Source-only design, not an actual private CI result.** The owner approved
+**Private synthetic verification trust architecture.** The owner approved
 the specific private repository `ogdakke/plasma-verification` for synthetic
 verification evidence only. Public Plasma product source remains
 `ogdakke/plasma`. Do not upload any raw capture, private database, helper
 transcript, or user/production content to a public Actions artifact.
-The private repository has not yet been verified accessible at the time
-this source was prepared. There are no actual private-run manifests,
-credentials, captures or release verdicts here.
+The source remains free of actual private raw captures, credentials and release verdicts.
 
 ## Two separate immutable identities
 
@@ -81,25 +79,18 @@ change or revoke a downloaded copy. Synthetic-only data is still
 mandatory even if visibility is confirmed.
 
 `private_context.py` has the explicit private runner helper and safe
-subprocess environment. The included `private_workflow.example.yml`
-is **source-only preflight** for the approved private repo; it never
-captures or uploads raw artifacts. Only install it after the actual
+subprocess environment. The included `private_workflow.example.yml` runs the **private partial producer workflow** for the approved private repo. It uploads normal build products, proof audit and bounded synthetic challenge/QA summaries, not raw capture histories or fixture databases. Only install it after the actual
 repo visibility/access and ID have been independently confirmed. Copy
 to the exact private workflow path above. This example resolves public
 main S once from its canonical HTTPS Git origin, checks out only that
 S, and validates actual private workflow P. It must fail if the required
-v2 implementation is absent from public S. No actual private preflight
-has been run yet.
+v2 implementation is absent from public S. The separate checked-out source and runner are independently validated. A preflight pass is not a full release pass.
 
 ## Producer migration (remaining work, no fake retag)
 
 The genuine public build/proof/product/native challenge producer code
 and F0/UI/B4 capture handlers remain in the public source checkout.
-Their present main-only v1 producer wrappers are intentional and must
-not be tricked by overwriting GITHUB_REPOSITORY/GITHUB_SHA. Explicitly
-adapt each producer to use `private_context.context` for v2, retain
-candidate S in every raw record, and derive actual manifest fields from
-the independently preflighted runner context. Configure actual disposable
+Native, proof, browser-static, OCI, challenge and provider QA wrappers explicitly support v2 while preserving v1. They must never be tricked by overwriting GITHUB_REPOSITORY/GITHUB_SHA. Remaining capture and replay producers must explicitly use `private_context.context` for v2, retain candidate S in every raw record, and derive actual manifest fields from the independently preflighted runner context. Configure actual disposable
 fixture setup only: SQLite, disposable TLS/SCRAM PostgreSQL, actual
 disposable S3, signed *synthetic* local Google transport, fixture CLI/MCP/
 browser actions. No real user banking, credentials, personal content,

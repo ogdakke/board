@@ -16,11 +16,20 @@ import native_challenge_producer as n
 
 LANES={"sqlite-local":"provider-sqlite-local","sqlite-s3":"provider-sqlite-s3",
        "pg-local":"provider-postgres-local","pg-s3":"provider-postgres-s3"}
+OCI_CASE="docker-clean-install"
+OCI_COMMAND="verification/fresh/oci_clean_install.py exercise (verified release OCI/native/libpq/browser artifacts)"
+OCI_LOG=("ACTUAL OCI LOAD, NONROOT PROVIDERS, EXACT NATIVE/LIBPQ/STATIC BYTES PASS\n"
+         "ACTUAL FRESH SQLITE LOCAL CONTAINER HEALTH READY\n"
+         "ACTUAL_CLEAN_CONTAINER_SIGNED_LOGIN_STATIC_THREAD_TASK_AND_UNAUTHORIZED_DENIAL_PASS\n"
+         "ACTUAL_CLEAN_CONTAINER_AFTER_RESTART_PERSISTED_SIGNED_SESSION_THREAD_REPLY_TASK_PASS\n"
+         "ISOLATED OCI CLEAN-INSTALL RESOURCES CLEANED\n")
 MARKER="actual startup/login/channel/post/reply/task/attachment bytes/range/restart and MCP public metadata + unauthenticated denial PASS; actual bearer tool calls separate M2 fixture"
 
 def qa_policy(checkout):
     full=g.read_json(checkout/"verification/fresh/policy.json")
-    return {"requiredQa":{ident:full["requiredQa"][ident] for ident in LANES.values()}}
+    ids=list(LANES.values())
+    if os.environ.get("GITHUB_REF")=="refs/heads/main":ids.append(OCI_CASE)
+    return {"requiredQa":{ident:full["requiredQa"][ident] for ident in ids}}
 
 def observed_success(lane,returncode,stdout):
     """Preserve exactly the real success marker; never upload raw stdio."""
@@ -80,8 +89,25 @@ def run(checkout,root,out,trust,google,s3,pg,weed,scratch):
                 command=f"tests/coordinator/providers.py --only {lane} --mode single (verified release artifact)",
                 log=log.name,logSha256=g.digest(log)))
             print(ident,"actual single-mode native case passed",flush=True)
+    if OCI_CASE in qa_policy(checkout)["requiredQa"]:
+        # Native OCI source already independently binds config/layers to
+        # exact release/runtime/browser bytes. Actual clean install executes
+        # its reviewed fixture only after same-run artifact authentication.
+        import oci_clean_install
+        image=products["container-oci"];browser=products["browser-static"]
+        log=out/"docker-clean-install.log"
+        oci_clean_install.exercise(checkout,image[1],trust["candidate"],image[0]["sha256"],image[0]["imageDigest"],
+                                   release[0]["sha256"],runtime[0]["sha256"],runtime[0]["libpqVersion"],
+                                   browser[1],browser[0]["sha256"],log)
+        g.require(log.read_text()==OCI_LOG,"actual OCI clean-install summary differs")
+        refs=[{"artifact":ident,"sha256":products[ident][0]["sha256"]}
+              for ident in ("container-oci","native-release","native-expiry-fixture-runtime","browser-static")]
+        rows.append(dict(id=OCI_CASE,status="pass",passed=1,failed=0,skipped=0,
+            artifactRefs=refs,command=OCI_COMMAND,log=log.name,logSha256=g.digest(log)))
+        print(OCI_CASE,"actual isolated clean install passed",flush=True)
     m=n.common(checkout,"product",trust);m["cases"]=rows
     g.check_qa(g.Manifest("product",out,{},m),qa_policy(checkout),products)
+    n.check_source(checkout,trust)
     n.write(out/"manifest.json",m)
 
 def verify_product(checkout,root,out,trust):
@@ -90,7 +116,8 @@ def verify_product(checkout,root,out,trust):
     release=products["native-release"][0]["sha256"]
     runtime=products["native-expiry-fixture-runtime"][0]["libpqVersion"]
     cases=g.by_id(ms["product"])
-    g.require(set(cases)==set(LANES.values()),"unexpected partial provider cases")
+    expected_cases=set(qa_policy(checkout)["requiredQa"])
+    g.require(set(cases)==expected_cases,"unexpected partial provider/OCI cases")
     for lane,ident in LANES.items():
         row=cases[ident]
         g.require(row["passed"]==1 and row["artifactRefs"]==[{"artifact":"native-release","sha256":release}],
@@ -103,8 +130,17 @@ def verify_product(checkout,root,out,trust):
                   "sanitized actual provider result differs")
         g.require(row["command"]==f"tests/coordinator/providers.py --only {lane} --mode single (verified release artifact)",
                   "unexpected partial provider command")
+    if OCI_CASE in expected_cases:
+        row=cases[OCI_CASE]
+        refs=[{"artifact":ident,"sha256":products[ident][0]["sha256"]}
+              for ident in ("container-oci","native-release","native-expiry-fixture-runtime","browser-static")]
+        g.require(row["passed"]==1 and row["artifactRefs"]==refs and row["command"]==OCI_COMMAND,
+                  "OCI clean-install artifact/count/command mismatch")
+        g.require(ms["product"].file(row["log"],row["logSha256"]).read_text()==OCI_LOG,
+                  "sanitized actual OCI clean-install result differs")
     verdict={"candidate":trust["candidate"],"runId":trust["runId"],"runAttempt":trust["runAttempt"],
              "providerQA":result,"cases":sorted(cases),"fullReleaseGate":"not-evaluated"}
+    n.check_source(checkout,trust)
     n.write(out,verdict);print(__import__("json").dumps(verdict,sort_keys=True))
 
 def main():
@@ -119,7 +155,7 @@ def main():
         checkout=a.checkout.resolve(strict=True);root=a.artifacts.resolve(strict=True)
         trust=n.candidate();trusted=g.read_json(a.trusted_input)
         g.require(all(trusted[k]==v for k,v in trust.items()),"trusted candidate mismatch")
-        g.check_checkout(checkout,trust["candidate"])
+        n.check_source(checkout,trust)
         out=a.out.resolve()
         g.require(not root.is_relative_to(checkout) and not out.is_relative_to(checkout),"artifact output must be external")
         if a.verify:

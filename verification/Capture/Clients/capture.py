@@ -10,7 +10,7 @@ from types import SimpleNamespace
 sys.dont_write_bytecode=True
 P=pathlib.Path
 TRACE_CONTRACTS={'C2':'src/contracts/domain/v1.md','C3':'src/contracts/auth/v1.md','C4':'src/contracts/db/CONTRACT.md','C6':'src/contracts/mcp/v1.md','C8':'src/contracts/events/v1.md'}
-SCENARIOS=('message-roundtrip','restart-readback','task-lifecycle')
+SCENARIOS=('message-roundtrip','restart-readback','task-lifecycle','uncertain-refresh')
 def sha(p):
  with P(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def strict(raw):
@@ -149,8 +149,8 @@ def static_tree_sha(root):
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scenario',choices=SCENARIOS,required=True);p.add_argument('--node',default='node');p.add_argument('--timeout',type=int,default=120)
- p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
- a=p.parse_args();browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=a.scenario=='restart-readback';browser_message=browser and a.scenario in ('message-roundtrip','restart-readback');browser_task=browser and task;message_v2=browser_message or browser_task or not browser and not task;assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
+ p.add_argument('--backend',choices=('sqlite','postgres'),default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client',choices=('browser','http'),default='browser');p.add_argument('--build-dir',type=P,help='trusted independent CI build artifact directory');p.add_argument('--build-trust',type=P,help='trusted direct needs build metadata; mandatory for private v2');p.add_argument('--binary',type=P,help='diagnostic binary only');p.add_argument('--binary-sha256',help='diagnostic producer-pinned digest');p.add_argument('--web-directory',type=P,help='diagnostic built static UI directory')
+ a=p.parse_args();os.umask(0o077);browser=a.client=='browser';task=a.scenario=='task-lifecycle';restart_v2=a.scenario=='restart-readback';browser_uncertain=browser and a.scenario=='uncertain-refresh';assert a.scenario!='uncertain-refresh' or browser,'uncertain refresh only real browser';browser_message=browser and a.scenario in ('message-roundtrip','restart-readback','uncertain-refresh');browser_task=browser and task;message_v2=browser_message or browser_task or not browser and not task;assert (a.backend=='sqlite' and a.pg_native is None) or (a.backend=='postgres' and a.pg_native and message_v2),'only selected PostgreSQL message/restart scenarios supported';repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve()
  assert re.fullmatch('[0-9a-f]{40}',a.revision);assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
  assert subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()==''
  assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo),'capture output must be outside checkout'
@@ -158,15 +158,12 @@ def main():
  release=a.build_dir is not None
  if release:
   assert a.binary is None and a.web_directory is None and a.binary_sha256 is None
-  assert os.environ.get('GITHUB_ACTIONS')=='true','local invocation cannot issue release manifest'
-  build=a.build_dir.resolve();m=strict((build/'manifest.json').read_bytes());runId=int(os.environ['GITHUB_RUN_ID']);runAttempt=int(os.environ['GITHUB_RUN_ATTEMPT']);assert m['kind']=='build' and m['jobName']=='fresh-build' and m['status']=='pass' and m['repository']=='ogdakke/plasma'
-  assert all(m[k]==a.revision for k in ('productSha','verificationSha','checkoutSha')) and m['runId']==runId and m['runAttempt']==runAttempt
-  binmeta=m['products']['native-release'];assert binmeta['kind']=='native-release';binary=artifact(build,binmeta['path']);binary_sha=binmeta['sha256'];exact(binary,binary_sha)
-  if browser:
-   webmeta=m['products']['browser-static'];assert webmeta['kind']=='browser-static';webarchive=artifact(build,webmeta['path']);exact(webarchive,webmeta['sha256'])
-  spec=importlib.util.spec_from_file_location('fresh_gate',repo/'verification/fresh/gate.py');gate=importlib.util.module_from_spec(spec);sys.modules[spec.name]=gate;spec.loader.exec_module(gate);contracts,pins,toolchain=gate.pins_for(repo);assert m['contracts']==contracts and m['pins']==pins and m['toolchain']==toolchain
+  from release_build import load
+  rc=load(repo,a.revision,a.build_dir,a.build_trust)
+  binmeta,binary=rc.product('native-release','native-release');binary_sha=binmeta['sha256'];contracts=rc.ctx['contracts'];runtime_related=rc.bind_native_runtime(binary,scratch)
+  if browser:webmeta,webarchive=rc.product('browser-static','browser-static')
  else:
-  assert a.binary and a.binary_sha256 and (not browser or a.web_directory);binary=a.binary.resolve();binary_sha=a.binary_sha256;exact(binary,binary_sha)
+  assert a.build_trust is None and a.binary and a.binary_sha256 and (not browser or a.web_directory);binary=a.binary.resolve();binary_sha=a.binary_sha256;exact(binary,binary_sha)
   contracts={k:sha(repo/v) for k,v in TRACE_CONTRACTS.items()};pins={};toolchain={}
  runtime=P(os.environ.get('F14_PLAYWRIGHT_ROOT',repo/'web')).resolve()
  if browser:
@@ -214,7 +211,7 @@ def main():
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     if browser_message:
      from browser_message import BrowserMessageProtocol
-     br=BrowserMessageProtocol(a.node,str(P(__file__).with_name('browser_message.mjs').resolve()),str(repo),origin,proof,root,a.timeout,observer=snapshot,scenario=a.scenario)
+     br=BrowserMessageProtocol(a.node,str(P(__file__).with_name('browser_uncertain.mjs' if browser_uncertain else 'browser_message.mjs').resolve()),str(repo),origin,proof,root,a.timeout,observer=snapshot,scenario=a.scenario)
      boot=br.control('authenticated');assert re.fullmatch(r'[0-9.]+',boot['browserVersion']) and boot['playwrightVersion']=='1.66.1';assert not release or boot['browserVersion']=='161.0.8219.4','pinned release Chromium mismatch';trace_toolchain+=('; Chromium '+boot['browserVersion']+'; Playwright '+boot['playwrightVersion']);header['toolchain']=trace_toolchain;initial=snapshot(boot);assert initial['messages']==[] and initial['channels']==[];snapshot_record('initial',initial,[]);epoch=initial['authEpoch'];br.epoch=epoch;br.done.append('snapshot-initial');pre=br.run()
     elif browser_task:
      from browser_task import BrowserTaskProtocol
@@ -233,6 +230,8 @@ def main():
      (br.run_task if task else br.run_restart if restart_v2 else br.run)();pre=br.mark()
     before=snapshot(pre);assert before['authEpoch']>=epoch;assert not browser or browser_message or browser_task or before['authEpoch']==epoch,'browser capture authority epoch changed without per-operation observation; inconclusive';pos=flush(br,0,epoch)
     if task:assert len(before['tasks'])==1 and before['tasks'][0]['state']=='completed'
+    elif browser_uncertain:
+     assert sorted(x['text'] for x in before['messages'])==sorted(['F14 uncertain committed message','F14 uncertain absent message']) and len(before['receipts'])==2
     else:
      assert sorted(x['text'] for x in before['messages'])==sorted(['F14 edited root',('F14 reply · actual Chromium' if browser else 'F14 reply · actual HTTP')]+([] if restart_v2 else ['F14 keyed message']))
      assert len(before['receipts'])>=1 and any(x['kind'].startswith('message.') for x in before['eventLog'])
@@ -256,18 +255,20 @@ def main():
   assert br and (not browser or br.process.returncode==0)
   if pg_reader:assert not dbfile.exists(),'unexpected SQLite fallback'
   if browser_message or browser_task:assert static_tree_sha(web)==static_sha,'browser static tree changed during capture'
+  if release:trace_toolchain+=rc.runtime_marker();header['toolchain']=trace_toolchain
   raw=''.join(json.dumps(r,separators=(',',':'),sort_keys=True)+'\n' for r in records)
   assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY'],*db_secrets))
   if not browser:assert all(token not in raw for token in br.maps['token'])
   if browser_task:assert len(records)==34 and all(v not in raw for v in br.private);assert before==after
+  if browser_uncertain:assert len(records)==25 and all(v not in raw for v in br.private);assert sum(r['knowledge']=='unknownCommit' for r in records)==2
   assert all(r['knowledge']!='inconclusive' for r in records),'inconclusive actual response cannot pass capture'
   trace=out/(a.client+'.jsonl');trace.write_text(raw)
   assert sha(binary)==binary_sha,'binary changed during test'
   if release:
    if browser:exact(webarchive,webmeta['sha256'])
    policy=strict((repo/'verification/fresh/policy.json').read_bytes());caseId='f14.'+a.backend+'.'+a.client+'.'+a.scenario;rule=policy['requiredCaptures'][caseId]
-   case={'id':caseId,'scenario':a.scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':a.client,'layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':[{'artifact':'browser-static','sha256':webmeta['sha256']}] if browser else [],'traceRunId':runid,'traceToolchain':trace_toolchain,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(records),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
-   manifest={'schemaVersion':1,'kind':'f14','productSha':a.revision,'verificationSha':a.revision,'checkoutSha':a.revision,'runId':runId,'runAttempt':runAttempt,'repository':'ogdakke/plasma','jobName':'fresh-f14','contracts':contracts,'pins':pins,'toolchain':toolchain,'status':'pass','cases':[case]}
+   case={'id':caseId,'scenario':a.scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':a.client,'layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related+([{'artifact':'browser-static','sha256':webmeta['sha256']}] if browser else []),'traceRunId':runid,'traceToolchain':trace_toolchain,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(records),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
+   manifest=rc.finish([case])
    (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   else:
    (out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic','productSha':a.revision,'verificationSha':verification_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(records),'provider':prov,'status':'captured-not-release','scenario':a.scenario,'limitations':'signed synthetic fixture only; not trusted same-run CI artifact; raw observation only; F4/F10 normalization pending'},indent=2)+'\n')

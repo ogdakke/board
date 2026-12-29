@@ -19,6 +19,7 @@ def context(checkout,candidate,diagnostic):
     contracts,pins,toolchain=g.pins_for(root)
     row={'schemaVersion':1,'productSha':candidate,'verificationSha':candidate,'checkoutSha':candidate,'repository':'ogdakke/plasma','contracts':contracts,'pins':pins,'toolchain':toolchain,'status':'pass'}
     if diagnostic:return root,{**row,'evidenceClass':'local-browser-diagnostic','runId':None,'runAttempt':None}
+    if common.is_private_runner():return common.private_context(root,candidate)
     for key,value in {'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'ogdakke/plasma','GITHUB_SHA':candidate,'GITHUB_REF':'refs/heads/main'}.items():g.require(os.environ.get(key)==value,'not exact main CI context: '+key)
     for key,label in (('GITHUB_RUN_ID','runId'),('GITHUB_RUN_ATTEMPT','runAttempt')):
         raw=os.environ.get(key,'');g.require(re.fullmatch('[1-9][0-9]{0,18}',raw) is not None,'invalid CI run/attempt');row[label]=int(raw)
@@ -75,8 +76,9 @@ def verify_runtime(row,pins,release=True):
 def verify_fragment(fragment,archive,expected_context):
     """Independent coordinator helper; caller must authenticate source job and
     downloaded artifact ID/digest against direct needs/provider metadata."""
-    row=g.read_json(fragment);g.fields(row,CTX|{'kind','products','browserRuntime'},'browser products fragment')
-    g.require(row['kind']=='browser-build-fragment' and all(row[k]==expected_context[k] for k in CTX),'browser fragment exact same-run context mismatch')
+    keys=CTX|g.PRIVATE_FIELDS if expected_context.get('schemaVersion')==2 else CTX
+    row=g.read_json(fragment);g.fields(row,keys|{'kind','products','browserRuntime'},'browser products fragment')
+    g.require(row['kind']=='browser-build-fragment' and all(row[k]==expected_context[k] for k in keys),'browser fragment exact same-run context mismatch')
     g.require(set(row['products'])=={'browser-static'},'browser product coverage mismatch');product=row['products']['browser-static'];g.fields(product,{'kind','path','sha256'},'browser static product')
     g.require(product['kind']=='browser-static' and product['path']==archive.name=='web.tar','browser static artifact name/kind mismatch');g.check_sha(archive,product['sha256']);receipt=row['browserRuntime'];verify_runtime(receipt,row['pins'],True)
     g.require(g.browser_static_tree_sha(archive)==receipt['staticTreeSha256'],'browser static receipt/archive tree mismatch')
@@ -101,6 +103,7 @@ def main():
         g.fields(runtime,{'playwrightVersion','chromiumVersion','chromiumRevision'},'actual browser probe')
         archive=out/'web.tar';product,tree,count,size=pack(dist,archive);receipt={**runtime,'nodeVersion':node,'npmVersion':npm,'webPackageSha256':ctx['pins']['webPackage'],'webLockSha256':ctx['pins']['webLock'],'staticTreeSha256':tree,'fileCount':count,'staticBytes':size};verify_runtime(receipt,ctx['pins'],not a.diagnostic)
         fragment=out/('browser-products.diagnostic.json' if a.diagnostic else 'browser-products.json');g.check_checkout(root,a.candidate)
+        if not a.diagnostic:common.trust_for_context(root,ctx)
         common.write_json(fragment,dict(ctx,kind='browser-build-fragment',products={'browser-static':product},browserRuntime=receipt))
         if not a.diagnostic:verify_fragment(fragment,archive,ctx)
         print(f'Packed exact browser static build: {count} files, {size} bytes, actual Chromium {receipt["chromiumVersion"]}; '+('local diagnostic only' if a.diagnostic else 'same-run fragment requires independent coordinator metadata verification'))

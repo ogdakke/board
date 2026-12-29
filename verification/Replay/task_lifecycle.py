@@ -8,7 +8,7 @@ No unknown commit, expiry boundary, race, other authorization, or deployment cla
 """
 from __future__ import annotations
 import argparse,datetime,hashlib,json,pathlib,re,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms)
+from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms,native_runtime_base_toolchain)
 P=pathlib.Path
 CASES={f'f14.{db}.{client}.task-lifecycle':db for db in ('sqlite','postgres') for client in ('http','browser')}
 BROWSER_CASES={f'f14.{db}.browser.task-lifecycle' for db in ('sqlite','postgres')}
@@ -37,7 +37,7 @@ def load(path,db,browser=False):
  marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite/local'
  if browser:
   marker='PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if db=='postgres' else marker
-  require(type(h['toolchain']) is str and re.fullmatch(r'Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+re.escape(marker)+r'; no production clock override; task-lifecycle v2 per-operation independent DB readback; browser static tree SHA256=[0-9a-f]{64}; browser artifact mode=(?:release|diagnostic); Chromium [0-9.]+; Playwright 1\.66\.1',h['toolchain']),'browser task adapter marker missing')
+  require(type(h['toolchain']) is str and re.fullmatch(r'Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+re.escape(marker)+r'; no production clock override; task-lifecycle v2 per-operation independent DB readback; browser static tree SHA256=[0-9a-f]{64}; browser artifact mode=(?:release|diagnostic); Chromium [0-9.]+; Playwright 1\.66\.1',native_runtime_base_toolchain(h['toolchain'])),'browser task adapter marker missing')
  else:require(type(h['toolchain']) is str and marker in h['toolchain'] and 'task-lifecycle v2 independent CAS floor/event interval readback' in h['toolchain'],'task adapter marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None

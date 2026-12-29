@@ -29,4 +29,13 @@ class Controls(unittest.TestCase):
     def test_nonmain_rejected(self):
         self.env["GITHUB_REF"]="refs/heads/verify/x"
         with self.assertRaises(g.GateError):t.derive(self.env,self.jobs)
+    def test_explicit_private_context_distinct_runner(self):
+        self.env.update(GITHUB_REPOSITORY=g.PRIVATE_REPOSITORY,GITHUB_REPOSITORY_ID="1516849799",PLASMA_PRIVATE_REPO_ID="1516849799",PLASMA_FIXTURE_SCOPE=g.PRIVATE_SCOPE,PLASMA_SOURCE_SHA="a"*40)
+        trust,missing=t.derive(self.env,self.jobs)
+        self.assertEqual(trust["candidate"],"a"*40);self.assertEqual(trust["runnerSha"],"b"*40)
+        self.assertEqual(trust["artifacts"]["build"]["name"],"plasma-private-fresh-build-"+"a"*40+"-12-1")
+        self.assertEqual(set(missing),set(self.jobs)-{"build"})
+    def test_private_context_incomplete_refused(self):
+        self.env["GITHUB_REPOSITORY"]=g.PRIVATE_REPOSITORY
+        with self.assertRaises((g.GateError,KeyError)):t.derive(self.env,self.jobs)
 if __name__=="__main__":unittest.main(verbosity=2)

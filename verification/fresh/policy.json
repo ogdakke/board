@@ -23,7 +23,8 @@
     "native-expiry-fixture-baseline": "native-fixture-baseline",
     "native-expiry-fixture-runtime": "native-fixture-runtime",
     "native-expiry-comparator-mutant": "native-mutant",
-    "browser-message-replay": "lean-oracle"
+    "browser-message-replay": "lean-oracle",
+    "browser-uncertain-replay": "lean-oracle"
   },
   "requiredQa": {
     "Q1": [
@@ -308,7 +309,9 @@
           "verification/Capture/Clients/browser_message.mjs",
           "verification/Capture/Clients/browser_message.py",
           "web/package.json",
-          "web/package-lock.json"
+          "web/package-lock.json",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -352,7 +355,9 @@
           "verification/Capture/Clients/browser_task.mjs",
           "src/api/board/board.blood",
           "web/package.json",
-          "web/package-lock.json"
+          "web/package-lock.json",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "current-lease-replay"
       }
@@ -380,7 +385,9 @@
           "verification/Capture/Clients/browser_message.mjs",
           "verification/Capture/Clients/browser_message.py",
           "web/package.json",
-          "web/package-lock.json"
+          "web/package-lock.json",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -403,7 +410,9 @@
           "verification/Spec/Messages.lean",
           "verification/MessageReplayMain.lean",
           "verification/Capture/Clients/capture.py",
-          "verification/Capture/Clients/http_recorder.py"
+          "verification/Capture/Clients/http_recorder.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -443,7 +452,9 @@
           "src/db/sqlite/tasks.blood",
           "src/db/sqlite/transaction.blood",
           "src/events/log/tasks.blood",
-          "src/tasks/tasks.blood"
+          "src/tasks/tasks.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "current-lease-replay"
       }
@@ -466,7 +477,9 @@
           "verification/Spec/Messages.lean",
           "verification/MessageReplayMain.lean",
           "verification/Capture/Clients/capture.py",
-          "verification/Capture/Clients/http_recorder.py"
+          "verification/Capture/Clients/http_recorder.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -533,7 +546,9 @@
           "integrations/executor/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
-          "src/mcp/tools/tools.blood"
+          "src/mcp/tools/tools.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -566,13 +581,39 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "sqlite-mcp-stdio-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "mcp-stdio",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/stdio_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/MessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Replay/mcp_message_roundtrip.py",
+          "verification/Capture/Clients/stdio_message_capture.py",
+          "verification/Capture/Clients/stdio_message_sdk.mjs",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "integrations/executor/package.json",
+          "integrations/executor/package-lock.json",
+          "tests/d2/fixture.py",
+          "src/messages/delegated.blood",
+          "src/mcp/tools/tools.blood",
+          "src/runtime/stdio/stdio.blood",
+          "src/runtime/config/config.blood",
+          "src/api/admin/admin.blood",
+          "src/auth/agents/agents.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
+        ],
+        "oracleArtifact": "message-replay"
+      }
     },
     "f14.sqlite.mcp-stdio.task-lifecycle": {
       "captureJob": "f14",
@@ -623,7 +664,9 @@
           "web/package.json",
           "web/package-lock.json",
           "verification/Capture/Clients/postgres_readback.py",
-          "tests/d2/fixture.py"
+          "tests/d2/fixture.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -667,7 +710,9 @@
           "verification/Capture/Clients/browser_task.mjs",
           "src/api/board/board.blood",
           "web/package.json",
-          "web/package-lock.json"
+          "web/package-lock.json",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "current-lease-replay"
       }
@@ -697,7 +742,9 @@
           "web/package.json",
           "web/package-lock.json",
           "verification/Capture/Clients/postgres_readback.py",
-          "tests/d2/fixture.py"
+          "tests/d2/fixture.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -722,7 +769,9 @@
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/http_recorder.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "tests/d2/fixture.py"
+          "tests/d2/fixture.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -762,7 +811,9 @@
           "src/db/sqlite/tasks.blood",
           "src/db/sqlite/transaction.blood",
           "src/events/log/tasks.blood",
-          "src/tasks/tasks.blood"
+          "src/tasks/tasks.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "current-lease-replay"
       }
@@ -787,7 +838,9 @@
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/http_recorder.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "tests/d2/fixture.py"
+          "tests/d2/fixture.py",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -854,7 +907,9 @@
           "integrations/executor/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
-          "src/mcp/tools/tools.blood"
+          "src/mcp/tools/tools.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
         ],
         "oracleArtifact": "message-replay"
       }
@@ -887,13 +942,39 @@
       "captureJob": "f14",
       "scenario": "message-roundtrip",
       "adapter": "postgres-mcp-stdio-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "mcp-stdio",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/stdio_message_roundtrip.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/MessageReplayMain.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Replay/mcp_message_roundtrip.py",
+          "verification/Capture/Clients/stdio_message_capture.py",
+          "verification/Capture/Clients/stdio_message_sdk.mjs",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/postgres_readback.py",
+          "integrations/executor/package.json",
+          "integrations/executor/package-lock.json",
+          "tests/d2/fixture.py",
+          "src/messages/delegated.blood",
+          "src/mcp/tools/tools.blood",
+          "src/runtime/stdio/stdio.blood",
+          "src/runtime/config/config.blood",
+          "src/api/admin/admin.blood",
+          "src/auth/agents/agents.blood",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
+        ],
+        "oracleArtifact": "message-replay"
+      }
     },
     "f14.postgres.mcp-stdio.task-lifecycle": {
       "captureJob": "f14",
@@ -923,13 +1004,31 @@
       "captureJob": "f14",
       "scenario": "uncertain-refresh",
       "adapter": "sqlite-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "sqlite",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_uncertain_refresh.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json",
+          "verification/Spec/BrowserUncertain.lean",
+          "verification/BrowserUncertainReplayMain.lean",
+          "verification/Capture/Clients/browser_uncertain.mjs",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
+        ],
+        "oracleArtifact": "browser-uncertain-replay"
+      }
     },
     "f14.sqlite.mcp-http.event-replay": {
       "captureJob": "f14",
@@ -959,13 +1058,33 @@
       "captureJob": "f14",
       "scenario": "uncertain-refresh",
       "adapter": "postgres-browser-release",
-      "adapterVersion": "1",
+      "adapterVersion": "2",
       "backend": "postgres",
       "storage": "local",
       "client": "browser",
       "layer": "clientCapture",
       "artifact": "native-release",
-      "handler": null
+      "handler": {
+        "path": "verification/Replay/browser_uncertain_refresh.py",
+        "modelFiles": [
+          "verification/Spec/Core.lean",
+          "verification/Spec/StrictJson.lean",
+          "verification/Spec/Messages.lean",
+          "verification/Replay/message_roundtrip.py",
+          "verification/Capture/Clients/capture.py",
+          "verification/Capture/Clients/browser_message.py",
+          "web/package.json",
+          "web/package-lock.json",
+          "verification/Capture/Clients/postgres_readback.py",
+          "tests/d2/fixture.py",
+          "verification/Spec/BrowserUncertain.lean",
+          "verification/BrowserUncertainReplayMain.lean",
+          "verification/Capture/Clients/browser_uncertain.mjs",
+          "verification/Capture/Clients/release_build.py",
+          "verification/fresh/private_context.py"
+        ],
+        "oracleArtifact": "browser-uncertain-replay"
+      }
     },
     "f14.postgres.mcp-http.event-replay": {
       "captureJob": "f14",

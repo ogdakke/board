@@ -18,11 +18,31 @@ def context(checkout,candidate,diagnostic):
     row={'schemaVersion':1,'productSha':candidate,'verificationSha':candidate,'checkoutSha':candidate,
          'repository':'ogdakke/plasma','contracts':contracts,'pins':pins,'toolchain':toolchain,'status':'pass'}
     if diagnostic:return root,{**row,'evidenceClass':'local-model-diagnostic','runId':None,'runAttempt':None}
+    if is_private_runner():
+        return private_context(root,candidate)
     for key,value in {'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'ogdakke/plasma','GITHUB_SHA':candidate,'GITHUB_REF':'refs/heads/main'}.items():
         g.require(os.environ.get(key)==value,'not exact main CI context: '+key)
     for key,label in (('GITHUB_RUN_ID','runId'),('GITHUB_RUN_ATTEMPT','runAttempt')):
         raw=os.environ.get(key,'');g.require(re.fullmatch('[1-9][0-9]{0,18}',raw) is not None,'invalid CI run/attempt');row[label]=int(raw)
     return root,row
+
+def is_private_runner():
+    # Do not silently downgrade an incomplete private context to public v1.
+    return os.environ.get('GITHUB_REPOSITORY')==g.PRIVATE_REPOSITORY
+
+def private_context(root,candidate):
+    import private_context as private
+    checked,ctx,verifier=private.context(root,candidate)
+    verifier.verify_private_repo()
+    return checked,ctx
+
+def trust_for_context(root,ctx):
+    trust={'candidate':ctx['productSha'],'runId':ctx['runId'],'runAttempt':ctx['runAttempt'],'repository':'ogdakke/plasma'}
+    if ctx['schemaVersion']==2:
+        checked,current=private_context(root,ctx['productSha'])
+        g.require(checked==root and current==ctx,'private producer context changed')
+        trust.update(schemaVersion=2,artifacts={},**{k:ctx[k] for k in g.PRIVATE_FIELDS})
+    return trust
 
 def outside(root,out):
     out=out.absolute();g.require(not out.is_symlink() and not out.resolve().is_relative_to(root),'producer destination in checkout or symlink')

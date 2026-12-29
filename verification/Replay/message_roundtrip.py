@@ -36,6 +36,11 @@ def require(c,reason):
 def nat(v):return type(v) is int and v>=0
 def pos(v):return nat(v) and v>0
 def hexsha(v,n=64):return isinstance(v,str) and re.fullmatch('[a-f0-9]{%s}'%n,v) is not None
+def native_runtime_base_toolchain(value):
+ # Fresh private join verifies exact digest/version against verified build;
+ # the selected browser grammar independently recognizes only this suffix shape.
+ if type(value) is not str:return value
+ return re.sub(r'; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8}$','',value)
 def fields(x,w,reason):require(type(x) is dict and set(x)==set(w),reason);return x
 def same(a,b):return canonical(a)==canonical(b)
 def canonical(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)

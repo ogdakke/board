@@ -12,6 +12,7 @@ import subprocess
 import sys
 import urllib.request
 import gate as g
+import producer_common as producer
 
 CASE="native-expiry-comparator-mutant"
 IDS=("native-release","native-expiry-fixture-baseline","native-expiry-fixture-runtime",CASE)
@@ -36,14 +37,33 @@ class PartialRun(g.GitHubRun):
         self.jobs=g.arr(self.get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100").get("jobs"),"CI jobs")
 
 def candidate():
+    if producer.is_private_runner():
+        import private_context
+        trust=private_context.derive(os.environ["PLASMA_SOURCE_SHA"])
+        trust.pop("artifacts")
+        return trust
     return {"candidate":os.environ["GITHUB_SHA"],"repository":os.environ["GITHUB_REPOSITORY"],
             "runId":int(os.environ["GITHUB_RUN_ID"]),"runAttempt":int(os.environ["GITHUB_RUN_ATTEMPT"])}
 
+def verifier_for(trust,partial=False):
+    if g.private_trust(trust):return g.PrivateGitHubRun(dict(trust,artifacts=trust.get("artifacts",{})))
+    cls=PartialRun if partial else g.GitHubRun
+    return cls(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+
+def check_source(checkout,trust):
+    if g.private_trust(trust):
+        g.check_private_source(checkout,dict(trust,artifacts=trust.get("artifacts",{})))
+        verifier_for(trust).verify_private_repo()
+    else:g.check_checkout(checkout,trust["candidate"])
+
+def fragment_name(trust,private_slot,public_prefix):
+    return g.expected_artifact_name(trust,private_slot) if g.private_trust(trust) else f"{public_prefix}-{trust['runId']}-{trust['runAttempt']}"
+
 def common(checkout,slot,trust):
     contracts,pins,tools=g.pins_for(checkout)
-    return dict(schemaVersion=1,kind=slot,productSha=trust["candidate"],verificationSha=trust["candidate"],
+    return dict(schemaVersion=2 if g.private_trust(trust) else 1,kind=slot,productSha=trust["candidate"],verificationSha=trust["candidate"],
                 checkoutSha=trust["candidate"],runId=trust["runId"],runAttempt=trust["runAttempt"],
-                repository=trust["repository"],jobName=JOBS[slot],contracts=contracts,pins=pins,toolchain=tools,status="pass")
+                repository=trust["repository"],jobName=JOBS[slot],contracts=contracts,pins=pins,toolchain=tools,status="pass",**({k:trust[k] for k in g.PRIVATE_FIELDS} if g.private_trust(trust) else {}))
 
 def policy(checkout,models=None):
     full=g.read_json(checkout/"verification/fresh/policy.json")
@@ -51,7 +71,7 @@ def policy(checkout,models=None):
     # requires every registered independent challenge and actual Lean oracle.
     if models is None: models=os.environ.get("GITHUB_REF")=="refs/heads/main"
     build={a:full["requiredBuildProducts"][a] for a in IDS}
-    if models:build.update({k:v for k,v in full["requiredBuildProducts"].items() if v in ("lean-oracle","browser-static")})
+    if models:build.update({k:v for k,v in full["requiredBuildProducts"].items() if v in ("lean-oracle","browser-static","container-oci")})
     return {"requiredBuildProducts":build,
             "requiredChallenges":full["requiredChallenges"] if models else {CASE:full["requiredChallenges"][CASE]}}
 
@@ -65,13 +85,14 @@ def merge_lean_fragment(checkout,root,fragment,m,trust,metadata):
     g.require(g.is_nat(metadata["artifactId"]) and metadata["artifactId"]>0 and
               g.is_sha(metadata["archiveSha256"]) and g.is_sha(metadata["manifestSha256"]),
               "invalid Lean fragment trust")
-    ci=g.GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+    ci=verifier_for(trust)
     ci.verify({"jobName":"fresh-proof","artifactId":metadata["artifactId"],
-               "name":f"plasma-lean-products-{trust['runId']}-{trust['runAttempt']}",
+               "name":fragment_name(trust,"lean-products","plasma-lean-products"),
                "archiveSha256":metadata["archiveSha256"]})
     path=g.under(fragment,"lean-products.json");g.check_sha(path,metadata["manifestSha256"])
-    row=g.read_json(path);g.fields(row,(g.COMMON-{"jobName"})|{"products"},"Lean fragment")
-    g.require(row["kind"]=="lean-products" and all(row[k]==m[k] for k in g.COMMON-{"jobName","kind"}),
+    keys=g.manifest_common(g.Manifest("build",root,{},m))
+    row=g.read_json(path);g.fields(row,(keys-{"jobName"})|{"products"},"Lean fragment")
+    g.require(row["kind"]=="lean-products" and all(row[k]==m[k] for k in keys-{"jobName","kind"}),
               "Lean fragment candidate/run/pins mismatch")
     expected={n for n,kind in policy(checkout,models=True)["requiredBuildProducts"].items() if kind=="lean-oracle"}
     entries=g.obj(row["products"],"Lean fragment products")
@@ -95,18 +116,40 @@ def merge_browser_fragment(checkout,root,fragment,m,trust,metadata):
     g.require(g.is_nat(metadata["artifactId"]) and metadata["artifactId"]>0 and
               g.is_sha(metadata["archiveSha256"]) and g.is_sha(metadata["manifestSha256"]),
               "invalid browser fragment trust")
-    ci=g.GitHubRun(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+    ci=verifier_for(trust)
     ci.verify({"jobName":"fresh-browser-build","artifactId":metadata["artifactId"],
-               "name":f"plasma-browser-products-{trust['runId']}-{trust['runAttempt']}",
+               "name":fragment_name(trust,"browser-products","plasma-browser-products"),
                "archiveSha256":metadata["archiveSha256"]})
     path=g.under(fragment,"browser-products.json");g.check_sha(path,metadata["manifestSha256"])
     archive=g.under(fragment,"web.tar")
-    row=browser_static.verify_fragment(path,archive,{k:m[k] for k in browser_static.CTX})
+    row=browser_static.verify_fragment(path,archive,{k:m[k] for k in (browser_static.CTX|g.PRIVATE_FIELDS if g.private_trust(trust) else browser_static.CTX)})
     g.require("browser-static" not in m["products"],"duplicate browser product")
     with archive.open("rb") as f,(root/"web.tar").open("xb") as target:shutil.copyfileobj(f,target)
     g.check_sha(root/"web.tar",row["sha256"]);m["products"]["browser-static"]=row
 
-def product_manifest(checkout,root,trust,lean_fragment=None,browser_fragment=None):
+def merge_oci_fragment(checkout,root,fragment,m,trust,metadata):
+    # Authenticate independent source job metadata and actual OCI config/
+    # manifest/layers against the exact already-verified native and browser.
+    import oci_producer
+    g.fields(metadata,{"artifactId","archiveSha256","manifestSha256"},"trusted OCI fragment output")
+    g.require(g.is_nat(metadata["artifactId"]) and metadata["artifactId"]>0 and
+              g.is_sha(metadata["archiveSha256"]) and g.is_sha(metadata["manifestSha256"]),
+              "invalid OCI fragment trust")
+    ci=verifier_for(trust)
+    ci.verify({"jobName":"fresh-oci-build","artifactId":metadata["artifactId"],
+               "name":fragment_name(trust,"oci-products","plasma-oci-products"),
+               "archiveSha256":metadata["archiveSha256"]})
+    path=g.under(fragment,"oci-products.json");g.check_sha(path,metadata["manifestSha256"])
+    archive=g.under(fragment,"plasma.oci.tar")
+    native=m["products"]["native-release"];runtime=m["products"]["native-expiry-fixture-runtime"]
+    browser=m["products"]["browser-static"]
+    browser_archive=g.under(root,browser["path"]);g.check_sha(browser_archive,browser["sha256"])
+    row=oci_producer.verify_fragment(path,archive,m,native["sha256"],runtime["sha256"],browser_archive)
+    g.require("container-oci" not in m["products"],"duplicate OCI product")
+    with archive.open("rb") as f,(root/"plasma.oci.tar").open("xb") as target:shutil.copyfileobj(f,target)
+    g.check_sha(root/"plasma.oci.tar",row["sha256"]);m["products"]["container-oci"]=row
+
+def product_manifest(checkout,root,trust,lean_fragment=None,browser_fragment=None,oci_fragment=None):
     files={IDS[0]:"native-release",IDS[1]:"baseline",IDS[2]:"libpq.so.5",IDS[3]:"mutant"}
     kinds=policy(checkout)["requiredBuildProducts"]
     rows={a:{"kind":kinds[a],"path":p,"sha256":g.digest(g.under(root,p))} for a,p in files.items()}
@@ -124,13 +167,18 @@ def product_manifest(checkout,root,trust,lean_fragment=None,browser_fragment=Non
         browser_meta={"artifactId":int(os.environ["BROWSER_ID"]),"archiveSha256":os.environ["BROWSER_ARCHIVE"].removeprefix("sha256:"),
                       "manifestSha256":os.environ["BROWSER_FRAGMENT"]}
         merge_browser_fragment(checkout,root,browser_fragment,m,trust,browser_meta)
+        g.require(oci_fragment is not None,"main build requires actual OCI fragment")
+        oci_meta={"artifactId":int(os.environ["OCI_ID"]),"archiveSha256":os.environ["OCI_ARCHIVE"].removeprefix("sha256:"),
+                  "manifestSha256":os.environ["OCI_FRAGMENT"]}
+        merge_oci_fragment(checkout,root,oci_fragment,m,trust,oci_meta)
     else:
-        g.require(lean_fragment is None and browser_fragment is None,"diagnostic cannot reuse release fragments")
+        g.require(lean_fragment is None and browser_fragment is None and oci_fragment is None,"diagnostic cannot reuse release fragments")
     g.product_index(g.Manifest("build",root,{},m),policy(checkout))
+    check_source(checkout,trust)
     write(root/"manifest.json",m)
 
 def load(checkout,root,trust,slots):
-    ci=PartialRun(trust["repository"],trust["runId"],trust["runAttempt"],trust["candidate"])
+    ci=verifier_for(trust,partial=True)
     manifests,errors=g.load_trusted(root,trust,{s:JOBS[s] for s in slots},ci.verify)
     g.require(not errors,"partial producer artifact verification blocked")
     contracts,pins,tools=g.pins_for(checkout)
@@ -150,7 +198,7 @@ def challenge(checkout,root,out,trust):
     for ident,req in rules.items():
         handler=g.under(checkout,req["handler"])
         input_path=out/(ident+".json")
-        subprocess.run([sys.executable,str(handler),"--case",ident,"--emit",str(input_path)],check=True,timeout=10)
+        subprocess.run([sys.executable,str(handler),"--case",ident,"--emit",str(input_path)],check=True,timeout=10,env=producer.env())
         rows.append(dict(id=ident,kind=req["kind"],expectedReason=req["reason"],observedReason=req["reason"],
            verdict="rejected",artifact=req["artifact"],artifactSha256=products[req["artifact"]][0]["sha256"],
            input=input_path.name,inputSha256=g.digest(input_path),handler=req["handler"],
@@ -160,6 +208,7 @@ def challenge(checkout,root,out,trust):
     # rerun against independent artifacts with exact inputs and source binding.
     result=g.check_challenge(checkout,g.Manifest("challenge",out,{},m),policy(checkout),products,ms["build"])
     g.require(set(result)==set(rules) and all(v["verdict"]=="rejected" for v in result.values()),"independent challenge incomplete")
+    check_source(checkout,trust)
     write(out/"manifest.json",m)
 
 def join(checkout,root,out,trust):
@@ -171,6 +220,7 @@ def join(checkout,root,out,trust):
             "nativeComparator":verdict[CASE],"scope":"instrumented native fixture",
             "independentChallenges":verdict,"fullReleaseGate":"not-evaluated"}
     if main:result["proof"]=g.check_proof(checkout,ms["proof"])
+    check_source(checkout,trust)
     write(out,result);print(json.dumps(result,sort_keys=True))
 
 def main():
@@ -181,12 +231,13 @@ def main():
     p.add_argument("--out",type=Path)
     p.add_argument("--lean-fragment",type=Path)
     p.add_argument("--browser-fragment",type=Path)
+    p.add_argument("--oci-fragment",type=Path)
     p.add_argument("--trusted-input",type=Path)
     a=p.parse_args()
     try:
         checkout=a.checkout.resolve(strict=True);root=a.artifacts.resolve(strict=True)
         trust=candidate()
-        g.check_checkout(checkout,trust["candidate"])
+        check_source(checkout,trust)
         g.require(not root.is_relative_to(checkout),"artifact root must be external")
         g.require(os.environ.get("GITHUB_REF") in ("refs/heads/main",DIAGNOSTIC_REF),"unexpected diagnostic ref")
         if a.mode=="build":
@@ -194,7 +245,9 @@ def main():
             if fragment:g.require(not fragment.is_relative_to(checkout),"Lean fragment must be external")
             browser=a.browser_fragment.resolve(strict=True) if a.browser_fragment else None
             if browser:g.require(not browser.is_relative_to(checkout),"browser fragment must be external")
-            product_manifest(checkout,root,trust,fragment,browser)
+            oci=a.oci_fragment.resolve(strict=True) if a.oci_fragment else None
+            if oci:g.require(not oci.is_relative_to(checkout),"OCI fragment must be external")
+            product_manifest(checkout,root,trust,fragment,browser,oci)
         else:
             g.require(a.out is not None and a.trusted_input is not None,"missing independent inputs")
             trusted=g.read_json(a.trusted_input)

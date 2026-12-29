@@ -51,19 +51,19 @@ def observe(dbfile,mark,reader,browser=False):
  return {'scope':'privileged independent task snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'owner':{'principal':1,'actor':11,'role':'owner','active':True},'channels':channels,'messages':messages,'tasks':tasks,'dependencies':dependencies,'eventLog':events,'searchProjection':search,'receiptCount':len(receipts),**({'receipts':receipts} if browser else {}),'migrations':migrations,**({'pgReadback':provenance} if reader else {})}
 
 def main():
- p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--backend',choices=('sqlite','postgres'),required=True);p.add_argument('--pg-native',type=P);p.add_argument('--build-dir',type=P);p.add_argument('--binary',type=P);p.add_argument('--binary-sha256');p.add_argument('--timeout',type=int,default=120);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--checkout',type=P,required=True);p.add_argument('--revision',required=True);p.add_argument('--fixture-venv',type=P,required=True);p.add_argument('--scratch',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--backend',choices=('sqlite','postgres'),required=True);p.add_argument('--pg-native',type=P);p.add_argument('--build-dir',type=P);p.add_argument('--build-trust',type=P,help='trusted direct needs build metadata; mandatory for private v2');p.add_argument('--binary',type=P);p.add_argument('--binary-sha256');p.add_argument('--timeout',type=int,default=120);a=p.parse_args()
  repo=a.checkout.resolve();out=a.out.resolve();scratch=a.scratch.resolve();assert not out.is_relative_to(repo) and not scratch.is_relative_to(repo);assert not out.exists();os.umask(0o077);out.mkdir(parents=True);scratch.mkdir(parents=True,exist_ok=True)
  assert re.fullmatch('[a-f0-9]{40}',a.revision) and subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision and not subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()
  # Exact reviewed material CAS/event source pins from the immutable product.
  timepins=strict((P(__file__).resolve().parents[2]/'Replay/task-time-source-pins.json').read_bytes());assert len(timepins)==8 and all(re.fullmatch(r'src/(?:db/(?:sqlite|postgres)/(?:tasks|transaction|events)\.blood|tasks/tasks\.blood|events/log/tasks\.blood)',k) and sha(repo/k)==v for k,v in timepins.items()),'reviewed CAS/time/event source changed'
  release=a.build_dir is not None
  if release:
-  assert not a.binary and not a.binary_sha256 and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_SHA')==a.revision and os.environ.get('GITHUB_REPOSITORY')=='ogdakke/plasma' and os.environ.get('GITHUB_REF')=='refs/heads/main'
-  build=a.build_dir.resolve();m=strict((build/'manifest.json').read_bytes());run_id=int(os.environ['GITHUB_RUN_ID']);attempt=int(os.environ['GITHUB_RUN_ATTEMPT']);assert m['kind']=='build' and m['jobName']=='fresh-build' and m['status']=='pass' and m['repository']=='ogdakke/plasma' and m['runId']==run_id and m['runAttempt']==attempt and all(m[k]==a.revision for k in ('productSha','verificationSha','checkoutSha'))
-  meta=m['products']['native-release'];assert meta['kind']=='native-release';binary=artifact(build,meta['path']);binary_sha=meta['sha256'];exact(binary,binary_sha)
-  spec=importlib.util.spec_from_file_location('fresh_gate',repo/'verification/fresh/gate.py');gate=importlib.util.module_from_spec(spec);sys.modules[spec.name]=gate;spec.loader.exec_module(gate);contracts,pins,toolchain=gate.pins_for(repo);assert m['contracts']==contracts and m['pins']==pins and m['toolchain']==toolchain
+  assert not a.binary and not a.binary_sha256
+  from release_build import load
+  rc=load(repo,a.revision,a.build_dir,a.build_trust)
+  meta,binary=rc.product('native-release','native-release');binary_sha=meta['sha256'];contracts=rc.ctx['contracts'];runtime_related=rc.bind_native_runtime(binary,scratch)
  else:
-  assert a.binary and a.binary_sha256;binary=a.binary.resolve();binary_sha=a.binary_sha256;exact(binary,binary_sha);contracts={k:sha(repo/v) for k,v in TRACE_CONTRACTS.items()}
+  assert a.build_trust is None and a.binary and a.binary_sha256;binary=a.binary.resolve();binary_sha=a.binary_sha256;exact(binary,binary_sha);contracts={k:sha(repo/v) for k,v in TRACE_CONTRACTS.items()}
  if a.backend=='postgres':
   assert a.pg_native;from postgres_readback import fixture;database=fixture(repo,a.pg_native.resolve())
  else:assert not a.pg_native;database=contextlib.nullcontext(({'BOARD_DB_DRIVER':'sqlite'},None,()))
@@ -71,6 +71,7 @@ def main():
  verify_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  tag=f'f14-{a.backend}-http-task-lifecycle-{uuid.uuid4().hex}'
  tc='Blood 0.0.26 immutable native artifact; actual Python signed HTTP; isolated '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; task-lifecycle v2 independent CAS floor/event interval readback; no clock override'
+ if release:tc+=rc.runtime_marker()
  header={'version':1,'runId':tag,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verify_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':tc}
  rows=[]
  def append(r):rows.append({**r,'header':header,'sequence':len(rows)+1})
@@ -108,8 +109,8 @@ def main():
   trace=out/'http.jsonl';trace.write_text(raw);exact(binary,binary_sha)
   if release:
    policy=strict((repo/'verification/fresh/policy.json').read_bytes());case_id=f'f14.{a.backend}.http.task-lifecycle';rule=policy['requiredCaptures'][case_id]
-   case={'id':case_id,'scenario':'task-lifecycle','adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':'http','layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':[],'traceRunId':tag,'traceToolchain':tc,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(rows),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
-   manifest={'schemaVersion':1,'kind':'f14','productSha':a.revision,'verificationSha':a.revision,'checkoutSha':a.revision,'runId':run_id,'runAttempt':attempt,'repository':'ogdakke/plasma','jobName':'fresh-f14','contracts':contracts,'pins':pins,'toolchain':toolchain,'status':'pass','cases':[case]};(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+   case={'id':case_id,'scenario':'task-lifecycle','adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':'http','layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related,'traceRunId':tag,'traceToolchain':tc,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(rows),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
+   manifest=rc.finish([case]);(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   else:(out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(rows),'backend':a.backend,'scope':'selected actual signed lease lifecycle; material CAS clock event observations; bounded renewal, no expiry race'},indent=2)+'\n')
  print(f'Actual task lifecycle {a.backend}: {len(rows)} raw records; '+('release-format capture' if release else 'local diagnostic'))
 if __name__=='__main__':main()

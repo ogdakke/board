@@ -30,6 +30,7 @@ def main():
             with source.open('rb') as f,target.open('xb') as out_file:shutil.copyfileobj(f,out_file)
             target.chmod(0o700);g.check_sha(target,digest);products[name]={'kind':'lean-oracle','path':'oracles/'+name,'sha256':digest}
         g.check_checkout(root,a.candidate)
+        if not a.diagnostic:common.trust_for_context(root,ctx)
         common.write_json(fragment,dict(ctx,kind='lean-products',products=products))
         print(f'Packed {len(products)} independently hashed Lean oracle products; '+('local diagnostic fragment only' if a.diagnostic else 'merge verified fragment into fresh-build manifest'))
     except (g.GateError,ValueError,OSError,subprocess.SubprocessError) as err:

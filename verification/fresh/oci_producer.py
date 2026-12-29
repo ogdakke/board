@@ -167,6 +167,7 @@ def verify_fragment(fragment,archive,expected_context,native_sha,libpq_sha,brows
     independently verified native/libpq and browser-static artifact bytes."""
     row=g.read_json(fragment)
     ctx={'schemaVersion','productSha','verificationSha','checkoutSha','repository','contracts','pins','toolchain','status','runId','runAttempt'}
+    if expected_context.get('schemaVersion')==2:ctx|=g.PRIVATE_FIELDS
     g.fields(row,ctx|{'kind','products'},'OCI products fragment')
     g.require(row['kind']=='oci-build-fragment' and all(row[k]==expected_context[k] for k in ctx),'OCI fragment exact same-run context mismatch')
     g.require(set(row['products'])=={'container-oci'},'OCI product coverage mismatch')
@@ -206,6 +207,7 @@ def main():
             product=package(root,native,a.browser_archive,out,a.candidate,receipt['binarySha256'],receipt['libpqSha256'],receipt['libpqVersion'],browser['sha256'],web_tree)
         g.check_checkout(root,a.candidate);g.check_sha(a.browser_fragment,a.browser_fragment_sha256)
         fragment=out/'oci-products.json'
+        common.trust_for_context(root,ctx)
         common.write_json(fragment,dict(ctx,kind='oci-build-fragment',products={'container-oci':product}))
         verify_fragment(fragment,out/'plasma.oci.tar',ctx,receipt['binarySha256'],receipt['libpqSha256'],a.browser_archive)
         print('Actual OCI export/load and native/browser/provider byte checks passed; same-run artifact provenance requires independent coordinator verification')

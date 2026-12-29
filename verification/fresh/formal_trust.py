@@ -12,11 +12,15 @@ import gate as g
 def derive(env,jobs):
     g.require(env.get("GITHUB_ACTIONS")=="true" and env.get("GITHUB_REF")=="refs/heads/main" and
               env.get("GITHUB_EVENT_NAME")=="workflow_dispatch","formal gate requires explicit main CI dispatch")
-    candidate=env.get("GITHUB_SHA")
-    g.require(g.is_sha(candidate,40) and env.get("GITHUB_REPOSITORY")=="ogdakke/plasma","invalid formal candidate")
-    run=int(env["GITHUB_RUN_ID"]);attempt=int(env["GITHUB_RUN_ATTEMPT"])
-    g.require(run>0 and attempt>0,"invalid formal run/attempt")
-    d={"candidate":candidate,"repository":"ogdakke/plasma","runId":run,"runAttempt":attempt,"artifacts":{}}
+    if env.get("GITHUB_REPOSITORY")==g.PRIVATE_REPOSITORY:
+        import private_context
+        d=private_context.derive(env.get("PLASMA_SOURCE_SHA"),env)
+    else:
+        candidate=env.get("GITHUB_SHA")
+        g.require(g.is_sha(candidate,40) and env.get("GITHUB_REPOSITORY")=="ogdakke/plasma","invalid formal candidate")
+        run=int(env["GITHUB_RUN_ID"]);attempt=int(env["GITHUB_RUN_ATTEMPT"])
+        g.require(run>0 and attempt>0,"invalid formal run/attempt")
+        d={"candidate":candidate,"repository":"ogdakke/plasma","runId":run,"runAttempt":attempt,"artifacts":{}}
     omitted=[]
     for slot,job in jobs.items():
         prefix=slot.upper()
@@ -28,7 +32,7 @@ def derive(env,jobs):
         if not (re.fullmatch("[1-9][0-9]{0,18}",aid) and g.is_sha(archive) and g.is_sha(manifest)):
             omitted.append(slot);continue
         d["artifacts"][slot]={"jobName":job,"artifactId":int(aid),
-          "name":f"plasma-fresh-{slot}-{run}-{attempt}","archiveSha256":archive,"manifestSha256":manifest}
+          "name":g.expected_artifact_name(d,slot),"archiveSha256":archive,"manifestSha256":manifest}
     g.check_trust(d)
     return d,omitted
 
@@ -41,6 +45,9 @@ def main():
     g.require(not out.is_relative_to(root),"formal trust output must be external")
     policy=g.read_json(root/"verification/fresh/policy.json")
     d,omitted=derive(os.environ,policy["jobs"])
+    if g.private_trust(d):
+        g.check_private_source(root,d)
+        g.PrivateGitHubRun(d).verify_private_repo()
     with out.open("x",encoding="utf-8") as f:json.dump(d,f,sort_keys=True);f.write("\n")
     print("Formal gate genuine producer slots:",sorted(d["artifacts"]),"; missing/failed:",sorted(omitted))
 

@@ -556,3 +556,11 @@ import Spec.Protocol.Examples
 #print axioms Plasma.BrowserMessages.step_sound
 #print axioms Plasma.BrowserMessages.replay_sound
 #print axioms Plasma.BrowserMessages.witness_sound
+
+#print axioms Plasma.BrowserUncertain.legal_complete
+#print axioms Plasma.BrowserUncertain.step_sound
+#print axioms Plasma.BrowserUncertain.replay_sound
+#print axioms Plasma.BrowserUncertain.witness_sound
+
+#print axioms Plasma.BrowserUncertain.loss_is_unknown
+#print axioms Plasma.BrowserUncertain.retry_requires_review

@@ -10,7 +10,7 @@ from symbolic ID numbers or retained raw IDs."""
 from __future__ import annotations
 import argparse,re,subprocess
 from message_roundtrip import (P,Rejected,require,fields,same,canonical,sha,strict,pos,hexsha,
- TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,OPS,RESTART_OPS,message,snapshot,run_oracle,check_text)
+ TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,OPS,RESTART_OPS,message,snapshot,run_oracle,check_text,native_runtime_base_toolchain)
 RESTART_CASES={'f14.sqlite.browser.restart-readback':'sqlite','f14.postgres.browser.restart-readback':'postgres'}
 CASES={'f14.sqlite.browser.message-roundtrip':'sqlite','f14.postgres.browser.message-roundtrip':'postgres',**RESTART_CASES}
 TEXTS={'root':'F14 root · actual Chromium','reply':'F14 reply · actual Chromium','keyed':'F14 keyed message','conflict':'F14 conflicting keyed message','edited':'F14 edited root'}
@@ -23,7 +23,7 @@ def load_trace(path,case):
  records=[strict(l) for l in lines];header=fields(records[0].get('header'),HEADER_FIELDS,'trace header')
  require(same(header['version'],1) and header['backend']==backend and header['layer']=='clientCapture' and hexsha(header['productSha'],40) and hexsha(header['verificationSha'],40) and hexsha(header['binarySha256']) and isinstance(header['runId'],str) and re.fullmatch('f14-'+('postgres-' if backend=='postgres' else '')+'browser-'+scenario+'-[0-9a-f]{32}',header['runId']),'browser trace identity invalid')
  marker='PostgreSQL 18.7 TLS/SCRAM/local independent read-only transaction' if backend=='postgres' else 'SQLite/local'
- toolchain=header['toolchain'];require(isinstance(toolchain,str),'browser toolchain missing')
+ toolchain=native_runtime_base_toolchain(header['toolchain']);require(isinstance(toolchain,str),'browser toolchain missing')
  match=re.fullmatch(r'Blood 0\.0\.26 supplied immutable native artifact; actual Playwright Chromium browser; signed synthetic A2 Google transport; '+re.escape(marker)+r'; no production clock override; '+re.escape(scenario)+r' v2 per-operation independent DB readback; browser static tree SHA256=([0-9a-f]{64}); browser artifact mode=(diagnostic|release); Chromium ([0-9.]+); Playwright 1\.66\.1',toolchain)
  require(match is not None,'browser toolchain/artifact boundary mismatch');require(match.group(2)!='release' or match.group(3)=='161.0.8219.4','pinned release Chromium mismatch')
  require(match.group(2)!='release' or header['productSha']==header['verificationSha'],'release revision mismatch')

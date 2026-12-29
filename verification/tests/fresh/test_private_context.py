@@ -136,6 +136,26 @@ class PrivateControls(unittest.TestCase):
         trust=copy.deepcopy(self.trust)
         for slot,m in f.manifests.items():
             m.update(schemaVersion=2,runId=RUN,runAttempt=ATT,**{k:trust[k] for k in g.PRIVATE_FIELDS})
+        # Synthetic v2 fixture explicitly represents the maintained runtime
+        # artifact relation now required of real private F14 cases. This is
+        # a boundary unit test, not an actual runtime or release attestation.
+        runtime_id="native-expiry-fixture-runtime"
+        runtime=f.products.pop("fixture-runtime");f.products[runtime_id]=runtime
+        f.products["mutant"]["runtimeProduct"]=runtime_id
+        f.policy["requiredChallenges"]["mutant"]["nativeFixture"]["runtime"]=runtime_id
+        case=f.manifests["f14"]["cases"][0]
+        ref=f.ref(runtime_id);case["relatedArtifacts"].append(ref)
+        suffix=f"; verified native libpq SHA256={runtime['sha256']}; libpqVersion={runtime['libpqVersion']}"
+        case["traceToolchain"]+=suffix
+        trace=f.root/"f14"/case["trace"]
+        import json
+        rows=[json.loads(line) for line in trace.read_text().splitlines()]
+        for row in rows:row["header"]["toolchain"]+=suffix
+        trace.write_text("".join(json.dumps(row)+"\n" for row in rows));case["traceSha256"]=g.digest(trace)
+        replay=next(r for r in f.manifests["replay"]["cases"] if r["captureJob"]=="f14")
+        replay["relatedArtifacts"]=case["relatedArtifacts"].copy();replay["traceSha256"]=case["traceSha256"]
+        witness=f.root/"replay"/replay["witness"];w=json.loads(witness.read_text());w["traceSha256"]=case["traceSha256"]
+        witness.write_text(json.dumps(w,sort_keys=True)+"\n");replay["witnessSha256"]=g.digest(witness)
         def seal(slot):
             p=f.root/slot/"manifest.json";p.write_text(__import__("json").dumps(f.manifests[slot],sort_keys=True)+"\n")
             i=list(f.policy["jobs"]).index(slot)+1

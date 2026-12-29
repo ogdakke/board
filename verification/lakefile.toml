@@ -53,3 +53,7 @@ root = "CurrentDispositionReplayMain"
 [[lean_exe]]
 name = "browser-message-replay"
 root = "BrowserMessageReplayMain"
+
+[[lean_exe]]
+name = "browser-uncertain-replay"
+root = "BrowserUncertainReplayMain"

@@ -35,11 +35,11 @@ def load(path,db):
   else:require(kind in ('durableReadback','barrier') and pending is None and oid not in complete and r['caller'] is None and r['knowledge'] is None and r['args']=={} and bool(r['observation']),'invalid durable/barrier');complete.add(oid)
  require(pending is None,'unpaired invocation');return rows
 
-def snapshot(s,db,epoch,channel,key_text,prior=None):
+def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH):
  fields(s,SNAP|({'pgReadback'} if db=='postgres' else set()),'snapshot fields')
  require(s['scope']=='privileged independent delegated message snapshot, not public event delivery' and same(s['authEpoch'],epoch) and same(s['floor'],0) and nat(s['head']) and nat(s['lastWall']) and same(s['channels'],[channel]),'durable scope/epoch/floor/channel')
  if db=='postgres':require(same(s['pgReadback'],PG_READBACK),'invalid independent PG readback')
- a=fields(s['authority'],set(AUTH)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in AUTH.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated authority')
+ a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated authority')
  for k in ('messages','eventLog','receipts','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'head/migrations invalid')
  if prior is not None:

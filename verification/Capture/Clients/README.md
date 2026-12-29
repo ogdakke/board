@@ -31,3 +31,58 @@ No F4 current message model normalizer is registered here. The checker verifies 
 `--client http` explicitly uses the existing real listener's maintained signed A2 fixture login via TCP and executes the same message/idempotency/revision/restart scenarios; no Chromium and no browser static artifact are involved. It produces `http.jsonl` and the distinct `f14.sqlite.http.*` cases. In local diagnostic mode only `--binary` and `--binary-sha256` are needed (no web assets), and no release claim is emitted. This does not substitute for any Chromium test or task lifecycle scenario. Under the restored cloud environment, TCP sockets are permitted but Chromium AF_UNIX sockets are denied; leave the browser matrix blocked until its actual supported runner executes it.
 
 The separate HTTP task scenario (`--client http --scenario task-lifecycle`) performs actual create, claim, nonshortening renew, wrong-proof denial, release, same-actor reclaim, stale-generation denial, complete and authenticated read after restart. Each task response is followed by independent read-only SQL state/event/receipt/projection readback. The transient raw proof is used only in the live request and symbolized in trace; expected proof digest is checked against the actual stored digest without exporting either value. This does not claim exact lease decision times or certify F10 model replay. Local diagnostic traces pin the adapter/verification checkout separately from the product checkout. Only CI same-S artifacts may claim release provenance.
+
+### Selected native stdio message roundtrip (F14)
+
+`stdio_message_capture.py` uses the real signed root owner grant and
+`/api/credentials/issue-local`, no-store response, protected credential file,
+and verifies the same local credential is rejected by MCP HTTP. It stops the
+HTTP listener and runs actual pinned official @modelcontextprotocol/client
+2.6.0 stdio transport, retaining the native server process across the first
+five selected tool calls. Each actual correlated result is captured alongside
+independent per-operation durable SQL readback including local credential
+SHA-256 digest, exact scope/actor/grant/owner/audience, and absence of
+OAuth-access linkage. SDK discovery result is real; the SDK uses an internal
+discovery probe, so the active transport reports only observed tools/list
+setup and one tools/call for each operation. Explicit SDK close and reaped
+process, then different child PID against the same DB, support final thread
+readback. No HTTP response/status substitution; no active-stream, edit, or
+general C3 proof claim. The separate strict stdio handler reuses only shared
+pure domain readback constraints and the exact message Lean executable.
+
+Native disposable SQLite and PostgreSQL 18.7 TLS/SCRAM captures each produced
+23 actual records and independent reconstructed witnesses accepted by the
+oracle; actual cross-backend substitutions rejected. Private raw records are
+not checked in. The independent authored test suite
+`python3 verification/tests/f14-message/stdio_roundtrip.py --oracle <message-replay>`
+is model evidence; only the separate same-run release capture/replay join
+can satisfy fresh policy. Use the same CLI arguments as
+`mcp_message_capture.py` with `stdio_message_capture.py` and the real native M3
+artifact. This registers exactly the two stdio message-roundtrip cases;
+task-lifecycle/restart-readback and active-stream obligations are separate.
+
+### Private same-run F14 producer context (v2)
+
+All reviewed F14 HTTP, Chromium, MCP HTTP and MCP stdio wrappers accept
+`--build-dir` plus `--build-trust` (external direct needs JSON). Private v2
+requires the latter with exactly jobName=fresh-build, artifactId, name,
+archiveSha256, manifestSha256 from the trusted workflow needs outputs;
+artifact download must reject digest mismatch. No ambient runner SHA
+substitution: PLASMA_SOURCE_SHA is exact public candidate S, and
+GITHUB_SHA is separate private runner P. Actual authenticated provider
+metadata and private repository visibility/identity are checked before
+capture; the build manifest and selected artifacts are hash-pinned. All
+capture children inherit an allowlisted environment with CI/user/cloud
+credentials removed. The native release's exact build libpq is copied to
+disposable external scratch, version and actual loader path checked, and
+LD_LIBRARY_PATH forced to that private copy. The v2 related runtime artifact
+and toolchain suffix bind actual runtime digest/version in the fresh join;
+browser cases additionally require their separately verified static archive.
+Private producer rechecks repository visibility before manifest; the
+workflow must repeat the actual private preflight immediately before its
+upload. Never upload raw capture to public repo. Existing v1/diagnostic
+paths remain distinct; no v2 release provenance for local diagnostics.
+
+The independent producer unit suite uses mocked provider metadata only,
+not a fake CI run or raw captures. Actual private same-run execution is
+still an external workflow obligation.

@@ -37,7 +37,7 @@ def main():
         if a.diagnostic:
             common.write_json(out/'diagnostic.json',{'evidenceClass':'local-model-diagnostic-not-release','candidate':a.candidate,'proof':summary,'regressionLogSha256':g.digest(log)})
         else:
-            trust={'candidate':a.candidate,'runId':ctx['runId'],'runAttempt':ctx['runAttempt'],'repository':'ogdakke/plasma'}
+            trust=common.trust_for_context(root,ctx)
             g.check_common(g.Manifest('proof',out,{'jobName':'fresh-proof'},proof),trust,ctx['contracts'],ctx['pins'],ctx['toolchain'])
             common.write_json(out/'manifest.json',proof)
         print(f"Proof producer checked {summary['audited']} named reports and {count} independent model challenge controls; "+('local diagnostic only' if a.diagnostic else 'same-run proof-format artifact (join still required)'))
