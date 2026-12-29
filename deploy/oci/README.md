@@ -104,3 +104,58 @@ Actual packaging diagnostic is separate and explicitly not current main,
 same-run fresh-build or clean-daemon Docker QA evidence. No deployed
 services/containers/volumes changed and no user content or credential
 copied. No OCI archive published.
+
+## Independent real Docker clean-install QA runner
+
+After trusted same-run OCI build artifact download, execute the actual
+archived image on a separate clean runner (no existing tag), against only
+new disposable SQLite/local data, a signed synthetic Google transport
+fixture in an independent provider volume, and an isolated internal
+network without host port or external provider routes. Source code:
+
+    python3 verification/fresh/oci_clean_install.py \
+      --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" \
+      --archive "$RUNNER_TEMP/oci-products/plasma.oci.tar" \
+      --archive-sha256 "$TRUSTED_OCI_ARCHIVE_SHA" \
+      --image-digest "$TRUSTED_OCI_MANIFEST_SHA" \
+      --native-sha256 "$TRUSTED_BOARD_SHA" \
+      --libpq-sha256 "$TRUSTED_LIBPQ_SHA" --libpq-version "$TRUSTED_LIBPQ_VERSION" \
+      --browser-archive "$RUNNER_TEMP/browser-products/web.tar" \
+      --browser-sha256 "$TRUSTED_BROWSER_SHA" \
+      --out "$RUNNER_TEMP/docker-clean-install"
+
+The caller obtains all hashes from independently authenticated direct needs/
+build artifact evidence; this script checks exact main CI context,
+archive/config/digest/native/browser linkage, refuses an already existing
+tag, loads actual OCI archive, independently checks installed bytes as
+non-root, seeds fresh isolated volumes, migrates native SQLite, issues
+synthetic bootstrap proof, starts actual image with default non-root
+entrypoint, requires native /health/ready and actual static sign-in asset,
+signed synthetic owner login, thread/reply/task completion and unauthenticated
+denial. Orderly stop/start the same container, readiness and persisted
+session/thread/reply/completed task. Exact uniquely labeled fixture
+containers/network/volumes and temporary loaded tag removed even on
+failure. No external OAuth, S3, production credentials or real user records;
+test validates signed synthetic transport using packaged actual A1/JWT
+helper and maintained libraries. This is native Docker QA, not real live
+Google or real browser interoperability. The only output log is categorical
+docker-clean-install.log. Coordinator authenticates QA job artifact and
+binds required docker-clean-install case to the actual container-oci
+artifact SHA, not a local fixture verdict.
+
+Actual independent source harness ran against the historical diagnostic
+OCI archive above (not current main, no same-S certification). Fresh
+empty named data/provider/client volumes, actual native SQLite/local
+health ready; signed synthetic owner session, actual HTTP static asset,
+channel/thread/reply/completed task and unauthorized denial; after
+orderly stop/start, native health and persisted signed session, thread,
+reply and completed task passed. Exact fixture resources removed; a
+separate post-cleanup label query found no clean-install container,
+network or volume. Existing production image references untouched.
+Actual categorical log SHA256
+cceff92e6463f4fedf348f2d476abf0763210d748adc50534f471a920b87e536;
+console log SHA256
+8810d009b598bc97504ac6bfb003cd8d3d713fd47d44578807191db50a603f70.
+On local diagnostic Docker engine layers may be cached; only new exact
+tag import and new runtime volumes are observed. Required fresh CI
+clean-daemon QA is not claimed until actual trusted same-run execution.
