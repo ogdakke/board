@@ -46,12 +46,13 @@ try {
  const reply=p.getByRole("textbox",{name:"Write a reply"});
  await reply.fill("Actual native browser reply");
  await p.getByRole("button",{name:"Reply",exact:true}).click();
- await p.getByText("Actual native browser reply",{exact:true}).waitFor();
+ await p.locator(".message-card").filter({hasText:"Actual native browser reply"}).waitFor();
+ assert.equal(await p.locator(".message-card").count(),2);
  await p.getByRole("button",{name:"Add reaction"}).first().click();
  await p.getByRole("button",{name:"React thumbs_up"}).first().click();
  await p.getByRole("button",{name:"thumbs_up 1 reactions"}).first().waitFor();
  await p.reload();
- await p.getByText("Actual native browser reply",{exact:true}).waitFor();
+ await p.locator(".message-card").filter({hasText:"Actual native browser reply"}).waitFor();
  assert(await p.getByRole("button",{name:"thumbs_up 1 reactions"}).count());
  const axe=await new AxeBuilder({page:p}).analyze();
  assert.deepEqual(axe.violations.map(v=>v.id),[]);
