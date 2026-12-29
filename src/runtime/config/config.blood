@@ -2,7 +2,7 @@ namespace board.runtime.config
 
 // R1 ownership: parse and validate only. Never open providers or create data paths.
 @derive(std.Eq, std.Show, Copy)
-pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner, McpClientProvision, McpClientDisable }
+pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner, McpClientProvision, McpClientDisable, Stdio }
 
 @derive(std.Show, Copy, std.Eq)
 pub enum Mode { Single, Shared }
@@ -54,6 +54,10 @@ pub struct UploadConfig {
     pub chunk_bytes: u64,
     pub operation_timeout_seconds: u64,
 }
+pub struct LocalConfig {
+    pub workspace:str,
+    pub credential:std.Redacted<str>,
+}
 pub struct ValidatedConfig {
     pub command: Command,
     pub mode: Mode,
@@ -65,6 +69,7 @@ pub struct ValidatedConfig {
     pub google: Option<GoogleConfig>,
     pub uploads: Option<UploadConfig>,
     pub web_root: Option<str>,
+    pub local: Option<LocalConfig>,
 }
 @derive(std.Show, std.Eq)
 pub struct ConfigError {
@@ -147,6 +152,8 @@ priv fn lookup_field(key: str) -> Option<Field> {
 }
 priv fn canonical_key(key: str) -> str {
     if key == "BOARD_CONFIG" { return "config" }
+    if key=="BOARD_LOCAL_WORKSPACE" {return "auth.local_workspace"}
+    if key=="BOARD_LOCAL_CREDENTIAL_FILE" {return "auth.local_credential_file"}
     for f in FIELDS { if f.env == key { return f.key.clone() } }
     let secret_keys: [str;7] = ["database.url","storage.s3_access_key_id","storage.s3_secret_access_key","storage.s3_session_token","auth.google_client_secret","auth.session_key","auth.cursor_key"]
     for i in 0u64..7u64 {
@@ -155,7 +162,7 @@ priv fn canonical_key(key: str) -> str {
     "BOARD_*"
 }
 priv fn known_env(key: str) -> bool {
-    if key == "BOARD_CONFIG" { return true }
+    if key == "BOARD_CONFIG" || key=="BOARD_LOCAL_WORKSPACE" || key=="BOARD_LOCAL_CREDENTIAL_FILE" { return true }
     for f in FIELDS { if f.env == key { return true } }
     for name in SECRET_NAMES {
         if key == name || key == std.text.concat(name, "_FILE") { return true }
@@ -468,11 +475,15 @@ priv struct ParsedArgs { command: Command, path: Option<str> }
 priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
     let found_cmd = false
     let cmd = Command.Serve
+    let stdio=false
     let conf: Option<str> = .None
     let i: u64 = 0u64
     while i < argv.len() {
         let a = argv[i]
-        if a == "--config" {
+        if a=="--transport" {
+            if stdio || i+1u64>=argv.len() || argv[i+1u64]!="stdio" {fail err("CLI_USAGE","--transport")}
+            stdio=true;i+=1u64
+        } else if a == "--config" {
             if conf.is_some() || i+1u64 >= argv.len() { fail err("CLI_USAGE","--config") }
             i += 1u64
             if argv[i].len == 0u64 || argv[i] == "--config" { fail err("CLI_USAGE","--config") }
@@ -493,12 +504,25 @@ priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
         }
         i += 1u64
     }
-    ParsedArgs { command: cmd, path: conf }
+    if stdio && cmd!=Command.Serve {fail err("CLI_USAGE","--transport")}
+    ParsedArgs { command: if stdio {Command.Stdio} else {cmd}, path: conf }
 }
 priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str) -> ValidatedConfig needs { std.sys.Fs } fails { ConfigError } {
     if !std.path.is_abs(cwd) { fail err("CONFIG_INVALID","cwd") }
     let args = parse_args(argv)?
     let env = env_map(entries)?
+    let local:Option<LocalConfig>=if args.command==Command.Stdio {
+        let ws=env.lookup_str("BOARD_LOCAL_WORKSPACE") ?? fail err("CONFIG_REQUIRED","auth.local_workspace")
+        if ws.len()>256u64 {fail err("CONFIG_INVALID","auth.local_workspace")}
+        let workspace=nonempty(ws,"auth.local_workspace")?
+        let path=env.lookup_str("BOARD_LOCAL_CREDENTIAL_FILE") ?? fail err("CONFIG_REQUIRED","auth.local_credential_file")
+        let token=secret_file(cwd,path,"auth.local_credential_file")?
+        if !valid_auth_key(token) {fail err("CONFIG_INVALID","auth.local_credential_file")}
+        .Some(LocalConfig{workspace,credential:std.Redacted.new(token)})
+    } else {
+        if env.lookup_str("BOARD_LOCAL_WORKSPACE").is_some() || env.lookup_str("BOARD_LOCAL_CREDENTIAL_FILE").is_some() {fail err("CONFIG_CONFLICT","auth.local_workspace")}
+        .None
+    }
     let file: Option<str> = if args.path is .Some(p) { .Some(p) } else { env.lookup_str("BOARD_CONFIG") }
     let m: Map<str,str> = Map.new()
     if file is .Some(path) { m = parse_config(absolute_path(cwd,path))? }
@@ -511,7 +535,7 @@ priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str)
     let database = db_config(m,env,cwd,dir,mode)?
     if args.command == Command.Migrate {
         return ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
-                                 server: .None, storage: .None, google: .None, uploads: .None, web_root: .None }
+                                 server: .None, storage: .None, google: .None, uploads: .None, web_root: .None, local }
     }
     let s = server(m)?
     let storage = storage_config(m,env,cwd,dir,mode,database)?
@@ -523,7 +547,7 @@ priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str)
         .Some(path.clone())
     } else {.None}
     ValidatedConfig { command: args.command, mode, data_dir: dir, migrations, database,
-                      server: .Some(s), storage: .Some(storage), google: .Some(google), uploads: .Some(uploads), web_root }
+                      server: .Some(s), storage: .Some(storage), google: .Some(google), uploads: .Some(uploads), web_root, local }
 }
 pub fn load(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str) -> LoadResult needs { std.sys.Fs } {
     try { LoadResult.Valid(load_impl(argv,entries,cwd)?) } catch {

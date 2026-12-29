@@ -17,6 +17,8 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/api/invitations/revoke",21007u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/grants/create",21008u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/grants/revoke",21009u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/credentials/issue-local",21010u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/credentials/revoke",21011u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
 }
 
 priv enum SingleHeader { Missing, Invalid, Value { value:str } }
@@ -256,6 +258,25 @@ priv struct GrantCreate {
     @std.Json(rename:"ttlMs") ttl_ms:i64,
 }
 @derive(std.Json)
+priv struct LocalIssue {
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    @std.Json(rename:"grantId") grant_id:str,
+    scopes:Vec<str>,
+    @std.Json(rename:"ttlMs") ttl_ms:i64,
+}
+@derive(std.Json)
+priv struct LocalResult {
+    @std.Json(rename:"credentialId") credential_id:str,
+    token:str,
+    @std.Json(rename:"expiresMs") expires_ms:i64,
+}
+@derive(std.Json)
+priv struct LocalRevoke {
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    @std.Json(rename:"grantId") grant_id:str,
+    @std.Json(rename:"credentialId") credential_id:str,
+}
+@derive(std.Json)
 priv struct GrantRevoke {@std.Json(rename:"workspaceId") workspace_id:str,@std.Json(rename:"grantId") grant_id:str}
 @derive(std.Json)
 priv struct GrantResult {
@@ -294,6 +315,14 @@ priv fn grant_action(c:Config,req:http.Request)->http.Response needs {std.sys.Pr
             let i=grant_json<GrantCreate>(req,["workspaceId","actorId","scopes","channelIds","ttlMs"])?
             let result=board.auth.agents.create_grant(p,rid,i.workspace_id,board.auth.agents.GrantRequest{actor_id:i.actor_id,owner_user_id:.Some(p.user_id.clone()),scopes:i.scopes,channel_ids:i.channel_ids,ttl_ms:i.ttl_ms})?
             reply(201u16,std.json.encode(GrantResult{grant_id:result.grant_id.clone(),actor_id:result.actor_id.clone(),kind:result.kind.clone(),workspace_id:result.workspace_id.clone(),owner:result.on_behalf_of_user_id.clone(),scopes:result.scopes.clone(),expires_ms:result.expires_ms,channel_ids:result.channel_ids.clone()}))
+        } else if req.route_id==21010u32 {
+            let i=grant_json<LocalIssue>(req,["workspaceId","grantId","scopes","ttlMs"])?
+            let result=board.auth.agents.issue_local(p,rid,i.workspace_id,i.grant_id,"${c.google.public_origin}/mcp-stdio",i.scopes,i.ttl_ms)?
+            reply(201u16,std.json.encode(LocalResult{credential_id:result.credential_id.clone(),token:result.token.clone(),expires_ms:result.expires_ms}))
+        } else if req.route_id==21011u32 {
+            let i=grant_json<LocalRevoke>(req,["workspaceId","grantId","credentialId"])?
+            if !board.auth.agents.revoke_credential(p,rid,i.workspace_id,i.grant_id,i.credential_id)? {fail board.auth.accounts.Error.NotFound}
+            reply(204u16)
         } else {
             let i=grant_json<GrantRevoke>(req,["workspaceId","grantId"])?
             if !board.auth.agents.revoke_grant(p,rid,i.workspace_id,i.grant_id)? {fail board.auth.accounts.Error.NotFound}
@@ -349,7 +378,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             board.auth.accounts.revoke_invitation(c.installation,c.google,session_token(c,req)?,csrf(req)?,require_origin(c,req)?,i.workspace_id,i.invitation_id)?
             reply(204u16)
         },
-        21008u32 | 21009u32=>grant_action(c,req)?,
+        21008u32 | 21009u32 | 21010u32 | 21011u32=>grant_action(c,req)?,
         _=>reply(404u16),
     }
 }

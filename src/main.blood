@@ -58,6 +58,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     board.runtime.server.bootstrap(config)?
                 } else if config.command==board.runtime.config.Command.McpClientProvision || config.command==board.runtime.config.Command.McpClientDisable {
                     board.runtime.server.mcp_operator(config,config.command==board.runtime.config.Command.McpClientProvision)?
+                } else if config.command==board.runtime.config.Command.Stdio {
+                    board.runtime.stdio.serve(config)?
                 } else {
                     let signals=std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
                     defer {signals.close() ?? ()}

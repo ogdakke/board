@@ -1,0 +1,97 @@
+namespace board.runtime.stdio
+
+// Local-only, line-delimited transport. No HTTP/Google bearer accepted.
+// Reuse C3 and M4; the verified grant is refreshed on each call.
+priv fn decision(d:board.mcp.protocol.Decision,key:str,v:board.auth.agents.VerifiedAccess,rid:str)->Option<str> needs {sql.Db,board.auth.trust.Native} {
+    match d {
+        .Reply{body,..}=>.Some(body.clone()),
+        .Invoke{request,method}=>{
+            if method.handler_key!="m4/list" && method.handler_key!="m4/call" {return .None}
+            let completed=match board.mcp.tools.invoke(v,rid,key,request) {
+                .Result{value}=>board.mcp.protocol.complete(request,method,value),
+                .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
+                .Internal=>board.mcp.protocol.handler_failure(request,.Internal),
+            }
+            match completed {.Reply{body,..}=>.Some(body.clone()),_=>.None}
+        },
+        _=>.None,
+    }
+}
+priv fn auth(ws:str,token:str,audience:str,rid:str)->Option<board.auth.agents.VerifiedAccess> needs {sql.Db,board.auth.trust.Native} {
+    try {.Some(board.auth.agents.authenticate_local(ws,token,audience,.Stdio,rid)?)} catch {_=>.None}
+}
+priv fn line(raw:[u8],ws:str,token:str,audience:str,key:str,reg:board.mcp.protocol.Registry)->bool needs {sql.Db,std.sys.Stdio,board.auth.trust.Native} fails {std.sys.IoError} {
+    let .Some(rid)=(try board.auth.trust.new_token()).ok() else {return false}
+    let .Some(v)=auth(ws,token,audience,rid) else {return false}
+    let .Some(access)=board.mcp.tools.access(v,rid) else {return false}
+    let input=try {std.bytes.to_str(raw)?} catch {_=>"!"}
+    let d=board.mcp.protocol.route(board.mcp.protocol.decode(input),reg,access,[])
+    if decision(d,key,v,rid) is .Some(body) {
+        if body.len()>1048576u64 {return false}
+        std.sys.Stdio.write_out("${body}\n")?
+    }
+    true
+}
+priv fn run(ws:str,token:str,audience:str,key:str)->u8 needs {sql.Db,std.sys.Stdio,board.auth.trust.Native} fails {std.sys.IoError} {
+    let .Some(rid)=(try board.auth.trust.new_token()).ok() else {return 70u8}
+    if auth(ws,token,audience,rid).is_none() {
+        std.sys.Stdio.write_err_bytes("stdio: AUTH_REQUIRED_OR_UNAVAILABLE\n")?
+        return 77u8
+    }
+    let .Some(reg)=(try board.mcp.protocol.registry(board.mcp.tools.methods())).ok() else {return 70u8}
+    let buf=std.bytes.Bytes.with_capacity(8192u64)
+    let pending=std.bytes.Bytes.with_capacity(8192u64)
+    while true {
+        buf.clear()
+        if std.sys.Stdio.read_in(mut buf)?==0u64 {
+            if pending.len()>0u64 {return 65u8}
+            return 0u8
+        }
+        for b in buf.view_of() {
+            if b==10u8 {
+                if !line(pending.view_of(),ws,token,audience,key,reg)? {
+                    std.sys.Stdio.write_err_bytes("stdio: AUTH_OR_RESPONSE_UNAVAILABLE\n")?
+                    return 77u8
+                }
+                pending.clear()
+            } else {
+                if pending.len()>=262144u64 {
+                    std.sys.Stdio.write_err_bytes("stdio: FRAME_TOO_LARGE\n")?
+                    return 65u8
+                }
+                pending.push_byte(b)
+            }
+        }
+    }
+    0u8
+}
+pub fn serve(config:board.runtime.config.ValidatedConfig)->u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
+    let s=config.server ?? return 78u8
+    let g=config.google ?? return 78u8
+    let local=config.local ?? return 78u8
+    let audience="${s.public_url}/mcp-stdio"
+    let token=std.Redacted.expose(local.credential).to_owned()
+    let key=std.Redacted.expose(g.cursor_key).to_owned()
+    try {
+        match config.database {
+            .Sqlite{path}=>{
+                let lock=board.db.migrate.acquire_sqlite(path,false)?
+                defer board.db.migrate.release_sqlite(move lock)
+                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
+                    let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                    run(local.workspace,token,audience,key)?
+                }
+            },
+            .Postgres{dsn}=>{
+                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
+                provide {board.db.postgres.Open(pg)} {
+                    let (guard,_)=board.db.migrate.acquire_postgres(.Check)?
+                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                    run(local.workspace,token,audience,key)?
+                }
+            },
+        }
+    } catch {
+        _=>{std.sys.Stdio.write_err_bytes("stdio: UNAVAILABLE\n")?;70u8}
+    }
+}
