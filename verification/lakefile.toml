@@ -22,3 +22,10 @@ name = "Challenge"
 [[lean_exe]]
 name = "sealed-lease-replay"
 root = "SealedLeaseReplayMain"
+
+[[lean_exe]]
+name = "disposition-replay"
+root = "DispositionReplayMain"
+
+[[lean_lib]]
+name = "F2"

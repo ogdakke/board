@@ -1,5 +1,5 @@
-Source guard: 34 Lean source files scanned
-ℹ [18/37] Replayed Challenge.F16Commit
+Source guard: 42 Lean source files scanned
+ℹ [20/48] Replayed Challenge.F16Commit
 info: ././././Challenge/F16Commit.lean:48:0: 'Plasma.Challenge.unknownCommitPersists' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:49:0: 'Plasma.Challenge.unknownRollbackAbsent' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:50:0: 'Plasma.Challenge.crashPendingAbsent' does not depend on any axioms
@@ -18,7 +18,7 @@ info: ././././Challenge/F16Commit.lean:62:0: 'Plasma.Challenge.rejectCommitDisap
 info: ././././Challenge/F16Commit.lean:63:0: 'Plasma.Challenge.rejectRollbackAppearsAfterRestart' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:64:0: 'Plasma.Challenge.noReadbackAmbiguous' does not depend on any axioms
 info: ././././Challenge/F16Commit.lean:65:0: 'Plasma.Challenge.duplicateProposalAccepted' does not depend on any axioms
-ℹ [19/37] Replayed Challenge.F16ModelMutants
+ℹ [21/48] Replayed Challenge.F16ModelMutants
 info: ././././Challenge/F16ModelMutants.lean:87:0: 'Plasma.Challenge.killsInclusive' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:88:0: 'Plasma.Challenge.killsGeneration' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:89:0: 'Plasma.Challenge.killsActorOnly' depends on axioms: [propext]
@@ -26,7 +26,7 @@ info: ././././Challenge/F16ModelMutants.lean:90:0: 'Plasma.Challenge.killsAuthor
 info: ././././Challenge/F16ModelMutants.lean:91:0: 'Plasma.Challenge.killsMissingExpiry' depends on axioms: [propext]
 info: ././././Challenge/F16ModelMutants.lean:92:0: 'Plasma.Challenge.killsPartialCommit' does not depend on any axioms
 info: ././././Challenge/F16ModelMutants.lean:93:0: 'Plasma.Challenge.killsAckMutation' does not depend on any axioms
-ℹ [20/37] Replayed Challenge.F16AmendedDisposition
+ℹ [22/48] Replayed Challenge.F16AmendedDisposition
 info: ././././Challenge/F16AmendedDisposition.lean:56:0: 'Plasma.Challenge.Amended.commitSeal' depends on axioms: [propext]
 info: ././././Challenge/F16AmendedDisposition.lean:57:0: 'Plasma.Challenge.Amended.rollbackNotDefinite' depends on axioms: [propext]
 info: ././././Challenge/F16AmendedDisposition.lean:58:0: 'Plasma.Challenge.Amended.unknownCommitRealEffect' depends on axioms: [propext]
@@ -40,6 +40,8 @@ info: ././././Challenge/F16AmendedDisposition.lean:65:0: 'Plasma.Challenge.Amend
 info: ././././Challenge/F16AmendedDisposition.lean:66:0: 'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
 info: ././././Challenge/F16AmendedDisposition.lean:67:0: 'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
 info: ././././Challenge/F16AmendedDisposition.lean:68:0: 'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
+ℹ [25/48] Replayed F2.Examples
+info: ././././F2/Examples.lean:73:0: 0
 Build completed successfully.
 6
 16
@@ -49,6 +51,9 @@ F10 sequential witness controls: 10/10 passed
 F15 initial finite model exploration: {'transitions': 30940, 'leaves': 28561, 'firstFailure': None, 'denied': 20688, 'accepted': 10252}
 F12: 6 traces, 97 records with valid v1 envelopes
 F12 exact stored actual adapter single claim witness accepted; actual expiry-mutant witness rejected
+F12: 2 traces, 52 records with valid v1 envelopes
+F12 sealed-expiry: exact stored v2 accepted; unchanged legacy and counterfactual retag rejected
+F12 cas-crossing: exact stored v2 accepted; unchanged legacy and counterfactual retag rejected
 actual F12 concurrent CAS accepted nodes 3 pruned 2
 actual witness validation accepted nodes 0 pruned 0
 invalid reverse invalid_witness nodes 0 pruned 0
@@ -105,6 +110,54 @@ stale-proof-seals-others-lease expected=rejected observed=rejected
 duplicate-expiry expected=rejected observed=rejected
 passed=9 total=9
 13/13 v2; 9/9 legacy mismatch
+unknown committed with durable effect accepted accepted
+unknown rolled back with absent effect accepted accepted
+statement rollback accepted accepted
+known expiry accepted accepted
+unknown commit followed by backward retry accepted accepted
+malformed before expiry accepted accepted
+unknown commit contradicted by readback rejected rejected
+unknown rollback cannot assert definite denial rejected rejected
+missing committed expiry event rejected rejected
+rolled back with definitive expired response rejected rejected
+unauthorized expiry no uncertain branch rejected rejected
+unknown ordinary work outside scope rejected rejected
+final readback contradicts unknown branch rejected rejected
+missing final independent readback inconclusive_missing_readback inconclusive_missing_readback
+wrong kind contract_mismatch contract_mismatch
+wrong rule contract_mismatch contract_mismatch
+wrong version unsupported_version unsupported_version
+F10 exact disposition: 17/17 passed
+F12 actual sealed disposition capture: five-step candidate accepted
+lease-replay: baseline accepted
+lease-replay: same-value duplicate root invalid_json
+lease-replay: conflicting duplicate root invalid_json
+lease-replay: escaped duplicate root invalid_json
+lease-replay: nested duplicate status invalid_json
+lease-replay: huge exponent invalid_json
+lease-replay: depth bound invalid_json
+lease-replay: legitimate escaped field accepted
+lease-replay: outside schema fraction invalid_json
+sealed-lease-replay: baseline accepted
+sealed-lease-replay: same-value duplicate root invalid_json
+sealed-lease-replay: conflicting duplicate root invalid_json
+sealed-lease-replay: escaped duplicate root invalid_json
+sealed-lease-replay: nested duplicate status invalid_json
+sealed-lease-replay: huge exponent invalid_json
+sealed-lease-replay: depth bound invalid_json
+sealed-lease-replay: legitimate escaped field accepted
+sealed-lease-replay: outside schema fraction invalid_json
+disposition-replay: baseline accepted
+disposition-replay: same-value duplicate root invalid_json
+disposition-replay: conflicting duplicate root invalid_json
+disposition-replay: escaped duplicate root invalid_json
+disposition-replay: nested duplicate status invalid_json
+disposition-replay: huge exponent invalid_json
+disposition-replay: depth bound invalid_json
+disposition-replay: legitimate escaped field accepted
+disposition-replay: outside schema fraction invalid_json
+Strict witness decoder: 27/27 cross-version controls passed
+F16 independent disposition/strict decoder: 79/79 passed
 'Plasma.public_claim_token_independent' does not depend on any axioms
 'Plasma.clock_monotone' depends on axioms: [propext]
 'Plasma.clock_sample_floor' depends on axioms: [propext]
@@ -318,5 +371,73 @@ passed=9 total=9
 'Plasma.Challenge.Amended.wrongTokenNoSeal' depends on axioms: [propext]
 'Plasma.Challenge.Amended.invalidRenewNoSeal' depends on axioms: [propext]
 'Plasma.Challenge.Amended.revokedNoSeal' depends on axioms: [propext]
-Kernel axiom audit: 213 named theorem reports accepted
+'Plasma.DispositionReplay.allowed_sound' depends on axioms: [propext]
+'Plasma.DispositionReplay.allowed_complete' depends on axioms: [propext]
+'Plasma.DispositionReplay.matches_iff' depends on axioms: [propext]
+'Plasma.DispositionReplay.replay_sound' depends on axioms: [propext]
+'Plasma.DispositionReplay.replay_complete' depends on axioms: [propext]
+'Plasma.DispositionReplay.accepted_witness_legal' depends on axioms: [propext, Quot.sound]
+'Plasma.DispositionReplay.accepted_metadata_pinned' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.mem_vertices' depends on axioms: [propext]
+'Plasma.Dependencies.every_eq' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.mem_subsets' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.closedB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.separated_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.closed_path' does not depend on any axioms
+'Plasma.Dependencies.separated_no_path' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.path_append_edge' does not depend on any axioms
+'Plasma.Dependencies.grow_mono' depends on axioms: [propext]
+'Plasma.Dependencies.grow_edge' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.count_mono' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.count_strict' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.all_false_witness' depends on axioms: [propext]
+'Plasma.Dependencies.not_closed_grows' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_closed' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_includes' depends on axioms: [propext]
+'Plasma.Dependencies.grow_reachable' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.saturate_reachable' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.no_path_separated' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.acyclicB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.allDone_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.completed_normalize' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.allDone_normalize' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_ineligible' depends on axioms: [propext]
+'Plasma.Dependencies.editGuardB_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.raw_satisfies' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.raw_unique' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_satisfies' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.normalize_unique' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.guard_correct' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_sound' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_complete' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.step_ready_requires_completed' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.denied_no_effect' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.terminal_edit_denied' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.ready_events_exact' depends on axioms: [propext]
+'Plasma.Dependencies.blocked_dependent_stays_blocked' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.opposing_edits_not_both_accepted' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.canceled_prerequisite_never_ready' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.terminal_unchanged' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.run_preserves_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.base_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.first_accepted' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.opposing_second_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.reverse_first_accepted' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.reverse_second_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.transitive_cycle_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.self_cycle_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.duplicate_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.completing_valid' depends on axioms: [propext, Quot.sound]
+'Plasma.Dependencies.Examples.completion_wakes_once' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.no_duplicate_event' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.repeated_completion_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.terminal_edit_rejected' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.unauthorized_completion_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.canceled_does_not_unlock' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.canceled_reference_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.hidden_reference_denied' depends on axioms: [propext]
+'Plasma.Dependencies.Examples.all_three_vertex_graphs_match' depends on axioms: [propext]
+Kernel axiom audit: 281 named theorem reports accepted
 Verification quick checks pass (model evidence; native adapter replay checked separately; release gates open)

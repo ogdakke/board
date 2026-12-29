@@ -14,3 +14,8 @@ product tree. Captured raw authoritative observations and exact durable event
 and state rows are not supplied by this log. F12 must capture those independently
 before claiming actual v2 model replay. Neither a synthetic Lean witness nor
 a native test summary is a substitute. See the [manifest](manifest.json).
+
+**Later independent F12 capture:** [B4SQLite](../../Capture/B4SQLite/README.md)
+and [f12-sealed evidence](../f12-sealed/) now supply the separately recorded
+actual raw traces and exact limited v2 witness replay. This original producer
+log is preserved and remains distinct from those later captures.

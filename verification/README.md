@@ -107,4 +107,18 @@ the held-out corpus. Exact C2 hash and non-shortening rule are required;
 unknown commit and malformed rich payloads require the separate F1 outcome
 model and future v2 causal-history capture. Native B4 producer tests passed on
 the exact local product in [evidence/b4-sealed](evidence/b4-sealed/README.md);
-actual amended capture replay is not run. No blanket verification claim.
+F12 independent [B4 native capture](Capture/B4SQLite/README.md) provides
+52 records, two exact known-v2 witnesses and a separate five-step generalized
+expiry disposition witness, all accepted with limited projection. The full actual
+service, client transports and PostgreSQL are separate. See also
+[generalized disposition replay](tests/disposition/README.md) and
+[dependency model](evidence/f2/README.md). No blanket verification claim.
+
+## Witness parser boundary
+
+All three replay executables now use the same duplicate-key-rejecting JSON
+decoder. This correction was motivated by independent F16 challenges against
+the prior Lean parser, which silently replaced duplicate fields. See
+[disposition parser notes](tests/disposition/README.md) for precise accepted
+grammar and regression bounds. Model contracts and valid v1/v2 witness data
+are unchanged; previous binary hashes identify historical evidence only. [Independent follow-up](evidence/f16-disposition-independent/README.md) preserved all seven initial failures and passed 79/79 after correction.

@@ -1,5 +1,5 @@
 {
-  "status": "combined historical and separately versioned amended model gates passed; native adapter replay historical only; amended B4 producer native test passed separately; actual v2 service capture replay NOT_RUN",
+  "status": "combined historical, amended, dependency model and generalized disposition gates pass; actual stored D1/B4 SQLite projected witnesses replayed; no full integrated service/PG proof",
   "baseline": "be92f53b30857519d9de415345e25e149340851f",
   "componentCommits": {
     "F0": "d30973cacf739a988a46752901c72ffba738fb76",
@@ -10,7 +10,12 @@
     "F16": "6e95e599c385f789e3528454acf71585653e49cd",
     "F1SealedExpiry": "77484e36b27c2ef8cf6ec342ad736cad0046972c",
     "F0HistoricalCombined": "5ede90ca57ab8f488dd1631cf827be91f7dce2df",
-    "F16Amended": "7ec1045f0f2fae66d4b6ff893bfdbc574c24f4be"
+    "F16Amended": "7ec1045f0f2fae66d4b6ff893bfdbc574c24f4be",
+    "F0SealedCombined": "d9c62937df7aaf9a6d37502515794d2c8743d1c2",
+    "F2": "df3f3cf9433f1004f4a8b28ab490c17b019b6616",
+    "F12Sealed": "e5752e2ca81f3fbeba9744fb3a8a254d03b4f5b0",
+    "F16DispositionIndependent": "cc281eff657c5561bfc8f979433601b76607ad71",
+    "F16DispositionDefectBaseline": "a4909289bee9c3158f67fd96920e02e0c677d77c"
   },
   "toolchain": "Lean 4.19.0 (6caaee842e94)",
   "sourceSha256": {
@@ -20,18 +25,18 @@
     "Spec/Commit.lean": "5381dcc15e107d0f581b9066ef037bd5a013d439c8e143ef6e564a47eb4505be",
     "Spec/LeaseReplay.lean": "1e948c4d07836159eeead17c74de067db59c99bda18c1f56181e5471b9dfce23",
     "Spec/LeaseExplore.lean": "fb0710e3aa1a2e383e946a135216f0e7dd7aa1fe5cd8959170b1c3f2c40b4be7",
-    "LeaseReplayMain.lean": "ffdcd5e3ff84d6abf2999c8ebcf1921a071b13f162e1807563c9f1c4eb910215",
+    "LeaseReplayMain.lean": "703d61d1c65d4813bef9c6c18bcb05f9d42d7305dc9d9efa5541241ceb8758b0",
     "LeaseExploreMain.lean": "979c5cb0942c3e8b47fb57209862caae06fef6d2d3700b961dd9b64802c2a0ad",
-    "check.sh": "3e1731d80285632c9a349b2f5a4fed3d80126696829139a96ad7133921bba55e",
-    "proof-inventory.tsv": "0b578da68c132029e800f2ddfd4a500c2861476f03a5b47d96093ddef5702d36",
+    "check.sh": "1457b6e0b4a64611a46ca046ad64fb9b2d56c59e12b637e7c588bd40ced87e9f",
+    "proof-inventory.tsv": "029b22e9d41b8f6a6043e9f89a51c1ee85b346b0cccfcbbaf30db9eadedcb575",
     "Challenge.lean": "62bd4654a3a3cd4b605303dc663db60c55358df6e36256669a931016cad0a60c",
     "History.lean": "ebbbbde25076aa1d80206b3e6330603e2bc188f9fa98185ca3c8af3cfab0690d",
-    "Spec.lean": "bf8670c5138afbfc45565530244df07b7401bfaa21757ecb72d30006f646c272",
+    "Spec.lean": "6db171158123779d15f257a5ed3ad0e56f38e344567fd8da6a03cba740f0ea41",
     "F1/Audit.lean": "d601d5baabf78cb50960c8b1fa2520ed1dd9408a63a79d8ffeca866aaa788ab1",
     "Challenge/F16ModelMutants.lean": "3020149881eeb0fe244d2c8cd02f98fda04ba28818745ec95756e08513f1bd01",
     "Challenge/F16Commit.lean": "961a3dd883c9889b6b8333324610527b3ee31f0d10e963cbcdef0444f477ff19",
     "Challenge/F16Inventory.lean": "d655b7b211d84124428a302a85ae9cf659ce1fb3d252a51cbab41971a2e2d1b6",
-    "Spec/Audit.lean": "a56b2301135a2fd772f70bd76104e6b4ce71b00cd49cd8ccbe2dcfaa7c1fa754",
+    "Spec/Audit.lean": "8dd40a4c9dca91a55d10cdbcbb6468222a92cd2bf2c29a6c132e174536dba6df",
     "History/Search.lean": "4bca7e6ea1a0a6820a9234254b06e15dbf851368e3948a27ecec5a3af2c6f47a",
     "History/Main.lean": "20e3037e80335434d227a4de7c1f2ced34985ee98d2e32dd6607f62d244f1c3c",
     "History/Check.lean": "06769f7142616095c69fed49990e0500c4b41fb94ff6d07cf0e54f44105f6b2a",
@@ -43,9 +48,9 @@
     "tests/f12/validate.lean": "1fc8a6ff9a534119500ab03f268adf60609ea95b4862666665ed7bca8df187ee",
     "tests/f0/examples.lean": "b3aae7d62ef2dcda0b3f1556223886202ffa9149c3e08891715e6a12c7f5dcc7",
     "Spec/Leases/Examples.lean": "b2052ca5fde31e55cfc2a68eceaee7076409d1ed19b6262ff2d0c81d1d57b325",
-    "contracts.json": "224dc329e3e1ee98b4415c39417e0746c5b30ee1c7153f1ef6a076e44bb81b21",
-    "lakefile.toml": "4fefa1886096ec0e05008cb8432f0197fda9fd88f49c026f02adda5d3f55c673",
-    "SealedLeaseReplayMain.lean": "53c588ff0d7641a11ded5680fa89d2f5be87f00e026f559e14f3cbbc4ae7998d",
+    "contracts.json": "05d552a7baf2d73dc65ecdf0b9f13421a37bf1eeb84c13663264d6f8e17fff21",
+    "lakefile.toml": "16ea0d2bd63add83f5e1f36cc26ede3ed2e455edb05a434252b0008ce48914ee",
+    "SealedLeaseReplayMain.lean": "05a037f908cc542984e3284664db8cbafa9dab1521178019b4587aea7902d191",
     "F1/SealedExpiryAudit.lean": "508c1119888b5ea3665415891a6645a484ee242f045e47cc0248742e16a3d539",
     "Challenge/F16AmendedReplay.lean": "c729e53f5c5acee7cde4c9030059fcd54760d0c808d7d9bcdd5813f6bb5324a5",
     "Challenge/F16AmendedDisposition.lean": "ac20de3304e07bee52ab71abd0306fecc4633bccc475eb6282bb54235085cc91",
@@ -53,14 +58,26 @@
     "Spec/Leases/SealedExpiry.lean": "fe9df811748d8f3d2dcdc0cefeed4fcfc53a28864c77dbdb58318e26167cce4b",
     "Spec/Leases/SealedExpiryExamples.lean": "dcfd3450630e130398e89fcd90b68737a3f01eed9fa404c75f4324b1f83a9e11",
     "tests/f10/sealed.py": "737b40d73e65dc6f3838e1d21c8777cb89a233b2c99cf5817e195df224aebf33",
-    "tests/f16/amendment_frozen.py": "3990b8f5cc4dbbef599990ca066f0791105cb671c464b3fdc5cd35458343a6c0"
+    "tests/f16/amendment_frozen.py": "3990b8f5cc4dbbef599990ca066f0791105cb671c464b3fdc5cd35458343a6c0",
+    "DispositionReplayMain.lean": "4156a17dafdeb1526fdd3fcdc6f9ba1e0b706c6b3829a40392abccdfabcad79c",
+    "F2.lean": "8a974d9d3c81e250ab66b2dd26d2ddc6ca7c0941c831f280bf252752202d61ec",
+    "F2/Examples.lean": "b97aea3f7f31318ed93a2fd5d4bb9029c4ca4eec9a8375279861eb7a1be639bd",
+    "F2/Audit.lean": "4094e3e6cf888af8432336de2fdb13af9cfa8c035f5c1aee5af57449b574d733",
+    "Spec/StrictJson.lean": "dd3dc331d0bb9c7a3cee0bebff53b46c44e0864722fe66efbeecfe5cf53c27a9",
+    "Spec/DispositionReplay.lean": "75af931e0988354ad692f8b4d18baf629ffbb36af3fa2e00184bafa1fc3adbd6",
+    "Spec/Dependencies.lean": "f72b8a634688b1e1142604fe6d24dc9e13a26751fd796598cba32d0e9db41e9e",
+    "tests/disposition/Fixtures.lean": "b9da636f29f100ab1cc86587e6b094e2e6856a671cde11714e128416c6de02ca",
+    "tests/disposition/check.py": "de53c376de3f20e061f2fa8bdb5a03d3403d91a1fdf6382fcd56dace18969f54",
+    "tests/disposition/strict-json.py": "b1951ed59d2626bbe8f16ae2bafd6c467a6639d16071cf5fb63d7833658ac4c3",
+    "tests/f12/replay-sealed.py": "778d85dfb2883cded9f72a829b0de4b8fbfffaaaff37ab8355f15990849cffe2"
   },
   "binarySha256": {
-    "lease-replay": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
+    "lease-replay": "3a953649d862a2e9f232b4b03773b4733b78ab8627b6f69cdccd055a11fe7f4b",
     "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e",
-    "sealed-lease-replay": "76c5a0ee4619549068cd40741a34917f1835c92c27cc6fe0520d6fed5e768af0"
+    "sealed-lease-replay": "ddf858b1da608031a24aa31205b89223781377653020329340122d2a8f50a700",
+    "disposition-replay": "a3453d51b703457647cd7afd5d211e267e2be99212b1a5bb4499ad4dbd291b29"
   },
-  "namedAxiomReports": 213,
+  "namedAxiomReports": 281,
   "approvedFoundationalAxioms": [
     "propext",
     "Quot.sound"
@@ -103,13 +120,50 @@
     "contractC2": "fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232",
     "nativeProductLocalCommit": "ac639dc41926e93a6ca7295c808ec12e7a449365",
     "producerNativeTests": "8/8 pass; not actual captured model replay",
-    "actualAmendedCaptureReplay": "NOT_RUN",
+    "actualAmendedCaptureReplay": "PASS exact stored projections: two known-commit traces, separate five-step generalized explanatory witness",
     "generalModelProofReports": 46,
     "reachableModelControls": 19,
     "knownCommitReplayTheoremReports": 4,
     "independentDispositionControls": 13,
     "knownCommitOracleControls": 12,
     "independentV2OracleControls": 13,
-    "legacyMismatchControls": 9
+    "legacyMismatchControls": 9,
+    "captureProductCommit": "ac639dc41926e93a6ca7295c808ec12e7a449365",
+    "captureBinarySha256": "e07f8e3e281071bab8deac66bf99a707d3903523a772daf0d8b67693ec8b19cc",
+    "captureTraceRecords": 52,
+    "captureTraceFilesSha256": {
+      "manifest.json": "84ca76f15b049bc4ae90b3f5bc48b1a55bbca56dce7a08047260a00c1e0299da",
+      "oracle-results.json": "f3d0f2aa1fccfbb0fd397b0eb4cc8201c723c7eb95986014f25b23acd7303094",
+      "sealed-expiry.disposition.witness.json": "695ef0efdde324099a75f8de9c5de0100e12ce3e7e22ae4cce5aba4ead3c4641",
+      "sealed-expiry.jsonl": "5b76e17dc1755804518fd70290efb6bc0989214e5a24bc40d01e085bb8de8def",
+      "cas-crossing.jsonl": "95dc92cbbccd75e617aed89f59e9470d8ab812f39ef35e30b40d7b4e5bd6ec52",
+      "sealed-expiry.witness.json": "2ab97606e3afd06cd3ab692f6cc08dfcc3aac535f98fde6bedbc50f3d0477a9e",
+      "disposition-results.json": "c65c831c3900794879d3b76062c801b7e4d61a022382cfe4dd1182ee5377b765",
+      "cas-crossing.witness.json": "aff4f6e9ca7849d1e0edb63b43216720acce59f2bce60b3e1b0e9cb8db150d14"
+    },
+    "generalDispositionOracleTheoremReports": 7,
+    "generalDispositionOracleControls": 17
+  },
+  "historicalBinarySha256BeforeStrictDecoder": {
+    "lease-replay": "4b16ebe6265e94ca354849375de12a01cc908ac139a8dd194dd77359f503f1d1",
+    "lease-explore": "6567791f92ad6602a94471aed4d5b81b14c1355024b9579c1df22cea38c50d0e",
+    "sealed-lease-replay": "76c5a0ee4619549068cd40741a34917f1835c92c27cc6fe0520d6fed5e768af0",
+    "disposition-replay": "d05521c7cc7db74ae3886caa7ed39c57517892f7972ec2bdd4fe96225106c2d5"
+  },
+  "f2": {
+    "reports": 61,
+    "finiteGraphControls": 512,
+    "mismatch": 0,
+    "scope": "universal finite model acyclicity + readiness and opposing edits, not product DB implementation"
+  },
+  "strictWitnessInput": {
+    "source": "Spec/StrictJson.lean",
+    "reason": "independent F16 found last-wins duplicate keys accepted in previous parser; all three versioned CLI boundaries hardened, valid historical schema preserved",
+    "f0CrossVersionControls": 27,
+    "priorBinaryRetainedInEvidence": true,
+    "bounds": "integer 128 digits, depth 128, witness Nat-only numbers; no fraction/exponent, duplicate decoded object key rejected",
+    "independentControls": 79,
+    "independentPriorBaseline": "48/55, 7 accepted-invalid duplicate fields",
+    "independentPatched": "55/55 frozen +12 numeric/depth +12 common entrypoint"
   }
 }
