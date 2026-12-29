@@ -1,0 +1,69 @@
+name: Native comparator fixture challenge
+on:
+  push:
+    branches: [main, verify/native-comparator-ci]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native-comparator-fixture:
+    # Instrumented independent native B4 fixture: deliberately NOT the
+    # native release artifact or the same-run joined fresh release gate.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/pinned-blood
+      - name: Verify maintained libpq
+        run: |
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so.5" >> "$GITHUB_ENV"
+      - name: Pinned signed-fixture dependencies
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/native-mutant-auth"
+          "$RUNNER_TEMP/native-mutant-auth/bin/pip" install -r src/auth/google/requirements.txt
+          echo "A2_PYTHON=$RUNNER_TEMP/native-mutant-auth/bin/python" >> "$GITHUB_ENV"
+      - name: Verify comparator-only patch and fail-closed input
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh -n verification/Challenge/Fresh/build-native-mutant.sh
+          python3 verification/tests/f16-fresh/check_native_recipe.py
+          echo '{}' > "$RUNNER_TEMP/native-mutant-invalid.json"
+          if "$A2_PYTHON" verification/Challenge/Fresh/native_mutant.py --input "$RUNNER_TEMP/native-mutant-invalid.json" --artifact /bin/true; then exit 1; fi
+      - name: Compile independent baseline and comparator mutant; require actual behavioral counterexample
+        run: |
+          sh verification/Challenge/Fresh/build-native-mutant.sh "$PWD" "$GITHUB_SHA" "$RUNNER_TEMP/native-mutant"
+          cat "$RUNNER_TEMP/native-mutant/baseline-verdict.json"
+          cat "$RUNNER_TEMP/native-mutant/mutant-verdict.json"
+      # Only compiled fixture executables, source-bound control, comparator
+      # patch and sanitized categorical summaries. No raw protocol traces,
+      # credentials, databases, helper logs or production data.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plasma-native-comparator-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-mutant/baseline
+            ${{ runner.temp }}/native-mutant/mutant
+            ${{ runner.temp }}/native-mutant/libpq.so.5
+            ${{ runner.temp }}/native-mutant/comparator.patch
+            ${{ runner.temp }}/native-mutant/challenge-input.json
+            ${{ runner.temp }}/native-mutant/baseline-verdict.json
+            ${{ runner.temp }}/native-mutant/mutant-verdict.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
