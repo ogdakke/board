@@ -1,0 +1,2 @@
+namespace board.contracts.domain
+pub fn n() -> u64 { 7 }
