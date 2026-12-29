@@ -8,6 +8,8 @@ INCLUDE=${D2_LIBPQ_INCLUDE:-/usr/include/postgresql}
 LIB=${D2_LIBPQ_SO:-$(ldconfig -p 2>/dev/null | awk '/libpq\.so\.5 \(/ {print $NF; exit}')}
 test -f "$LIB"
 "$PYTHON" -c 'import psycopg'
+# Exercise authenticated readiness before native fixture compilation.
+"$PYTHON" "$ROOT/tests/d2/test_fixture_readiness.py" --pg-native "$D2_PG_NATIVE"
 export BLOOD_JOBS=${BLOOD_JOBS:-1}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
