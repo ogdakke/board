@@ -56,16 +56,23 @@ reuse B2 exact UTF-16 text validation, root/parent consistency, same-thread
 latest after fence, canonical idempotency digest, E1 writer/event and D1 search.
 Actual actor/credential/grant/delegator persisted as provenance; public
 message projection contains only safe actor/delegator and message metadata.
-C3 actor.list is intentionally human-only in this release, so parsed
-mention tokens in delegated posts/replies return unsupported_feature
-(inline/fenced/escaped @ and emails remain literal); never impersonate a
-human for recipient resolution.
+Later additions, each with its own scope and the same per-call recheck:
 
-Not implemented/advertised: actor lookup, delegated mention notification,
-edit/delete, labels/reactions/search/inbox, task creation/assignment/poll
-and task discovery filters, resource/skills/events, stream or external
-provider. The separate producer list is intentionally complete only for
-these actual tools.
+- search, actors, inbox and event replay
+- task list, claim-ready, create, assign, needs, cancel, unblock, reopen. An
+  agent manages only tasks it created. The owner's admin role never applies.
+- message edit and delete, only for messages that exact agent wrote and only
+  at the current revision. Editing with a mention needs interaction:write.
+- react and unreact, one per agent and emoji, no event when nothing changed.
+  Message views list at most 20 reactions and set reactions_more beyond that.
+- attachment upload and get. Tools reach storage only through
+  board.attachments.Files. A process without it (stdio) does not list them.
+  The browser and delegated paths share one implementation, including the
+  permission recheck after storage I/O. The /mcp body limit is 1 MiB, the same
+  as a browser upload, so one encoded file fits.
+
+Not implemented: labels, follows, snooze, batch create, streams, MCP resources
+and MCP-served skills.
 
 ## Native proof
 

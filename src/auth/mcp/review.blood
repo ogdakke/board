@@ -14,8 +14,9 @@ pub struct Review {
     pub client_id:str,pub client_name:str,pub resource:str,pub request_digest:str,pub requested_scopes:Vec<str>,
     pub choices:Vec<ReviewChoice>,pub enrollments:Vec<EnrollmentChoice>,pub expires_ms:i64,
 }
-pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,rid:str) -> Review needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Review {
+pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,rid:str,pending:Option<Registration>=.None) -> Review needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_review(pending.is_some(),|g:board.db.sqlite.GlobalScope| -> Review {
+        stage_registration(g,pending)?
         let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
         let p=try {decode<PreviewWire>(v)?} catch {_=>fail Error.InvalidInput}
         if p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
@@ -52,7 +53,7 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
         // narrow read/message-write/task-read profile. Other registered scopes
         // require an existing explicitly provisioned grant, never a union.
         let enrollments:Vec<EnrollmentChoice>=[]
-        if choices.len()==0u64 && enrollment_scopes(p.scopes) {
+        if choices.len()==0u64 && enrollment_scopes(p.client_id,p.scopes) {
             let candidates=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
             if candidates.len()>32u64 {fail Error.AuthUnavailable}
             let count=0u64

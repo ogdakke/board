@@ -18,7 +18,7 @@ try {
  const d=client.getDiscoverResult();assert.equal(d.resultType,'complete');assert.equal(d.cacheScope,'private');assert.equal(d.ttlMs,0);assert.ok(d.capabilities.tools);assert.equal(d.capabilities.extensions,undefined);
  const t=await client.listTools(undefined,{signal,cacheMode:'bypass',timeout:15000});
  assert.equal(t.cacheScope,'private');assert.equal(t.ttlMs,0);assert.equal(t.nextCursor,undefined);
- const expected=['board_channel_messages','board_channels_list','board_post','board_reply','board_thread_get','board_workspace_get'];
+ const expected=['board_channel_messages','board_channels_list','board_message_delete','board_message_edit','board_post','board_reply','board_search','board_thread_get','board_workspace_get'];
  assert.deepEqual(t.tools.map(v=>v.name).sort(),expected);
  const call=async(name,args)=>await client.callTool({name,arguments:args},{signal,timeout:15000,maxTotalTimeout:15000,allowInputRequired:true,toolDefinition:t.tools.find(v=>v.name===name)});
  const args={channel:'m3-fixture',text:'M3 fixture root',idempotencyKey:x.key};

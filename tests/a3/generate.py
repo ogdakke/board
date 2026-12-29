@@ -125,6 +125,15 @@ add("N046","task.claim","FORBIDDEN",{"target":{"task":{"ownerUserId":"usr-B","as
 add("N047","task.claim","PERMIT",{"target":{"task":merge(task,{"lease":{"until":1000}})}})
 add("N048","task.cancel","FORBIDDEN",merge(human,{"target":{"task":task}}))
 add("N049","task.cancel","PERMIT",merge(admin,{"target":{"task":task}}))
+# An agent recovers only tasks of its granting user, whatever that user's role.
+manage=["board:read","task:read","task:manage"]
+own={"credential":{"scopes":manage},"grant":{"scopes":manage},"target":{"task":{"ownerUserId":"usr-A","assignedActorId":None,"state":"blocked"}}}
+for op in ("task.cancel","task.unblock","task.reopen"):
+    add("N049a-"+op,op,"PERMIT",own)
+    add("N049b-"+op,op,"FORBIDDEN",merge(own,{"membership":{"role":"admin"},"target":{"task":{"ownerUserId":"usr-B"}}}))
+    add("N049c-"+op,op,"FORBIDDEN",merge(own,{"grant":{"scopes":["board:read","task:read"]}}))
+    add("N049d-"+op,op,"FORBIDDEN",merge(own,{"membership":{"role":"viewer"}}))
+add("N049e","task.block","FORBIDDEN",own)
 add("N050","label.write","FORBIDDEN",merge(human,{"target":{"labelKind":"SystemOwned"}}))
 add("N051","label.write","FORBIDDEN",merge(human,{"target":{"labelKind":"AuthorOnly","ownerActorId":"agent-A"}}))
 add("N052","label.write","PERMIT",merge(human,{"target":{"labelKind":"AuthorOnly","ownerActorId":"human-A"}}))

@@ -270,13 +270,63 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.form('/oauth/authorize',f,origin=ORIGIN)['status'],303)
         self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(1,)])
 
+    def register(self,status=201,**changes):
+        body=dict(client_name="Fixture client",redirect_uris=[REDIRECT]);body.update(changes)
+        r=self.request("/oauth/register",method="POST",body=json.dumps(body),ctype="application/json",auth=False)
+        self.assertIn("no-store",r["headers"]);return self.json_response(r,status)
+    def test_dynamic_registration_metadata_and_abuse_bounds(self):
+        rows=lambda:[self.sql("SELECT count(*) FROM "+t) for t in ("actors","mcp_oauth_clients","delegations")]
+        before=rows()
+        # What ordinary apps send: a secret method, extra metadata, extra scope.
+        for method in ("none","client_secret_basic","client_secret_post"):
+            v=self.register(token_endpoint_auth_method=method,scope="board:read offline_access message:write",software_statement="ignored",jwks={"keys":[]},grant_types=["authorization_code","refresh_token","implicit"])
+            self.assertEqual(v["token_endpoint_auth_method"],"none");self.assertNotIn("client_secret",v)
+            self.assertEqual(v["scope"],"board:read message:write");self.assertEqual(v["redirect_uris"],[REDIRECT])
+            self.assertEqual(v["grant_types"],["authorization_code","refresh_token"]);self.assertEqual(v["response_types"],["code"])
+        self.assertIn("board:read",self.register()["scope"].split());self.assertNotIn("skills:read",self.register()["scope"])
+        for bad in (dict(token_endpoint_auth_method="private_key_jwt"),dict(redirect_uris=[]),dict(redirect_uris=[REDIRECT,REDIRECT]),dict(redirect_uris=["http://attacker.invalid/callback"]),dict(redirect_uris=["https://user@app.invalid/cb"]),dict(redirect_uris=["javascript:alert(1)"]),dict(redirect_uris=REDIRECT),
+                    dict(scope="offline_access"),dict(scope=7),dict(grant_types=["client_credentials"]),dict(response_types=["token"]),dict(client_name=""),dict(client_name="a\nb"),dict(client_name="x"*129),dict(redirect_uris=["https://app.invalid/"+"p"*1500])):
+            self.assertEqual(self.register(400,**bad),{"error":"invalid_client_metadata"},bad)
+        for body,ctype in (("[]","application/json"),("{","application/json"),('{"redirect_uris":["'+REDIRECT+'"],"redirect_uris":["https://evil.invalid/cb"]}',"application/json"),(json.dumps(dict(redirect_uris=[REDIRECT])),"text/plain")):
+            self.assertEqual(self.request("/oauth/register",method="POST",body=body,ctype=ctype,auth=False)["status"],400)
+        self.assertEqual(self.request("/oauth/register",method="POST",body=json.dumps(dict(redirect_uris=[REDIRECT])),ctype="application/json",auth=False,origin="https://attacker.invalid")["status"],403)
+        # Registration alone is stateless: a public caller cannot fill the DB.
+        self.assertEqual(rows(),before)
+    def test_dynamic_client_consent_denial_tamper_and_reuse(self):
+        rows=lambda:[self.sql("SELECT count(*) FROM "+t)[0][0] for t in ("actors","mcp_oauth_clients","delegations")]
+        before=rows();client=self.register()["client_id"];port=REDIRECT.replace("8765","49152")
+        scopes="board:read message:write task:work"
+        forged=client[:-2]+("AA" if client[-2:]!="AA" else "BB")
+        for changes in (dict(client_id=forged),dict(redirect_uri="http://127.0.0.1:8765/other"),dict(scope="board:read skills:read")):
+            q,_=self.query(**dict(dict(client_id=client,scope=scopes),**changes));self.assertEqual(self.get("/oauth/authorize?"+urlencode(q))["status"],400,changes)
+        # Signed-out preview works and leaves nothing behind.
+        q,verifier=self.query(client_id=client,scope=scopes,redirect_uri=port)
+        self.assertEqual(self.get("/oauth/authorize?"+urlencode(q),auth=False)["status"],401);self.assertEqual(rows(),before)
+        def review(q):
+            r=self.get("/oauth/authorize?"+urlencode(q));self.assertEqual(r["status"],200,r["body"][:200])
+            p=Page();p.feed(r["body"]);return r["body"],dict(review=p.inputs["review"],query=urlencode(q),choice="0",decision="approve",csrf=self.csrf)
+        page,f=review(q);self.assertIn("unverified app",page);self.assertIn("http://127.0.0.1:49152",page);self.assertIn("Claim and finish tasks",page);self.assertNotIn("Requested permission<",page)
+        denied=self.form("/oauth/authorize",dict(f,decision="deny",choice="",channels="-",confirm="no"),origin=ORIGIN)
+        self.assertEqual(self.code(denied,q)["error"],["access_denied"]);self.assertEqual(rows(),before)
+        f.update(channels="0",confirm="yes");code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+        self.assertEqual(rows(),[n+1 for n in before])
+        actor,stored=self.sql("SELECT actor_id,redirect_uris_json FROM mcp_oauth_clients WHERE client_id=?",(client,))[0];self.assertEqual(json.loads(stored),[REDIRECT])
+        tokens=self.json_response(self.exchange(q,code,verifier))
+        self.assertEqual(self.ok(self.call("mcp_auth",access="Bearer "+tokens["access_token"],workspace=self.ws,channel=self.channel,operation="channel.read",scopes=["board:read"]))["actor"],actor)
+        fresh=self.json_response(self.form("/oauth/token",dict(grant_type="refresh_token",client_id=client,refresh_token=tokens["refresh_token"],resource=RESOURCE),auth=False));self.assertNotEqual(fresh["access_token"],tokens["access_token"])
+        # The same app signs in again: same identity and grant, no duplicates.
+        q,verifier=self.query(client_id=client,scope="board:read");page,f=review(q);self.assertNotIn("data-enrollment=",page)
+        code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0];self.assertEqual(self.exchange(q,code,verifier)["status"],200);self.assertEqual(rows(),[n+1 for n in before])
+        # Disabling it stays effective although its signed ID still verifies.
+        self.assertTrue(self.ok(self.call("mcp_disable",client=client))["changed"])
+        self.assertNotEqual(self.get("/oauth/authorize?"+urlencode(q))["status"],200)
     def test_metadata_signed_consent_pkce_and_m2_revocation(self):
         for path in ("/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource/mcp"):
             r=self.get(path,auth=False);v=self.json_response(r);self.assertIn("no-store",r["headers"])
             if "issuer" in v:
                 self.assertEqual(v["issuer"],ORIGIN);self.assertEqual(v["authorization_endpoint"],ORIGIN+"/oauth/authorize")
                 self.assertEqual(v["code_challenge_methods_supported"],["S256"])
-                self.assertNotIn("registration_endpoint",v)
+                self.assertEqual(v["registration_endpoint"],ORIGIN+"/oauth/register")
             else:self.assertEqual(v["resource"],RESOURCE);self.assertEqual(v["authorization_servers"],[ORIGIN])
         self.assertEqual(self.get("/oauth/consent.js",auth=False)["status"],200)
         q,verifier=self.query()

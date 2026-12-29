@@ -42,7 +42,8 @@ priv fn mcp_config(admin:board.api.admin.Config,s:board.runtime.config.ServerCon
     if !metadata.is_object() || issuer.as_str()!=.Some(s.public_url.clone()) {fail board.auth.mcp.Error.AuthUnavailable}
     let key=std.Redacted.expose(g.cursor_key).to_owned()
     let auth=board.api.mcp_auth.Config {admin:admin.clone(),installation,oauth,review_key:key.clone()}
-    let body=if s.max_request_bytes<262144u64 {s.max_request_bytes} else {262144u64}
+    // Same bound as a browser upload; holds one encoded file for board_attachment_upload.
+    let body=if s.max_request_bytes<1048576u64 {s.max_request_bytes} else {1048576u64}
     let transport=board.mcp.http.Config.new(board.mcp.http.Settings {public_origin:s.public_url.clone(),allow_loopback_http:admin.google.local_development,request_ms:s.request_timeout_seconds*1000u64,max_body_bytes:body})?
     .Some(board.mcp.http.WorkerConfig.new(board.mcp.http.WorkerConfig {transport,auth,cursor_key:key})?)
 }
@@ -93,7 +94,7 @@ pub layer Routes(mcp_enabled:bool): http.Exchange {
         board.attachments.http.routes(mut b)?
         if mcp_enabled {
             board.api.mcp_auth.routes(mut b)?
-            b.add_with_plan(.Post,"/mcp",board.mcp.http.POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(262144u64)})?
+            b.add_with_plan(.Post,"/mcp",board.mcp.http.POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(1048576u64)})?
             b.add_with_plan(.Options,"/mcp",board.mcp.http.OPTIONS_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
             b.add_with_plan(.Get,"/mcp",board.mcp.http.BAD_METHOD_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
             b.add_with_plan(.Delete,"/mcp",board.mcp.http.BAD_METHOD_ROUTE+1u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
@@ -144,6 +145,25 @@ priv enum BlobAccess {
     Local(board.storage.local.StoreAccess),
     Remote {store:board.storage.s3.StoreAccess,probe:str},
 }
+// Holds the blob mutex only while a file tool runs, never for other MCP calls.
+priv layer WorkerFiles(blob:SharedBlob,limit:u64,deadline:u64,meta:http.RequestMeta):board.attachments.Files needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+    fn available()->bool {true}
+    fn upload(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8])->board.attachments.AttachmentView fails {board.attachments.Error} {
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.AttachmentView,board.attachments.Error> {
+            try {board.attachments.upload_tool(v,rid,path,name,media,data,attachment_access(owner),limit,deadline,{=>meta.cancelled})?}
+        })
+        match move r {.Ok(x)=>move x,.Err(e)=>fail e}
+    }
+    fn chunk(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64)->board.attachments.Download fails {board.attachments.Error} {
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.Download,board.attachments.Error> {
+            try {board.attachments.chunk_tool(v,rid,id,offset,attachment_access(owner),deadline,{=>meta.cancelled})?}
+        })
+        match move r {.Ok(x)=>move x,.Err(e)=>fail e}
+    }
+}
+priv fn attachment_access(owner:view BlobOwner)->board.attachments.BlobAccess from {owner} {
+    match blob_access(owner) {.Local(local)=>.Local(local),.Remote {store,probe:_}=>.Remote(store)}
+}
 priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,std.sys.Stdio} {
     if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
@@ -160,7 +180,9 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
     if mcp is .Some(mc) {
         if board.api.mcp_auth.owns(req.route_id) {return .Reply(board.api.mcp_auth.handle(mc.auth,req))}
         if req.route_id>=board.mcp.http.POST_ROUTE && req.route_id<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {
-            return board.mcp.http.handle_worker(mc,state,meta,req)
+            let now=std.sys.Clock.now()
+            let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
+            return provide {WorkerFiles(blob,upload_limit,deadline,meta)} {board.mcp.http.handle_worker(mc,state,meta,req)}
         }
     }
     .Reply(http.Response.status(404u16))

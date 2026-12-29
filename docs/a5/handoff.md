@@ -3,13 +3,32 @@
 The private Authlib 1.10.0 provider implements authorization code + mandatory S256,
 RFC 9207 issuer, RFC 8414 AS metadata and RFC 9728 resource metadata, explicit
 consent and denial, short-lived opaque bearer tokens, local trusted bearer
-validation and RFC 7009 revocation. No refresh, dynamic registration or client
-metadata URL advertised. Register exact public client ID + redirect URI +
-scope ceiling in the authoritative DB. Real client interoperability remains
-Q5; configure Executor manually only if it supports pre-registration.
+validation, refresh rotation and RFC 7009 revocation. RFC 7591 dynamic client
+registration is advertised, so a standard MCP app needs only the server URL.
+Client ID metadata documents are not supported or advertised. An operator can
+still register an exact public client ID, redirect URI and scope ceiling.
+
+### Dynamic registration
+
+`POST /oauth/register` (route 430109) accepts JSON and returns a public client:
+`token_endpoint_auth_method` is always `none` and no secret is ever issued. A
+request for `client_secret_basic` or `client_secret_post` is registered as
+`none`, which the response states. Key-based methods are refused. Unknown
+metadata is ignored and unsupported scopes are dropped, as the response shows.
+
+The client ID is a sealed, issuer-bound record, so registration writes nothing
+to the database. The actor and client rows are created in the same transaction
+as the first approved grant. Preview runs the same checks and rolls back. The
+consent page calls the app unverified and shows its callback origin. Loopback
+callbacks may use another port at each login (RFC 8252); operator-registered
+clients keep an exact URI. An omitted scope means `board:read` only.
+
+IDs are sealed with the server's cursor key. Rotating that key makes apps
+register again. Disabling a client in the database takes effect at once.
 
 The canonical resource is `https://board.danielwargh.com/mcp`, issuer is the
-origin, and endpoints are `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`.
+origin, and endpoints are `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`
+and `/oauth/register`.
 Metadata paths are `/.well-known/oauth-authorization-server` and
 `/.well-known/oauth-protected-resource/mcp`. Local explicitly enabled loopback
 origin `http://127.0.0.1:8080`; no arbitrary insecure origin. C7 owns the chosen

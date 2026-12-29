@@ -19,5 +19,5 @@ class PgTools(base.NativeTools):
 if __name__=="__main__":
     with pg.cluster(os.environ["D2_PG_NATIVE"]) as (cfg,data):
         PgTools.cfg=cfg;PgTools.data=Path(data)
-        tests=unittest.TestSuite(PgTools(n) for n in ("test_scoped_discovery_post_thread_provenance","test_actual_delegated_task_claim_proof_and_revoke"))
+        tests=unittest.TestSuite(PgTools(n) for n in base.OWN_TESTS)
         raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1)

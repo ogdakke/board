@@ -11,7 +11,7 @@ pub struct AttachmentView {pub id:str,pub name:str,@std.Json(rename:"type") pub 
 @derive(Copy)
 pub struct ByteRange {pub offset:u64,pub length:u64}
 pub enum RangeRequest {Full,From {start:u64,end:Option<u64>},Suffix(u64)}
-pub struct Download {pub attachment:AttachmentView,pub range:Option<ByteRange>,pub data:std.bytes.Bytes}
+pub struct Download {pub attachment:AttachmentView,pub sha256:str,pub range:Option<ByteRange>,pub data:std.bytes.Bytes}
 priv struct Info {key:str,size:u64,sha256:str}
 priv fn local_error(e:board.storage.local.Error)->Error {
     match e {.Forbidden=>.Forbidden,.LimitExceeded=>.TooLarge,.UnknownCommit=>.UnknownCommit,.AlreadyExists=>.Corrupt,.InvalidContent | .InvalidKey | .Corrupt | .InvalidRange=>.Corrupt,.Cancelled=>.Cancelled,.NotFound=>.NotFound,_=>.Unavailable}
@@ -121,31 +121,31 @@ priv fn verify_unknown(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool 
     }
     if !(ok ?? false) {fail Error.UnknownCommit}
 }
-priv fn auth_row(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,a:board.db.sqlite.Attachment,op:str) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let ctx=board.workspaces.browser_context(scope,p,rid)?
+priv fn auth_row(scope:board.db.sqlite.Scope,p:Caller,rid:str,a:board.db.sqlite.Attachment,op:str) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let ctx=context(scope,p,rid)?
     let ch=board.db.sqlite.channel(scope,a.channel_id)? ?? fail Error.NotFound
-    let t=board.workspaces.channel_target(scope,ctx,ch)?
+    let t=target(scope,p,ctx,ch)?
     t.object_id=.Some(a.attachment_id.clone());t.owner_actor_id=.Some(a.owner_actor_id.clone())
     let _=board.workspaces.consume(ctx,op,t)?
 }
-priv fn pending(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn pending(scope:board.db.sqlite.Scope,p:Caller,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let a=board.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
-    if a.status!="pending" || a.owner_actor_id!=p.actor_id || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+    if a.status!="pending" || a.owner_actor_id!=actor_id(p) || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     auth_row(scope,p,rid,a,"attachment.upload")?
     a
 }
-priv fn mark_unwritten(p:board.auth.accounts.Principal,ws:str,id:str,i:Info) needs {sql.Db} {
-    let _=(try {board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.abandon_unwritten_upload(scope,id,p.actor_id,i.key)?})?}).ok()
+priv fn mark_unwritten(p:Caller,ws:str,id:str,i:Info) needs {sql.Db} {
+    let _=(try {board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.abandon_unwritten_upload(scope,id,actor_id(p),i.key)?})?}).ok()
 }
-priv fn mark_orphan(p:board.auth.accounts.Principal,ws:str,id:str) needs {sql.Db} {
-    let _=(try {board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.orphan_upload(scope,id,p.actor_id,"pending")?})?}).ok()
+priv fn mark_orphan(p:Caller,ws:str,id:str) needs {sql.Db} {
+    let _=(try {board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.orphan_upload(scope,id,actor_id(p),"pending")?})?}).ok()
 }
-priv fn finalize(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn finalize(p:Caller,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     try {
-        board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope|->AttachmentView {
+        board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->AttachmentView {
             let a=pending(scope,p,rid,id)?
             if !same(i,expected(a)?) {fail Error.UnknownCommit}
-            if !board.db.sqlite.finalize_upload(scope,id,p.actor_id,i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
+            if !board.db.sqlite.finalize_upload(scope,id,actor_id(p),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
             view_of(board.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
         })?
     } catch {
@@ -155,26 +155,28 @@ priv fn finalize(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,i:Info)->
 }
 // A3 upload is exact-self: bind authoritative current actor even before
 // the attachment row exists, not an anonymous channel-only permit.
-priv fn authorize_upload_channel(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,path:str)->board.db.sqlite.Channel needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let c=board.workspaces.authorize_channel(scope,p,rid,path,"channel.read")?.channel
-    let ctx=board.workspaces.browser_context(scope,p,rid)?
-    let t=board.workspaces.channel_target(scope,ctx,c)?
-    t.owner_actor_id=.Some(p.actor_id.clone())
+priv fn authorize_upload_channel(scope:board.db.sqlite.Scope,p:Caller,rid:str,path:str)->board.db.sqlite.Channel needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let ctx=context(scope,p,rid)?
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let c=board.db.sqlite.channel_path(scope,path)? ?? fail board.workspaces.Error.ChannelNotFound
+    let _=board.workspaces.consume(ctx,"channel.read",target(scope,p,ctx,c)?)?
+    let t=target(scope,p,ctx,c)?
+    t.owner_actor_id=.Some(actor_id(p).clone())
     let a=board.workspaces.consume(ctx,"attachment.upload",t)?
-    if a.actor_id!=p.actor_id {fail Error.Forbidden}
+    if a.actor_id!=actor_id(p) {fail Error.Forbidden}
     c
 }
-pub fn upload(p:board.auth.accounts.Principal,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     if !name_ok(name) || !media_ok(media) || !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_BUFFERED {fail Error.TooLarge}
     let _=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
     let id=board.auth.trust.new_token()?
     let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:board.auth.trust.sha256(data)?}
-    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope|->u8 {
+    board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->u8 {
         let ch=authorize_upload_channel(scope,p,rid,path)?
         let now=board.db.sqlite.clock_ms(scope)
         if now>9223372036853875807i64 {fail Error.Unavailable}
-        board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:p.actor_id.clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
+        board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor_id(p).clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
         0u8
     })?
     let actual=try {write_bytes(access,i,data,limit,deadline,cancelled)?} catch {
@@ -185,15 +187,15 @@ pub fn upload(p:board.auth.accounts.Principal,rid:str,ws:str,path:str,name:str,m
     if cancelled() {mark_orphan(p,ws,id);fail Error.Cancelled}
     finalize(p,rid,ws,id,i)?
 }
-pub fn reconcile(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let i=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Info {expected(pending(scope,p,rid,id)?)?})?
     verify_unknown(access,i,deadline,cancelled)?
     finalize(p,rid,ws,id,i)?
 }
-priv fn readable(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn readable(scope:board.db.sqlite.Scope,p:Caller,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let a=board.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
     if a.status=="staged" {
-        if a.owner_actor_id!=p.actor_id || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+        if a.owner_actor_id!=actor_id(p) || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     } else if a.status=="attached" {
         let m=board.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound
         if m.deleted || m.channel_id!=a.channel_id {fail Error.NotFound}
@@ -214,10 +216,10 @@ priv fn select_range(r:RangeRequest,size:u64)->Option<ByteRange> fails {Error} {
         .Suffix(n)=>{if n==0u64 || size==0u64 {fail Error.InvalidRange};let len=if n>size {size} else {n};.Some(ByteRange{offset:size-len,length:len})},
     }
 }
-pub fn metadata(p:board.auth.accounts.Principal,rid:str,ws:str,id:str)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn metadata(p:Caller,rid:str,ws:str,id:str)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->AttachmentView {view_of(readable(scope,p,rid,id)?)?})?
 }
-pub fn download(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,request:RangeRequest,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn download(p:Caller,rid:str,ws:str,id:str,request:RangeRequest,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     let i=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Info {stored(readable(scope,p,rid,id)?)?})?
     let range=select_range(request,i.size)?
     let data=try {read_bytes(access,i,range,deadline,cancelled)?} catch {Error.NotFound=>fail Error.Corrupt,e=>fail e}
@@ -229,5 +231,5 @@ pub fn download(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,request:Ra
         view_of(row)?
     })?
     if cancelled() {fail Error.Cancelled}
-    Download{attachment:a,range,data:move data}
+    Download{attachment:a,sha256:i.sha256.clone(),range,data:move data}
 }

@@ -51,7 +51,7 @@ priv const reauth_ms: i64 = 300000
 priv const invite_ms: i64 = 604800000
 priv const bootstrap_ms: i64 = 1800000
 priv const audience_suffix: str = "/board"
-priv const browser_scopes: str = "[\"board:read\",\"workspace:manage\",\"membership:manage\",\"workspace:owner\",\"message:write\",\"interaction:write\",\"inbox:read\",\"inbox:write\",\"task:read\",\"task:manage\",\"task:work\",\"attachment:write\",\"events:read\",\"skills:read\",\"delegation:manage\",\"session:manage\"]"
+priv const browser_scopes: str = "[\"board:read\",\"actor:read\",\"workspace:manage\",\"membership:manage\",\"workspace:owner\",\"message:write\",\"interaction:write\",\"inbox:read\",\"inbox:write\",\"task:read\",\"task:manage\",\"task:work\",\"attachment:write\",\"events:read\",\"skills:read\",\"delegation:manage\",\"session:manage\"]"
 
 pub enum Enrollment {
     ExistingOnly,

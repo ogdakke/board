@@ -39,14 +39,14 @@ for _name in ("authlib.oauth2.rfc6749.grants.authorization_code",
               "authlib.oauth2.rfc6749.authenticate_client"):
     logging.getLogger(_name).disabled = True
 
-SCOPES = frozenset({"board:read", "message:write", "interaction:write", "inbox:read",
-                   "inbox:write", "task:read", "task:work", "attachment:write",
+SCOPES = frozenset({"board:read", "actor:read", "message:write", "interaction:write", "inbox:read",
+                   "inbox:write", "task:read", "task:work", "task:manage", "attachment:write",
                    "events:read", "skills:read"})
 CODE_TTL = 300
 TOKEN_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
 MAX_FORM = 16384
-ID = re.compile(r"[A-Za-z0-9._~-]{1,128}\Z")
+ID = re.compile(r"(?:[A-Za-z0-9._~-]{1,128}|dcr1-[A-Za-z0-9_-]{124,2043})\Z")
 CODE = re.compile(r"[A-Za-z0-9]{48}\Z")
 HANDLE = re.compile(r"board_at_[A-Za-z0-9]{64}\Z")
 REFRESH = re.compile(r"board_rt_[A-Za-z0-9]{64}\Z")
@@ -75,7 +75,7 @@ def _safe_uri(value: str, *, origin=False) -> bool:
         if p.username is not None or p.password is not None or p.fragment or not p.hostname or re.search(r"%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)", value, re.I):
             return False
         port = p.port
-        if p.scheme != "https" and not (p.scheme == "http" and p.hostname == "127.0.0.1" and port):
+        if p.scheme != "https" and not (p.scheme == "http" and (p.hostname == "127.0.0.1" or (not origin and p.hostname == "localhost")) and port):
             return False
         if origin:
             return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", p.hostname)) and not p.path and not p.query and p.netloc == p.hostname + (f":{port}" if port is not None else "") and not (p.scheme == "https" and port == 443)
@@ -84,6 +84,20 @@ def _safe_uri(value: str, *, origin=False) -> bool:
         return not set(keys).intersection({"code", "state", "error", "error_description", "iss"})
     except (ValueError, UnicodeError):
         return False
+
+
+def _dynamic(client_id: str) -> bool:
+    return client_id.startswith("dcr1-") and len(client_id) > 128
+
+
+def _loopback_key(uri: str):
+    """Everything except the port, for a literal loopback HTTP callback only."""
+    if not _safe_uri(uri):
+        return None
+    p = urlsplit(uri)
+    if p.scheme != "http" or p.hostname not in ("127.0.0.1", "localhost") or p.netloc != f"{p.hostname}:{p.port}":
+        return None
+    return (p.hostname, p.path, p.query)
 
 
 @dataclass(frozen=True)
@@ -111,6 +125,7 @@ class Config:
     def as_metadata(self) -> dict:
         result = {
             "issuer": self.origin,
+            "registration_endpoint": self.origin + "/oauth/register",
             "authorization_endpoint": self.origin + "/oauth/authorize",
             "token_endpoint": self.origin + "/oauth/token",
             "revocation_endpoint": self.origin + "/oauth/revoke",
@@ -120,14 +135,14 @@ class Config:
             "revocation_endpoint_auth_methods_supported": ["none"],
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
-            "scopes_supported": sorted(SCOPES),
+            "scopes_supported": sorted(SCOPES - {"skills:read"}),
         }
         AuthorizationServerMetadata(result).validate([IssuerMetadata])
         return result
 
     def resource_metadata(self) -> dict:
         result = {"resource": self.resource, "authorization_servers": [self.origin],
-                  "scopes_supported": sorted(SCOPES), "bearer_methods_supported": ["header"]}
+                  "scopes_supported": sorted(SCOPES - {"skills:read"}), "bearer_methods_supported": ["header"]}
         # RFC 9728 requires HTTPS; explicit C7 loopback HTTP dev is a test-only
         # exception and never advertised as production-conformant transport.
         if not self.local_development:
@@ -153,7 +168,15 @@ class Client(ClientMixin):
 
     def get_client_id(self): return self.client_id
     def get_default_redirect_uri(self): return None  # exact explicit redirect mandatory
-    def check_redirect_uri(self, uri): return uri in self.redirect_uris
+    def check_redirect_uri(self, uri):
+        if uri in self.redirect_uris:
+            return True
+        # RFC 8252 section 7.3: a native app picks its loopback port per login.
+        # Only self-registered clients; operator registrations stay exact.
+        if not _dynamic(self.client_id):
+            return False
+        wanted = _loopback_key(uri)
+        return wanted is not None and any(_loopback_key(u) == wanted for u in self.redirect_uris)
     def check_client_secret(self, secret): return False
     def check_endpoint_auth_method(self, method, endpoint): return self.active and method == "none" and endpoint in ("token", "revocation")
     def check_response_type(self, response): return response == "code"
@@ -369,7 +392,7 @@ class Request(OAuth2Request):
     def form(self): return self.payload.data if self.method == "POST" else {}
 
 
-def _params(raw: str, allowed: set[str]) -> dict[str, str]:
+def _params(raw: str, allowed: set[str], *, ignore_unknown=False) -> dict[str, str]:
     if not isinstance(raw, str) or len(raw) > MAX_FORM or re.search(r"%(?![0-9A-Fa-f]{2})", raw):
         raise InvalidRequestError()
     try:
@@ -377,7 +400,15 @@ def _params(raw: str, allowed: set[str]) -> dict[str, str]:
     except (ValueError, UnicodeError):
         raise InvalidRequestError() from None
     data = {}
+    unknown = set()
     for key, value in items:
+        if ignore_unknown and key not in allowed and key != "client_secret":
+            # RFC 6749 section 3.1: ignore unrecognized parameters (for example
+            # OIDC prompt), but a repeated parameter is still an error.
+            if key in unknown:
+                raise InvalidRequestError()
+            unknown.add(key)
+            continue
         if key in data or key not in allowed or not value or len(value) > 2048 or any(ord(c) < 32 or ord(c) >= 127 for c in value):
             raise InvalidRequestError()
         data[key] = value
@@ -391,7 +422,10 @@ REVOKE_FIELDS = {"client_id", "token", "token_type_hint"}
 
 
 def _auth_params(raw, config):
-    p = _params(raw, AUTH_FIELDS)
+    p = _params(raw, AUTH_FIELDS, ignore_unknown=True)
+    if _dynamic(p.get("client_id", "")):
+        # RFC 6749 default. Never silently request write capability.
+        p.setdefault("scope", "board:read")
     if set(p) != AUTH_FIELDS or p["response_type"] != "code" or p["resource"] != config.resource or p["code_challenge_method"] != "S256" or not CHALLENGE.fullmatch(p["code_challenge"]) or not ID.fullmatch(p["client_id"]) or not _safe_uri(p["redirect_uri"]) or len(p["state"]) > 512:
         raise InvalidRequestError()
     _scope_set(p["scope"])
@@ -709,7 +743,7 @@ class McpAuthorization:
 
     def token(self, raw_form: str) -> Response:
         try:
-            p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS)
+            p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS, ignore_unknown=True)
             if p.get("grant_type") == "authorization_code":
                 if set(p) != TOKEN_FIELDS or p["resource"] != self.config.resource or not ID.fullmatch(p["client_id"]) or not CODE.fullmatch(p["code"]) or not _safe_uri(p["redirect_uri"]) or not VERIFIER.fullmatch(p["code_verifier"]):
                     raise InvalidRequestError()

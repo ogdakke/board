@@ -272,7 +272,7 @@ priv fn operator_redirect(r:str) -> bool fails {Error} {
     if u.port==.Some(0u16) {return false}
     let authority=if u.port is .Some(port) {"${u.host}:${port}"} else {u.host.clone()}
     if r!="${u.scheme}://${authority}${u.path}" {return false}
-    if u.scheme=="http" {return u.host=="127.0.0.1"&&u.port.is_some()&&r.starts_with("http://127.0.0.1:")}
+    if u.scheme=="http" {return (u.host=="127.0.0.1"||u.host=="localhost")&&u.port.is_some()&&r.starts_with("http://")}
     if u.scheme!="https"||!r.starts_with("https://") {return false}
     let host:[u8]=u.host
     if host.len()>253u64 {return false}
@@ -280,7 +280,7 @@ priv fn operator_redirect(r:str) -> bool fails {Error} {
     true
 }
 priv fn validate_registration(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) fails {Error} {
-    if !operator_client_id(id)||actor.len()==0u64||actor.len()>128u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
+    if !operator_client_id(id)||actor.len()==0u64||actor.len()>128u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","actor:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","task:manage","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
     let bytes:[u8]=name
     for b in bytes {if b<32u8||b==127u8 {fail Error.InvalidInput}}
     let seen:Vec<str>=[]
@@ -297,8 +297,9 @@ pub fn disable_client(id:str) -> bool needs {sql.Db} fails {sql.Error,board.db.s
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> bool {board.db.sqlite.oauth_disable_client(g,id)?})?
 }
 
-pub fn preview_durable(inst:Installation,config:Config,raw_query:str) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+pub fn preview_durable(inst:Installation,config:Config,raw_query:str,pending:Option<Registration>=.None) -> std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_review(pending.is_some(),|g:board.db.sqlite.GlobalScope| -> std.json.Value {
+        stage_registration(g,pending)?
         invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
     })?
 }
@@ -352,9 +353,12 @@ pub fn authorize_reviewed(inst:Installation,config:Config,h:board.auth.accounts.
 // First-consent auto enrollment is intentionally limited to the explicit
 // read, message-write and task-read profile; all requested scopes must match
 // the existing registered client and the human's one approved grant.
-priv fn enrollment_scopes(scopes:Vec<str>)->bool {subset(scopes,["board:read","message:write","task:read"])}
+priv fn enrollment_scopes(client:str,scopes:Vec<str>)->bool {
+    if client.starts_with("dcr1-") && client.len()>128u64 {return subset(scopes,public_scopes()) && has_scope(scopes,"board:read")}
+    subset(scopes,["board:read","message:write","task:read"])
+}
 priv fn check_enrollment(g:board.db.sqlite.GlobalScope,p:PreviewWire,h:board.auth.accounts.Principal,choice:EnrollmentChoice,expected_request:str,review_expires:i64)->board.db.sqlite.OAuthClient needs {sql.Db} fails {Error,sql.Error} {
-    if p.request_digest!=expected_request||board.db.sqlite.global_now(g)>=review_expires||!enrollment_scopes(p.scopes) {fail Error.InvalidInput}
+    if p.request_digest!=expected_request||board.db.sqlite.global_now(g)>=review_expires||!enrollment_scopes(p.client_id,p.scopes) {fail Error.InvalidInput}
     let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
     if !c.active||c.actor_id!=choice.actor_id||!subset(p.scopes,string_list(c.scopes_json)?) {fail Error.InvalidInput}
     let eligible=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
@@ -363,7 +367,7 @@ priv fn check_enrollment(g:board.db.sqlite.GlobalScope,p:PreviewWire,h:board.aut
     if !found||eligible.len()>32u64 {fail Error.InvalidInput}
     c
 }
-pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,selected:Vec<EnrollmentChannel>,expected_request:str,review_expires:i64,rid:str)->std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,selected:Vec<EnrollmentChannel>,expected_request:str,review_expires:i64,rid:str,pending:Option<Registration>=.None)->std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     if selected.len()==0u64||selected.len()>500u64 {fail Error.InvalidInput}
     let ids:Vec<str>=[]
     for ch in selected {
@@ -379,6 +383,7 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
     // selected workspace lock. Grant, consent CAS, code and refresh marker are
     // all committed together or ALL rolled back on any failure.
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope|->std.json.Value {
+        stage_registration(g,pending)?
         let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
         let p=try {decode<PreviewWire>(v)?} catch {_=>fail Error.InvalidInput}
         if p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
@@ -419,8 +424,9 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
         response
     })?
 }
-pub fn deny_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,expected_request:str,review_expires:i64,rid:str)->std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope|->std.json.Value {
+pub fn deny_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,expected_request:str,review_expires:i64,rid:str,pending:Option<Registration>=.None)->std.json.Value needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.global_review(pending.is_some(),|g:board.db.sqlite.GlobalScope|->std.json.Value {
+        stage_registration(g,pending)?
         let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
         let p=try {decode<PreviewWire>(v)?} catch {_=>fail Error.InvalidInput}
         if p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}

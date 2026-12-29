@@ -188,10 +188,14 @@ priv fn attach_all(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,r
     if ids.len()==0u64 {return}
     let ctx=board.workspaces.browser_context(scope,p,rid)?
     let ch=board.db.sqlite.channel(scope,b.channel_id)? ?? fail Error.AttachmentNotFound
+    link_staged(scope,ctx,board.workspaces.channel_target(scope,ctx,ch)?,b,message_id,ids)?
+}
+// Only the uploader may link, once, in the upload's own channel.
+priv fn link_staged(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,channel:board.auth.policy.Target,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     for id in ids {
         let row=board.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
         if row.owner_actor_id!=b.actor.actor_id || row.channel_id!=b.channel_id || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=board.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
-        let t=board.workspaces.channel_target(scope,ctx,ch)?
+        let t=channel.clone()
         t.object_id=.Some(id.clone());t.owner_actor_id=.Some(row.owner_actor_id.clone())
         let actor=board.workspaces.consume(ctx,"attachment.upload",t)?
         if actor.actor_id!=b.actor.actor_id || !board.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)? {fail Error.AttachmentNotFound}

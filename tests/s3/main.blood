@@ -23,7 +23,7 @@ priv layer Probe(c:board.api.board.Config,access:board.attachments.BlobAccess):h
         if req.route_id==24999u32 {
             return try {
                 let p=board.api.admin.authenticate(c.admin,req,true)?
-                let a=board.attachments.reconcile(p,board.auth.trust.new_token()?,req.param(0u64) ?? "",req.param(1u64) ?? "",access,0u64,{=>false})?
+                let a=board.attachments.reconcile(.Human(p),board.auth.trust.new_token()?,req.param(0u64) ?? "",req.param(1u64) ?? "",access,0u64,{=>false})?
                 http.Response.json(200u16,a)
             } catch {board.attachments.Error.UnknownCommit=>http.Response.error_json(503u16,"unknown_commit","unknown_commit"),_=>http.Response.error_json(404u16,"attachment_not_found","attachment_not_found")}
         }

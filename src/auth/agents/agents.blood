@@ -71,8 +71,8 @@ priv fn role_rank(role:str) -> u8 {
 }
 priv fn scope_rank(s:str) -> u8 {
     match s {
-        "board:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read"=>1u8,
-        "message:write" | "interaction:write" | "task:work" | "attachment:write"=>2u8,
+        "board:read" | "actor:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read"=>1u8,
+        "message:write" | "interaction:write" | "task:work" | "task:manage" | "attachment:write"=>2u8,
         _=>0u8,
     }
 }
@@ -358,6 +358,7 @@ pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id
 // Verified capability is workspace-bound by A4/A5; this routing reference is
 // not an authority grant and is never supplied by MCP request arguments.
 pub fn verified_workspace(v:VerifiedAccess) -> str {v.workspace_id.clone()}
+pub fn verified_actor(v:VerifiedAccess) -> str {v.actor_id.clone()}
 
 // C3 owner-facing management is a read-only projection of registered OAuth
 // identities and own grants. Member/admin self-revocation under existing C3
@@ -418,4 +419,38 @@ pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str,loc
         }
         OwnerGrantManagement{workspace_id:ws.clone(),clients,grants,more_clients:cc.len()>100u64,more_grants:gg.len()>100u64}
     })?
+}
+
+// Resolve an optional exact channel in the same snapshot as the query.
+// An empty ID here still restricts SQL to the caller's current grant.
+pub fn query_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+    let .Some(name)=path else {return ""}
+    let .Some(ch)=board.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
+    let _=board.workspaces.consume(ctx,"channel.read",channel_target(s,ctx,ch.channel_id)?)?
+    ch.channel_id.clone()
+}
+
+// A delegated inbox belongs to its actor, never the granting user's inbox.
+// Check a single live grant for all required scopes and this exact channel.
+pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    if board.db.sqlite.visible_actors(s,channel,"id",actor,"","",2i64)?.len()==1u64 {return true}
+    let .Some(ch)=board.db.sqlite.channel(s,channel)? else {return false}
+    for row in board.db.sqlite.active_task_grants(s,actor)? {
+        let g=try {current_grant(s,row.grant_id)?} catch {
+            Error.RevokedCredential | Error.ExpiredCredential=>continue,
+            Error.NotFound | Error.InvalidInput | Error.InvalidCredential | Error.AuthRequired | Error.Forbidden | Error.AuthUnavailable | Error.Conflict=>fail board.db.sqlite.Error.Corrupt,
+            _=>?,
+        }
+        if g.actor_id!=actor {fail board.db.sqlite.Error.Corrupt}
+        if !has(g.scopes,"board:read") || !has(g.scopes,"inbox:read") {continue}
+        if g.channel_ids is .Some(ids) {if !has(ids,channel) {continue}}
+        if ch.visibility=="workspace" {return true}
+        if ch.visibility!="restricted" {continue}
+        if g.on_behalf_of_user_id is .Some(uid) {
+            let .Some(h)=board.db.sqlite.delegated_human_actor(s,uid)? else {continue}
+            if h.active && board.db.sqlite.channel_access(s,channel,h.actor_id)? {return true}
+        } else if board.db.sqlite.channel_access(s,channel,actor)? {return true}
+    }
+    false
 }

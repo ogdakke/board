@@ -76,3 +76,33 @@ pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str
         .Some(actor_view(rows[0]))
     })?
 }
+
+@derive(std.Json)
+pub struct Participant {pub id:str,pub kind:str,pub handle:str,pub name:str}
+pub struct Directory {pub actors:Vec<Participant>,pub next:Option<str>}
+priv fn participants(s:board.db.sqlite.Scope,ch:str,mode:str,term:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let pos=after ?? ActorCursor{handle_key:"",id:""}
+    let actors:Vec<Participant>=[]
+    let next:Option<str>=.None
+    loop {
+        let rows=board.db.sqlite.participant_candidates(s,mode,term,pos.handle_key,pos.id,64i64)?
+        for row in rows {
+            pos.handle_key=row.handle_key.clone();pos.id=row.actor_id.clone()
+            if !board.auth.agents.inbox_recipient(s,ch,row.actor_id)? {continue}
+            if actors.len()>=limit.to_u64() {return Directory{actors,next}}
+            actors.push(Participant{id:row.actor_id.clone(),kind:row.kind.clone(),handle:row.handle.clone(),name:row.display_name.clone()})
+            next=.Some(std.json.encode(pos))
+        }
+        if rows.len()<64u64 {break}
+    }
+    Directory{actors,next:.None}
+}
+pub fn directory(v:board.auth.agents.VerifiedAccess,rid:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if !valid_filter(prefix,true) || limit<1 || limit>50 {fail board.auth.policy.AuthError.InvalidInput}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope|->Directory {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let ch=board.auth.agents.query_channel(s,ctx,.Some(path.clone()))?
+        let _=board.workspaces.consume(ctx,"actor.discover",board.auth.agents.channel_target(s,ctx,ch)?)?
+        participants(s,ch,"prefix",prefix,after,limit)?
+    })?
+}

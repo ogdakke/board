@@ -273,8 +273,7 @@ pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str
     if item.actor_id!=recipient || item.item_id!=item_id || item.version!=version {fail Error.Integrity}
     let .Some(root)=board.db.sqlite.message(scope,item.root_id)? else {fail Error.Integrity}
     if root.root_id is .Some(_) || !safe_id(root.channel_id,128u64) {fail Error.Integrity}
-    let visible=board.db.sqlite.visible_actors(scope,root.channel_id,"id",recipient,"","",2i64)?
-    if visible.len()!=1u64 {fail Error.PermissionDenied}
+    if !board.auth.agents.inbox_recipient(scope,root.channel_id,recipient)? {fail Error.PermissionDenied}
     board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
         event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
         subject_type:"inbox",subject_id:item_id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),

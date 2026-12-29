@@ -18,6 +18,7 @@ pub struct PreparedMentions {
 pub struct ResolvedMentions {
     pub text:str,
     pub recipients:Vec<str>,
+    pub unresolved:bool=false,
 }
 
 pub struct InboxChange {
@@ -144,6 +145,11 @@ pub fn resolve_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princi
     let ctx=board.workspaces.browser_context(scope,p,request_id)?
     let .Some(ch)=board.db.sqlite.channel(scope,channel_id)? else {fail MentionError.Corrupt}
     let _=board.workspaces.consume(ctx,"actor.list",board.workspaces.channel_target(scope,ctx,ch)?)?
+    resolve_tokens(scope,channel_id,text,prepared,false)?
+}
+pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepared:PreparedMentions,delegated:bool)->ResolvedMentions needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
+    let recipients:Vec<str>=[]
+    let unresolved=false
     let bytes:[u8]=text
     let out=std.bytes.Bytes.with_capacity(bytes.len)
     let at=0u64
@@ -151,22 +157,28 @@ pub fn resolve_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princi
         if tok.start<at || tok.end>bytes.len || tok.end<=tok.start {fail MentionError.Corrupt}
         out.push_bytes(bytes[at..tok.start])
         let mode=if tok.exact {"id"} else {"handle"}
-        let matches=board.db.sqlite.visible_actors(scope,channel_id,mode,tok.value,"","",2i64)?
-        if matches.len()==1u64 {
-            let actor=matches[0].actor_id.clone()
+        let chosen:Option<str>=if delegated {
+            let matches=participants(scope,channel_id,mode,tok.value,.None,2i64)?
+            if matches.actors.len()==1u64 {.Some(matches.actors[0].id.clone())} else {.None}
+        } else {
+            let matches=board.db.sqlite.visible_actors(scope,channel_id,mode,tok.value,"","",2i64)?
+            if matches.len()==1u64 {.Some(matches[0].actor_id.clone())} else {.None}
+        }
+        if chosen is .Some(actor) {
             if !has_actor(recipients,actor) {
                 if recipients.len()>=50u64 {fail MentionError.TooManyMentions}
                 recipients.push(actor.clone())
             }
             out.push_bytes("@[$actor]")
         } else {
+            unresolved=true
             out.push_bytes(bytes[tok.start..tok.end])
         }
         at=tok.end
     }
     out.push_bytes(bytes[at..bytes.len])
     let result=try {out.into_str()?} catch { _=>fail MentionError.Corrupt }
-    ResolvedMentions{text:result,recipients:recipients}
+    ResolvedMentions{text:result,recipients:recipients,unresolved}
 }
 
 // New mention in a thread: add historical mention reason, clear snooze,
@@ -224,6 +236,13 @@ pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     t.object_id=.Some(m.message_id.clone())
     t.owner_actor_id=.Some(m.actor_id.clone())
     let a=board.workspaces.consume(ctx,"mention.write",t)?
+    apply_resolved(scope,m,resolved,a.actor_id)?
+}
+pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,resolved:ResolvedMentions,actor:str)->Vec<InboxChange> needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
+    let changes:Vec<InboxChange>=[]
+    let id=m.message_id
+    let old=board.db.sqlite.mentions_for_message(scope,id,51i64)?
+    if old.len()>50u64 {fail MentionError.Corrupt}
     for item in old {
         if !has_actor(resolved.recipients,item.actor_id) {
             if !board.db.sqlite.remove_mention(scope,id,item.actor_id)? {fail MentionError.Corrupt}
@@ -233,10 +252,9 @@ pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     for recipient in resolved.recipients {
         // Recheck exact recipient visibility under the same authoritative
         // writer lock (no caller-fabricated target or cross-tenant relation).
-        let rows=board.db.sqlite.visible_actors(scope,m.channel_id,"id",recipient,"","",2i64)?
-        if rows.len()!=1u64 {fail MentionError.Corrupt}
+        if !board.auth.agents.inbox_recipient(scope,m.channel_id,recipient)? {fail MentionError.Corrupt}
         if board.db.sqlite.add_mention(scope,id,recipient)? {
-            if recipient!=a.actor_id {changes.push(notify(scope,m,recipient)?)}
+            if recipient!=actor {changes.push(notify(scope,m,recipient)?)}
         }
     }
     changes

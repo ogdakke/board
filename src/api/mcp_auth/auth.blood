@@ -8,6 +8,7 @@ pub const TOKEN_ROUTE:u32=430105u32
 pub const REVOKE_ROUTE:u32=430106u32
 pub const SCRIPT_ROUTE:u32=430107u32
 pub const RESUME_ROUTE:u32=430108u32
+pub const REGISTER_ROUTE:u32=430109u32
 pub struct Config {
     pub admin:board.api.admin.Config,
     pub installation:board.auth.mcp.Installation,
@@ -21,12 +22,13 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Get,"/.well-known/oauth-protected-resource/mcp",RESOURCE_METADATA_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     b.add_with_plan(.Get,"/oauth/authorize",AUTHORIZE_GET_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     b.add_with_plan(.Post,"/oauth/authorize",AUTHORIZE_POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(32768u64)})?
+    b.add_with_plan(.Post,"/oauth/register",REGISTER_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
     b.add_with_plan(.Post,"/oauth/token",TOKEN_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
     b.add_with_plan(.Post,"/oauth/revoke",REVOKE_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
     b.add_with_plan(.Get,"/oauth/consent.js",SCRIPT_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     b.add_with_plan(.Get,"/oauth/resume",RESUME_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
 }
-pub fn owns(route:u32) -> bool {route>=AS_METADATA_ROUTE&&route<=RESUME_ROUTE}
+pub fn owns(route:u32) -> bool {route>=AS_METADATA_ROUTE&&route<=REGISTER_ROUTE}
 
 @derive(Copy)
 priv enum Error {InvalidRequest,Forbidden,Unavailable,TransactionUnavailable,CommitUnknown,ResponseAdapterUnavailable}
@@ -35,7 +37,7 @@ priv enum Diagnostic {BoundaryUnavailable,TransactionUnavailable,CommitUnknown,R
 // Never accept request or provider text in diagnostic formatting. Fixed route,
 // stage, class, and status only; an unexpected sink failure cannot change OAuth.
 priv fn diagnostic_line(route:u32,d:Diagnostic)->str {
-    let name=match route {AS_METADATA_ROUTE=>"as_metadata",RESOURCE_METADATA_ROUTE=>"resource_metadata",AUTHORIZE_GET_ROUTE=>"authorize_get",AUTHORIZE_POST_ROUTE=>"authorize_post",TOKEN_ROUTE=>"token",REVOKE_ROUTE=>"revoke",SCRIPT_ROUTE=>"consent_script",RESUME_ROUTE=>"resume",_=>"unknown"}
+    let name=match route {AS_METADATA_ROUTE=>"as_metadata",RESOURCE_METADATA_ROUTE=>"resource_metadata",AUTHORIZE_GET_ROUTE=>"authorize_get",AUTHORIZE_POST_ROUTE=>"authorize_post",TOKEN_ROUTE=>"token",REVOKE_ROUTE=>"revoke",SCRIPT_ROUTE=>"consent_script",RESUME_ROUTE=>"resume",REGISTER_ROUTE=>"register",_=>"unknown"}
     let detail=match d {.BoundaryUnavailable=>"stage=boundary class=unavailable",.TransactionUnavailable=>"stage=transaction class=unavailable",.CommitUnknown=>"stage=commit class=unknown",.ResponseAdapterUnavailable=>"stage=post_transaction_response class=adapter_invalid",.ProviderUnavailable=>"stage=post_transaction_response class=provider_unavailable"}
     "oauth route=${name} ${detail} status=503\n"
 }
@@ -191,35 +193,50 @@ priv fn callback_origin(query:str) -> str fails {Error} {
     let .Some(raw)=redirect else {fail Error.InvalidRequest}
     let url=try {std.url.parse(raw)?} catch {_=>fail Error.InvalidRequest}
     let origin=url.origin()
-    if !(origin.starts_with("https://")||origin.starts_with("http://127.0.0.1:"))||origin.len()==0u64||origin.len()>512u64 {fail Error.InvalidRequest}
+    if !(origin.starts_with("https://")||origin.starts_with("http://127.0.0.1:")||origin.starts_with("http://localhost:"))||origin.len()==0u64||origin.len()>512u64 {fail Error.InvalidRequest}
     let b:[u8]=origin
     for ch in b {
         if !((ch>=65u8&&ch<=90u8)||(ch>=97u8&&ch<=122u8)||(ch>=48u8&&ch<=57u8)||ch==45u8||ch==46u8||ch==58u8||ch==47u8) {fail Error.InvalidRequest}
     }
     origin
 }
+priv fn pending_registration(c:Config,query:str)->Option<board.auth.mcp.Registration> needs {board.auth.trust.Native} fails {Error} {
+    let params=try {http.parse_query_pairs(query)?} catch {_=>fail Error.InvalidRequest}
+    let id:Option<str>=.None
+    for (k,v) in params {
+        if k=="client_id" {
+            if id.is_some() {fail Error.InvalidRequest}
+            id=.Some(v.clone())
+        }
+    }
+    try {board.auth.mcp.registration(c.oauth.origin,c.review_key,id??"")?} catch {_=>fail Error.InvalidRequest}
+}
 priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.query().len()==0u64||req.query().len()>16384u64 {fail Error.InvalidRequest}
     let query=std.text.from_utf8_slice(req.query())??fail Error.InvalidRequest
+    let pending=pending_registration(c,query)?
     let p=try {board.api.admin.authenticate(c.admin,req,false)?} catch {
         board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.ExpiredCredential=>{
             // Validate the exact registered OAuth request before asking the
             // invited human to sign in. No automatic account enrollment.
-            let preview=try {board.auth.mcp.preview_durable(c.installation,c.oauth,query)?} catch {_=>fail Error.Unavailable}
+            let preview=try {board.auth.mcp.preview_durable(c.installation,c.oauth,query,pending)?} catch {_=>fail Error.Unavailable}
             if (try {preview.get("status")?}).is_ok() {return provider_reply(preview)?}
             if !preview.is_object() {fail Error.Unavailable}
             return html(401u16,"<h1>Sign in to Board</h1><p>Continue with your existing invited Board account to review this app’s permissions.</p><button id=\"oauth-signin\" type=\"button\" disabled>Continue with Google</button><p id=\"status\" role=\"status\"></p><script src=\"/oauth/consent.js\" defer></script>")
         },
         _=>fail Error.Unavailable,
     }
-    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,query,rid)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,query,rid,pending)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if review.choices.len()==0u64&&review.enrollments.len()==0u64 {
         return html(403u16,"<h1>No eligible delegation</h1><p>Your account cannot authorize the requested client and permissions in an eligible workspace. Existing permissions are not expanded automatically.</p>")
     }
     let proof=new_review(c,review,p)?
-    let body="<h1>Authorize ${escaped(review.client_name)}</h1><p>Client: <strong>${escaped(review.client_id)}</strong></p><p>Resource: <small>${escaped(review.resource)}</small></p><p>Requested permissions:</p><ul>"
+    let body=if pending.is_some() {
+        let destination=callback_origin(query)?
+        "<h1>Authorize an unverified app</h1><p>The app calls itself <strong>${escaped(review.client_name)}</strong>. Only continue if you started this connection and trust the callback at <strong>${escaped(destination)}</strong>.</p><p>Requested permissions:</p><ul>"
+    } else {"<h1>Authorize ${escaped(review.client_name)}</h1><p>Client: <strong>${escaped(review.client_id)}</strong></p><p>Resource: <small>${escaped(review.resource)}</small></p><p>Requested permissions:</p><ul>"}
     for scope in review.requested_scopes {
-        let label=match scope {"board:read"=>"Read selected channels","message:write"=>"Write messages in selected channels","task:read"=>"Read tasks in selected channels",_=>"Requested permission"}
+        let label=match scope {"board:read"=>"Read selected channels and their files","message:write"=>"Write messages in selected channels, and edit or delete its own","task:read"=>"Read tasks in selected channels","actor:read"=>"Discover channel participants","interaction:write"=>"React to messages, and notify people and agents with mentions","task:work"=>"Claim and finish tasks","task:manage"=>"Create tasks, and change, assign, cancel or reopen its own","attachment:write"=>"Upload files to selected channels","inbox:read"=>"Read this agent’s inbox","inbox:write"=>"Mark this agent’s notifications read","events:read"=>"Read authorized changes",_=>"Requested permission"}
         body.push("<li><strong>${escaped(scope)}</strong> — ${label}</li>")
     }
     if review.enrollments.len()>0u64 {
@@ -290,7 +307,8 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     let proof=open_review(c,f.review)?
     let now=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> i64 {board.db.sqlite.global_now(g)})?
     if proof.purpose!="board-mcp-consent-v2"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
-    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    let pending=pending_registration(c,f.query)?
+    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid,pending)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
     let response=try {
         if review.enrollments.len()>0u64 {
@@ -298,7 +316,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             let .Some(confirmed)=f.confirm else {fail Error.InvalidRequest}
             if f.decision=="deny" {
                 if raw_channels!="-"||confirmed!="no"||f.choice!="" {fail Error.InvalidRequest}
-                board.auth.mcp.deny_enrollment_reviewed(c.installation,c.oauth,p,f.query,review.enrollments[0],proof.request_digest,proof.expires_ms,rid)?
+                board.auth.mcp.deny_enrollment_reviewed(c.installation,c.oauth,p,f.query,review.enrollments[0],proof.request_digest,proof.expires_ms,rid,pending)?
             } else {
                 if confirmed!="yes"||raw_channels.len()==0u64||raw_channels.len()>2000u64 {fail Error.InvalidRequest}
                 let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
@@ -314,7 +332,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
                     seen.push(j);selected.push(choice.channels[j].clone())
                 }
                 if selected.len()==0u64 {fail Error.InvalidRequest}
-                board.auth.mcp.authorize_enrollment_reviewed(c.installation,c.oauth,p,f.query,choice,selected,proof.request_digest,proof.expires_ms,rid)?
+                board.auth.mcp.authorize_enrollment_reviewed(c.installation,c.oauth,p,f.query,choice,selected,proof.request_digest,proof.expires_ms,rid,pending)?
             }
         } else {
             if f.channels.is_some()||f.confirm.is_some() {fail Error.InvalidRequest}
@@ -347,6 +365,18 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
         RESUME_ROUTE=>{if req.query().len()!=0u64 {fail Error.InvalidRequest};html(200u16,"<h1 id=\"oauth-resume\">Returning to authorization</h1><p><a href=\"/board/workspaces\">Open Board</a></p><script src=\"/oauth/consent.js\" defer></script>")},
         AUTHORIZE_GET_ROUTE=>show(c,req,rid)?,
         AUTHORIZE_POST_ROUTE=>approve(c,req,rid)?,
+        REGISTER_ROUTE=>{
+            request_origin(c,req)?
+            if req.query().len()!=0u64||req.body_bytes().len()>8192u64||!(header(req,"content-encoding") is .Missing)||!(header(req,"authorization") is .Missing) {fail Error.InvalidRequest}
+            let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
+            let parts=value.split(";")
+            if !std.text.trim(parts.get(0u64)??"").eq_ignore_ascii_case("application/json")||parts.len()>2u64||(parts.len()==2u64&&!std.text.trim(parts[1]).eq_ignore_ascii_case("charset=utf-8")) {fail Error.InvalidRequest}
+            let data=try {board.auth.mcp.register_public(c.oauth.origin,c.review_key,req.body_bytes())?} catch {
+                board.auth.mcp.Error.InvalidInput=>return reply(400u16,"{\"error\":\"invalid_client_metadata\"}"),
+                _=>fail Error.Unavailable,
+            }
+            reply(201u16,data.encode())
+        },
         TOKEN_ROUTE|REVOKE_ROUTE=>{
             request_origin(c,req)?
             if req.query().len()!=0u64 {fail Error.InvalidRequest}

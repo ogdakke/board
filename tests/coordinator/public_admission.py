@@ -50,6 +50,7 @@ def main():
                 token=flood('/oauth/token');check('token bucket throttles varied forged forwarding headers',any(valid429(x) for x in token),statuses=counts(token))
                 independent=call('/oauth/revoke');check('revoke category remains independent from token flood',independent[0] not in (429,503),statusCode=independent[0])
                 revoke=flood('/oauth/revoke',64);check('revoke category independently throttles',any(valid429(x) for x in revoke),statuses=counts(revoke))
+                register=flood('/oauth/register',64);check('client registration independently throttles',any(valid429(x) for x in register) and not any(x[0]==201 for x in register),statuses=counts(register))
                 sc,h,_=call('/mcp',headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream','MCP-Protocol-Version':'2026-07-28','Mcp-Method':'server/discover'})
                 check('MCP still native RFC9728 challenge after OAuth floods',sc==401 and f'resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp"' in h.get('www-authenticate',''),statusCode=sc)
                 start=flood('/auth/google/start',64);check('Google login start throttles even forged source headers',any(valid429(x) for x in start),statuses=counts(start))

@@ -98,3 +98,37 @@ pub fn delegated_write<T>(ws:str,locks:AuthLocks,target:Option<str>,body:|Scope|
     closed=true
     result
 }
+
+// Candidate sets only. The caller must revalidate the credential in this
+// transaction and consume a fresh object permit before projecting any row.
+// A delegated human's restricted-channel ACL belongs to the human actor.
+priv fn grant_channels(scope:Scope,grant:str,path_id:str) -> sql.Query needs {sql.Db} {
+    let ws=scope.workspace_id
+    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) LEFT JOIN delegation_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id CROSS JOIN (SELECT CAST($path_id AS TEXT) AS ch) f WHERE c.workspace_id=$ws AND g.grant_id=$grant AND g.revoked_ms IS NULL AND (f.ch='' OR c.channel_id=f.ch) AND (g.restricted_channels=${db_bool(false)} OR dc.channel_id IS NOT NULL) AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
+}
+
+pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id CROSS JOIN (SELECT CAST($state AS TEXT) AS st) f WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN (${grant_channels(scope,grant,channel)}) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=$now THEN 'ready' ELSE t.state END)=f.st) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+}
+
+pub fn delegated_search(scope:Scope,grant:str,channel:str,terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    if !valid_terms(terms,32u64,false) {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    let source=if is_pg() {
+        sql"FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$terms)"
+    } else {
+        sql"FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no WHERE search_fts MATCH $terms"
+    }
+    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms $source AND d.workspace_id=$ws AND d.channel_id IN (${grant_channels(scope,grant,channel)}) AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
+}
+
+pub fn delegated_inbox(scope:Scope,grant:str,actor:str,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<InboxItem>(scope,sql"SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.at_ms,i.version FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND m.deleted=${db_bool(false)} AND m.channel_id IN (${grant_channels(scope,grant,"")}) AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now) AND (i.at_ms<${before.ms} OR (i.at_ms=${before.ms} AND i.item_id<${before.id})) ORDER BY i.at_ms DESC,i.item_id DESC LIMIT $limit")?
+}

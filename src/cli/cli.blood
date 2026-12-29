@@ -48,11 +48,11 @@ priv fn reply_code(v:std.json.Value)->Option<u8> {
     if c==78i64{return .Some(78u8)}
     .None
 }
-priv fn call(node:str,helper:str,payload:str)->std.json.Value needs {std.sys.Process} fails {ClientTransportError} {
+priv fn call(node:str,helper:str,payload:str,login:bool)->std.json.Value needs {std.sys.Process} fails {ClientTransportError} {
     let cmd=std.sys.command(node)
     std.sys.arg(mut cmd,"--no-warnings");std.sys.arg(mut cmd,helper)
-    cmd.env=.Some(Vec.new<str>());cmd.stderr=std.sys.Stream.Null
-    std.sys.timeout(mut cmd,45_000_000_000u64)
+    cmd.env=.Some(Vec.new<str>());cmd.stderr=if login {std.sys.Stream.Inherit} else {std.sys.Stream.Null}
+    std.sys.timeout(mut cmd,if login {230_000_000_000u64} else {70_000_000_000u64})
     let child=try {std.sys.spawn_stdin(cmd)?} catch {_=>fail ClientTransportError.Unavailable}
     let out=std.bytes.Bytes.new()
     let read_ok:bool=try {child.write_all(payload)?;child.close_stdin();loop {let n=child.read_some(mut out)?;if out.len()>frame_cap {break false};if n==0u64 {break true}}} catch {_=>{child.abort();fail ClientTransportError.Unavailable}}
@@ -64,7 +64,7 @@ priv fn call(node:str,helper:str,payload:str)->std.json.Value needs {std.sys.Pro
 pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.trust.Native} fails {std.sys.IoError} {
     let .Some(args)=arguments() else {return usage(64u8,"Invalid client arguments.")?}
     if args.len()==0u64 || (args.len()==1u64 && (args[0]=="--help"||args[0]=="help")) {
-        std.sys.Stdio.write_out("{\"commands\":[\"status\",\"workspace list\",\"workspace use\",\"channel list\",\"channel messages\",\"thread list\",\"thread show\",\"post\",\"reply\",\"task show\"],\"credential\":\"--credential-file PATH\",\"transport\":\"HTTPS MCP 2026-07-28\"}\n")?
+        std.sys.Stdio.write_out("{\"commands\":[\"login\",\"refresh\",\"logout\",\"status\",\"workspace list\",\"workspace use\",\"channel list\",\"channel messages\",\"thread list\",\"thread show\",\"post\",\"reply\",\"file upload\",\"file get\",\"edit\",\"delete\",\"react\",\"unreact\",\"task show\",\"task create\",\"task assign\",\"task unassign\",\"task needs\",\"task cancel\",\"task unblock\",\"task reopen\",\"task list\",\"tasks list\",\"task claim-ready\",\"task claim\",\"task renew\",\"task release\",\"task complete\",\"task fail\",\"task block\",\"search\",\"wait\",\"events\",\"tail\",\"actor list\",\"inbox list\",\"inbox read\"],\"credential\":\"--credential-file PATH\",\"transport\":\"HTTPS MCP 2026-07-28\"}\n")?
         return 0u8
     }
     let root="/usr/local/lib/board-client"
@@ -78,7 +78,7 @@ pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.tru
             if dev {return usage(64u8,"Duplicate development flag.")?};dev=true
         } else if a=="--server" {
             if server_seen||i+1u64>=args.len(){return usage(64u8,"Invalid server selector.")?};server_seen=true;i+=1u64;server=args[i].clone()
-        } else if a=="--credential-file"||a=="--workspace"||a=="--channel"||a=="--root"||a=="--parent"||a=="--after"||a=="--text"||a=="--file-text"||a=="--id"||a=="--limit"||a=="--cursor"||a=="--lease-seconds"||a=="--result"||a=="--reason"||a=="--kind"||a=="--proof-file" {if i+1u64>=args.len(){return usage(64u8,"Missing option value.")?};i+=1u64}
+        } else if a=="--start"||a=="--attach"||a=="--name"||a=="--type"||a=="--output"||a=="--revision"||a=="--emoji"||a=="--version"||a=="--assigned"||a=="--needs"||a=="--credential-file"||a=="--workspace"||a=="--channel"||a=="--root"||a=="--parent"||a=="--after"||a=="--text"||a=="--file-text"||a=="--id"||a=="--limit"||a=="--cursor"||a=="--lease-seconds"||a=="--result"||a=="--reason"||a=="--kind"||a=="--client-id"||a=="--redirect-uri"||a=="--scope"||a=="--state"||a=="--query"||a=="--timeout"||a=="--proof-file" {if i+1u64>=args.len(){return usage(64u8,"Missing option value.")?};i+=1u64}
         i+=1u64
     }
     if dev && !loopback(server) {return usage(78u8,"Development transport requires explicit literal HTTP loopback server.")?}
@@ -89,7 +89,7 @@ pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.tru
     let b=std.json.object();b.push("version",try {std.json.Value.parse("1")?} catch {_=>return usage(69u8,"Client encoding unavailable.")?})
     let a=std.buf.new<std.json.Value>();for arg in args {a.push(.Str{value:arg.clone()})};b.push("arguments",.List{items:a})
     let payload=std.json.encode(b.finish())
-    let .Some(result)=(try call(node,helper,payload)).ok() else {return usage(75u8,"Client transport unavailable; verify mutation outcome before retry.")?}
+    let .Some(result)=(try call(node,helper,payload,args[0u64]=="login")).ok() else {return usage(75u8,"Client transport unavailable; verify mutation outcome before retry.")?}
     let .Some(code)=reply_code(result) else {return usage(75u8,"Client returned invalid result; verify outcome before retry.")?}
     let .Some(output)=(try result.get("output")).ok() else {return usage(75u8,"Client response missing; verify outcome before retry.")?}
     if !output.is_object() {return usage(75u8,"Client returned invalid output.")?}

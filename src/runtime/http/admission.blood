@@ -24,13 +24,14 @@ priv fn spend(b:Bucket,now:u64,rate:u64,capacity:u64)->(Bucket,bool) {
 }
 priv struct State {
     login:Bucket, callback:Bucket, consent:Bucket, token:Bucket, revoke:Bucket,
-    metadata:Bucket, mcp:Bucket,
+    metadata:Bucket, mcp:Bucket, register:Bucket,
 }
 pub struct Limiter {priv inner:std.sync.Shared<std.sync.Mutex<State>>}
 pub fn Limiter.new(now:u64)->Limiter {
     Limiter {inner:std.sync.Shared.new(std.sync.Mutex.new(State{
         login:full(8u64,now),callback:full(16u64,now),consent:full(16u64,now),
         token:full(16u64,now),revoke:full(8u64,now),metadata:full(60u64,now),mcp:full(160u64,now),
+        register:full(8u64,now),
     }))}
 }
 pub fn Limiter.release(move l:Limiter) {
@@ -40,13 +41,14 @@ pub fn Limiter.release(move l:Limiter) {
 // Classification uses the bound router's exact route IDs, not user-supplied
 // path parsing, host headers, query strings, cookies, or any forwarding IP.
 @derive(Copy,Eq)
-priv enum Class { Login,Callback,Consent,Token,Revoke,Metadata,Mcp,Other }
+priv enum Class { Login,Callback,Consent,Token,Revoke,Metadata,Mcp,Register,Other }
 priv fn category(route:u32)->Class {
     if route==21002u32 || route==21005u32 {return .Login}
     if route==21003u32 {return .Callback}
     if route==board.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==board.api.mcp_auth.AUTHORIZE_POST_ROUTE || route==board.api.mcp_auth.RESUME_ROUTE {return .Consent}
     if route==board.api.mcp_auth.TOKEN_ROUTE {return .Token}
     if route==board.api.mcp_auth.REVOKE_ROUTE {return .Revoke}
+    if route==board.api.mcp_auth.REGISTER_ROUTE {return .Register}
     if route==board.api.mcp_auth.AS_METADATA_ROUTE || route==board.api.mcp_auth.RESOURCE_METADATA_ROUTE {return .Metadata}
     if route>=board.mcp.http.POST_ROUTE && route<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {return .Mcp}
     .Other
@@ -63,6 +65,7 @@ pub fn Limiter.admit(l:Limiter,route:u32,now:u64)->bool {
             .Revoke=>{let (n,ok)=spend(s.revoke,now,4u64,8u64);s.revoke=n;ok},
             .Metadata=>{let (n,ok)=spend(s.metadata,now,30u64,60u64);s.metadata=n;ok},
             .Mcp=>{let (n,ok)=spend(s.mcp,now,80u64,160u64);s.mcp=n;ok},
+            .Register=>{let (n,ok)=spend(s.register,now,4u64,8u64);s.register=n;ok},
             .Other=>true,
         }
     })
@@ -80,6 +83,7 @@ test "public admission exact route categories and ordinary routes unmetered" {
     assert category(board.api.mcp_auth.AUTHORIZE_POST_ROUTE)==.Consent
     assert category(board.api.mcp_auth.TOKEN_ROUTE)==.Token
     assert category(board.api.mcp_auth.REVOKE_ROUTE)==.Revoke
+    assert category(board.api.mcp_auth.REGISTER_ROUTE)==.Register
     assert category(board.api.mcp_auth.AS_METADATA_ROUTE)==.Metadata
     assert category(board.api.mcp_auth.RESOURCE_METADATA_ROUTE)==.Metadata
     assert category(board.mcp.http.POST_ROUTE)==.Mcp
@@ -106,6 +110,8 @@ test "public admission fixed shared budgets and independent emergency revoke" {
     assert !l.admit(board.api.mcp_auth.TOKEN_ROUTE,1u64)
     for _ in 0u64..8u64 {assert l.admit(board.api.mcp_auth.REVOKE_ROUTE,1u64)}
     assert !l.admit(board.api.mcp_auth.REVOKE_ROUTE,1u64)
+    for _ in 0u64..8u64 {assert l.admit(board.api.mcp_auth.REGISTER_ROUTE,1u64)}
+    assert !l.admit(board.api.mcp_auth.REGISTER_ROUTE,1u64)
     assert l.admit(board.api.mcp_auth.AUTHORIZE_GET_ROUTE,1u64)
     assert l.admit(21003u32,1u64)
     assert l.admit(board.mcp.http.POST_ROUTE,1u64)

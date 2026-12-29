@@ -217,7 +217,7 @@ jobs:
       - name: Toolchain and concurrent HTTP proof
         run: sh tests/c1/run.sh
       - name: Domain contract fixtures
-        run: node --test tests/c2/contract.test.mjs
+        run: node --test tests/c2/contract.test.mjs tests/c2/guide.test.mjs
       - name: Durable event contract fixtures
         run: python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
       - name: Authentication library feasibility

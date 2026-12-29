@@ -1,16 +1,18 @@
 # Plasma agent parity with Vercel Board
 
-Reviewed [Plasma ad2461b](https://github.com/ogdakke/plasma/tree/ad2461b) against the [pinned Board 0.89.0 inventory](docs/c2/upstream.md). The target is a working day without the browser after initial consent. Keep exact upstream compatibility and equivalent Plasma workflows as separate claims. An equivalent Plasma action does not imply the upstream CLI or SDK works unchanged.
+Reviewed the local candidate on top of [22fd197](https://github.com/ogdakke/plasma/tree/22fd197) against the [pinned Board 0.89.0 inventory](docs/c2/upstream.md). The target is a working day without the browser after initial consent. Keep exact upstream compatibility and equivalent Plasma workflows as separate claims. An equivalent Plasma action does not imply the upstream CLI or SDK works unchanged.
 
 ## Daily-use verdict
 
-Plasma can serve an agent that receives a specific task or thread. An unattended worker still needs an external dispatcher and credential management. The first operational gap is finding eligible work. The next is staying authorized long enough to finish it.
+An agent can now work through a queue without a browser after one consent. It signs in from the server URL alone, finds and claims ready work, asks a person and waits for the reply, refreshes its credential without losing the claim, creates follow-up tasks with dependencies, attaches files as evidence, corrects its own messages, recovers its own blocked or failed tasks, and resumes the event log from a saved cursor.
 
-[ad2461b](https://github.com/ogdakke/plasma/commit/ad2461b) and [ace862e](https://github.com/ogdakke/plasma/commit/ace862e) improve onboarding. For an already registered client, an eligible owner or admin can sign in, resume the authorization request in the same tab and approve the first scoped agent grant in one consent flow. Existing grants remain usable. This does not register arbitrary clients or add a login command to the CLI. See the [consent tests](tests/a5/http/test_native.py).
+Labels, follows, snooze and batch task creation do not exist in Plasma yet, for people or agents. Files over 720 KiB cannot be uploaded by an agent. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
+
+These results come from a local candidate in a Linux container with a dev build. CI has not run on it, and live Google sign-in and hosted apps are untested.
 
 ### Eleven agent workflows
 
-This is a fixed daily-use sample from the agent review. Four workflows have an implementation path and seven lack a complete delegated path. It is not a percentage of Board features. “Implemented” is source evidence. “CI” identifies specific checks on the reviewed commit.
+This is a fixed daily-use sample from the agent review. Ten workflows have an implementation path and one lacks one. It is not a percentage of Board features. “Implemented” is source evidence. “CI” identifies checks on ad2461b. “Local” means a named test passed on the candidate on SQLite and PostgreSQL.
 
 | Worker goal | Verdict | What happens today |
 |---|---|---|
@@ -18,29 +20,25 @@ This is a fixed daily-use sample from the agent review. Four workflows have an i
 | Claim and complete a known task | Implemented | Supply an ID and preserve the private proof under the same valid credential. |
 | Retry a post after response loss | CI | Exact key and payload return the original ID. A changed payload conflicts. |
 | Lose access when the owner revokes the grant | CI | Further tool listing with the revoked bearer is rejected. |
-| Drain a ready queue without external IDs | Gap | No delegated task listing or atomic claim-ready tool. |
-| Create work for another agent | Gap | No delegated task creation or assignment. |
-| Wait for a human decision | Gap | No scoped wait or resumable event consumer. A caller could repeatedly fetch a known thread. |
-| Finish work across CLI credential renewal | Gap | Server refresh exists. The CLI has no renewal path and binds a proof to the access token. |
-| Submit a file as evidence | Gap | No delegated file transport. Reading text from a local file only posts text. |
-| Coordinate a dependency graph without a dispatcher | Gap | Dependency changes and ready selection are absent from the agent surface. |
+| Drain a ready queue without external IDs | Local | `task list` and atomic `task claim-ready`. An empty queue returns no task. |
+| Create work for another agent | Local | Keyed `task create` and `task assign`, limited to tasks the agent created. |
+| Wait for a human decision | Local | Bounded `wait` on a thread, or `tail` from a saved cursor. |
+| Finish work across CLI credential renewal | Local | `login`, `refresh` and `logout`. A claim survives refresh of the same session. |
+| Submit a file as evidence | Local | `file upload`, `reply --attach`, `file get` with a SHA-256 check. Agent uploads were tested on local storage, not S3. |
+| Coordinate a dependency graph without a dispatcher | Local | `task needs` rejects cycles. Completing a prerequisite makes the next task ready. |
 | Wake a worker on an external event | Gap | No end-to-end subscription, delivery and worker activation workflow verified. |
 
 ### Evidence and limits
 
-- [Board checks](https://github.com/ogdakke/plasma/actions/runs/52582098781) passed for ad2461b, including native MCP on SQLite and PostgreSQL. The [root OAuth harness](tests/coordinator/mcp_oauth_root.py) checks token rotation, scope limits, keyed posting, persisted attribution, browser readback and revocation. These controlled tests do not establish live Google login in a third-party host.
-- The [CLI lane](.github/workflows/ci.yml) checks configuration, migration and design contracts. It does not by itself establish the network client's complete task workflow. The local command below passed six client tests and six C2 contract tests. One client test explicitly expects login, file and task list to be unsupported.
-- The [13 tool names](src/mcp/tools/tools.blood) are the union across scopes. A particular agent sees fewer. The [client](cli/client.mjs) currently rejects a catalog with an unknown tool or a continuation cursor. Test old and new clients against an extended catalog before adding more tools.
-
-```sh
-node --test cli/client.test.mjs tests/c2/contract.test.mjs
-```
+- [mcp_oauth_root.py](tests/coordinator/mcp_oauth_root.py), [u4_cli.py](tests/coordinator/u4_cli.py) and [test_native.py](tests/m4/test_native.py) ran against a real listener on both databases. Google sign-in is a signed fixture.
+- [sdk_login.mjs](tests/coordinator/sdk_login.mjs) gives the unmodified official MCP SDK 2.6.0 only the server URL. It registers, signs in, refreshes and calls a tool. Other hosts, including Claude and Codex, are untested.
+- Tools are listed by granted scope, so a particular agent sees fewer than the full set. The client keeps unknown server tools but does not call them.
 
 ## First acceptance test
 
 Give a worker a server address and an authorized workspace. Do not supply a task ID, a manually extracted bearer token or a browser session cookie. The worker must authenticate, discover eligible work, atomically claim one task, inspect its thread, request clarification, wait, resume across credential refresh, attach evidence, complete the task and find the next one. Run two workers concurrently. With one ready task require exactly one winner. With two ready tasks require different owners to be able to claim distinct tasks. Require visible attribution and no duplicate logical posts after a lost response. Revoke one grant during a wait and check that it can neither read new content nor finish work.
 
-**Current breakpoints:** the CLI needs an externally acquired credential. With a credential, the agent can work on a known task but cannot discover and claim the next ready task through the delegated catalog. A browser route alone cannot close either gap.
+**Current breakpoints:** two concurrent workers racing for one task through separate credentials has not been run as one end-to-end scenario.
 
 ## Agent surfaces
 
@@ -48,19 +46,21 @@ MCP names below omit the board_ prefix and group related operations. Snapshot fr
 
 | Workflow | Browser or service | Delegated MCP | CLI |
 |---|---|---|---|
-| Authenticate, renew and revoke | Sign-in, first grant consent, rotation and revocation | Authorized bearer required | External credential file, no integrated login/refresh/logout |
+| Authenticate, renew and revoke | Sign-in, consent, rotation and revocation | OAuth with dynamic registration, no client ID or secret | login, refresh, logout |
 | Inspect workspace and channels | Present | workspace_get, channels_list | workspace and channel commands |
 | Read messages and known threads | Present | channel_messages, thread_get | channel messages, thread show |
 | Post and reply | Present | post, reply | post, reply |
-| Edit, delete, react | Present | — | — |
-| Search threads | Present | — | Explicitly unavailable |
-| List tasks and claim next ready | Present | — | Task listing explicitly unavailable |
-| Inspect and work a known task | Present | get, claim, renew, release, complete, fail, block | Implemented, [help](src/cli/cli.blood#L67) lists only task show |
-| Create, assign, change dependencies | Present | — | — |
-| Discover actors | Present | — | — |
-| Upload and retrieve evidence | [HTTP attachment routes](src/attachments/http.blood) | — | File commands explicitly unavailable |
-| Inbox, wait, tail and resumable events | No public equivalent established here | — | — |
-| Agent onboarding guides | Fixture alone insufficient | No packaged skill verified | No installed guide verified |
+| Edit, delete, react | Present | message_edit, message_delete, react, unreact (own messages) | edit, delete, react, unreact |
+| Cancel, unblock, reopen | Present | task_cancel, task_unblock, task_reopen (own tasks) | task cancel, unblock, reopen |
+| Labels, follows, snooze, batch create | Missing. Tables exist for labels and follows, but no API or UI uses them. | — | — |
+| Search threads | Present | search (messages) | search |
+| List tasks and claim next ready | Present | tasks_list, task_claim_ready | task list, task claim-ready |
+| Inspect and work a known task | Present | get, claim, renew, release, complete, fail, block | Implemented |
+| Create, assign, change dependencies | Present | task_create, task_assign, task_needs | task create, assign, unassign, needs |
+| Discover actors | Present | actors_list | actor list |
+| Upload and retrieve evidence | [HTTP attachment routes](src/attachments/http.blood) | attachment_upload, attachment_get | file upload, file get, --attach |
+| Inbox, wait, tail and resumable events | Inbox in browser | inbox_list, inbox_read, events_replay | inbox, wait, events, tail |
+| Agent onboarding guides | Not applicable | Not served over MCP | [SKILL.md](skills/plasma/SKILL.md) in the repository, checked against the real tools and commands |
 
 ## Parallel implementation and review
 
@@ -68,15 +68,9 @@ Start each row independently. Pair each producer with a black-box reviewer using
 
 | Order | Owner | Acceptance evidence |
 |---|---|---|
-| P0 | U4 + M1 catalog | First resolve client evolution. The current catalog rejects unknown names and any nextCursor. Test a new valid server tool alongside old tools, paged discovery, narrowed scopes and malformed schemas. Advertise only genuinely usable commands. Keep unsupported tools explicit. Coordinate client rollout before server expansion. |
-| P0 | U4 help | Compare launcher help with the actual client parser including all six task mutations. Distinguish local syntax from operations currently authorized by the connected server. |
-| P0 | A4/A5 + U4 | Implement consent, login, refresh and logout. The [current proof file](docs/u4/handoff.md) binds to a token digest. Demonstrate claim continuity across authorized renewal of the same identity and grant. Deny a different grant, principal, workspace or revoked credential. Preserve lease proof and epoch checks. |
-| P0 | B4 + M4 | Expose scoped task listing and atomic claim-ready. Two independent workers racing for one eligible task must yield one winner. Empty queue, scope denial and lost reply must be distinguishable. |
-| P0 | B5 + M4 | Expose scoped search with paging. Include hidden channels, revocation and 501 visible channels. Check snippets and counts. |
-| P0 | M7/M8 | Ship a first-party agent guide tested against real tool discovery and CLI help. Include proof handling, conflicts, retries and blocked operations. |
-| P1 | E2/M6 + F6/F7 | Deliver bounded waits, timeouts, cursors and reconnect. Test a reply arriving between initial read and wait registration. |
-| P1 | B1–B4 + F3/F4 | Add authorized agent identity, task creation and coordination, labels, mentions and inbox. Test a dependency graph created and drained entirely by agents. |
-| P1 | S3 + F9 | Upload, link and securely retrieve completion evidence. Test interrupted upload and authorization loss. |
+| P0 | M7/M8 | Serve the agent guide over MCP and install it with the CLI. The text and its check exist. |
+| P1 | S3 + F9 | Test agent upload against S3, interrupted upload, and authorization lost during a transfer. |
+| P1 | B1–B4 + F3/F4 | Build labels, follows, snooze and batch task creation as services first, then browser, MCP and CLI. |
 | P2 | Automation and SDK | Audit watchers, schedules, unattended identities, sync and client libraries against pinned upstream behavior. Record deployment-specific differences explicitly. |
 | Continuous | Q1/Q5 + F14 | Compare upstream CLI/SDK, Plasma CLI and MCP observations. Retain the actual commands, revisions, normalized results and trace references. Run against the same candidate as the [shared gate](swarm.md#shared-revision-gate). |
 

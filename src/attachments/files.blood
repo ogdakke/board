@@ -1,0 +1,59 @@
+namespace board.attachments
+
+// The browser session or the verified delegated credential behind one call.
+// Both run the same upload, read and recheck path; only the context differs.
+pub enum Caller {Human(board.auth.accounts.Principal),Agent(board.auth.agents.VerifiedAccess)}
+priv fn locks(c:Caller)->board.db.sqlite.AuthLocks {
+    match c {.Human(p)=>board.auth.accounts.auth_locks(p),.Agent(v)=>board.auth.agents.auth_locks(v)}
+}
+priv fn actor_id(c:Caller)->str {match c {.Human(p)=>p.actor_id.clone(),.Agent(v)=>board.auth.agents.verified_actor(v)}}
+priv fn context(scope:board.db.sqlite.Scope,c:Caller,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    match c {.Human(p)=>board.workspaces.browser_context(scope,p,rid)?,.Agent(v)=>board.auth.agents.revalidate(scope,v,rid)?}
+}
+priv fn target(scope:board.db.sqlite.Scope,c:Caller,ctx:board.auth.policy.AuthContext,ch:board.db.sqlite.Channel)->board.auth.policy.Target needs {sql.Db} fails {board.workspaces.Error,board.auth.agents.Error,sql.Error} {
+    match c {.Human(_)=>board.workspaces.channel_target(scope,ctx,ch)?,.Agent(_)=>board.auth.agents.channel_target(scope,ctx,ch.channel_id)?}
+}
+
+// Encoded tool requests and responses must fit the 1 MiB MCP body bound.
+pub const MAX_TOOL_UPLOAD:u64=737280u64
+pub const TOOL_CHUNK:u64=524288u64
+// One error type for the tool port. A credential that died during storage I/O
+// reads as forbidden here; the transport revalidates it and answers 401.
+pub fn upload_tool(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error} {
+    let cap=if limit<MAX_TOOL_UPLOAD {limit} else {MAX_TOOL_UPLOAD}
+    try {upload(.Agent(v.clone()),rid,board.auth.agents.verified_workspace(v),path,name,media,data,access,cap,deadline,cancelled)?} catch {
+        board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput | board.auth.agents.Error.InvalidInput | board.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
+        board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>fail Error.NotFound,
+        board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.Forbidden | board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>fail Error.Forbidden,
+        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>fail Error.Unavailable,
+        _=>?,
+    }
+}
+pub fn chunk_tool(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error} {
+    let who:Caller=.Agent(v.clone())
+    let ws=board.auth.agents.verified_workspace(v)
+    try {
+        let meta=metadata(who,rid,ws,id)?
+        let range:RangeRequest=if offset==0u64 && meta.size<=TOOL_CHUNK {.Full} else {.From{start:offset,end:.Some(offset+TOOL_CHUNK-1u64)}}
+        download(who,rid,ws,id,range,access,deadline,cancelled)?
+    } catch {
+        board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput | board.auth.agents.Error.InvalidInput | board.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
+        board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>fail Error.NotFound,
+        board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.Forbidden | board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>fail Error.Forbidden,
+        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>fail Error.Unavailable,
+        _=>?,
+    }
+}
+
+// Delegated tools reach blob storage only through this port. A process that
+// has no storage keeps the default, and the tools are then not offered.
+pub service Files default Files.Unavailable {
+    fn available()->bool;
+    fn upload(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8])->AttachmentView fails {Error};
+    fn chunk(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64)->Download fails {Error};
+}
+pub layer Files.Unavailable:Files {
+    fn available()->bool {false}
+    fn upload(_v:board.auth.agents.VerifiedAccess,_rid:str,_path:str,_name:str,_media:str,_data:[u8])->AttachmentView fails {Error} {fail Error.Unavailable}
+    fn chunk(_v:board.auth.agents.VerifiedAccess,_rid:str,_id:str,_offset:u64)->Download fails {Error} {fail Error.Unavailable}
+}

@@ -76,7 +76,7 @@ priv fn filename(s:str)->str {
     }
     (try out.into_str()).ok() ?? "download"
 }
-priv fn inner(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {board.attachments.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+priv fn inner(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {board.attachments.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let post=req.route_id==FIRST
     if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && req.method()!=http.Method.Get) {fail board.attachments.Error.InvalidRequest}
@@ -91,15 +91,16 @@ priv fn inner(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:h
         let media=optional(req,"content-type")? ?? "application/octet-stream"
         let cap=if limit<board.attachments.MAX_BUFFERED {limit} else {board.attachments.MAX_BUFFERED}
         if req.body_bytes().len>cap {fail board.attachments.Error.TooLarge}
-        let a=board.attachments.upload(p,rid,ws,path,name,media,req.body_bytes(),access,cap,deadline,cancelled)?
+        let a=board.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,cap,deadline,cancelled)?
         return http.Response{status:200u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(std.json.encode(a))}
     }
     if req.body_bytes().len>0u64 || !(header(req,"x-board-channel") is .Missing) || !(header(req,"x-board-filename") is .Missing) {fail board.attachments.Error.InvalidRequest}
     let id=param(req,1u64)?
     let range=parse_range(optional(req,"range")?)?
-    let result=try {board.attachments.download(p,rid,ws,id,range,access,deadline,cancelled)?} catch {
+    let who:board.attachments.Caller=.Human(p)
+    let result=try {board.attachments.download(who,rid,ws,id,range,access,deadline,cancelled)?} catch {
         board.attachments.Error.InvalidRange=>{
-            let meta=board.attachments.metadata(p,rid,ws,id)?
+            let meta=board.attachments.metadata(who,rid,ws,id)?
             let r=error(416u16,"invalid_range");r.headers.push("Content-Range: bytes */${meta.size}\r\n");return r
         },
         _=>?,
@@ -120,6 +121,6 @@ pub fn handle(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:h
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>error(401u16,"unauthorized"),
         board.attachments.Error.TooLarge=>error(413u16,"too_large"),
         board.attachments.Error.UnknownCommit | board.db.sqlite.Error.CommitUnknown=>error(503u16,"unknown_commit"),
-        board.attachments.Error.InvalidRange | board.attachments.Error.Corrupt | board.attachments.Error.Unavailable | board.attachments.Error.Cancelled | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>error(503u16,"unavailable"),
+        board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.attachments.Error.InvalidRange | board.attachments.Error.Corrupt | board.attachments.Error.Unavailable | board.attachments.Error.Cancelled | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>error(503u16,"unavailable"),
     }
 }

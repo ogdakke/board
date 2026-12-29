@@ -6,7 +6,7 @@ spec=importlib.util.spec_from_file_location("a5_durable",Path(__file__).parents[
 a5=importlib.util.module_from_spec(spec);spec.loader.exec_module(a5)
 CURSOR=base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
 META={"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
-SCOPES=["board:read","message:write","task:read","task:work"]
+SCOPES=["board:read","message:write","task:read","task:work","events:read","inbox:read","inbox:write","interaction:write","actor:read","task:manage"]
 
 class NativeTools(a5.DurableOAuth):
     def setUp(self):
@@ -65,11 +65,11 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_workspace_get","board_channels_list","board_channel_messages","board_thread_get"})
+        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
         self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
         full=self.issue_scope(h,ws,g,SCOPES)
         tools=self.rpc(full,"tools/list")["result"]["tools"]
-        self.assertEqual(len(tools),13)
+        self.assertEqual(len(tools),30)
         for t in tools:
             self.assertEqual(t["inputSchema"]["$schema"],"https://json-schema.org/draft/2020-12/schema")
             self.assertFalse(t["inputSchema"]["additionalProperties"])
@@ -77,7 +77,7 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual([x["path"] for x in self.ok(full,"channels_list")["channels"]],["general"])
         self.denied(full,"post",{"channel":"hidden","text":"hidden"},"not_found")
         self.denied(full,"post",{"channel":"absent","text":"hidden"},"not_found")
-        self.denied(full,"post",{"channel":"general","text":"@bob"},"unsupported_feature")
+        self.denied(full,"post",{"channel":"general","text":"@bob"},"invalid_request")
         self.assertEqual(self.rpc(full,"tools/call",name="board_post",arguments={"channel":"general","text":"bad","workspace":"other"})["error"]["code"],-32602)
         self.assertEqual(self.rpc(full,"tools/call",name="board_delete",arguments={})["error"]["code"],-32602)
         args={"channel":"general","text":"agent root","idempotencyKey":"same"}
@@ -87,6 +87,14 @@ class NativeTools(a5.DurableOAuth):
         rid=root["message_id"]
         reply=self.ok(full,"reply",{"parent":rid,"text":"agent reply","after":rid})["message_id"]
         self.denied(full,"reply",{"parent":rid,"text":"race","after":rid},"newer_message")
+        hits=self.ok(full,"search",{"query":"agent","limit":1})
+        self.assertEqual(len(hits["messages"]),1)
+        self.assertIsNotNone(hits["nextCursor"])
+        tail=self.ok(full,"search",{"query":"agent","cursor":hits["nextCursor"]})
+        self.assertEqual({m["id"] for m in hits["messages"]+tail["messages"]},{rid,reply})
+        self.denied(full,"search",{"query":"changed","cursor":hits["nextCursor"]},"invalid_request")
+        self.denied(full,"search",{"channel":"hidden","query":"agent"},"not_found")
+        self.denied(read,"tasks_list",{},"forbidden")
         nested=self.ok(full,"reply",{"parent":reply,"text":"nested","after":reply})["message_id"]
         rows=self.sql("SELECT message_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,root_id,reply_to_id FROM messages ORDER BY created_ms")
         self.assertEqual([r[0] for r in rows],[rid,reply,nested])
@@ -107,6 +115,93 @@ class NativeTools(a5.DurableOAuth):
         self.denied(read,"thread_get",{"id":rid,"cursor":cursor},"invalid_request")
         self.assertTrue(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=full)))["status"]==200)
         denied=self.rpc(full,"tools/list");self.assertNotIn("result",denied)
+    def test_coordinate_graph(self):
+        h,ws,g,ch,other=self.setup_m4()
+        worker=self.issue_scope(h,ws,g,SCOPES[:-1])
+        tok=self.issue_scope(h,ws,g,SCOPES)
+        people=self.ok(tok,"actors_list",{"channel":"general"})["actors"]
+        self.assertEqual({p["kind"] for p in people},{"human","agent"})
+        self.denied(tok,"actors_list",{"channel":"hidden"},"not_found")
+        human=next(p["id"] for p in people if p["kind"]=="human")
+        checkpoint=self.ok(tok,"events_replay",{"start":"checkpoint"})
+        self.assertEqual(checkpoint["events"],[])
+        first=dict(channel="general",text=f"first step @[{human}]",idempotencyKey="first")
+        self.denied(worker,"task_create",first,"forbidden")
+        self.denied(tok,"task_create",dict(first,channel="hidden"),"not_found")
+        self.denied(tok,"task_create",dict(first,needs=["missing"]),"not_found")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
+        a=self.ok(tok,"task_create",first)["task"]
+        self.assertEqual(self.sql("SELECT actor_id,unread_count FROM inbox"),[(human,1)])
+        self.assertEqual(a["by"],"agent-a")
+        self.assertEqual(a["state"],"ready")
+        self.assertTrue(self.ok(tok,"task_create",first)["replayed"])
+        self.denied(tok,"task_create",dict(first,text="different"),"duplicate_id")
+        b=self.ok(tok,"task_create",dict(first,idempotencyKey="second",text="next",needs=[a["id"]]))["task"]
+        self.assertEqual(b["state"],"waiting")
+        self.denied(tok,"task_needs",dict(id=a["id"],needs=[b["id"]]),"invalid_request")
+        self.assertEqual(self.ok(tok,"task_assign",dict(id=b["id"],assigned="agent-a"))["task"]["assigned"],"agent-a")
+        items=self.ok(tok,"inbox_list")["items"]
+        self.assertEqual([(i["id"],i["unread_task"]) for i in items],[(b["id"],"assigned")])
+        ack=dict(id=b["id"],version=items[0]["version"])
+        self.assertIsNone(self.ok(tok,"inbox_read",ack)["item"]["unread_task"])
+        self.denied(tok,"inbox_read",ack,"revision_conflict")
+        page=self.ok(tok,"events_replay",{"cursor":checkpoint["cursor"],"limit":1})
+        self.assertEqual([x["kind"] for x in page["events"]],["message.created"])
+        more=self.ok(tok,"events_replay",{"cursor":page["cursor"]})
+        self.assertIn("task.assigned",[e["kind"] for e in more["events"]])
+        self.assertNotIn(page["events"][0]["id"],[e["id"] for e in more["events"]])
+        self.assertEqual(self.ok(tok,"events_replay",{"cursor":more["cursor"]})["events"],[])
+        self.denied(tok,"events_replay",{"cursor":"broken"},"cursor_invalid")
+        proof=self.ok(worker,"task_claim_ready",{})["claim"]
+        self.assertEqual(proof["task"]["id"],a["id"])
+        self.ok(worker,"task_complete",dict(id=a["id"],token=proof["token"],epoch=proof["epoch"]))
+        self.assertEqual(self.ok(tok,"task_get",dict(id=b["id"]))["task"]["state"],"ready")
+        self.assertEqual(self.ok(tok,"task_needs",dict(id=b["id"],needs=[]))["task"]["needs"],[])
+        human=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"]
+        self.denied(tok,"task_assign",dict(id=human,assigned="agent-a"),"forbidden")
+    def test_edit_react_delete_and_task_recovery(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        reader=self.issue_scope(h,ws,g,["board:read"]);writer=self.issue_scope(h,ws,g,["board:read","message:write"])
+        names={x["name"] for x in self.rpc(writer,"tools/list")["result"]["tools"]}
+        self.assertLessEqual({"board_message_edit","board_message_delete"},names);self.assertFalse({"board_react","board_unreact","board_task_cancel"}&names)
+        mid=self.ok(writer,"post",dict(channel="general",text="frist draft",idempotencyKey="e1"))["message_id"]
+        edit=dict(id=mid,text="first draft",revision=1)
+        for t,name,args in ((reader,"message_edit",edit),(reader,"message_delete",dict(id=mid,revision=1)),(writer,"react",dict(id=mid,emoji="eyes")),(writer,"task_cancel",dict(id=mid,reason="x"))):self.denied(t,name,args,"forbidden")
+        done=self.ok(writer,"message_edit",edit);self.assertEqual((done["message_id"],done["changed"],done["revision"]),(mid,True,2))
+        self.denied(writer,"message_edit",edit,"revision_conflict");self.denied(writer,"message_delete",dict(id=mid,revision=1),"revision_conflict")
+        root=self.ok(reader,"thread_get",{"id":mid})["root"];self.assertEqual((root["text"],root["reactions"],root["reactions_more"]),("first draft",[],False))
+        self.assertEqual([m["id"] for m in self.ok(reader,"search",{"query":"first"})["messages"]],[mid]);self.assertEqual(self.ok(reader,"search",{"query":"frist"})["messages"],[])
+        # Mentions need their own scope, also when they arrive through an edit.
+        human=self.sql("SELECT actor_id FROM actors WHERE kind='human'")[0][0]
+        self.denied(writer,"message_edit",dict(id=mid,text=f"hi @[{human}]",revision=2),"forbidden");self.assertEqual(self.sql("SELECT count(*) FROM inbox"),[(0,)])
+        self.ok(tok,"message_edit",dict(id=mid,text=f"hi @[{human}]",revision=2));self.assertEqual(self.sql("SELECT actor_id,unread_count FROM inbox"),[(human,1)])
+        # Reactions are per agent, idempotent, and emit one event per change.
+        react=dict(id=mid,emoji="white_check_mark")
+        self.assertEqual([self.ok(tok,"react",react)["changed"] for _ in range(2)],[True,False])
+        self.assertEqual(self.ok(reader,"thread_get",{"id":mid})["root"]["reactions"],[{"emoji":"check","actor_id":"agent-a"}])
+        self.assertEqual([self.ok(tok,"unreact",react)["changed"] for _ in range(2)],[True,False])
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.reaction.changed'"),[(2,)])
+        self.denied(tok,"react",dict(id=mid,emoji="Not An Emoji"),"invalid_request")
+        for i in range(21):self.ok(tok,"react",dict(id=mid,emoji=f"custom_{i:02d}"))
+        many=self.ok(reader,"channel_messages",{"channel":"general"})["messages"][0];self.assertEqual((len(many["reactions"]),many["reactions_more"]),(20,True))
+        # Never another author, hidden channel or the granting human's rights.
+        theirs=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"];hidden=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        for target,code in ((theirs,"forbidden"),(hidden,"not_found"),("missing","not_found")):
+            self.denied(tok,"message_edit",dict(id=target,text="mine now",revision=1),code);self.denied(tok,"message_delete",dict(id=target,revision=1),code)
+            self.denied(tok,"task_cancel",dict(id=target,reason="no"),code);self.denied(tok,"task_reopen",dict(id=target),code)
+        self.denied(tok,"react",dict(id=hidden,emoji="eyes"),"not_found");self.assertTrue(self.ok(tok,"react",dict(id=theirs,emoji="eyes"))["changed"])
+        # Recovery of the agent's own tasks: blocked, failed, canceled.
+        def make(key):return self.ok(tok,"task_create",dict(channel="general",text=key,idempotencyKey=key))["task"]["id"]
+        def claim(i):p=self.ok(tok,"task_claim",{"id":i});return dict(id=i,epoch=p["epoch"],token=p["token"])
+        a=make("a");self.ok(tok,"task_block",dict(claim(a),reason="needs input"));self.assertEqual(self.ok(tok,"task_unblock",dict(id=a))["task"]["state"],"ready")
+        self.ok(tok,"task_fail",dict(claim(a),reason="broke"));self.assertEqual(self.ok(tok,"task_reopen",dict(id=a))["task"]["state"],"ready")
+        held=claim(a);gone=self.ok(tok,"task_cancel",dict(id=a,reason="obsolete"))["task"];self.assertEqual((gone["state"],gone["reason"]),("canceled","obsolete"))
+        self.denied(tok,"task_complete",held,"claim_lost");self.denied(tok,"task_reopen",dict(id=a),"task_finished")
+        # Editing its own task post does not block it; deleting the post cancels.
+        b=make("b");self.ok(tok,"message_edit",dict(id=b,text="b clearer",revision=1));self.assertEqual(self.ok(tok,"task_get",dict(id=b))["task"]["state"],"ready")
+        self.ok(tok,"message_delete",dict(id=b,revision=2));self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(b,)),[("canceled",)])
+        self.denied(tok,"message_edit",dict(id=b,text="back",revision=3),"message_deleted");self.denied(tok,"react",dict(id=b,emoji="eyes"),"message_deleted")
+        self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
     def test_actual_delegated_task_claim_proof_and_revoke(self):
         h,ws,g,ch,other=self.setup_m4()
         tok=self.issue_scope(h,ws,g,SCOPES)
@@ -114,7 +209,16 @@ class NativeTools(a5.DurableOAuth):
         task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
         other_task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
         self.denied(tok,"task_claim",{"id":other_task},"not_found")
-        proof=self.ok(tok,"task_claim",{"id":task,"lease":3600})
+        listed=self.ok(tok,"tasks_list",{"state":"ready"})
+        self.assertEqual([x["id"] for x in listed["tasks"]],[task])
+        self.assertIsNone(listed["nextCursor"])
+        self.denied(tok,"tasks_list",{"channel":"hidden"},"not_found")
+        self.denied(tok,"task_claim_ready",{"channel":"hidden"},"not_found")
+        proof=self.ok(tok,"task_claim_ready",{"lease":3600})["claim"]
+        self.assertEqual(proof["task"]["id"],task)
+        self.assertIsNone(self.ok(tok,"task_claim_ready",{})["claim"])
+        self.assertEqual(self.ok(tok,"task_claim_ready",{"token":proof["token"]})["claim"],proof)
+        self.assertEqual(self.ok(tok,"tasks_list",{"state":"ready"})["tasks"],[])
         self.assertEqual(proof["task"]["claim"]["actor"],"agent-a")
         self.assertNotIn(proof["token"],json.dumps(self.ok(tok,"task_get",{"id":task})))
         ep={"id":task,"epoch":proof["epoch"],"token":proof["token"]}
@@ -135,6 +239,8 @@ class NativeTools(a5.DurableOAuth):
         self.assertNotIn("result",denied)
         self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(stale,)),[("claimed",)])
 
+# This file's own tests, not those inherited from the A5 fixture. Derived, so a new test cannot be left out.
+OWN_TESTS=[n for n in vars(NativeTools) if n.startswith("test_")]
 if __name__=="__main__":
-    tests=unittest.TestSuite(NativeTools(n) for n in ("test_scoped_discovery_post_thread_provenance","test_actual_delegated_task_claim_proof_and_revoke"))
+    tests=unittest.TestSuite(NativeTools(n) for n in OWN_TESTS)
     raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1)

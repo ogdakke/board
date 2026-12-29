@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
 P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
-READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_thread_get'}
-REDIRECT='http://127.0.0.1:38080/callback'
+READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get'}
+import socket
 CLIENT='f0-local-fixture'
 VERSION='2026-07-28'
 
@@ -28,6 +28,9 @@ def require(ok,label):
  if not ok:raise Failure(label)
 
 def main():
+ with socket.socket() as listener:
+  listener.bind(('127.0.0.1',0))
+  REDIRECT=f'http://127.0.0.1:{listener.getsockname()[1]}/callback'
  p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client-root',type=P,required=True);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
  a.client_root=a.client_root.resolve();a.repo=a.repo.resolve();a.binary=a.binary.resolve();a.venv=a.venv.resolve();a.out=a.out.resolve();a.scratch=a.scratch.resolve()
  os.umask(0o077)
@@ -73,7 +76,7 @@ def main():
         'BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),
         'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
    bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
-   payload={'clientId':CLIENT,'displayName':'Fixture MCP client','redirectUris':[REDIRECT],'scopes':['board:read','message:write','task:read','task:work']}
+   payload={'clientId':CLIENT,'displayName':'Fixture MCP client','redirectUris':[REDIRECT],'scopes':['board:read','message:write','task:read','task:work','task:manage','actor:read','interaction:write','inbox:read','inbox:write','events:read']}
    op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(payload).encode(),capture_output=True,timeout=60)
    observe('actual operator provision',op.returncode==0,exit=op.returncode)
    actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
@@ -95,7 +98,7 @@ def main():
     observe('actual signed fixture owner login',session.get('state')=='signedIn',elapsedMs=round(login_ms,2))
     meta=browser.json_call('/.well-known/oauth-authorization-server');rm=browser.json_call('/.well-known/oauth-protected-resource/mcp')
     observe('OAuth resource metadata',meta.get('issuer')==browser.origin and rm.get('resource')==resource and meta.get('code_challenge_methods_supported')==['S256'])
-    grant_input={'workspaceId':ws,'actorId':actor,'scopes':['board:read','message:write','task:read','task:work'],'ttlMs':3600000}
+    grant_input={'workspaceId':ws,'actorId':actor,'scopes':['board:read','message:write','task:read','task:work','task:manage','actor:read','interaction:write','inbox:read','inbox:write','events:read'],'ttlMs':3600000}
     before={'actorExistsAndActive':fetch("SELECT CASE WHEN kind='agent' AND user_id IS NULL AND active THEN 1 ELSE 0 END FROM actors WHERE actor_id=?",(actor,))==[(1,)],'clientRegistered':fetch('SELECT count(*) FROM mcp_oauth_clients WHERE client_id=? AND actor_id=? AND active',(CLIENT,actor))==[(1,)],'ownerMembership':fetch('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,owner))==[('owner',1)],'workspaceExists':fetch('SELECT count(*) FROM workspaces WHERE workspace_id=?',(ws,))==[(1,)],'workspaceApiIdMatches':session['workspaces'][0]['id']==ws}
     sc,raw,_=browser.call('/api/grants/create','POST',grant_input)
     try:det=json.loads(raw);safe_error=det.get('error',det.get('code'))
@@ -145,6 +148,52 @@ def main():
      require(isinstance(out,dict) and (not op.stderr if expect==0 else isinstance(out.get('error'),dict)),'CLI output/diagnostic shape')
      if error is not None:require(out['error'].get('code')==error,'CLI error mismatch '+args[0])
      return out
+    # Use the launcher and the actual local callback listener. Only the user's
+    # browser clicks and the upstream Google transport are fixtures.
+    import selectors
+    oauth_file=protected/'oauth.json'
+    login_args=[str(binary),'client','login','--client-root',str(a.client_root),'--local-development','--server',browser.origin,'--credential-file',str(oauth_file),'--scope','board:read message:write task:read task:work task:manage actor:read interaction:write inbox:read inbox:write events:read attachment:write']
+    with subprocess.Popen(login_args,cwd=root,env={'PATH':env['PATH'],'HOME':str(root),'LD_LIBRARY_PATH':env['LD_LIBRARY_PATH']},stdout=subprocess.PIPE,stderr=subprocess.PIPE) as login:
+     try:
+      with selectors.DefaultSelector() as selector:
+       selector.register(login.stderr,selectors.EVENT_READ)
+       require(selector.select(15),'login did not request consent')
+      require(b'authorization URL' in login.stderr.readline(),'missing login prompt')
+      link=urlsplit(login.stderr.readline().strip().decode())
+      require(link.path=='/oauth/authorize' and link.netloc==urlsplit(browser.origin).netloc,'unexpected authorization URL')
+      params=parse_qs(link.query);dynamic_id=params['client_id'][0];callback=urlsplit(params['redirect_uri'][0])
+      require('client_secret' not in params and dynamic_id!=CLIENT and callback.hostname=='127.0.0.1','invalid public client')
+      s,raw,h=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode())
+      require(s==200 and 'review' in pg.inputs,'login consent form unavailable')
+      observe('no client row before public client consent',fetch('SELECT COUNT(*) FROM mcp_oauth_clients WHERE client_id=?',(dynamic_id,))==[(0,)])
+      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
+      loc=urlsplit(dict((k.lower(),v) for k,v in h).get('location',''))
+      require(s==303 and loc.netloc==callback.netloc,'invalid approval redirect')
+      stat,_,_=bench.request(loc.port,loc.path+'?'+loc.query,'GET',None,{},10)
+      out,err=login.communicate(timeout=20)
+      observe('native PKCE login with exact loopback callback',stat==200 and login.returncode==0 and json.loads(out)['loggedIn'] and not err)
+     finally:
+      if login.poll() is None:login.kill()
+    actor=fetch('SELECT actor_id FROM mcp_oauth_clients WHERE client_id=?',(dynamic_id,))[0][0]
+    # Any standard MCP app: only the server URL, no client ID, no secret.
+    sdk_env={'PATH':env['PATH'],'HOME':str(root)}
+    with subprocess.Popen([str(a.client_root/'bin/node'),str(a.repo/'tests/coordinator/sdk_login.mjs'),str(a.client_root),resource,'board:read message:write'],cwd=root,env=sdk_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as sdk:
+     try:
+      with selectors.DefaultSelector() as selector:
+       selector.register(sdk.stdout,selectors.EVENT_READ);require(selector.select(20),'SDK did not request consent')
+      link=urlsplit(sdk.stdout.readline().strip().decode())
+      if not link.query:raise Failure('SDK authorization failed: '+sdk.stderr.read(400).decode('utf-8','replace'))
+      # A desktop app may listen on another port at its next login (RFC 8252).
+      s,raw,_=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode());require(s==200 and 'review' in pg.inputs,'SDK consent form unavailable')
+      observe('consent warns about a self-registered app',b'unverified app' in raw and b'http://localhost:53682' in raw)
+      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
+      loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),'invalid SDK approval redirect')
+      out,err=sdk.communicate((loc+'\n').encode(),timeout=45)
+      if sdk.returncode:raise Failure(err.decode('utf-8','replace')[:400])
+      observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete'})
+     finally:
+      if sdk.poll() is None:sdk.kill()
+    auth=json.loads(oauth_file.read_text());private.extend([auth['token'],auth['refresh'],auth['family']])
     st=cli(read_file,'status');observe('native CLI actual authenticated status',st.get('workspace',{}).get('id')==ws and set(st.get('tools',[]))==READ_TOOLS)
     w=cli(read_file,'workspace','list');observe('native CLI workspace list exact single grant',w['workspaces']==[st['workspace']])
     cli(read_file,'workspace','use','never-visible',expect=66,error='not_found');observe('native CLI wrong workspace denied',True)
@@ -158,16 +207,59 @@ def main():
     r=cli(write_file,*replyargs);rid=r['message_id'];observe('native CLI reply and exact replay',bool(rid) and not r['replayed'] and cli(write_file,*replyargs)=={'message_id':rid,'replayed':True})
     th=cli(read_file,'thread','show',mid);observe('native CLI authorized thread read',th['root']['id']==mid and th['replies'][0]['id']==rid)
     listed=cli(read_file,'thread','list','--channel','integration');observe('native CLI thread list only root projection',any(x['id']==mid for x in listed['threads']) and all(x['root_id'] is None for x in listed['threads']))
+    observe('delegated message search',mid in [x['id'] for x in cli(read_file,'search','--query','fixture','--channel','integration')['messages']])
+    observe('wait after root',cli(read_file,'wait',mid,'--after',mid,'--timeout','3')['reply']['id']==rid)
     task=browser.json_call(base+'/tasks','POST',{'channel':'integration','text':'CLI fixture task'})['task'];tid=task['id']
     task0=cli(task_file,'task','show',tid)['task'];observe('native CLI task read safe projection',task0['id']==tid and task0['claim'] is None and 'token' not in task0)
     claimargs=('task','claim',tid,'--proof-file',str(proof_file),'--lease-seconds','900')
-    claim_result=cli(task_file,*claimargs);task1=claim_result['task'];data=json.loads(proof_file.read_text());claimed=data['token'];private.append(claimed)
+    observe('ready listing',tid in [x['id'] for x in cli(oauth_file,'task','list','--state','ready')['tasks']])
+    claim_result=cli(oauth_file,'task','claim-ready','--channel','integration','--proof-file',str(proof_file));task1=claim_result['task'];data=json.loads(proof_file.read_text());claimed=data['token'];private.append(claimed)
     observe('native CLI protected task proof never ordinary output',task1['state']=='claimed' and data['epoch']==task1['epoch'] and data['state']=='confirmed' and proof_file.stat().st_mode&0o777==0o600 and set(claim_result)=={'task'} and claimed.encode() not in json.dumps(claim_result).encode())
-    renew=('task','renew',tid,'--proof-file',str(proof_file),'--lease-seconds','900');task2=cli(task_file,*renew)['task'];observe('native CLI exact proof renewal',task2['epoch']==task1['epoch'] and task2['claim']['until_ms']>=task1['claim']['until_ms'])
+    observe('empty queue',cli(oauth_file,'task','claim-ready','--proof-file',str(protected/'empty'))=={'task':None} and not (protected/'empty').exists())
+    observe('refresh rotates without losing claim',cli(oauth_file,'refresh')['refreshed'] and json.loads(oauth_file.read_text())['token']!=auth['token'])
+    renew=('task','renew',tid,'--proof-file',str(proof_file),'--lease-seconds','900');task2=cli(oauth_file,*renew)['task'];observe('native CLI exact proof renewal',task2['epoch']==task1['epoch'] and task2['claim']['until_ms']>=task1['claim']['until_ms'])
     cli(read_file,*renew,expect=77,error='forbidden');observe('wrong credential cannot reuse protected proof',True)
-    task3=cli(task_file,'task','release',tid,'--proof-file',str(proof_file))['task'];observe('native CLI release removes proof only after commit',task3['state']=='ready' and not proof_file.exists())
+    task3=cli(oauth_file,'task','release',tid,'--proof-file',str(proof_file))['task'];observe('native CLI release removes proof only after commit',task3['state']=='ready' and not proof_file.exists())
+    directory=cli(oauth_file,'actor','list','--channel','integration')
+    observe('channel actor directory',actor in [x['id'] for x in directory['actors']])
+    checkpoint=cli(oauth_file,'events','--start','checkpoint')['cursor']
+    observe('tail timeout without events',cli(oauth_file,'tail','--cursor',checkpoint,'--timeout','1')['timedOut'])
+    create=('task','create','--channel','integration','--id','step-two','--text','follow up','--needs',json.dumps([tid]))
+    child=cli(oauth_file,*create)['task']
+    observe('create dependent task with replay',child['state']=='waiting' and cli(oauth_file,*create)['replayed'])
+    observe('assign own task',cli(oauth_file,'task','assign',child['id'],'--assigned',actor)['task']['assigned']==actor)
+    batch=cli(oauth_file,'tail','--cursor',checkpoint,'--timeout','2')
+    observe('resume after checkpoint',not batch['timedOut'] and 'task.assigned' in [x['kind'] for x in batch['events']])
+    item=next(i for i in cli(oauth_file,'inbox','list')['items'] if i['root']==child['id'])
+    observe('mark assigned notification read',cli(oauth_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
+    note=cli(oauth_file,'post','--channel','integration','--text','drfat','--id','u4-note')['message_id']
+    observe('edit own message',cli(oauth_file,'edit',note,'--revision','1','--text','draft')['revision']==2 and cli(read_file,'thread','show',note)['root']['text']=='draft')
+    cli(oauth_file,'edit',note,'--revision','1','--text','stale',expect=1,error='revision_conflict');cli(oauth_file,'edit',mid,'--revision','1','--text','not mine',expect=77,error='forbidden')
+    observe('react idempotently',cli(oauth_file,'react',mid,'--emoji','eyes')['changed'] and not cli(oauth_file,'react',mid,'--emoji','eyes')['changed'] and cli(read_file,'thread','show',mid)['root']['reactions']==[{'emoji':'eyes','actor_id':actor}])
+    observe('unreact',cli(oauth_file,'unreact',mid,'--emoji','eyes')['changed'])
+    observe('delete own message',cli(oauth_file,'delete',note,'--revision','2')['changed'] and cli(read_file,'thread','show',note)['root']['deleted'])
+    spare=cli(oauth_file,'task','create','--channel','integration','--id','spare','--text','spare')['task']['id']
+    observe('cancel own task',cli(oauth_file,'task','cancel',spare,'--reason','not needed')['task']['state']=='canceled');cli(oauth_file,'task','reopen',spare,expect=1,error='task_finished')
+    evidence=root/'evidence.bin';evidence.write_bytes(os.urandom(600*1024));raw=evidence.read_bytes()
+    up=cli(oauth_file,'file','upload',str(evidence),'--channel','integration','--type','application/pdf')['attachment'];att=up['id']
+    observe('upload own evidence',(up['name'],up['type'],up['size'])==('evidence.bin','application/pdf',len(raw)) and fetch('SELECT status FROM attachments WHERE attachment_id=?',(att,))==[('staged',)])
+    cli(read_file,'file','upload',str(evidence),'--channel','integration',expect=77,error='forbidden');cli(oauth_file,'file','upload',str(evidence),'--channel','no-such-channel',expect=66,error='not_found')
+    big=root/'big.bin';big.write_bytes(bytes(737281));cli(oauth_file,'file','upload',str(big),'--channel','integration',expect=64,error='too_large')
+    cli(write_file,'post','--channel','integration','--text','not my file','--id','u4-steal','--attach',json.dumps([att]),expect=66,error='not_found');cli(write_file,'file','get',att,'--output',str(root/'staged.bin'),expect=66,error='not_found')
+    proofargs=('reply','--root',mid,'--parent',mid,'--text','evidence attached','--id','u4-evidence','--attach',json.dumps([att]));linked=cli(oauth_file,*proofargs)
+    observe('link evidence and replay',not linked['replayed'] and cli(oauth_file,*proofargs)=={'message_id':linked['message_id'],'replayed':True})
+    cli(oauth_file,'post','--channel','integration','--text','again','--id','u4-reuse','--attach',json.dumps([att]),expect=66,error='not_found')
+    observe('failed links post nothing',fetch("SELECT count(*) FROM messages WHERE text IN ('not my file','again')")==[(0,)])
+    observe('evidence listed on the reply',[m['attachments'] for m in cli(read_file,'thread','show',mid)['replies'] if m['id']==linked['message_id']]==[[up]])
+    saved=root/'saved.bin';got=cli(read_file,'file','get',att,'--output',str(saved));observe('download verified in two parts',saved.read_bytes()==raw and got['sha256']==hashlib.sha256(raw).hexdigest() and saved.stat().st_mode&0o777==0o600)
+    cli(read_file,'file','get',att,'--output',str(saved),expect=64,error='output_exists')
+    cli(oauth_file,'delete',linked['message_id'],'--revision','1');gone=root/'gone.bin';cli(read_file,'file','get',att,'--output',str(gone),expect=66,error='not_found');observe('deleted evidence unreadable',not gone.exists())
+    observe('unassign own task' ,cli(oauth_file,'task','unassign',child['id'])['task']['assigned'] is None)
+    observe('remove dependency',cli(oauth_file,'task','needs',child['id'],'--needs','[]')['task']['state']=='ready')
+    observe('logout revokes and clears file',cli(oauth_file,'logout')['loggedOut'] and not oauth_file.exists())
     task4=cli(task_file,*claimargs)['task'];private.append(json.loads(proof_file.read_text())['token']);observe('native CLI new claim epoch increments',task4['epoch']>task1['epoch'])
     task5=cli(task_file,'task','complete',tid,'--proof-file',str(proof_file),'--result','verified') ['task'];observe('native CLI exact proof complete and cleanup',task5['state']=='completed' and task5['result']=='verified' and not proof_file.exists())
+    th=cli(read_file,'thread','show',mid) # reactions above changed its version; compare the state right before the restart
     before=fetch("SELECT count(*) FROM messages");events=fetch("SELECT count(*) FROM events WHERE kind='message.created'")
    observe('first native listener clean shutdown',proc.returncode==0)
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):

@@ -20,3 +20,16 @@ pub fn visible_actors(scope:Scope,channel_id:str,mode:str,query:str,after_handle
     let ws=scope.workspace_id
     select<VisibleActor>(scope,sql"WITH input AS (SELECT $mode AS mode,$query AS term,$after_handle AS after_handle,$after_id AS after_id) SELECT a.actor_id,a.handle,lower(a.handle) AS handle_key,a.display_name,a.avatar FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} JOIN actors a ON a.user_id=u.user_id AND a.kind='human' AND a.active=${db_bool(true)} JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=$channel_id LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id CROSS JOIN input p WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND ((p.mode='id' AND a.actor_id=p.term) OR (p.mode='handle' AND lower(a.handle)=lower(p.term)) OR (p.mode='prefix' AND (substr(lower(a.handle),1,length(p.term))=lower(p.term) OR substr(lower(a.display_name),1,length(p.term))=lower(p.term)))) AND (lower(a.handle)>p.after_handle OR (lower(a.handle)=p.after_handle AND a.actor_id>p.after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
 }
+
+// Candidate IDs within this tenant only. The caller must additionally
+// check the recipient's current channel permissions before returning a row.
+@derive(sql.Row)
+pub struct Participant {
+    pub actor_id:str,pub kind:str,pub handle:str,pub handle_key:str,pub display_name:str,
+}
+pub fn participant_candidates(s:Scope,mode:str,term:str,after_handle:str,after_id:str,limit:i64)->Vec<Participant> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=s.workspace_id
+    let now=s.now_ms
+    select<Participant>(s,sql"WITH input AS (SELECT CAST($mode AS TEXT) AS mode,CAST($term AS TEXT) AS term,CAST($after_handle AS TEXT) AS after_handle,CAST($after_id AS TEXT) AS after_id) SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name FROM actors a CROSS JOIN input p WHERE a.active=${db_bool(true)} AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=a.user_id AND m.workspace_id=$ws AND m.active=${db_bool(true)}) OR EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=a.actor_id AND d.workspace_id=$ws AND d.revoked_ms IS NULL AND d.expires_ms>$now)) AND ((p.mode='id' AND a.actor_id=p.term) OR (p.mode='handle' AND lower(a.handle)=lower(p.term)) OR (p.mode='prefix' AND (substr(lower(a.handle),1,length(p.term))=lower(p.term) OR substr(lower(a.display_name),1,length(p.term))=lower(p.term)))) AND (lower(a.handle)>p.after_handle OR (lower(a.handle)=p.after_handle AND a.actor_id>p.after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
+}

@@ -53,6 +53,24 @@ pub fn global_read<T>(body:|GlobalScope| -> T from { body } fails E) -> T needs 
     result
 }
 
+// A signed, pending OAuth client must pass the same DB checks on preview
+// as it does at commit. Provisional rows are never retained by this reader.
+@inline
+pub fn global_review<T>(temporary:bool,body:|GlobalScope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+    if !temporary {return global_read(body)?}
+    let id=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    check_writer(id)?
+    lock_global_clock(id)?
+    let scope=GlobalScope {transaction_id:id,now_ms:global_clock(id)?,writable:true}
+    defer {let GlobalScope {transaction_id:_,now_ms:_,writable:_}=move scope}
+    let result=body(scope)?
+    sql.Db.rollback(id)?
+    closed=true
+    result
+}
+
 @inline
 pub fn global_write<T>(body:|GlobalScope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
     let id=sql.Db.begin(.Immediate)?

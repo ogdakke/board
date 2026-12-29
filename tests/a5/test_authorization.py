@@ -183,7 +183,7 @@ class TestWire(unittest.TestCase):
         self.assertGreaterEqual(res.status,400);self.assertNotIn("access_token",res.body);self.assertNotIn("Location",dict(res.headers));
         if code:self.assertEqual(res.body["error"],code)
     def test_metadata_and_challenges(self):
-        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertNotIn("registration_endpoint",a);self.assertNotIn("introspection_endpoint",a);self.assertIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.danielwargh.com/.well-known/oauth-protected-resource/mcp")
+        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertEqual(a["registration_endpoint"],a["issuer"]+"/oauth/register");self.assertNotIn("introspection_endpoint",a);self.assertIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.danielwargh.com/.well-known/oauth-protected-resource/mcp")
         x=self.asrv.authenticate(None,expected_resource=self.config.resource);self.assertEqual(x.error.status,401);self.assertIn(self.config.metadata_url,dict(x.error.headers)["WWW-Authenticate"])
         local=m.Config("http://127.0.0.1:8080",local_development=True);self.assertEqual(local.resource_metadata()["resource"],"http://127.0.0.1:8080/mcp")
         for origin in ["http://example.test","https://board.danielwargh.com/","https://user@board.danielwargh.com","https://board.danielwargh.com?x=1"]:
@@ -203,6 +203,24 @@ class TestWire(unittest.TestCase):
         for raw in [self.params(code_challenge_method="plain"),self.params(resource="https://evil.invalid/mcp"),self.params(client_id="unknown"),self.params(redirect_uri=REDIRECT+"?state=evil"),self.params(scope="workspace:manage"),self.params(scope="board:read board:read"),self.params()+"&resource=x",self.params()+"&scope=board%3Aread",self.params()+"&client_secret=x",self.params().replace("&state=fixture-state", "")]:
             self.bad(self.asrv.preview(raw))
         c=self.issue_code();self.bad(self.asrv.token(urlencode({"grant_type":"refresh_token","client_id":CLIENT})),"invalid_request");self.assertEqual(self.exchange(c).status,200)
+    def test_self_registered_loopback_port_and_ignored_parameters(self):
+        dynamic="dcr1-"+"A"*160;https="https://app.example.invalid/callback"
+        self.store.execute("INSERT INTO clients VALUES(?,?)",(dynamic,encoded(m.Client(dynamic,"App",(REDIRECT,https),frozenset({"board:read","task:read"})))))
+        other=REDIRECT.replace("8765","49152")
+        ok=self.asrv.preview(self.params(client_id=dynamic,redirect_uri=other));self.assertIsInstance(ok,m.AuthorizationPreview,ok)
+        for uri in (other.replace("/callback","/other"),other.replace("127.0.0.1","localhost"),other.replace("127.0.0.1","127.0.0.1.evil.invalid"),other.replace("http:","https:"),https.replace(".invalid",".invalid:8443")):
+            self.bad(self.asrv.preview(self.params(client_id=dynamic,redirect_uri=uri)))
+        # Operator registrations keep the exact URI, port included.
+        self.bad(self.asrv.preview(self.params(redirect_uri=other)))
+        # Code stays bound to the callback used, not merely to a loopback one.
+        code=self.issue_code(self.params(client_id=dynamic,redirect_uri=other))
+        self.bad(self.exchange(code,client_id=dynamic),"invalid_grant");self.assertEqual(self.exchange(code,client_id=dynamic,redirect_uri=other).status,200)
+        # RFC 6749: unrecognized parameters are ignored; duplicates are not.
+        ok=self.asrv.preview(self.params()+"&prompt=consent&audience=");self.assertIsInstance(ok,m.AuthorizationPreview,ok)
+        self.bad(self.asrv.preview(self.params()+"&prompt=consent&prompt=none"))
+        # Omitted scope gives read access only, and only to self-registered apps.
+        raw=self.params(client_id=dynamic).replace("&scope=board%3Aread","");self.assertEqual(self.asrv.preview(raw).scopes,frozenset({"board:read"}))
+        self.bad(self.asrv.preview(self.params().replace("&scope=board%3Aread","")))
     def test_no_consent_or_csrf_bound_to_exact_request(self):
         raw=self.params();self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL),"access_denied")
         self.store.approve(self.asrv.preview(raw));self.bad(self.asrv.authorize(self.params(state="changed"),session_digest=SESSION,approval_digest=APPROVAL));self.bad(self.asrv.authorize(raw,session_digest="b"*64,approval_digest=APPROVAL));self.assertEqual(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL).status,303);self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL));self.assertEqual(self.store.execute("SELECT count(*) FROM codes")[0][0],1)

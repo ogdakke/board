@@ -7,7 +7,7 @@ priv fn decision(d:board.mcp.protocol.Decision,key:str,v:board.auth.agents.Verif
         .Reply{body,..}=>.Some(body.clone()),
         .Invoke{request,method}=>{
             if method.handler_key!="m4/list" && method.handler_key!="m4/call" {return .None}
-            let completed=match board.mcp.tools.invoke(v,rid,key,request) {
+            let completed=match provide {board.attachments.Files.Unavailable} {board.mcp.tools.invoke(v,rid,key,request)} {
                 .Result{value}=>board.mcp.protocol.complete(request,method,value),
                 .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
                 .Internal=>board.mcp.protocol.handler_failure(request,.Internal),

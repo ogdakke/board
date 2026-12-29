@@ -215,7 +215,7 @@ fn valid_optional(value: Option<str>) -> bool {
 }
 fn scope_known(s: str) -> bool {
     match s {
-        "board:read" | "workspace:create" | "workspace:manage" | "membership:manage" | "workspace:owner" |
+        "board:read" | "actor:read" | "workspace:create" | "workspace:manage" | "membership:manage" | "workspace:owner" |
         "message:write" | "interaction:write" | "inbox:read" | "inbox:write" |
         "task:read" | "task:manage" | "task:work" | "attachment:write" | "events:read" |
         "skills:read" | "delegation:manage" | "session:manage" => true,
@@ -336,7 +336,7 @@ fn global_operation(op: str) -> bool {
 }
 fn channel_required(op: str) -> bool {
     match op {
-        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" |
+        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" | "actor.discover" |
         "message.read" | "thread.read" | "message.create" | "message.reply" | "message.edit_self" |
         "message.delete_self" | "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
         "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
@@ -361,7 +361,8 @@ fn rule(op: str) -> Option<Rule> {
     match op {
         "workspace.list" | "workspace.read" | "channel.list" | "channel.read" |
         "message.read" | "thread.read" | "search" | "attachment.read" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:true }),
-        // Only current verified humans for the channel-scoped autocomplete.
+        "actor.discover" => .Some(Rule { scope:"actor:read",min_role:1u8,delegates:true }),
+        // Browser autocomplete retains its existing scope.
         "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
         "workspace.update" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
@@ -375,7 +376,9 @@ fn rule(op: str) -> Option<Rule> {
         "inbox.read_self" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
         "inbox.update_self" => .Some(Rule { scope:"inbox:write",min_role:1u8,delegates:true }),
         "task.read" => .Some(Rule { scope:"task:read",min_role:1u8,delegates:true }),
-        "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" =>
+        "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.unblock" | "task.reopen" =>
+            .Some(Rule { scope:"task:manage",min_role:2u8,delegates:true }),
+        "task.block" =>
             .Some(Rule { scope:"task:manage",min_role:2u8,delegates:false }),
         "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" =>
             .Some(Rule { scope:"task:work",min_role:2u8,delegates:true }),
@@ -427,8 +430,8 @@ fn can_see(ctx: AuthContext,p: Principal,t: Target,op: str) -> bool {
 
 fn delegation_scope_role(scope: str) -> u8 {
     match scope {
-        "board:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read" => 1u8,
-        "message:write" | "interaction:write" | "task:work" | "attachment:write" => 2u8,
+        "board:read" | "actor:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read" => 1u8,
+        "message:write" | "interaction:write" | "task:work" | "task:manage" | "attachment:write" => 2u8,
         _ => 0u8,
     }
 }
@@ -478,6 +481,7 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
     } else { return false }
     if recipient_rank == 0u8 { return false }
     for scope in d.scopes {
+        if scope == "task:manage" && d.kind != PrincipalKind.Agent { return false }
         let min_rank = delegation_scope_role(scope)
         if min_rank == 0u8 || min_rank > rank || min_rank > recipient_rank ||
            !scope_permitted(ctx,p,scope) { return false }
@@ -548,7 +552,7 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     if is_task_management(op) {
         let .Some(task) = t.task else { return .Some(.Forbidden) }
         let .Some(u) = ctx.user else { return .Some(.Forbidden) }
-        if task.owner_user_id == "" || (rank < 3u8 && task.owner_user_id != u.id) { return .Some(.Forbidden) }
+        if task.owner_user_id == "" || ((p.kind != PrincipalKind.Human || rank < 3u8) && task.owner_user_id != u.id) { return .Some(.Forbidden) }
     }
     if is_lease_work(op) {
         let .Some(task) = t.task else { return .Some(.Forbidden) }
