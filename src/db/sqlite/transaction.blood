@@ -1,0 +1,187 @@
+namespace board.db.sqlite
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    CommitUnknown,
+    Conflict,
+    CursorExpired,
+    InvalidInput,
+    Corrupt,
+}
+
+@derive(sql.Row)
+pub struct Head {
+    pub last_seq: i64,
+    pub retention_floor: i64,
+    pub last_wall_ms: i64,
+}
+
+// Linear capability confined to the transaction callback. Callers cannot
+// construct it or execute arbitrary SQL through our public API.
+pub linear struct Scope {
+    priv workspace_id: str,
+    priv transaction_id: u64,
+    priv now_ms: i64,
+    priv writable: bool,
+}
+
+pub fn workspace(scope: Scope) -> str { scope.workspace_id.clone() }
+pub fn clock_ms(scope: Scope) -> i64 { scope.now_ms }
+
+priv fn rows(id: u64, q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
+    let (s,p) = q.build(.Sqlite)?
+    match sql.Db.run(sql.TxScope.In(id), .Query,s,p.view_of(),0u64)? {
+        sql.BatchOut.Rows { rows } => move rows,
+        _ => fail sql.Error.Internal,
+    }
+}
+
+priv fn select<T: sql.Row>(scope: Scope,q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    let found = rows(scope.transaction_id,q)?
+    let result: Vec<T> = Vec.with_capacity<T>(found.items.len())
+    if found.items.len() == 0u64 { return result }
+    let columns = T.columns()
+    let map = sql.resolve_columns(columns.view_of(),found.columns.view_of())?
+    for row in found.items.view_of() { result.push(T.from_indexed(row,map.view_of())?) }
+    result
+}
+
+priv fn one<T: sql.Row>(scope: Scope,q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let result = select<T>(scope,q)?
+    if result.len() > 1u64 { fail sql.Error.Decode }
+    if result.len() == 0u64 { return .None }
+    let .Ok(item) = try result.pop() else { fail sql.Error.Internal }
+    .Some(item)
+}
+
+priv fn scalar<T: sql.FromVal>(id: u64,q: sql.Query) -> T needs { sql.Db } fails { sql.Error } {
+    let found = rows(id,q)?
+    if found.items.len()==0u64 { fail sql.Error.NotFound }
+    if found.items.len() != 1u64 || found.items[0].vals.len() != 1u64 { fail sql.Error.Decode }
+    T.from_val(found.items[0].vals[0])?
+}
+
+priv fn statement(id:u64,q:sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
+    let (s,p) = q.build(.Sqlite)?
+    match sql.Db.run(sql.TxScope.In(id), .Exec,s,p.view_of(),0u64)? {
+        sql.BatchOut.Exec { changes } => changes,
+        _ => fail sql.Error.Internal,
+    }
+}
+
+priv fn execute(scope: Scope,q: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } {
+    if !scope.writable { fail sql.Error.Usage }
+    statement(scope.transaction_id,q)?
+}
+
+priv fn check_writer(id: u64) needs { sql.Db } fails { sql.Error } {
+    if scalar<i64>(id,sql"PRAGMA foreign_keys")? != 1 { fail sql.Error.Transaction }
+    if scalar<i64>(id,sql"PRAGMA synchronous")? != 2 { fail sql.Error.Transaction }
+    if scalar<str>(id,sql"PRAGMA journal_mode")? != "wal" { fail sql.Error.Transaction }
+}
+
+pub fn configure() needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    if sql.Db.dialect() != .Sqlite { fail sql.Error.Usage }
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    let id=sql.Db.begin(.Immediate)?
+    defer { let _=(try sql.Db.rollback(id)).ok() }
+    check_writer(id)?
+}
+
+priv fn previous_clock(id: u64,ws: str) -> i64 needs { sql.Db } fails { sql.Error,Error } {
+    let workspace_wall=match try scalar<i64>(id,sql"SELECT last_wall_ms FROM stream_heads WHERE workspace_id=$ws") {
+        .Ok(v)=>v,
+        .Err(sql.Error.NotFound)=>{
+            if scalar<i64>(id,sql"SELECT count(*) FROM workspaces WHERE workspace_id=$ws")?!=0 { fail Error.Corrupt }
+            fail sql.Error.NotFound
+        },
+        .Err(e)=>fail e,
+    }
+    let global_wall=scalar<i64>(id,sql"SELECT last_wall_ms FROM auth_clock WHERE singleton=1")?
+    if workspace_wall>global_wall { workspace_wall } else { global_wall }
+}
+
+priv fn sampled_clock(id: u64, previous: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let now = scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
+    if now < 0 { fail sql.Error.Internal }
+    if previous > now { previous } else { now }
+}
+
+@inline
+pub fn read<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+    let id=sql.Db.begin(.ReadOnly)?
+    let closed = false
+    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    let now=sampled_clock(id,previous_clock(id,ws)?)?
+    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:false }
+    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    let result=body(scope)?
+    sql.Db.commit(id)?
+    closed=true
+    result
+}
+
+// No automatic mutation retry. Body failure rolls back; a failed commit is
+// separately surfaced as unknown regardless of driver's classification.
+@inline
+pub fn write<T>(ws: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+    let id=sql.Db.begin(.Immediate)?
+    let closed = false
+    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    check_writer(id)?
+    let now=sampled_clock(id,previous_clock(id,ws)?)?
+    if statement(id,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")? != 1 { fail sql.Error.Transaction }
+    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true }
+    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    let result=body(scope)?
+    if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
+    closed=true
+    result
+}
+
+@inline
+pub fn create_workspace<T>(ws: str, slug: str, display: str, body: |Scope| -> T from { body } fails E) -> T needs { sql.Db } fails { sql.Error,Error,E } {
+    let id=sql.Db.begin(.Immediate)?
+    let closed = false
+    defer { if !closed { let _=(try sql.Db.rollback(id)).ok() } }
+    check_writer(id)?
+    let now=global_clock(id)?
+    let _=statement(id,sql"INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES($ws,$slug,$display,$now)")?
+    let _=statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?
+    let scope=Scope { workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true }
+    defer { let Scope { workspace_id:_,transaction_id:_,now_ms:_,writable:_ }=move scope }
+    let result=body(scope)?
+    if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
+    closed=true
+    result
+}
+
+pub fn head(scope: Scope) -> Head needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let h=one<Head>(scope,sql"SELECT last_seq, retention_floor, last_wall_ms FROM stream_heads WHERE workspace_id=$ws")?
+    let .Some(value)=h else { fail sql.Error.NotFound }
+    value
+}
+
+// E2 binds cursor scope to durable authorization epoch. Any workspace policy
+// change (including expansions) invalidates checkpoints for this workspace.
+pub fn authorization_epoch(scope:Scope) -> i64 needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM stream_heads WHERE workspace_id=$ws")?
+}
+
+pub fn bump_authorization_epoch(scope:Scope) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"UPDATE stream_heads SET auth_epoch=auth_epoch+1 WHERE workspace_id=$ws AND auth_epoch<9223372036854775807")?)?
+}
+
+pub struct AuthorizationEpochs {
+    pub workspace:i64,
+    pub global:i64,
+}
+
+// E2 should bind both counters, rather than only the workspace counter;
+// global identity deactivation/reactivation can affect every workspace.
+pub fn auth_epochs(scope:Scope) -> AuthorizationEpochs needs { sql.Db } fails { sql.Error } {
+    AuthorizationEpochs { workspace:authorization_epoch(scope)?,global:scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM auth_clock WHERE singleton=1")? }
+}

@@ -1,0 +1,150 @@
+namespace board
+
+const D1:str="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const E1:str="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const E2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const E3:str="ccccccccccccccccccccccccccccccccccccccccccc"
+
+fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+    let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
+        for s in board.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
+        0
+    })?
+    board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> () {
+        board.db.sqlite.insert_user(scope,"alice","Alice")?
+        board.db.sqlite.insert_actor(scope,board.db.sqlite.Actor { actor_id:"a",kind:"human",user_id:.Some("alice"),handle:"alice",display_name:"Alice",avatar:.None,active:true })?
+        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:"m",user_id:"alice",role:"owner",active:true })?
+        board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential { credential_id:"ca",actor_id:"a",kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807,revoked_ms:.None,workspace_id:.None,grant_id:.None },"fixture")?
+        board.db.sqlite.insert_channel(scope,"public","public","workspace")?
+    })?
+}
+
+fn authorize(scope:board.db.sqlite.Scope) -> str needs { sql.Db } fails { sql.Error,board.events.log.Error } {
+    let .Some(a)=board.db.sqlite.auth_actor(scope,"a")? else { fail board.events.log.Error.PermissionDenied }
+    if !a.active { fail board.events.log.Error.PermissionDenied }
+    // Fixture is a trusted caller with fixed installed actor. Real caller
+    // must verify credential and C3 authorization from actual auth tables.
+    a.actor_id.clone()
+}
+
+fn visible(scope:board.db.sqlite.Scope,actor:str,id:str) needs { sql.Db } fails { sql.Error,board.events.log.Error } {
+    let .Some(m)=board.db.sqlite.message(scope,id)? else { fail board.events.log.Error.PermissionDenied }
+    if actor!="a" || m.deleted || m.channel_id!="public" { fail board.events.log.Error.PermissionDenied }
+}
+
+priv layer Fixture(id:str, event_id:str, inject:i64): board.events.log.MessageMutation needs { sql.Db } {
+    fn authorize(scope:board.db.sqlite.Scope) -> str fails { sql.Error,board.events.log.Error } {
+        if inject==1 { fail board.events.log.Error.PermissionDenied }
+        board.authorize(scope)?
+    }
+
+    fn authorize_replay(scope:board.db.sqlite.Scope,actor:str,result_ref:str) -> () fails { sql.Error,board.events.log.Error } {
+        if inject==4 { fail board.events.log.Error.PermissionDenied }
+        visible(scope,actor,result_ref)?
+    }
+
+    fn change(scope:board.db.sqlite.Scope, actor:str) -> bool fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
+        board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage { message_id:id.clone(),channel_id:"public",thread_id:id.clone(),root_id:.None,reply_to_id:.None,actor_id:actor.clone(),credential_id:"ca",grant_id:.None,on_behalf_of_user_id:.None,text:"private content" })?
+        if inject==2 { fail board.events.log.Error.Integrity }
+        board.db.sqlite.put_search(scope,id,"t70726976617465")?
+        if inject==3 { fail board.events.log.Error.Integrity }
+        true
+    }
+
+    fn new_event_id() -> str fails { board.events.log.Error } {
+        if inject==5 { fail board.events.log.Error.Integrity }
+        event_id.clone()
+    }
+}
+
+fn post(id:str,key:str,digest:str,event_id:str,inject:i64) -> board.events.log.WriteResult needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
+    provide { Fixture(id,event_id,inject) } {
+        board.events.log.mutate_message("alpha",.Created,id,.Some(board.events.log.IdempotencyKey { key:key.clone(),digest:digest.clone() }))?
+    }
+}
+
+fn replay(after:i64,limit:i64) -> board.db.sqlite.EventScan needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
+    board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> board.db.sqlite.EventScan {
+        let _=authorize(scope)?
+        board.events.log.replay_sqlite(scope,after,limit)?
+    })?
+}
+
+fn baseline() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
+    for inject in [1i64,2,3,5] {
+        let failed:Option<board.events.log.WriteResult>=try post("one","k",D1,E1,inject)
+        assert failed is .None
+        board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> () {
+            assert board.db.sqlite.message(scope,"one")? is .None
+            assert board.db.sqlite.idempotency(scope,"a","post.create","k")? is .None
+            assert board.db.sqlite.head(scope)?.last_seq==0
+        })?
+    }
+    let one=post("one","k",D1,E1,0)?
+    assert !one.replayed && one.changed && one.result_ref=="one"
+    let repeat=post("two","k",D1,E2,0)?
+    assert repeat.replayed && !repeat.changed && repeat.result_ref=="one"
+    let refused:Option<board.events.log.WriteResult>=try post("two","k",D1,E2,4)
+    assert refused is .None
+    let bad:Option<board.events.log.WriteResult>=try post("two","k",D2,E2,0)
+    assert bad is .None
+    // Event ID collision after state and projection: append fails, rollback
+    // the already allocated stream head and domain/index changes as well.
+    let collision:Option<board.events.log.WriteResult>=try post("two","k2",D2,E1,0)
+    assert collision is .None
+    board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> () {
+        assert board.db.sqlite.message(scope,"two")? is .None
+        assert board.db.sqlite.idempotency(scope,"a","post.create","k2")? is .None
+        let scan=board.db.sqlite.scan_events(scope,0,10)?
+        assert scan.scanned_through==1 && scan.events.len()==1u64
+        assert scan.events[0].event_id==E1 && scan.events[0].actor_id=="a"
+        assert scan.events[0].kind=="message.created"
+        assert scan.events[0].data_json=="{\"rootId\":\"one\",\"parentId\":null,\"version\":1}"
+    })?
+    let two=post("two","k2",D2,E2,0)?
+    assert two.changed
+    let scan=replay(0,1)?
+    assert scan.events.len()==1u64 && scan.scanned_through==1 && scan.head.last_seq==2
+    let rest=replay(1,10)?
+    assert rest.events.len()==1u64 && rest.events[0].event_id==E2 && rest.scanned_through==2
+
+    board.events.log.retain_sqlite("alpha",1)?
+    let expired=try { let _=replay(0,10)?; false } catch { board.db.sqlite.Error.CursorExpired => true, _ => false }
+    assert expired
+    let again=replay(1,10)?
+    assert again.events.len()==1u64 && again.events[0].event_id==E2
+}
+
+pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
+    provide { std.sys.Host } {
+        let args=std.os.args()
+        if args.len()!=2 { return 2 }
+        provide { sql.sqlite.Open(args[1],busy_ms:3000u64) } {
+            board.db.sqlite.configure()?
+            if args[0]=="setup" { setup()?; baseline()? }
+            else if args[0]=="idem-fail" {
+                let failed:Option<board.events.log.WriteResult>=try post("never","fail-idem",D1,E3,0)
+                assert failed is .None
+                board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> () {
+                    assert board.db.sqlite.message(scope,"never")? is .None
+                    assert board.db.sqlite.idempotency(scope,"a","post.create","fail-idem")? is .None
+                    assert board.db.sqlite.head(scope)?.last_seq==2
+                })?
+            }
+            else if args[0]=="race-a" { let _=post("three-a","race",D1,E3,0)? }
+            else if args[0]=="race-b" { let _=post("three-b","race",D1,"ddddddddddddddddddddddddddddddddddddddddddd",0)? }
+            else if args[0]=="inspect" {
+                let scan=replay(1,10)?
+                assert scan.scanned_through==3 && scan.events.len()==2u64 && scan.events[0].event_id==E2
+                board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> () {
+                    let .Some(held)=board.db.sqlite.idempotency(scope,"a","post.create","race")? else { fail board.events.log.Error.Integrity }
+                    assert held.result_ref=="three-a" || held.result_ref=="three-b"
+                    assert board.db.sqlite.message(scope,held.result_ref)? is .Some(_)
+                })?
+            } else { return 2 }
+        }
+        std.sys.Stdio.eprintln("E1 native probe pass")
+    }
+    0
+}

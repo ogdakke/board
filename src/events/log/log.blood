@@ -1,0 +1,261 @@
+namespace board.events.log
+
+// Internal E1 API. Caller supplies a trusted verifier and C3 authorization
+// inside the transaction, never a request-deserialized actor.
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidInput, PermissionDenied, DuplicateId, Integrity }
+
+@derive(Copy, Eq, Show)
+pub enum MessageOp { Created, Updated, Deleted, ReactionChanged, LabelChanged }
+
+pub struct IdempotencyKey {
+    pub key: str,
+    pub digest: str,
+}
+
+pub struct WriteResult {
+    pub result_ref: str,
+    pub replayed: bool,
+    pub changed: bool,
+}
+
+// Backend-neutral minimum facts: no body, arbitrary metadata or credentials.
+pub struct MessageFacts {
+    pub id: str,
+    pub channel_id: str,
+    pub root_id: Option<str>,
+    pub parent_id: Option<str>,
+    pub version: i64,
+    pub revision: i64,
+    pub deleted: bool,
+}
+
+pub struct ValidatedEvent {
+    priv id: str,
+    priv kind: str,
+    priv channel_id: str,
+    priv actor_id: str,
+    priv subject_id: str,
+    priv data_json: str,
+}
+
+pub fn kind(op: MessageOp) -> str {
+    match op {
+        .Created => "message.created",
+        .Updated => "message.updated",
+        .Deleted => "message.deleted",
+        .ReactionChanged => "message.reaction.changed",
+        .LabelChanged => "message.label.changed",
+    }
+}
+
+// Created post, reply and future task root all share the creation namespace.
+pub fn operation(op: MessageOp) -> str {
+    match op {
+        .Created => "post.create",
+        .Updated => "post.update",
+        .Deleted => "post.delete",
+        .ReactionChanged => "post.reaction.change",
+        .LabelChanged => "post.label.change",
+    }
+}
+
+priv fn safe_id(s: str, max: u64) -> bool {
+    let bs: [u8] = s
+    if bs.len==0u64 || bs.len>max { return false }
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8||b==46u8||b==58u8) { return false }
+    }
+    true
+}
+
+priv fn token(s: str) -> bool {
+    let bs: [u8] = s
+    if bs.len!=43u64 { return false }
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8) { return false }
+    }
+    true
+}
+
+priv fn valid_key(k: IdempotencyKey) -> bool {
+    let bs: [u8] = k.key
+    // UTF-8 count by leading byte; Blood str is validated UTF-8.
+    let chars=0u64
+    for b in bs {
+        if b==0u8 { return false }
+        if b<128u8 || b>=192u8 { chars=chars+1u64 }
+    }
+    if chars==0u64 || chars>200u64 { return false }
+    let dig:[u8]=k.digest
+    if dig.len!=64u64 { return false }
+    for b in dig { if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)) { return false } }
+    true
+}
+
+// Generated Board IDs are URL-safe strings. Restrict event identity and
+// references to safe opaque identifiers; cannot inject JSON or policy fields.
+pub fn encode_message(op: MessageOp, f: MessageFacts, actor: str, event_id: str) -> ValidatedEvent fails { Error } {
+    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(f.id,128u64) || !safe_id(f.channel_id,128u64) || f.version<1 || f.revision<1 { fail Error.InvalidInput }
+    let root=f.root_id ?? f.id.clone()
+    if !safe_id(root,128u64) { fail Error.InvalidInput }
+    let parent="null"
+    if f.parent_id is .Some(p) {
+        if !safe_id(p,128u64) || f.root_id is .None { fail Error.InvalidInput }
+        parent="\"$p\""
+    } else if f.root_id is .Some(p) {
+        // C2 direct reply stores no replyTo; semantic parent is root.
+        parent="\"$p\""
+    }
+    if op==.Created && (f.deleted || f.version!=1 || f.revision!=1) { fail Error.Integrity }
+    if op==.Deleted && !f.deleted { fail Error.Integrity }
+    if op!=.Deleted && f.deleted { fail Error.Integrity }
+    let data=match op {
+        .Created => "{\"rootId\":\"$root\",\"parentId\":$parent,\"version\":${f.version}}",
+        .Updated | .Deleted => "{\"rootId\":\"$root\",\"version\":${f.version},\"revision\":${f.revision}}",
+        .ReactionChanged | .LabelChanged => "{\"rootId\":\"$root\",\"version\":${f.version}}",
+    }
+    ValidatedEvent { id:event_id.clone(),kind:kind(op),channel_id:f.channel_id.clone(),actor_id:actor.clone(),subject_id:f.id.clone(),data_json:data }
+}
+
+// This owned record is read-only output of validation for D1/D2 adapters.
+pub struct EventRecord {
+    pub event_id: str,
+    pub kind: str,
+    pub channel_id: str,
+    pub actor_id: str,
+    pub subject_type: str,
+    pub subject_id: str,
+    pub data_json: str,
+    pub policy_ref: str,
+}
+
+pub fn record(e: ValidatedEvent) -> EventRecord {
+    EventRecord { event_id:e.id.clone(),kind:e.kind.clone(),channel_id:e.channel_id.clone(),actor_id:e.actor_id.clone(),
+        subject_type:"message",subject_id:e.subject_id.clone(),data_json:e.data_json.clone(),policy_ref:e.channel_id.clone() }
+}
+
+// The effect isolates the persistence seam; future D2 must supply its real
+// scoped transaction and native append implementation. No production default.
+pub service EventWriter {
+    fn append(event: ValidatedEvent) -> i64 fails { Error }
+}
+
+// SQLite event persistence remains exclusively D1's repository. Policy ref
+// is stable channel identity, not a grant. E2 must resolve it with current ACL.
+pub fn append_sqlite(scope: board.db.sqlite.Scope, e: ValidatedEvent) -> i64 needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+    let r=record(e)
+    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+        event_id:r.event_id.clone(),kind:r.kind.clone(),channel_id:.Some(r.channel_id.clone()),actor_id:r.actor_id.clone(),
+        subject_type:r.subject_type.clone(),subject_id:r.subject_id.clone(),data_json:r.data_json.clone(),policy_ref:r.policy_ref.clone(),
+    })?
+}
+
+priv fn facts(m: board.db.sqlite.Message) -> MessageFacts {
+    MessageFacts { id:m.message_id.clone(),channel_id:m.channel_id.clone(),root_id:m.root_id.clone(),parent_id:m.reply_to_id.clone(),version:m.version,revision:m.revision,deleted:m.deleted }
+}
+
+// A private plan captures the precondition snapshot and idempotency
+// identity. Caller MUST use the same D1 write Scope for begin/change/finish.
+// This split API avoids Blood 0.0.26's nested forwarded-block limitation.
+pub struct MessagePlan {
+    priv ws: str,
+    priv op: MessageOp,
+    priv id: str,
+    priv actor: str,
+    priv idem: Option<IdempotencyKey>,
+    priv before: Option<board.db.sqlite.Message>,
+}
+
+pub enum MessageStart {
+    Replay(WriteResult),
+    Proceed(MessagePlan),
+}
+
+// Call only after exact A2/A3 revalidation and target authorization in
+// the write Scope. A Replay is not authorized to return until caller
+// checks visibility of its immutable result_ref with current actor.
+pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,Error } {
+    if !safe_id(id,128u64) { fail Error.InvalidInput }
+    if idem is .Some(k) { if !valid_key(k) { fail Error.InvalidInput } }
+    if !safe_id(actor,256u64) { fail Error.PermissionDenied }
+    let .Some(a)=board.db.sqlite.auth_actor(scope,actor)? else { fail Error.PermissionDenied }
+    if !a.active { fail Error.PermissionDenied }
+    if idem is .Some(k) {
+        if board.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
+            if old.request_digest!=k.digest { fail Error.DuplicateId }
+            if !safe_id(old.result_ref,128u64) { fail Error.Integrity }
+            return .Replay(WriteResult { result_ref:old.result_ref.clone(),replayed:true,changed:false })
+        }
+    }
+    let before=board.db.sqlite.message(scope,id)?
+    if op==.Created {
+        if before is .Some(_) { fail Error.Integrity }
+    } else {
+        if before is .None { fail Error.Integrity }
+    }
+    .Proceed(MessagePlan { ws:board.db.sqlite.workspace(scope),op:op,id:id.clone(),actor:actor.clone(),idem:idem.clone(),before:before })
+}
+
+// Domain/projection writes have already executed in Scope. Must propagate
+// every failure, or D1 cannot roll back; never catch/swallow after writes.
+pub fn finish_message(scope:board.db.sqlite.Scope,plan:MessagePlan,changed:bool,event_id:str) -> WriteResult needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,Error } {
+    if board.db.sqlite.workspace(scope)!=plan.ws { fail Error.Integrity }
+    let .Some(after)=board.db.sqlite.message(scope,plan.id)? else { fail Error.Integrity }
+    if changed {
+        if plan.op==.Created {
+            if after.actor_id!=plan.actor { fail Error.Integrity }
+        } else if plan.before is .Some(old) {
+            if after.version<=old.version || after.channel_id!=old.channel_id || after.root_id!=old.root_id || after.reply_to_id!=old.reply_to_id || after.actor_id!=old.actor_id { fail Error.Integrity }
+            if (plan.op==.Updated || plan.op==.Deleted) && after.revision<=old.revision { fail Error.Integrity }
+        }
+        let e=encode_message(plan.op,facts(after),plan.actor,event_id)?
+        let _=append_sqlite(scope,e)?
+    } else {
+        if plan.op!=.ReactionChanged && plan.op!=.LabelChanged { fail Error.Integrity }
+        if plan.before is .Some(old) {
+            if after.version!=old.version || after.revision!=old.revision { fail Error.Integrity }
+        }
+    }
+    if plan.idem is .Some(k) {
+        board.db.sqlite.insert_idempotency(scope,plan.actor,operation(plan.op),k.key,board.db.sqlite.Idempotency { request_digest:k.digest.clone(),result_ref:plan.id.clone() })?
+    }
+    WriteResult { result_ref:plan.id.clone(),replayed:false,changed:changed }
+}
+
+// Actual effect-based transaction boundary. B2 may instead use the split
+// API within its one D1 write to preserve domain-specific failure types.
+pub service MessageMutation {
+    fn authorize(scope:board.db.sqlite.Scope) -> str fails { sql.Error,board.db.sqlite.Error,Error }
+    fn authorize_replay(scope:board.db.sqlite.Scope,actor:str,id:str) -> () fails { sql.Error,board.db.sqlite.Error,Error }
+    fn change(scope:board.db.sqlite.Scope,actor:str) -> bool fails { sql.Error,board.db.sqlite.Error,Error }
+    fn new_event_id() -> str fails { Error }
+}
+
+pub fn mutate_message(ws:str,op:MessageOp,id:str,idem:Option<IdempotencyKey>) -> WriteResult needs { sql.Db,MessageMutation } fails { sql.Error,board.db.sqlite.Error,Error } {
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> WriteResult {
+        let actor=MessageMutation.authorize(scope)?
+        match begin_message(scope,op,id,idem,actor)? {
+            .Replay(result) => {
+                MessageMutation.authorize_replay(scope,actor,result.result_ref)?
+                result
+            },
+            .Proceed(plan) => {
+                let changed=MessageMutation.change(scope,actor)?
+                let ev=if changed { MessageMutation.new_event_id()? } else { "" }
+                finish_message(scope,plan,changed,ev)?
+            },
+        }
+    })?
+}
+
+// E2 callers establish admission/current epochs inside the same read
+// Scope before scanning. The output is internal; not a client response.
+pub fn replay_sqlite(scope:board.db.sqlite.Scope,after:i64,limit:i64) -> board.db.sqlite.EventScan needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+    board.db.sqlite.scan_events(scope,after,limit)?
+}
+
+// Trusted retention worker only. Keep the floor and row deletion atomic.
+pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> () { board.db.sqlite.retain_through(scope,through)? })?
+}
