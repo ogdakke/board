@@ -24,7 +24,7 @@ priv layer Probe(c:board.api.board.Config):http.App needs {std.sys.Process,sql.D
     }
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
-        if req.route_id>=22001u32 && req.route_id<=22026u32 {
+        if board.api.board.owns(req.route_id) {
             board.api.board.handle(c,req)
         } else {board.api.admin.handle(c.admin,req)}
     }

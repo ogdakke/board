@@ -18,7 +18,7 @@ priv layer Probe(c:board.api.board.Config,access:board.attachments.BlobAccess):h
     }
     fn handle(mut req:http.Request)->http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
-        if req.route_id>=22001u32 && req.route_id<=22026u32 {return board.api.board.handle(c,req)}
+        if board.api.board.owns(req.route_id) {return board.api.board.handle(c,req)}
         if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
             return board.attachments.http.handle(.Browser(c.admin.clone()),access,req,UPLOAD_LIMIT,0u64,{=>false})
         }
