@@ -181,5 +181,53 @@ try {
   } finally {await sb?.close();await sub.close()}
 }
 
+// Stream outage: a 502 closes the stream for good, so the client probes, reconnects and refreshes once,
+// keeping the open draft. Then access_lost stops the stream, and a snooze ending reads the inbox again.
+{
+  const outage=await makeFixture();
+  let ob;
+  const until=async(check,ms=15000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error("timed out waiting for the live stream");await new Promise(r=>setTimeout(r,50))}};
+  const paths=()=>outage.recorded.map(r=>r.path);
+  const threads=()=>paths().filter(p=>p==="/fixture/w1/threads").length;
+  const inboxes=()=>paths().filter(p=>p.startsWith("/fixture/w1/me/inbox")).length;
+  try {
+    ob=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
+    const page=await (await ob.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(outage.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build").waitFor();
+    await until(()=>outage.stream.count()>=1);
+    await page.getByRole("button",{name:"New thread"}).click();
+    const composer=page.getByRole("textbox",{name:"Start a thread"});
+    await composer.fill("Draft kept through the outage");
+    const opened=outage.stream.count(),seen=threads();
+    outage.stream.refuse(502);outage.stream.end();
+    await page.waitForTimeout(5000);
+    outage.stream.refuse(0);
+    await until(()=>outage.stream.count()>opened);
+    await until(()=>threads()>seen);
+    await page.waitForTimeout(800);
+    assert.equal(threads()-seen,1,"one refresh after the reconnect");
+    assert.equal((await composer.textContent()).trim(),"Draft kept through the outage","the open draft is untouched");
+    assert.equal(await page.getByRole("alert").count(),0,"no error is shown for the outage");
+    // access_lost: the stream stops for good and does not reconnect.
+    const before=outage.stream.count();
+    outage.stream.send("event: closed\ndata: {\"reason\":\"access_lost\"}\n\n");
+    await page.waitForTimeout(2500);
+    assert.equal(outage.stream.count(),before,"access_lost does not reconnect");
+    // Snooze: the inbox reads again just after the snoozed item's time, with no event.
+    await page.reload();
+    await until(()=>outage.stream.count()>before);
+    outage.setSnooze(new Date(Date.now()+2000).toISOString());
+    await page.getByRole("link",{name:"Inbox",exact:true}).click();
+    await page.getByRole("button",{name:"Snoozed",exact:true}).click();
+    await page.getByRole("button",{name:"Snoozed",exact:true,pressed:true}).waitFor();
+    const read=inboxes();
+    await until(()=>inboxes()>read,8000);
+    assert.deepEqual(errors,[],"no page errors during the outage");
+    console.log("PASS: stream outage: a 502 reconnects once, refreshes once, keeps the draft and shows no error; access_lost does not reconnect; the inbox reads again when a snooze ends.");
+  } finally {outage.setSnooze(null);await ob?.close();await outage.close()}
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
