@@ -1,0 +1,135 @@
+namespace board.api.board
+
+priv fn subjects(s:board.db.sqlite.Scope,v:std.json.Value)->Vec<board.db.sqlite.BoardGrantPrincipal> needs {sql.Db} fails {Error,sql.Error} {
+    let .List{items}=v else {fail Error.InvalidRequest}
+    if items.len()==0u64||items.len()>32u64 {fail Error.InvalidRequest}
+    let out:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
+    for i in 0u64..items.len() {
+        let row=items.get(i)
+        let kind=required(row,"kind")?
+        let key=match kind {
+            "user"=>{validate(row,["kind","userId"],[])?;required(row,"userId")?},
+            "app"=>{validate(row,["kind","app"],[])?;board.db.sqlite.board_app_key(s,required(row,"app")?)? ?? fail Error.InvalidRequest},
+            "everyone"|"all-users"|"all-apps"=>{validate(row,["kind"],[])?;""},
+            _=>fail Error.InvalidRequest,
+        }
+        if ((kind=="user"||kind=="app")&&key=="")||key.len()>200u64 {fail Error.InvalidRequest}
+        if has_subject(out,kind,key) {continue}
+        out.push(board.db.sqlite.BoardGrantPrincipal{kind,principal_key:key})
+    }
+    out
+}
+priv fn has_subject(xs:Vec<board.db.sqlite.BoardGrantPrincipal>,kind:str,key:str)->bool {
+    for p in xs {if p.kind==kind&&p.principal_key==key {return true}};false
+}
+priv fn written_rules(v:std.json.Value)->Vec<board.db.sqlite.BoardGrantRule> fails {Error} {
+    let .Object{keys,values}=v else {fail Error.InvalidRequest}
+    if keys.len()>64u64 {fail Error.InvalidRequest}
+    let out:Vec<board.db.sqlite.BoardGrantRule>=[]
+    for i in 0u64..keys.len() {
+        let pat=keys.get(i)
+        if !board.auth.policy.can_valid_pattern(pat) {fail Error.InvalidRequest}
+        let x=values.get(i)
+        let raw=0i64
+        if x.as_str()==.Some("all") {raw=64i64}
+        else {
+            let .List{items}=x else {fail Error.InvalidRequest}
+            if items.len()>8u64 {fail Error.InvalidRequest}
+            for j in 0u64..items.len() {let v=items.get(j).as_str()??fail Error.InvalidRequest;let bit=board.auth.policy.can_verb(v);if bit<0i64 {fail Error.InvalidRequest};raw=raw|bit}
+        }
+        out.push(board.db.sqlite.BoardGrantRule{pattern:pat.clone(),written:raw,permissions:if raw==64i64 {63i64} else {board.auth.policy.can_expand(raw)}})
+    }
+    out
+}
+priv fn grant_view(mut w:std.json.Writer,s:board.db.sqlite.Scope,g:board.db.sqlite.BoardGrant) needs {sql.Db} fails {Error,sql.Error} {
+    w.begin_object();w.field_str("id",g.grant_id);w.key("principals");w.begin_array()
+    let capped=false
+    for p in g.principals {
+        w.begin_object();w.field_str("kind",p.kind)
+        if p.kind=="user" {w.field_str("userId",p.principal_key);w.field_null("email");capped=true}
+        if p.kind=="all-users"||p.kind=="everyone" {capped=true}
+        if p.kind=="app" {w.field_str("clientId",board.db.sqlite.board_client_id(s,p.principal_key)?);w.field_null("name")}
+        w.end_object()
+    }
+    w.end_array();w.key("can");w.begin_object()
+    for r in g.can {
+        w.key(r.pattern)
+        if r.written==64i64 {w.str("all")}
+        else {w.begin_array();for v in ["label","manage","post","react","read","sync"] {if (r.written & board.auth.policy.can_verb(v))!=0i64 {w.str(v)}};w.end_array()}
+    }
+    w.end_object();w.field_bool("capped",capped)
+    if g.updated_by_actor_id is .Some(by) {w.field_str("by",by)} else {w.field_null("by")}
+    if g.updated_ms is .Some(at) {w.field_str("at",timestamp(at)?)} else {w.field_null("at")}
+    w.end_object()
+}
+priv fn board_grants_response(p:board.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error,board.auth.trust.Error} {
+    let route=req.route_id
+    if route==LIST_BOARD_GRANTS {
+        let _=query(req,[],[])?
+        return board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->http.Response {
+            let ctx=board.workspaces.browser_context(s,p,rid)?
+            let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
+            let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+            if m.role!="owner"&&(m.role!="admin"||(board.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)==0i64) {fail board.workspaces.Error.Forbidden}
+            let rows=board.db.sqlite.list_board_grants(s)?
+            let w=std.json.Writer.new();w.begin_object();w.key("grants");w.begin_array();for g in rows {grant_view(mut w,s,g)?};w.end_array();w.end_object();reply(200u16,w.finish())
+        })?
+    }
+    let id=if route==CREATE_BOARD_GRANT {board.auth.trust.new_token()?} else {path_arg(req,1u64,256u64)?}
+    let allowed:Vec<str>=match route {CREATE_BOARD_GRANT=>["principals","can","lockMeOut"],UPDATE_BOARD_GRANT=>["add","remove","can","lockMeOut"],REVOKE_BOARD_GRANT=>["lockMeOut"],_=>fail Error.InvalidRequest}
+    let v=body(req,allowed,[],131072u64)?
+    let lockout=if (try v.get("lockMeOut")) is .Ok(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
+    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->http.Response {
+        let ctx=board.workspaces.browser_context(s,p,rid)?
+        let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        if m.role!="admin"&&m.role!="owner" {fail board.workspaces.Error.Forbidden}
+        let before=board.db.sqlite.list_board_grants(s)?
+        let old:Option<board.db.sqlite.BoardGrant>=.None
+        let after:Vec<board.db.sqlite.BoardGrant>=[]
+        for g in before {if g.grant_id==id {old=.Some(g.clone())} else {after.push(g.clone())}}
+        if route!=CREATE_BOARD_GRANT {
+            let .Some(prior)=old else {
+                if m.role=="owner"||(board.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)!=0i64 {
+                    if route==REVOKE_BOARD_GRANT {return reply(200u16,"{\"revoked\":false}")}
+                    fail sql.Error.NotFound
+                }
+                fail board.workspaces.Error.Forbidden
+            }
+            if !board.auth.governance.may_change(ws,p.user_id,m.role,before,after,old,.None,true) {fail board.workspaces.Error.Forbidden}
+        }
+        if route==REVOKE_BOARD_GRANT {
+            check_change(ws,p.user_id,m.role,before,after,old,.None,lockout)?
+            if !board.db.sqlite.remove_board_grant(s,id)? {fail sql.Error.NotFound}
+            return reply(200u16,"{\"revoked\":true}")
+        }
+        let principals:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
+        let rules:Vec<board.db.sqlite.BoardGrantRule>=[]
+        let widened=route==CREATE_BOARD_GRANT
+        if old is .Some(prior) {
+            principals=prior.principals.clone();rules=prior.can.clone()
+            let add=(try v.get("add")).ok();let remove=(try v.get("remove")).ok()
+            if add.is_none()&&remove.is_none()&&!(try v.get("can")).is_ok() {fail Error.InvalidRequest}
+            if remove is .Some(r) {for x in subjects(s,r)? {
+                if !has_subject(principals,x.kind,x.principal_key) {fail Error.InvalidRequest}
+                let kept:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
+                for prev in principals {if prev.kind!=x.kind||prev.principal_key!=x.principal_key {kept.push(prev.clone())}}
+                principals=kept
+            }}
+            if add is .Some(a) {widened=true;for x in subjects(s,a)? {if !has_subject(principals,x.kind,x.principal_key) {principals.push(x.clone())}}}
+        } else {principals=subjects(s,(try v.get("principals")).ok()??fail Error.InvalidRequest)?;if !(try v.get("can")).is_ok() {fail Error.InvalidRequest}}
+        if (try v.get("can")) is .Ok(c) {widened=true;rules=written_rules(c)?}
+        if principals.len()==0u64||principals.len()>32u64 {fail Error.InvalidRequest}
+        let next=board.db.sqlite.BoardGrant{grant_id:id.clone(),principals,can:rules,updated_by_actor_id:.Some(p.actor_id.clone()),updated_ms:.Some(board.db.sqlite.clock_ms(s))}
+        after.push(next.clone())
+        check_change(ws,p.user_id,m.role,before,after,old,if widened {.Some(next.clone())} else {.None},lockout)?
+        board.db.sqlite.store_board_grant(s,next,route==CREATE_BOARD_GRANT,p.actor_id)?
+        let w=std.json.Writer.new();w.begin_object();w.key("grant");grant_view(mut w,s,next)?;w.end_object();reply(200u16,w.finish())
+    })?
+}
+
+priv fn check_change(ws:str,uid:str,role:str,before:Vec<board.db.sqlite.BoardGrant>,after:Vec<board.db.sqlite.BoardGrant>,old:Option<board.db.sqlite.BoardGrant>,next:Option<board.db.sqlite.BoardGrant>,go_ahead:bool) fails {Error,board.workspaces.Error} {
+    if board.auth.governance.may_change(ws,uid,role,before,after,old,next,go_ahead) {return ()}
+    if !go_ahead&&board.auth.governance.may_change(ws,uid,role,before,after,old,next,true) {fail Error.GrantLockout}
+    fail board.workspaces.Error.Forbidden
+}

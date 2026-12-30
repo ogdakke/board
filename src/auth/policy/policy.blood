@@ -62,6 +62,7 @@ pub struct AuthContext {
     pub membership: Option<Membership>,
     pub service: Option<ServiceIdentity>,
     pub grant: Option<Grant>,
+    pub board_access: BoardAccess,
     pub allow_workspace_create: bool,
 }
 
@@ -326,6 +327,7 @@ fn channel_visible(ctx: AuthContext, p: Principal, ws: str, id: Option<str>, cha
         if g.workspace_id != ws { return false }
         if can_resolve(g.can,ch.path,ch.id,CAN_ALL)==0i64 {return false}
     }
+    if board_can_at(ctx.board_access,ws,ch.path)==0i64 {return false}
     if ch.visibility == "workspace" { return true }
     if ch.visibility != "restricted" { return false }
     if p.kind == PrincipalKind.Service { return has(ch.explicit_services,p.actor_id) }
@@ -420,12 +422,14 @@ fn can_see(ctx: AuthContext,p: Principal,t: Target,op: str) -> bool {
         let .Some(g) = ctx.grant else { return false }
         if g.workspace_id != ws { return false }
     }
+    if ctx.board_access.workspace_id!=ws||!ctx.board_access.admitted {return false}
     if channel_required(op) && t.channel_id.is_none() { return false }
     if object_required(op) && t.object_id.is_none() { return false }
     if !channel_visible(ctx,p,ws,t.channel_id,t.channel) { return false }
     for r in t.references {
         if !r.exists || !r.visible || r.object_id == "" || r.workspace_id != ws ||
            !channel_visible(ctx,p,ws,r.channel_id,r.channel) { return false }
+        if r.channel is .Some(ch) {if (board_can_at(ctx.board_access,ws,ch.path) & CAN_READ)==0i64 {return false}}
         if ctx.grant is .Some(g) {
             if r.channel is .Some(ch) {
                 if (can_resolve(g.can,ch.path,ch.id,CAN_ALL) & CAN_READ)==0i64 {return false}
@@ -595,14 +599,13 @@ fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthErr
     if p.kind != PrincipalKind.Human && !r.delegates { return .Some(.Forbidden) }
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
-    if ctx.grant is .Some(g) {
-        if t.channel is .Some(ch) {
-            let actual=can_resolve(g.can,ch.path,ch.id,CAN_ALL)
-            let required=operation_mask(op)
-            if required<0i64||(actual & required)!=required {
-                if (actual & CAN_READ)==0i64 {return .Some(.NotFound)}
-                return .Some(.Forbidden)
-            }
+    if t.channel is .Some(ch) {
+        let access=board_can_at(ctx.board_access,ch.workspace_id,ch.path)
+        if ctx.grant is .Some(g) {access=access & can_resolve(g.can,ch.path,ch.id,CAN_ALL)}
+        let required=operation_mask(op)
+        if required<0i64||(access & required)!=required {
+            if (access & CAN_READ)==0i64 {return .Some(.NotFound)}
+            return .Some(.Forbidden)
         }
     }
     extra_permission(ctx,p,t,op,rank)

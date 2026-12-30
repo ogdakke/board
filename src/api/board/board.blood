@@ -7,7 +7,7 @@ pub struct Config {
     pub cursor_key:str,
 }
 
-priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
+priv enum Error { InvalidRequest, GrantLockout, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
 priv enum Header { Missing, Invalid, Value{value:str} }
 priv fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
@@ -348,6 +348,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
     match req.route_id {
+        LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT=>board_grants_response(p,ws,rid,req)?,
         LIST_CHANNELS=>{
             let qs=query(req,["prefix","limit","after"],[])?
             let filter=q(qs,"prefix") ?? ""
@@ -581,6 +582,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
         board.tasks.Error.Corrupt=>err(500u16,"internal"),
         Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.GrantLockout=>err(409u16,"grant_lockout"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),

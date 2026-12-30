@@ -68,6 +68,7 @@ pub fn browser_context(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princip
         .Some(m)=>.Some(board.auth.policy.Membership{id:m.membership_id.clone(),user_id:m.user_id.clone(),workspace_id:ws,role:m.role.clone(),active:m.active}),
         .None=>.None,
     }
+    let member=match membership {.Some(m)=>m.active,.None=>false}
     board.auth.policy.AuthContext {
         available:true, transaction_id:std.json.encode(board.db.sqlite.scope_transaction_id(scope)),request_id:request_id.clone(),now:board.db.sqlite.clock_ms(scope),
         expected_audience:verified.audience.clone(),transport:board.auth.policy.Transport.Browser,
@@ -81,7 +82,7 @@ pub fn browser_context(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princip
             audience:verified.audience.clone(),scopes:scopes,expires_at:verified.expires_ms,revoked:false,
         }),
         user:.Some(board.auth.policy.User{id:verified.user_id.clone(),active:true}),
-        membership:membership,service:.None,grant:.None,allow_workspace_create:false,
+        membership:membership,service:.None,grant:.None,board_access:board.auth.governance.load(scope,"user",verified.user_id,member)?,allow_workspace_create:false,
     }
 }
 
@@ -173,7 +174,9 @@ pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:s
     if !valid_path(path) { fail Error.InvalidPath }
     if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
     board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
-        let _=authorize_workspace(scope,p,request_id,"channel.create")?
+        let ctx=browser_context(scope,p,request_id)?
+        let _=consume(ctx,"channel.create",workspace_target(scope)?)?
+        if (board.auth.policy.board_can_at(ctx.board_access,ws,path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
         if board.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
         board.db.sqlite.insert_channel(scope,id,path,"workspace")?
         let .Some(row)=board.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
@@ -187,6 +190,14 @@ pub fn rename_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,old_
         let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
         if old_path==new_path { return a.channel }
         if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
+        let ctx=browser_context(scope,p,request_id)?
+        let .Some(member)=ctx.membership else {fail Error.Forbidden}
+        if (board.auth.policy.board_can_at(ctx.board_access,ws,new_path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        try {board.auth.governance.carry_rename(scope,p.user_id,p.actor_id,member.role,old_path,new_path)?} catch {
+            board.auth.governance.RenameFailure.Reach=>fail Error.Forbidden,
+            board.auth.governance.RenameFailure.Nested|board.auth.governance.RenameFailure.Destination|board.auth.governance.RenameFailure.Occupied|board.auth.governance.RenameFailure.Full=>fail board.db.sqlite.Error.Conflict,
+            _=>?,
+        }
         if !board.db.sqlite.rename_channel(scope,a.channel.channel_id,old_path,new_path)? { fail Error.AuthUnavailable }
         let .Some(row)=board.db.sqlite.channel(scope,a.channel.channel_id)? else { fail Error.AuthUnavailable }
         row

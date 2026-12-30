@@ -1,0 +1,32 @@
+namespace board.db.sqlite
+
+// Match only the caller's own verified ID, its verified group, and everyone.
+// Rows for an empty named grant have null can fields: it can admit an app
+// without itself granting a channel action. PK/covering index limits reads.
+@derive(sql.Row)
+pub struct MatchedBoardRule {pub level:i64,pub pattern:Option<str>,pub permissions:Option<i64>}
+pub fn matched_board_rules(s:Scope,kind:str,key:str)->Vec<MatchedBoardRule> needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    let group=if kind=="user" {"all-users"} else if kind=="app" {"all-apps"} else {return []}
+    select<MatchedBoardRule>(s,sql"SELECT m.level,r.pattern,r.permissions FROM (SELECT p.workspace_id,p.grant_id,MAX(CASE WHEN p.kind=$kind THEN 3 WHEN p.kind=$group THEN 2 ELSE 1 END) AS level FROM board_grant_principals p WHERE p.workspace_id=$ws AND ((p.kind=$kind AND p.principal_key=$key) OR p.kind=$group OR p.kind='everyone') GROUP BY p.workspace_id,p.grant_id) m LEFT JOIN board_grant_can r ON r.workspace_id=m.workspace_id AND r.grant_id=m.grant_id ORDER BY m.grant_id,r.pattern")?
+}
+@derive(sql.Row)
+priv struct BoardPrincipalKey {v:str}
+// Installed DCR app IDs round-trip through the actual bound actor, never a
+// display handle or a foreign client's ID. Local workload IDs stay opaque.
+pub fn board_app_key(s:Scope,input:str)->Option<str> needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    let d=one<BoardPrincipalKey>(s,sql"SELECT c.actor_id AS v FROM mcp_oauth_clients c JOIN delegations d ON d.actor_id=c.actor_id AND d.workspace_id=$ws WHERE c.client_id=$input AND substr(c.client_id,1,5)='dcr1-' AND length(c.client_id)>128 AND length(c.client_id)<=2048 LIMIT 1")?
+    if d is .Some(row) {return .Some(row.v.clone())}
+    let local=one<BoardPrincipalKey>(s,sql"SELECT d.actor_id AS v FROM delegations d JOIN actors a ON a.actor_id=d.actor_id WHERE d.workspace_id=$ws AND d.actor_id=$input AND a.kind IN ('agent','service') LIMIT 1")?
+    if local is .Some(row) {return .Some(row.v.clone())};.None
+}
+pub fn board_client_id(s:Scope,actor:str)->str needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    let c=one<BoardPrincipalKey>(s,sql"SELECT c.client_id AS v FROM mcp_oauth_clients c JOIN delegations d ON d.actor_id=c.actor_id AND d.workspace_id=$ws WHERE c.actor_id=$actor AND substr(c.client_id,1,5)='dcr1-' AND length(c.client_id)>128 AND length(c.client_id)<=2048 ORDER BY c.client_id LIMIT 1")?
+    if c is .Some(row) {return row.v.clone()};actor.clone()
+}
+pub fn has_other_descendant(s:Scope,path:str,exclude:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s);let prefix="${path}/"
+    scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM (SELECT 1 FROM channels WHERE workspace_id=$ws AND path<>$exclude AND substr(path,1,length($prefix))=$prefix LIMIT 1) x")?>0i64
+}
