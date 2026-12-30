@@ -52,6 +52,9 @@ pub struct OidcConfig {
     pub cursor_key: std.Redacted<str>,
     pub provider_root: str,
     pub mcp_enabled: bool,
+    // Set when people sign in on this computer instead of with Google.
+    pub sign_in_key: Option<std.Redacted<str>> = .None,
+    pub owner_name: str = "Owner",
 }
 @derive(Copy)
 pub struct UploadConfig {
@@ -107,7 +110,7 @@ pub enum LoadResult {
 priv struct Field {
     key: str, env: str, low: u64, high: u64,
 }
-priv const FIELDS: [Field; 30] = [
+priv const FIELDS: [Field; 31] = [
     Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
@@ -135,15 +138,16 @@ priv const FIELDS: [Field; 30] = [
     Field { key: "upload.max_concurrent", env: "BOARD_UPLOAD_MAX_CONCURRENT", low: 1, high: 128 },
     Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
     Field { key: "auth.provider", env: "BOARD_AUTH_PROVIDER", low: 0, high: 0 },
+    Field { key: "auth.local_owner_name", env: "BOARD_LOCAL_OWNER_NAME", low: 0, high: 0 },
     Field { key: "auth.provider_root", env: "BOARD_AUTH_PROVIDER_ROOT", low: 0, high: 0 },
     Field { key: "auth.mcp_enabled", env: "BOARD_MCP_ENABLED", low: 0, high: 0 },
     Field { key: "runtime.web_root", env: "BOARD_WEB_ROOT", low: 0, high: 0 },
 ]
 
-priv const SECRET_NAMES: [str; 8] = [
+priv const SECRET_NAMES: [str; 9] = [
     "BOARD_DB_URL", "BOARD_S3_ACCESS_KEY_ID", "BOARD_S3_SECRET_ACCESS_KEY",
     "BOARD_S3_SESSION_TOKEN", "BOARD_GOOGLE_CLIENT_SECRET", "BOARD_AUTH_SESSION_KEY",
-    "BOARD_AUTH_CURSOR_KEY", "BOARD_OIDC_PROVIDERS",
+    "BOARD_AUTH_CURSOR_KEY", "BOARD_LOCAL_SIGN_IN_KEY", "BOARD_OIDC_PROVIDERS",
 ]
 priv const TABLES: [str; 6] = ["server", "runtime", "database", "storage", "auth", "upload"]
 priv const MAX_FILE_BYTES: u64 = 65536
@@ -162,8 +166,8 @@ priv fn canonical_key(key: str) -> str {
     if key=="BOARD_LOCAL_WORKSPACE" {return "auth.local_workspace"}
     if key=="BOARD_LOCAL_CREDENTIAL_FILE" {return "auth.local_credential_file"}
     for f in FIELDS { if f.env == key { return f.key.clone() } }
-    let secret_keys: [str;8] = ["database.url","storage.s3_access_key_id","storage.s3_secret_access_key","storage.s3_session_token","auth.google_client_secret","auth.session_key","auth.cursor_key","auth.oidc_providers"]
-    for i in 0u64..8u64 {
+    let secret_keys: [str;9] = ["database.url","storage.s3_access_key_id","storage.s3_secret_access_key","storage.s3_session_token","auth.google_client_secret","auth.session_key","auth.cursor_key","auth.local_sign_in_key","auth.oidc_providers"]
+    for i in 0u64..9u64 {
         if key == SECRET_NAMES[i] || key == std.text.concat(SECRET_NAMES[i],"_FILE") { return secret_keys[i].clone() }
     }
     "BOARD_*"
@@ -465,32 +469,52 @@ priv fn upload_config(m: Map<str,str>, request_cap: u64) -> UploadConfig fails {
         operation_timeout_seconds: number(m,"storage.operation_timeout_seconds",60)?,
     }
 }
-priv fn oidc_config(m: Map<str,str>, e: Map<str,str>, cwd: str) -> OidcConfig needs { std.sys.Fs } fails { ConfigError } {
-    let _ = enum_value(m,"auth.provider","google",["google","oidc"])?
-    let registry=secret(e,cwd,"BOARD_OIDC_PROVIDERS",false)?
-    let clients:Vec<OidcClient>=Vec.new()
-    if m.lookup_str("auth.google_client_id").is_some() || registry.is_none() {
-        let client_id=required(m,"auth.google_client_id")?
-        let client_secret=require_secret(e,cwd,"BOARD_GOOGLE_CLIENT_SECRET")?
-        clients.push(OidcClient {id:"google",issuer:"https://accounts.google.com",client_id,client_secret:std.Redacted.new(client_secret)})
-    } else {reject_secret(e,"BOARD_GOOGLE_CLIENT_SECRET")?}
-    if registry is .Some(raw) {
-        let key="auth.oidc_providers"
-        let entries=try {std.json.decode<Vec<OidcEntry>>(raw)?} catch {_=>fail err("CONFIG_INVALID",key)}
-        if entries.len()==0u64 || entries.len()>32u64 {fail err("CONFIG_INVALID",key)}
-        for entry in entries.view_of() {
-            let id:[u8]=entry.id
-            if id.len==0u64 || id.len>40u64 || id[0]<97u8 || id[0]>122u8 {fail err("CONFIG_INVALID",key)}
-            for b in id {if !(b>=97u8&&b<=122u8 || b>=48u8&&b<=57u8 || b==45u8) {fail err("CONFIG_INVALID",key)}}
-            let normalized=parse_origin(entry.issuer,key,false,.None,false)?
-            if !entry.issuer.starts_with("https://") || entry.issuer.ends_with("/") || entry.issuer.len>2048u64 ||
-                (normalized!=entry.issuer && normalized!="${entry.issuer}/") || entry.issuer.contains("%") ||
-                (entry.id=="google")!=(entry.issuer=="https://accounts.google.com") {fail err("CONFIG_INVALID",key)}
-            for existing in clients.view_of() {if existing.id==entry.id || existing.issuer==entry.issuer {fail err("CONFIG_CONFLICT",key)}}
-            let client_id=nonempty(entry.client_id,key)?
-            let client_secret=nonempty(entry.client_secret,key)?
-            if client_id.len>1024u64 {fail err("CONFIG_INVALID",key)}
-            clients.push(OidcClient {id:entry.id.clone(),issuer:entry.issuer.clone(),client_id,client_secret:std.Redacted.new(client_secret)})
+priv fn oidc_config(m: Map<str,str>, e: Map<str,str>, cwd: str, s: ServerConfig, db: DatabaseConfig) -> OidcConfig needs { std.sys.Fs } fails { ConfigError } {
+    // `local` is the only mode that needs no Google or OIDC settings: it
+    // signs people in on this computer with an empty provider list.
+    let local = enum_value(m,"auth.provider","google",["google","oidc","local"])? == "local"
+    let sign_in_key: Option<std.Redacted<str>> = .None
+    let owner_name = "Owner"
+    let clients: Vec<OidcClient> = Vec.new()
+    if local {
+        // Whoever holds the key is the owner, so it never leaves this computer.
+        if s.bind != std.sys.Ipv4Addr.LOCALHOST || !std.text.starts_with(s.public_url,"http://127.0.0.1:") { fail err("CONFIG_CONFLICT","auth.provider") }
+        if !(db is DatabaseConfig.Sqlite { .. }) { fail err("CONFIG_CONFLICT","auth.provider") }
+        reject(m,"auth.google_client_id")?
+        reject_secret(e,"BOARD_GOOGLE_CLIENT_SECRET")?
+        reject_secret(e,"BOARD_OIDC_PROVIDERS")?
+        let key = require_secret(e,cwd,"BOARD_LOCAL_SIGN_IN_KEY")?
+        if !valid_auth_key(key) { fail err("CONFIG_INVALID","auth.local_sign_in_key") }
+        sign_in_key = .Some(std.Redacted.new(key))
+        owner_name = value(m,"auth.local_owner_name","Owner")
+        if owner_name.len > 128u64 { fail err("CONFIG_INVALID","auth.local_owner_name") }
+    } else {
+        reject(m,"auth.local_owner_name")?
+        reject_secret(e,"BOARD_LOCAL_SIGN_IN_KEY")?
+        let registry=secret(e,cwd,"BOARD_OIDC_PROVIDERS",false)?
+        if m.lookup_str("auth.google_client_id").is_some() || registry.is_none() {
+            let client_id=required(m,"auth.google_client_id")?
+            let client_secret=require_secret(e,cwd,"BOARD_GOOGLE_CLIENT_SECRET")?
+            clients.push(OidcClient {id:"google",issuer:"https://accounts.google.com",client_id,client_secret:std.Redacted.new(client_secret)})
+        } else {reject_secret(e,"BOARD_GOOGLE_CLIENT_SECRET")?}
+        if registry is .Some(raw) {
+            let key="auth.oidc_providers"
+            let entries=try {std.json.decode<Vec<OidcEntry>>(raw)?} catch {_=>fail err("CONFIG_INVALID",key)}
+            if entries.len()==0u64 || entries.len()>32u64 {fail err("CONFIG_INVALID",key)}
+            for entry in entries.view_of() {
+                let id:[u8]=entry.id
+                if id.len==0u64 || id.len>40u64 || id[0]<97u8 || id[0]>122u8 {fail err("CONFIG_INVALID",key)}
+                for b in id {if !(b>=97u8&&b<=122u8 || b>=48u8&&b<=57u8 || b==45u8) {fail err("CONFIG_INVALID",key)}}
+                let normalized=parse_origin(entry.issuer,key,false,.None,false)?
+                if !entry.issuer.starts_with("https://") || entry.issuer.ends_with("/") || entry.issuer.len>2048u64 ||
+                    (normalized!=entry.issuer && normalized!="${entry.issuer}/") || entry.issuer.contains("%") ||
+                    (entry.id=="google")!=(entry.issuer=="https://accounts.google.com") {fail err("CONFIG_INVALID",key)}
+                for existing in clients.view_of() {if existing.id==entry.id || existing.issuer==entry.issuer {fail err("CONFIG_CONFLICT",key)}}
+                let client_id=nonempty(entry.client_id,key)?
+                let client_secret=nonempty(entry.client_secret,key)?
+                if client_id.len>1024u64 {fail err("CONFIG_INVALID",key)}
+                clients.push(OidcClient {id:entry.id.clone(),issuer:entry.issuer.clone(),client_id,client_secret:std.Redacted.new(client_secret)})
+            }
         }
     }
     let session_key = require_secret(e,cwd,"BOARD_AUTH_SESSION_KEY")?
@@ -502,7 +526,7 @@ priv fn oidc_config(m: Map<str,str>, e: Map<str,str>, cwd: str) -> OidcConfig ne
     let provider_root = value(m,"auth.provider_root","/opt/board/providers")
     if !std.path.is_abs(provider_root) || std.path.normalize(provider_root)!=provider_root || provider_root=="/" { fail err("CONFIG_INVALID","auth.provider_root") }
     let mcp_enabled=enum_value(m,"auth.mcp_enabled","false",["false","true"])?=="true"
-    OidcConfig { mcp_enabled,clients, session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key), provider_root }
+    OidcConfig { mcp_enabled, clients, session_key: std.Redacted.new(session_key), cursor_key: std.Redacted.new(cursor_key), provider_root, sign_in_key, owner_name }
 }
 priv struct ParsedArgs { command: Command, path: Option<str> }
 priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
@@ -571,7 +595,7 @@ priv fn load_impl(argv: Vec<str>, entries: Vec<std.sys.EnvEntryBytes>, cwd: str)
     let s = server(m)?
     let storage = storage_config(m,env,cwd,dir,mode,database)?
     let uploads = upload_config(m,s.max_request_bytes)?
-    let oidc = oidc_config(m,env,cwd)?
+    let oidc = oidc_config(m,env,cwd,s,database)?
     if oidc.mcp_enabled && s.request_timeout_seconds<25u64 {fail err("CONFIG_CONFLICT","server.request_timeout_seconds")}
     let web_root:Option<str>=if m.lookup_str("runtime.web_root") is .Some(path) {
         if !std.path.is_abs(path) || std.path.normalize(path)!=path || path=="/" { fail err("CONFIG_INVALID","runtime.web_root") }
@@ -611,7 +635,12 @@ pub fn redacted_summary(c: ValidatedConfig) -> str {
     if c.storage is .Some(s) {
         if s is StorageConfig.Local { .. } { result.push("storage=local\n") } else { result.push("storage=s3\n") }
     }
-    if c.oidc is .Some(g) { if g.clients.len()==1u64 && g.clients[0].id=="google" {result.push("auth=google; secrets=<REDACTED>\n")} else {result.push("auth=oidc; secrets=<REDACTED>\n")};if g.mcp_enabled {result.push("mcp=enabled\n")} }
+    if c.oidc is .Some(g) {
+        if g.sign_in_key.is_some() { result.push("auth=local; secrets=<REDACTED>\n") }
+        else if g.clients.len()==1u64 && g.clients[0].id=="google" { result.push("auth=google; secrets=<REDACTED>\n") }
+        else { result.push("auth=oidc; secrets=<REDACTED>\n") }
+        if g.mcp_enabled { result.push("mcp=enabled\n") }
+    }
     if c.server is .Some(s) {
         result.push("port=")
         std.text.push_u64(mut result,s.port.to_u64())

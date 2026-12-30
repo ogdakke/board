@@ -1,0 +1,183 @@
+namespace board.auth.policy
+
+// What a caller says it may do at most, channel by channel: `x-board-can`.
+// Whoever holds a credential for someone else (a sandbox's proxy) sends it.
+// It only ever takes away: every operation still needs its own rule as well.
+pub const PERMISSIONS:[str;6]=["read","post","react","label","sync","manage"]
+// One rule. `path` is empty for every channel; `below` takes its subtree too.
+pub struct CanRule {pub path:str,pub below:bool,pub gives:Vec<str>}
+// Most specific first: channels, then subtrees from the longest, then `*`.
+pub struct Can {pub rules:Vec<CanRule>}
+priv const CAN_BYTES:u64=4000u64
+priv const CAN_RULES:u64=64u64
+
+priv fn slice(bs:[u8]) -> Option<str> {(try std.text.from_utf8_slice(bs)).ok()}
+priv fn trimmed(s:str) -> str {std.text.trim(s)}
+// A permission that addresses a message by ID also reads it.
+priv fn expanded(names:Vec<str>) -> Option<Vec<str>> {
+    let has_all=false;let reads=false
+    for n in names {
+        if !known(n) {return .None}
+        if n=="manage" {has_all=true}
+        if n=="react" || n=="label" || n=="sync" {reads=true}
+    }
+    let out:Vec<str>=[]
+    for p in PERMISSIONS {if has_all || has(names,p) || (reads && p=="read") {out.push(p.clone())}}
+    .Some(out)
+}
+priv fn known(name:str) -> bool {for p in PERMISSIONS {if p==name {return true}};false}
+priv fn before(a:CanRule,b:CanRule) -> bool {
+    if a.path=="" || b.path=="" {return b.path=="" && a.path!=""}
+    if a.below!=b.below {return !a.below}
+    a.path.len()>b.path.len()
+}
+// `dev/=read,post;ci/=read`. None for one that doesn't parse, which a caller
+// is told: read as anything else it could give more than was meant.
+pub fn parse_can(text:str,valid_path:|str|->bool) -> Option<Can> {
+    if text.len()>CAN_BYTES {return .None}
+    let rules:Vec<CanRule>=[]
+    for raw in std.text.split(text,";") {
+        let entry=trimmed(raw)
+        if entry=="" {continue}
+        let at=(try std.text.find(entry,"=")).ok() ?? return .None
+        let bs:[u8]=entry
+        let pattern=trimmed(slice(bs[..at]) ?? return .None)
+        let list=trimmed(slice(bs[at+1u64..]) ?? return .None)
+        let ps:[u8]=pattern
+        let below=ps.len>1u64 && ps[ps.len-1u64]==47u8
+        let path=if pattern=="*" {""} else if below {slice(ps[..ps.len-1u64]) ?? return .None} else {pattern.clone()}
+        if pattern!="*" && !valid_path(path) {return .None}
+        for r in rules {if r.path==path && r.below==below {return .None}}
+        let names:Vec<str>=[]
+        if list=="all" {names.push("manage")}
+        else if list!="" {for n in std.text.split(list,",") {names.push(trimmed(n))}}
+        if rules.len()>=CAN_RULES {return .None}
+        rules.push(CanRule{path,below,gives:expanded(names) ?? return .None})
+    }
+    if rules.len()==0u64 {return .None}
+    let ordered:Vec<CanRule>=[]
+    let used:Vec<bool>=[]
+    for _ in rules {used.push(false)}
+    for _ in rules {
+        let best:Option<u64>=.None
+        for i in 0u64..rules.len() {
+            if used[i] {continue}
+            if best is .Some(b) {if before(rules[i],rules[b]) {best=.Some(i)}} else {best=.Some(i)}
+        }
+        if best is .Some(b) {used[b]=true;ordered.push(rules[b].clone())}
+    }
+    .Some(Can{rules:ordered})
+}
+priv fn covers(r:CanRule,path:str) -> bool {
+    r.path=="" || r.path==path || (r.below && std.text.starts_with(path,"${r.path}/"))
+}
+pub fn can_gives(c:Can,permission:str,path:str) -> bool {
+    for r in c.rules {if covers(r,path) {return has(r.gives,permission)}}
+    false
+}
+// In every channel, those not made yet included.
+priv fn can_everywhere(c:Can,permission:str) -> bool {
+    let star=false
+    for r in c.rules {
+        if !has(r.gives,permission) {return false}
+        if r.path=="" {star=true}
+    }
+    star
+}
+// What the next less specific rule gives where rule `i` decides.
+priv fn above(c:Can,i:u64) -> Vec<str> {
+    for j in i+1u64..c.rules.len() {
+        if c.rules[j].path=="" || (c.rules[j].below && covers(c.rules[j],c.rules[i].path)) {return c.rules[j].gives.clone()}
+    }
+    []
+}
+
+pub struct PermissionsAt {pub pattern:str,pub permissions:Vec<str>}
+// What the caller may do, pattern by pattern, with `*` first. Display only.
+pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
+    let all=wire_permissions(ctx)
+    let .Some(c)=ctx.can else {return if all.len()>0u64 {[PermissionsAt{pattern:"*",permissions:all}]} else {[]}}
+    let out:Vec<PermissionsAt>=[]
+    for star in [true,false] {
+        for i in 0u64..c.rules.len() {
+            let r=c.rules[i]
+            if (r.path=="")!=star {continue}
+            let gives:Vec<str>=[];let parent:Vec<str>=[]
+            let up=above(c,i)
+            for p in all {if has(r.gives,p) {gives.push(p.clone())};if has(up,p) {parent.push(p.clone())}}
+            // One that says what the rule above it says adds nothing.
+            if gives==parent {continue}
+            out.push(PermissionsAt{pattern:if r.path=="" {"*"} else if r.below {"${r.path}/"} else {r.path.clone()},permissions:gives})
+        }
+    }
+    out
+}
+
+// The operation's permission in Vercel Board's words. An operation this does
+// not know is refused to a narrowed caller, never let through.
+priv enum Needs {Nothing,Read,One(str),Owned,Everywhere}
+priv fn needs(op:str) -> Needs {
+    match op {
+        // These say what the workspace holds; each channel's own content is
+        // decided where it is read.
+        "workspace.list" | "workspace.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
+        "skills.read" | "inbox.read_self" | "inbox.update_self" | "session.revoke_self" => .Nothing,
+        "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" => .Read,
+        "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
+        "attachment.upload" | "attachment.delete_self" => .One("post"),
+        "reaction.write" => .One("react"),
+        "label.write" | "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" => .One("label"),
+        "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" => .Owned,
+        "message.moderate" | "channel.create" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
+        _ => .Everywhere,
+    }
+}
+priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
+    let .Some(c)=ctx.can else {return .None}
+    let at=if t.channel is .Some(ch) {ch.path.clone()} else {(t.path ?? "").clone()}
+    // What a write points at has to be readable too: a refusal to say so
+    // would tell the caller what is there.
+    for r in t.references {if r.channel is .Some(ch) {if !can_gives(c,"read",ch.path) {return .Some(.NotFound)}}}
+    match needs(op) {
+        .Nothing=>.None,
+        .Everywhere=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
+        _=>{
+            if at=="" {return .Some(.Forbidden)}
+            let reads=can_gives(c,"read",at)
+            let ok=match needs(op) {
+                .One(p)=>can_gives(c,p,at),
+                .Owned=>can_gives(c,"manage",at) || can_gives(c,"post",at) || can_gives(c,"label",at),
+                _=>reads,
+            }
+            if ok {.None} else if !reads && t.object_id.is_some() || needs(op) is .Read {.Some(.NotFound)} else {.Some(.Forbidden)}
+        },
+    }
+}
+priv fn may_manage(ctx:AuthContext,t:Target) -> bool {
+    let .Some(c)=ctx.can else {return true}
+    if t.channel is .Some(ch) {can_gives(c,"manage",ch.path)} else {false}
+}
+
+// Who a permit is given to: the principal, or the profile it acts as.
+priv fn acting(p:Principal) -> str {(p.acts_as ?? p.actor_id).clone()}
+pub fn owned(ctx:AuthContext,actor:str) -> bool {if ctx.principal is .Some(p) {owns(p,.Some(actor.clone()))} else {false}}
+// Whether `actor` is the caller's own. A principal's profiles are all its own;
+// a profile's are itself and the profiles under it.
+priv fn owns(p:Principal,actor:Option<str>) -> bool {
+    let .Some(a)=actor else {return false}
+    let me=acting(p)
+    a==me || std.text.starts_with(a,if p.acts_as is .Some(_) {"$me/"} else {"$me+"})
+}
+// Whether the caller has the permission in the channel, or for `x/` anywhere
+// in the subtree.
+pub fn can_reach(c:Can,permission:str,channel:str) -> bool {
+    if !std.text.ends_with(channel,"/") {return can_gives(c,permission,channel)}
+    let base=std.text.strip_suffix(channel,"/") ?? return false
+    if can_gives(c,permission,base) || can_gives(c,permission,"${channel}0") {return true}
+    for r in c.rules {if std.text.starts_with(r.path,channel) && has(r.gives,permission) {return true}}
+    false
+}
+// Whether a task for `actor` is the caller's to claim: its own, or for a
+// profile, one for a profile under it.
+pub fn takes(ctx:AuthContext,actor:str) -> bool {if ctx.principal is .Some(p) {may_take(p,actor)} else {false}}
+priv fn may_take(p:Principal,actor:str) -> bool {actor==acting(p) || (p.acts_as.is_some() && owns(p,.Some(actor.clone())))}

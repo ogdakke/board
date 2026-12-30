@@ -1,0 +1,77 @@
+namespace board.auth.tokens
+
+// Personal access tokens: one person, one workspace, chosen in the browser.
+// They sign in to the board API only. A token never makes or lists tokens,
+// changes members or grants, or outlives its person's membership or role.
+@derive(Copy,Eq,Show)
+pub enum Error { InvalidInput, NotFound, Forbidden, TooMany }
+
+pub const PREFIX:str="pbt_"
+priv const day_ms:i64=86400000
+priv const max_days:i64=365
+priv const max_active:i64=50
+
+pub struct Issued {pub credential_id:str,pub token:str,pub expires_ms:i64}
+
+priv fn valid_name(name:str)->bool {
+    if name.len()==0u64 || name.len()>100u64 || name.trim()!=name {return false}
+    let bs:[u8]=name
+    for b in bs {if b<32u8 || b==127u8 {return false}}
+    true
+}
+priv fn browser_only(p:board.auth.accounts.Principal) fails {Error} {
+    if p.token_workspace is .Some(_) {fail Error.Forbidden}
+}
+// The secret behind a presented bearer value, or nothing for any other kind.
+pub fn secret(bearer:str)->Option<str> {
+    if !std.text.starts_with(bearer,PREFIX) {return .None}
+    let bs:[u8]=bearer
+    let s=std.text.from_utf8_slice(bs[PREFIX.len()..bs.len()]) ?? return .None
+    .Some(s.clone())
+}
+
+pub fn issue(p:board.auth.accounts.Principal,rid:str,ws:str,audience:str,name:str,read_only:bool,days:i64)->Issued needs {sql.Db,board.auth.trust.Native}
+    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    browser_only(p)?
+    if !valid_name(name) || days<1i64 || days>max_days {fail Error.InvalidInput}
+    let token=board.auth.trust.new_token()?
+    let cid=board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    let scopes=if read_only {board.auth.accounts.TOKEN_READ_SCOPES} else {board.auth.accounts.TOKEN_FULL_SCOPES}
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(p),.None,|scope:board.db.sqlite.Scope|->Issued {
+        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        if board.db.sqlite.active_personal_tokens(scope,p.actor_id)?>=max_active {fail Error.TooMany}
+        let expiry=board.db.sqlite.clock_ms(scope)+days*day_ms
+        board.db.sqlite.insert_personal_token(scope,board.db.sqlite.Credential{credential_id:cid.clone(),actor_id:p.actor_id.clone(),kind:"local-cli",audience:audience.clone(),
+            scopes_json:scopes,expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.None},digest,name)?
+        Issued{credential_id:cid.clone(),token:"${PREFIX}${token}",expires_ms:expiry}
+    })?
+}
+
+pub fn list(p:board.auth.accounts.Principal,rid:str,ws:str)->Vec<board.db.sqlite.PersonalToken> needs {sql.Db}
+    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    browser_only(p)?
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Vec<board.db.sqlite.PersonalToken> {
+        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        board.db.sqlite.personal_tokens(scope,p.actor_id)?
+    })?
+}
+
+pub fn revoke(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db}
+    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    browser_only(p)?
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(p),.Some(id.clone()),|scope:board.db.sqlite.Scope| {
+        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        if !board.db.sqlite.personal_token_owned(scope,id,p.actor_id)? {fail Error.NotFound}
+        if !board.db.sqlite.revoke_credential(scope,id,p.actor_id)? {fail Error.NotFound}
+    })?
+}
+
+test "a bearer value is a personal token only with its prefix" {
+    assert secret("pbt_abc")==.Some("abc")
+    assert secret("abc") is .None
+    assert secret("") is .None
+    assert valid_name("laptop CLI")
+    assert !valid_name(" laptop")
+    assert !valid_name("a\nb")
+}

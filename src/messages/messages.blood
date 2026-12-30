@@ -52,6 +52,7 @@ pub struct MessageView {
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
     pub deleted:bool,
+    pub no_sync:bool,
     pub revision:i64,
     pub version:i64,
 }
@@ -196,10 +197,10 @@ priv fn link_staged(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
 
 // Resolve actual root and exact parent in the current write Scope. A3 binds
 // both references, not just a user-supplied parent or channel string.
-priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     match target {
         .Channel(path)=>{
-            let a=board.workspaces.authorize_channel(scope,p,request_id,path,"message.create")?
+            let a=board.workspaces.open_channel(scope,p,request_id,path,"message.create")?
             PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
         },
         .Reply{parent_id,after:_}=>{
@@ -224,6 +225,7 @@ priv fn digest(target:PostTarget,text:str,extra:Extras) -> str needs {board.auth
     }
     if extra.attachments.len()>0u64 {fields.push("attachments/v1");for id in extra.attachments {fields.push(id.clone())}}
     if extra.labels.len()>0u64 {fields.push("labels/v1");for l in extra.labels {fields.push(l.key.clone());fields.push(l.value.clone())}}
+    if extra.no_sync {fields.push("noSync/v1")}
     board.auth.trust.sha256(std.json.encode(fields))?
 }
 
@@ -284,6 +286,7 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
                 message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
                 actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone(),
             })?
+            if extra.no_sync {board.db.sqlite.insert_unsynced(scope,id)?}
             attach_all(scope,p,request_id,b,id,ids)?
             if extra.labels.len()>0u64 {label_posted(scope,board.workspaces.browser_context(scope,p,request_id)?,message_target(scope,board.workspaces.browser_context(scope,p,request_id)?,find_message(scope,id)?)?,id,b.actor.actor_id,extra.labels)?}
             board.db.sqlite.put_search(scope,id)?
@@ -299,16 +302,16 @@ priv fn authorize_change(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princ
     let m=find_message(scope,id)?
     // Compare only exact verified actor, never the displayed author or user.
     let ctx=board.workspaces.browser_context(scope,p,request_id)?
-    let .Some(principal)=ctx.principal else {fail Error.Corrupt}
-    let op=if m.actor_id==principal.actor_id {
+    let op=if board.auth.policy.owned(ctx,m.actor_id) {
         if deleting {"message.delete_self"} else {"message.edit_self"}
     } else {"message.moderate"}
     board.workspaces.consume(ctx,op,message_target(scope,ctx,m)?)?
 }
 
 priv fn revision_check(m:board.db.sqlite.Message,rev:Option<i64>) -> i64 fails {Error} {
-    if m.deleted {fail Error.MessageDeleted}
+    // Read before a delete, a write learns that it changed since.
     if rev is .Some(r) {if r!=m.revision {fail Error.RevisionConflict}}
+    if m.deleted {fail Error.MessageDeleted}
     m.revision
 }
 
@@ -329,7 +332,7 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
         let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
         try {board.tasks.after_root_edit(scope,id,a.actor_id,p.user_id)?} catch {
                 board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
-                board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+                board.tasks.Error.NotOwner | board.tasks.Error.InvalidFrom | board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
                 _=>?,
             }
         let result=board.events.log.finish_message(scope,plan,true,event_id)?
@@ -346,7 +349,7 @@ pub fn delete(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,revis
         let r=revision_check(find_message(scope,id)?,revision)?
             try {board.tasks.before_root_delete(scope,id,a.actor_id)?} catch {
                 board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
-                board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+                board.tasks.Error.NotOwner | board.tasks.Error.InvalidFrom | board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
                 _=>?,
             }
             if !board.db.sqlite.tombstone_message(scope,id,r)? {fail Error.RevisionConflict}
@@ -391,11 +394,22 @@ priv fn reaction_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,bud
     result
 }
 
+// Whose access an actor has: a person's own, a profile's person, or whoever
+// an agent was given its grant by. A service answers for itself.
+priv fn principal_of(scope:board.db.sqlite.Scope,a:board.db.sqlite.Actor,on_behalf:Option<str>) -> Option<str> needs {sql.Db} fails {sql.Error} {
+    if on_behalf is .Some(uid) {
+        return if board.db.sqlite.delegated_human_actor(scope,uid)? is .Some(h) {.Some(h.actor_id.clone())} else {.None}
+    }
+    .Some(board.auth.accounts.principal_id(a.actor_id))
+}
+priv fn actor_view(a:board.db.sqlite.Actor) -> ActorView {
+    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true}
+}
 priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
     let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),no_sync:board.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -598,7 +612,7 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,filt
         let _=board.workspaces.authorize_workspace(scope,p,request_id,"search")?
         let criteria=search_criteria(scope,p.actor_id,filter)?
         if !criteria.subtree {if criteria.path is .Some(ch) {let _=board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?}}
-        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}
+        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:board.workspaces.reach(p)}
         let key=match before {
             .Some(k)=>{
                 if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
@@ -654,7 +668,7 @@ pub fn active_search_threads(p:board.auth.accounts.Principal,request_id:str,ws:s
             .Cursor(seq)=>seq,
         }
         let through=check_active_position(scope,after)?
-        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}
+        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:board.workspaces.reach(p)}
         let rows=board.db.sqlite.active_search_summaries(scope,viewer,criteria,after,through,limit)?
         let summaries:Vec<ThreadSummary>=[]
         let remaining=reaction_budget()
@@ -678,7 +692,7 @@ pub fn active_search_threads(p:board.auth.accounts.Principal,request_id:str,ws:s
 }
 // Authorization is derived from the exact reply target (including root and
 // nested parent). Typing is allowed by the same permission as a real reply.
-pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error,board.auth.trust.Error} {
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->board.typing.Entry {
         let b=bind_post(scope,p,rid,.Reply{parent_id:id.clone(),after:.None},"")?
         let root=b.root_id ?? fail Error.Corrupt

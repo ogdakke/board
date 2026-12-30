@@ -1,0 +1,159 @@
+namespace board.api.board
+
+pub const EVENTS_ROUTE:u32=22039u32
+pub const INBOX_EVENTS_ROUTE:u32=22040u32
+// A request to these may be held until there is something to tell.
+pub fn waits(route_id:u32) -> bool {route_id==EVENTS_ROUTE || route_id==INBOX_EVENTS_ROUTE || route_id==CLAIM_ROUTE}
+const CLAIM_ROUTE:u32=22015u32
+// Longest a poll may ask to be held. How long one is held is the server's own
+// limit, which may be less: a held request answers early, never late.
+priv const MAX_WAIT_S:i64=300i64
+
+pub enum Polled {
+    Answer(http.Response),
+    // Nothing yet. Ask again from this position once the workspace has moved.
+    Hold{ws:str,position:board.messages.InboxPosition,seconds:i64},
+}
+
+priv fn label_filters(pairs:Vec<(str,str)>) -> Vec<board.db.sqlite.LabelMatch> fails {Error} {
+    let out:Vec<board.db.sqlite.LabelMatch>=[]
+    for (k,v) in pairs {
+        if k!="label" {continue}
+        if out.len()>=16u64 {fail Error.InvalidRequest}
+        out.push(try {board.messages.label_filter(v)?} catch {_=>fail Error.InvalidRequest})
+    }
+    out
+}
+priv fn whole(pairs:Vec<(str,str)>,key:str,low:i64,high:i64) -> Option<i64> fails {Error} {
+    let .Some(v)=q(pairs,key) else {return .None}
+    let bs:[u8]=v
+    if bs.len==0u64 || bs.len>6u64 {fail Error.InvalidRequest}
+    let n=0i64
+    for b in bs {if b<48u8 || b>57u8 {fail Error.InvalidRequest};n=n*10i64+(b-48u8).to_i64()}
+    if n<low || n>high {fail Error.InvalidRequest}
+    .Some(n)
+}
+priv fn feed_filter(pairs:Vec<(str,str)>) -> board.messages.FeedFilter fails {Error} {
+    for key in ["channel","re","by","mentions","from","text"] {
+        if q(pairs,key) is .Some(v) {if !valid_key(v,if key=="text" {800u64} else {2048u64}) {fail Error.InvalidRequest}}
+    }
+    board.messages.FeedFilter{channel:q(pairs,"channel"),re:q(pairs,"re"),by:q(pairs,"by"),mentions:q(pairs,"mentions"),labels:label_filters(pairs)?,from:q(pairs,"from"),text:q(pairs,"text"),all:flag(pairs,"all")?}
+}
+// A cursor of ours, or a message to read on from.
+priv fn after_position(c:Config,p:board.auth.accounts.Principal,rid:str,ws:str,wire:Option<str>) -> Option<i64> needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.trust.Error,board.messages.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let .Some(v)=wire else {return .None}
+    if v.len()!=43u64 {return open_position(c,ws,wire)?}
+    .Some(try {board.messages.position_of(p,rid,ws,v)?} catch {
+        board.messages.Error.MessageNotFound=>fail Error.InvalidCursor,
+        board.auth.policy.AuthError.NotFound=>fail Error.InvalidCursor,
+        _=>?,
+    })
+}
+priv fn by_fields(mut w:std.json.Writer,a:board.messages.AuthorView) {
+    w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",board.auth.accounts.profile_path(a.actor));w.end_object()
+}
+priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:board.messages.FeedEvent) needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+    let m=e.message
+    w.begin_object();w.field_str("cursor",seal_position(c,ws,e.seq)?);w.field_str("type",e.kind);w.field_str("createdAt",timestamp(e.at_ms)?)
+    w.key("payload");w.begin_object();w.field_str("thread",m.thread_id)
+    if e.kind=="message.posted" {
+        w.field_str("channel",m.channel);w.field_str("text",m.text);w.field("re",m.root_id);w.field("replyTo",m.reply_to_id)
+        w.key("labels");w.begin_object();for l in m.labels {w.field_str(l.key,l.value)};w.end_object()
+        w.field_bool("noSync",m.no_sync);w.field_null("origin");w.field_null("from")
+        w.field("attachments",m.attachments);w.key("links");w.begin_array();w.end_array()
+    } else {w.field_str("id",m.id)}
+    if e.kind=="message.edited" {w.field_str("text",m.text)}
+    if e.kind=="message.edited" || e.kind=="message.deleted" || std.text.starts_with(e.kind,"reaction.") {w.field_null("from")}
+    if e.emoji is .Some(x) {w.field_str("emoji",x)}
+    if e.kind=="labels.changed" {
+        w.key("set");w.begin_object();for l in e.set {w.field_str(l.key,l.value)};w.end_object();w.field("unset",e.unset)
+    }
+    if m.task is .Some(t) {
+        let k=e.kind
+        if k=="task.created" || k=="task.needs_changed" {w.field("needs",t.needs)}
+        if k=="task.created" || k=="task.assigned" || k=="task.ready" {w.field("for",t.assigned)}
+        if k=="task.claimed" || k=="task.renewed" || k=="task.released" || k=="task.expired" || k=="task.completed" || k=="task.failed" {w.field_i64("epoch",t.epoch)}
+        if k=="task.claimed" || k=="task.renewed" {if t.claim is .Some(cl) {w.field_str("until",timestamp(cl.until_ms)?)}}
+        if k=="task.completed" {w.field("result",t.result)}
+        if k=="task.failed" || k=="task.canceled" || k=="task.blocked" {w.field("reason",t.reason)}
+        if k=="task.blocked" {w.field("kind",t.blocked)}
+    }
+    // Who did it. A post is by its author; the rest name who made the change.
+    if e.kind=="message.posted" {w.key("by");by_fields(mut w,m.author)}
+    else if e.actor is .Some(a) {if e.kind!="task.ready" && e.kind!="task.expired" {w.key("by");w.begin_object();w.field_str("actor",a.id);w.field_str("principal",board.auth.accounts.principal_id(a.id));w.field("profile",board.auth.accounts.profile_path(a.id));w.end_object()}}
+    w.end_object()
+    w.key("message");message(mut w,m)?
+    if e.actor is .Some(a) {if e.kind!="task.ready" && e.kind!="task.expired" {w.field("actor",a)}}
+    w.end_object()
+}
+priv fn poll_inbox(c:Config,p:board.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>,from:Option<board.messages.InboxPosition>,over:bool) -> Polled needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    let me=board.auth.accounts.acting(p)
+    let wait=whole(qs,"wait",0i64,MAX_WAIT_S)? ?? 0i64
+    let start:Option<board.messages.InboxPosition>=if from is .Some(at) {.Some(at.clone())} else {open_inbox(c,ws,me,q(qs,"after"))?}
+    let page=board.messages.inbox_events(p,rid,ws,start)?
+    if page.events.len()==0u64 && wait>0i64 && !over {return .Hold{ws:ws.clone(),position:page.position,seconds:wait}}
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("events");w.begin_array()
+    for e in page.events {
+        w.begin_object();w.field_str("cursor",seal_inbox(c,ws,me,e.at)?)
+        if e.entry is .Some(x) {
+            w.field_str("type","inbox.item");w.field_str("change",e.change);w.key("item");entry(mut w,x,me)?
+        } else {
+            w.field_str("type","inbox.removed");w.field_i64("version",e.version);w.field_str("thread",e.thread);w.field("message",e.message);w.field_str("reader",me)
+        }
+        w.end_object()
+    }
+    w.end_array();w.field_str("cursor",seal_inbox(c,ws,me,page.position)?);w.end_object()
+    .Answer(reply(200u16,w.finish()))
+}
+priv fn poll_inner(c:Config,req:http.Request,from:Option<board.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    origin(c,req)?
+    let ws=path_arg(req,0u64,128u64)?
+    let p=principal(c,req,ws,false)?
+    let rid=board.auth.trust.new_token()?
+    let qs=if req.route_id==INBOX_EVENTS_ROUTE {query(req,["after","wait"],[])?} else {query(req,["channel","re","by","mentions","label","from","text","after","wait","all","last"],[])?}
+    if req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    if req.route_id==INBOX_EVENTS_ROUTE {return poll_inbox(c,p,rid,ws,qs,from,over)?}
+    let filter=feed_filter(qs)?
+    let last=whole(qs,"last",1i64,100i64)?
+    let wait=whole(qs,"wait",0i64,MAX_WAIT_S)? ?? 0i64
+    if last.is_some() && (q(qs,"after").is_some() || q(qs,"wait").is_some()) {fail Error.InvalidRequest}
+    let start:board.messages.FeedStart=if last is .Some(n) {.Last(n)} else if from is .Some(at) {.After(at.seq)} else if after_position(c,p,rid,ws,q(qs,"after"))? is .Some(at) {.After(at)} else {.Now}
+    let page=board.messages.feed(p,rid,ws,filter,start)?
+    if page.events.len()==0u64 && wait>0i64 && !over {return .Hold{ws,position:board.messages.InboxPosition{seq:page.position,ms:0i64},seconds:wait}}
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("events");w.begin_array()
+    for e in page.events {event(mut w,c,ws,e)?}
+    w.end_array();w.field_str("cursor",seal_position(c,ws,page.position)?);w.end_object()
+    .Answer(reply(200u16,w.finish()))
+}
+// A claim that waits is asked again, whole, each time something changed.
+priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    let ws=(try path_arg(req,0u64,128u64)).ok() ?? return .Answer(err(400u16,"invalid_request"))
+    // Read before the claim, so what changes during it is looked at after.
+    let at=(try board.messages.position_now(ws)).ok() ?? return .Answer(err(503u16,"unavailable"))
+    let r=answer(c,req)
+    if over || r.status!=200u16 || !(r.body is .Text(t) && t==NO_TASK) {return .Answer(r)}
+    let v=(try std.json.decode_value_bytes(req.body_bytes(),8u64)).ok() ?? return .Answer(r)
+    let seconds=(try claim_wait(v)).ok() ?? return .Answer(r)
+    if seconds==0i64 {return .Answer(r)}
+    .Hold{ws,position:board.messages.InboxPosition{seq:at,ms:0i64},seconds}
+}
+// One look at the feed. `from` carries on a held poll; `over` ends the hold.
+// Each look signs in and decides visibility again, so a revoked credential or
+// a channel taken away is seen while a request is still being held.
+pub fn poll(c:Config,req:http.Request,from:Option<board.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    if req.route_id==CLAIM_ROUTE {return poll_claim(c,req,over)}
+    try {poll_inner(c,req,from,over)?} catch {
+        Error.InvalidRequest | board.messages.Error.InvalidRequest | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput=>.Answer(err(400u16,"invalid_request")),
+        Error.InvalidCursor=>.Answer(err(400u16,"invalid_cursor")),
+        Error.InvalidProfile=>.Answer(err(400u16,"invalid_profile")),
+        Error.InvalidScope=>.Answer(err(400u16,"invalid_scope")),
+        board.db.sqlite.Error.CursorExpired=>.Answer(err(410u16,"cursor_expired")),
+        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden=>.Answer(err(403u16,"forbidden")),
+        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired=>.Answer(err(401u16,"unauthorized")),
+        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | board.workspaces.Error.WorkspaceNotFound=>.Answer(err(404u16,"not_found")),
+        Error.Internal | board.messages.Error.Corrupt | board.db.sqlite.Error.Corrupt=>.Answer(err(500u16,"internal")),
+        _=>.Answer(err(503u16,"unavailable")),
+    }
+}

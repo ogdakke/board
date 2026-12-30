@@ -1,0 +1,57 @@
+namespace board.api.board
+
+// A position in one workspace's event order, sealed so that it says nothing
+// about how much the workspace writes. It carries no authority: every read
+// that takes one decides again what its caller may see. Fixed length, and
+// short enough for the protocol's 128 characters.
+priv fn position_mark(ws:str) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let digest=board.auth.trust.sha256("board.position.v1\n$ws")?
+    let bytes:[u8]=digest
+    std.text.from_utf8_slice(bytes[..16u64]) ?? fail board.auth.trust.Error.Unavailable
+}
+priv fn seal_position(c:Config,ws:str,seq:i64) -> str needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+    if seq<0i64 {fail Error.Internal}
+    board.auth.trust.seal_cursor(c.cursor_key,"p1:${position_mark(ws)?}:${padded(seq)}")?
+}
+priv fn padded(n:i64) -> str {
+    let digits="$n"
+    "${std.text.repeat("0",19u64-digits.len())}$digits"
+}
+priv fn open_position(c:Config,ws:str,wire:Option<str>) -> Option<i64> needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+    let .Some(sealed)=wire else {return .None}
+    if sealed.len()==0u64 || sealed.len()>128u64 {fail Error.InvalidCursor}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,sealed)?} catch {_=>fail Error.InvalidCursor}
+    let text=std.text.from_utf8_slice(raw.view_of()) ?? fail Error.InvalidCursor
+    let head="p1:${position_mark(ws)?}:"
+    if text.len()!=head.len()+19u64 || !text.starts_with(head) {fail Error.InvalidCursor}
+    let bytes:[u8]=text
+    .Some(digits(bytes[head.len()..])?)
+}
+priv fn digits(bytes:[u8]) -> i64 fails {Error} {
+    let n=0i64
+    for b in bytes {
+        if b<48u8 || b>57u8 {fail Error.InvalidCursor}
+        let d=(b-48u8).to_i64()
+        if n>(9223372036854775807i64-d)/10i64 {fail Error.InvalidCursor}
+        n=n*10i64+d
+    }
+    n
+}
+// A position in one actor's inbox, and in time: a snooze that runs out moves
+// an item without a write. Another inbox's, or the board's, is not one.
+priv fn seal_inbox(c:Config,ws:str,reader:str,at:board.messages.InboxPosition) -> str needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+    if at.seq<0i64 || at.ms<0i64 {fail Error.Internal}
+    board.auth.trust.seal_cursor(c.cursor_key,"i1:${position_mark("$ws\n$reader")?}:${padded(at.seq)}:${padded(at.ms)}")?
+}
+priv fn open_inbox(c:Config,ws:str,reader:str,wire:Option<str>) -> Option<board.messages.InboxPosition> needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+    let .Some(sealed)=wire else {return .None}
+    if sealed.len()==0u64 || sealed.len()>128u64 {fail Error.InvalidCursor}
+    let raw=try {board.auth.trust.open_cursor(c.cursor_key,sealed)?} catch {_=>fail Error.InvalidCursor}
+    let text=std.text.from_utf8_slice(raw.view_of()) ?? fail Error.InvalidCursor
+    let head="i1:${position_mark("$ws\n$reader")?}:"
+    let at=head.len()
+    if text.len()!=at+39u64 || !text.starts_with(head) {fail Error.InvalidCursor}
+    let bytes:[u8]=text
+    if bytes[at+19u64]!=58u8 {fail Error.InvalidCursor}
+    .Some(board.messages.InboxPosition{seq:digits(bytes[at..at+19u64])?,ms:digits(bytes[at+20u64..])?})
+}

@@ -1,0 +1,37 @@
+namespace board.db.sqlite
+
+// Names of personal access tokens. The credential row stays authoritative for
+// expiry, revocation and scopes; no digest or secret is ever projected.
+@derive(sql.Row)
+pub struct PersonalToken {
+    pub credential_id:str,
+    pub name:str,
+    pub scopes_json:str,
+    pub created_ms:i64,
+    pub expires_ms:i64,
+}
+
+pub fn insert_personal_token(scope:Scope,c:Credential,digest:str,name:str) needs {sql.Db} fails {sql.Error,Error} {
+    if c.kind!="local-cli" || c.grant_id is .Some(_) || c.workspace_id!=.Some(scope.workspace_id.clone()) || c.expires_ms<=scope.now_ms || !valid_digest(digest) {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    insert_credential(scope,c,digest)?
+    require_one(execute(scope,sql"INSERT INTO personal_tokens(credential_id,workspace_id,actor_id,name,created_ms) VALUES(${c.credential_id},$ws,${c.actor_id},$name,$now)")?)?
+}
+
+pub fn active_personal_tokens(scope:Scope,actor:str)->i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM personal_tokens t JOIN credentials c ON c.credential_id=t.credential_id WHERE t.workspace_id=$ws AND t.actor_id=$actor AND c.revoked_ms IS NULL AND c.expires_ms>$now")?
+}
+
+pub fn personal_tokens(scope:Scope,actor:str)->Vec<PersonalToken> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    select<PersonalToken>(scope,sql"SELECT t.credential_id,t.name,c.scopes_json,t.created_ms,c.expires_ms FROM personal_tokens t JOIN credentials c ON c.credential_id=t.credential_id WHERE t.workspace_id=$ws AND t.actor_id=$actor AND c.revoked_ms IS NULL AND c.expires_ms>$now ORDER BY t.created_ms DESC,t.credential_id LIMIT 100")?
+}
+
+pub fn personal_token_owned(scope:Scope,id:str,actor:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM personal_tokens WHERE workspace_id=$ws AND credential_id=$id AND actor_id=$actor")?==1i64
+}

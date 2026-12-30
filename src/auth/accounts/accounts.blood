@@ -53,6 +53,13 @@ priv const bootstrap_ms: i64 = 1800000
 priv const audience_suffix: str = "/board"
 priv const browser_scopes: str = "[\"board:read\",\"actor:read\",\"workspace:manage\",\"membership:manage\",\"workspace:owner\",\"message:write\",\"interaction:write\",\"inbox:read\",\"inbox:write\",\"task:read\",\"task:manage\",\"task:work\",\"attachment:write\",\"events:read\",\"skills:read\",\"delegation:manage\",\"session:manage\"]"
 
+// Personal access tokens act as the person who made them, never above that
+// person's current role. Members, owners, grants and sessions stay browser-only.
+priv const token_audience_suffix: str = "/api"
+pub const TOKEN_FULL_SCOPES: str = "[\"board:read\",\"actor:read\",\"workspace:manage\",\"message:write\",\"interaction:write\",\"inbox:read\",\"inbox:write\",\"task:read\",\"task:manage\",\"task:work\",\"attachment:write\",\"events:read\",\"skills:read\"]"
+pub const TOKEN_READ_SCOPES: str = "[\"board:read\",\"actor:read\",\"inbox:read\",\"task:read\",\"events:read\",\"skills:read\"]"
+pub fn token_audience(config:board.auth.google.Config) -> str { "${config.public_origin}${token_audience_suffix}" }
+
 pub enum Enrollment {
     ExistingOnly,
     Invite { workspace_id: str, token: str },
@@ -64,6 +71,35 @@ pub struct BeginLogin {
     pub browser_binding: str,
 }
 
+// An agent or a tool working with a person's credential, by the name it gives
+// itself. `actor_id` is the person's, then `+`, then the name in lower case.
+pub struct Profile {pub actor_id:str,pub handle:str,pub path:str,pub name:str,pub avatar:Option<str>}
+// Who the principal writes as.
+pub fn acting(p:Principal) -> str {if p.profile is .Some(a) {a.actor_id.clone()} else {p.actor_id.clone()}}
+// The person behind an actor ID. No ID this board makes has a `+`.
+pub fn principal_id(actor:str) -> str {
+    let at=(try std.text.find(actor,"+")).ok() ?? return actor.clone()
+    let bs:[u8]=actor
+    (try std.text.from_utf8_slice(bs[..at])).ok() ?? actor.clone()
+}
+pub fn profile_path(actor:str) -> Option<str> {
+    let at=(try std.text.find(actor,"+")).ok() ?? return .None
+    let bs:[u8]=actor
+    (try std.text.from_utf8_slice(bs[at+1u64..])).ok()
+}
+// A name in a filter, and whether its trailing / asks for those under it too.
+pub fn under(value:str) -> (str,bool) {
+    let bs:[u8]=value
+    if bs.len>1u64 && bs[bs.len-1u64]==47u8 {((try std.text.from_utf8_slice(bs[..bs.len-1u64])).ok() ?? value.clone(),true)} else {(value.clone(),false)}
+}
+// Whether a filter's name is this actor: by ID or by handle, and with a
+// trailing / also whoever acts under it.
+pub fn names(value:str,id:str,handle:str) -> bool {
+    let (name,below)=under(value)
+    let own=std.text.lower(handle);let sought=std.text.lower(name)
+    if name==id || sought==own {return true}
+    below && (std.text.starts_with(id,"$name+") || std.text.starts_with(id,"$name/") || std.text.starts_with(own,"$sought/"))
+}
 pub struct Principal {
     pub user_id: str,
     pub actor_id: str,
@@ -71,6 +107,12 @@ pub struct Principal {
     pub audience: str,
     pub scopes_json: str,
     pub expires_ms: i64,
+    // Set only for a personal access token: the one workspace it works in.
+    pub token_workspace: Option<str>,
+    // The profile it writes as, and what it narrowed itself to. The request
+    // says both, and neither adds to what the credential may do.
+    pub profile: Option<Profile> = .None,
+    pub can: Option<board.auth.policy.Can> = .None,
     priv credential_digest: str,
 }
 
@@ -193,7 +235,76 @@ priv fn validate(scope:board.db.sqlite.GlobalScope, expected_audience:str, token
     let .Some(uid)=a.user_id else { fail Error.InvalidCredential }
     let .Some(u)=board.db.sqlite.user(scope,uid)? else { fail Error.InvalidCredential }
     if !u.active { fail Error.RevokedCredential }
-    Validated { principal:Principal { user_id:uid.clone(),actor_id:c.actor_id.clone(),credential_id:c.credential_id.clone(),audience:c.audience.clone(),scopes_json:c.scopes_json.clone(),expires_ms:c.expires_ms,credential_digest:token_digest.clone() }, session:s }
+    Validated { principal:Principal { user_id:uid.clone(),actor_id:c.actor_id.clone(),credential_id:c.credential_id.clone(),audience:c.audience.clone(),scopes_json:c.scopes_json.clone(),expires_ms:c.expires_ms,token_workspace:.None,credential_digest:token_digest.clone() }, session:s }
+}
+
+priv fn validate_token(scope:board.db.sqlite.GlobalScope,expected_audience:str,ws:str,token_digest:str) -> Principal needs {sql.Db} fails {Error,sql.Error} {
+    let now=board.db.sqlite.global_now(scope)
+    let .Some(c)=board.db.sqlite.lookup_credential(scope,token_digest)? else { fail Error.InvalidCredential }
+    // A delegated CLI credential shares the kind but always carries a grant.
+    if c.kind!="local-cli" || c.audience!=expected_audience || c.grant_id is .Some(_) || c.workspace_id!=.Some(ws.clone()) || (c.scopes_json!=TOKEN_FULL_SCOPES && c.scopes_json!=TOKEN_READ_SCOPES) { fail Error.InvalidCredential }
+    if c.revoked_ms is .Some(_) { fail Error.RevokedCredential }
+    if c.expires_ms<=now { fail Error.ExpiredCredential }
+    let .Some(a)=board.db.sqlite.global_actor(scope,c.actor_id)? else { fail Error.InvalidCredential }
+    if a.kind!="human" || !a.active { fail Error.RevokedCredential }
+    let .Some(uid)=a.user_id else { fail Error.InvalidCredential }
+    let .Some(u)=board.db.sqlite.user(scope,uid)? else { fail Error.InvalidCredential }
+    if !u.active { fail Error.RevokedCredential }
+    Principal { user_id:uid.clone(),actor_id:c.actor_id.clone(),credential_id:c.credential_id.clone(),audience:c.audience.clone(),scopes_json:c.scopes_json.clone(),expires_ms:c.expires_ms,token_workspace:.Some(ws.clone()),credential_digest:token_digest.clone() }
+}
+
+// The current authoritative form of an already authenticated principal.
+priv fn current(g:board.db.sqlite.GlobalScope,principal:Principal) -> Principal needs {sql.Db} fails {Error,sql.Error} {
+    let p=match principal.token_workspace {
+        .Some(ws)=>validate_token(g,principal.audience,ws,principal.credential_digest)?,
+        .None=>validate(g,principal.audience,principal.credential_digest)?.principal,
+    }
+    if p.credential_id!=principal.credential_id || p.user_id!=principal.user_id || p.actor_id!=principal.actor_id { fail Error.InvalidCredential }
+    p.profile=principal.profile.clone();p.can=principal.can.clone()
+    p
+}
+
+priv const ACTOR_ID_BYTES:u64=256u64
+// The same credential, writing as a profile. `name` is spelled as it shows.
+// With `keep`, the profile's own row is there afterwards to write as.
+pub fn act_as(principal:Principal,ws:str,name:str,avatar:Option<str>,keep:bool) -> Principal needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let path=std.text.lower(name)
+    let id="${principal.actor_id}+$path"
+    if id.len()>ACTOR_ID_BYTES {fail Error.InvalidInput}
+    let shown=if (try std.text.find(name,"/")).ok() is .Some(at) {let bs:[u8]=name;(try std.text.from_utf8_slice(bs[..at])).ok() ?? fail Error.InvalidInput} else {name.clone()}
+    let current_row=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> (str,Option<board.db.sqlite.Actor>,bool) {
+        let .Some(me)=board.db.sqlite.global_actor(g,principal.actor_id)? else {fail Error.InvalidCredential}
+        ("${me.handle}/$path",board.db.sqlite.global_actor(g,id)?,board.db.sqlite.profile_met(g,ws,id)?)
+    })?
+    let (handle,old,met)=current_row
+    let same=if old is .Some(a) {a.handle==handle && a.display_name==shown && a.avatar==avatar && a.active} else {false}
+    if keep && (!same || !met) {
+        board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| {
+            let _=current(g,principal)?
+            board.db.sqlite.put_profile(g,board.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:handle.clone(),display_name:shown.clone(),avatar:avatar.clone(),active:true})?
+            // Each profile above it is someone from now on too.
+            let parts=std.text.split(path,"/")
+            let base=std.text.strip_suffix(handle,"/$path") ?? fail Error.InvalidInput
+            let so_far=""
+            for part in parts {
+                so_far=if so_far=="" {part.clone()} else {"$so_far/$part"}
+                board.db.sqlite.meet_profile(g,ws,board.db.sqlite.Actor{actor_id:"${principal.actor_id}+$so_far",kind:"agent",user_id:.None,handle:"$base/$so_far",display_name:shown.clone(),avatar:.None,active:true},principal.actor_id)?
+            }
+        })?
+    }
+    let p=principal.clone()
+    p.profile=.Some(Profile{actor_id:id,handle,path,name:shown,avatar:avatar.clone()})
+    p
+}
+
+// Bearer authentication for the board API. The caller strips the public prefix.
+pub fn authenticate_token(config:board.auth.google.Config,ws:str,secret:str) -> Principal needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error} {
+    let h=try {board.auth.trust.token_digest(secret)?} catch {
+        board.auth.trust.Error.InvalidInput=>fail Error.InvalidCredential,
+        _=>fail Error.AuthUnavailable,
+    }
+    let audience=token_audience(config)
+    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Principal { validate_token(g,audience,ws,h)? })?
 }
 
 priv fn require_recent(scope:board.db.sqlite.GlobalScope, v:Validated) fails {Error} {
@@ -250,11 +361,8 @@ pub fn authenticate_unsafe(installation:board.auth.google.Installation,config:bo
 // Principal retains a private digest solely to check current authoritative
 // session/actor/user in the caller's workspace transaction. Not an HTTP payload.
 pub fn revalidate_workspace(scope:board.db.sqlite.Scope, principal:Principal) -> Principal needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> Principal {
-        let v=validate(g,principal.audience,principal.credential_digest)?
-        if v.principal.credential_id!=principal.credential_id || v.principal.user_id!=principal.user_id || v.principal.actor_id!=principal.actor_id { fail Error.InvalidCredential }
-        v.principal
-    })?
+    if principal.token_workspace is .Some(ws) { if ws!=board.db.sqlite.workspace(scope) { fail Error.NotFound } }
+    board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> Principal { current(g,principal)? })?
 }
 
 pub fn revoke_session(installation:board.auth.google.Installation,config:board.auth.google.Config,session_handle:str,csrf_token:str,origin:str) needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -276,7 +384,7 @@ priv fn issue(scope:board.db.sqlite.GlobalScope,config:board.auth.google.Config,
     let audience=session_audience(config)
     let c=board.db.sqlite.Credential { credential_id:t.credential_id.clone(),actor_id:actor_id.clone(),kind:"browser-session",audience:audience.clone(),scopes_json:browser_scopes,expires_ms:exp,revoked_ms:.None,workspace_id:.None,grant_id:.None }
     board.db.sqlite.create_browser_session(scope,c,t.session_digest,t.csrf_digest,idle)?
-    IssuedSession { principal:Principal { user_id:uid.clone(),actor_id:actor_id.clone(),credential_id:t.credential_id.clone(),audience:audience,scopes_json:browser_scopes,expires_ms:exp,credential_digest:t.session_digest.clone() },session_handle:t.session_handle.clone(),csrf_token:t.csrf_token.clone() }
+    IssuedSession { principal:Principal { user_id:uid.clone(),actor_id:actor_id.clone(),credential_id:t.credential_id.clone(),audience:audience,scopes_json:browser_scopes,expires_ms:exp,token_workspace:.None,credential_digest:t.session_digest.clone() },session_handle:t.session_handle.clone(),csrf_token:t.csrf_token.clone() }
 }
 
 priv fn enrollment_ref(installation:board.auth.google.Installation,config:board.auth.google.Config,enrollment:Enrollment) -> EnrollmentRef needs {std.sys.Process,board.auth.trust.Native} fails {Error} {
@@ -498,6 +606,40 @@ pub fn finish_login(installation:board.auth.google.Installation,config:board.aut
     }
 }
 
+// Signs in the owner of a board that runs on this computer. The caller has
+// already checked the key that only this computer's user can read. A board where
+// people joined another way is refused, so the key never opens their data.
+pub fn local_sign_in(installation:board.auth.google.Installation,config:board.auth.google.Config,name:str) -> IssuedSession needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if !config.local_development || !config.public_origin.starts_with("http://127.0.0.1:") {fail Error.Forbidden}
+    let t=session_tokens(installation,config)?
+    let known=board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> Option<IssuedSession> {
+        match board.db.sqlite.local_owner(g)? {
+            .Some(uid)=>{
+                let actor=active_actor(g,uid)?
+                .Some(issue(g,config,uid,actor,t)?)
+            },
+            .None=>{
+                if board.db.sqlite.anyone_joined(g)? {fail Error.Forbidden}
+                .None
+            },
+        }
+    })?
+    if known is .Some(session) {return session}
+    let ids=account_ids(installation,config)?
+    board.db.sqlite.create_workspace(ids.workspace_id,"board","Board",|scope:board.db.sqlite.Scope| -> IssuedSession {
+        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () {
+            if board.db.sqlite.anyone_joined(g)? {fail Error.Conflict}
+            board.db.sqlite.global_insert_user(g,ids.user_id,name)?
+            board.db.sqlite.global_insert_actor(g,board.db.sqlite.Actor {actor_id:ids.actor_id.clone(),kind:"human",user_id:.Some(ids.user_id.clone()),handle:ids.actor_id.clone(),display_name:name.clone(),avatar:.None,active:true})?
+            board.db.sqlite.set_local_owner(g,ids.user_id)?
+        })?
+        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership {membership_id:ids.membership_id.clone(),user_id:ids.user_id.clone(),role:"owner",active:true})?
+        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> IssuedSession {
+            issue(g,config,ids.user_id,ids.actor_id,t)?
+        })?
+    })?
+}
+
 // OPERATOR ONLY. Invoke only from trusted local setup tooling, never an
 // HTTP/MCP endpoint. Return proof once through a secure operator channel.
 pub fn seed_bootstrap(installation:board.auth.google.Installation,config:board.auth.google.Config) -> BootstrapProof needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -546,8 +688,6 @@ pub fn revoke_invitation(installation:board.auth.google.Installation,config:boar
 // lookup. Exact credential/user/actor revalidation and the list share one snapshot.
 pub fn list_user_workspaces(principal:Principal,after_id:str,limit:i64) -> Vec<board.db.sqlite.Workspace> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> Vec<board.db.sqlite.Workspace> {
-        let v=validate(g,principal.audience,principal.credential_digest)?
-        if v.principal.credential_id!=principal.credential_id || v.principal.user_id!=principal.user_id || v.principal.actor_id!=principal.actor_id { fail Error.InvalidCredential }
-        board.db.sqlite.global_user_workspaces(g,v.principal.user_id,after_id,limit)?
+        board.db.sqlite.global_user_workspaces(g,current(g,principal)?.user_id,after_id,limit)?
     })?
 }

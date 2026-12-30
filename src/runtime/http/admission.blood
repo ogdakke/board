@@ -43,7 +43,7 @@ pub fn Limiter.release(move l:Limiter) {
 @derive(Copy,Eq)
 priv enum Class { Login,Callback,Consent,Token,Revoke,Metadata,Mcp,Register,Other }
 priv fn category(route:u32)->Class {
-    if route==21002u32 || route==21005u32 {return .Login}
+    if route==21002u32 || route==21005u32 || route==21017u32 {return .Login}
     if route==21003u32 {return .Callback}
     if route==board.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==board.api.mcp_auth.AUTHORIZE_POST_ROUTE || route==board.api.mcp_auth.RESUME_ROUTE {return .Consent}
     if route==board.api.mcp_auth.TOKEN_ROUTE {return .Token}
@@ -80,6 +80,7 @@ test "public admission exact route categories and ordinary routes unmetered" {
     assert category(21002u32)==.Login
     assert category(21003u32)==.Callback
     assert category(21005u32)==.Login
+    assert category(21017u32)==.Login
     assert category(board.api.mcp_auth.AUTHORIZE_GET_ROUTE)==.Consent
     assert category(board.api.mcp_auth.AUTHORIZE_POST_ROUTE)==.Consent
     assert category(board.api.mcp_auth.TOKEN_ROUTE)==.Token

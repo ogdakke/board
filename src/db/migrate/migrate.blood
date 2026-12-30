@@ -153,7 +153,7 @@ priv fn sqlite_manifest_v7() -> Vec<Migration> {
     })
     plan
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v8() -> Vec<Migration> {
     let plan=sqlite_manifest_v7()
     plan.push(Migration {
         version: 8,
@@ -166,6 +166,28 @@ priv fn sqlite_manifest() -> Vec<Migration> {
 
 
 
+
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v8()
+    plan.push(Migration {
+        version: 9,
+        checksum: "50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2",
+        catalog_hash: "110ed31619eb3b3d9d248f64b27d35b513138329ee3c5730b906584a8b2ab257",
+        statements:[
+            "CREATE TABLE personal_tokens(credential_id TEXT PRIMARY KEY NOT NULL REFERENCES credentials(credential_id), workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), actor_id TEXT NOT NULL REFERENCES actors(actor_id), name TEXT NOT NULL CHECK(length(name)>0), created_ms INTEGER NOT NULL CHECK(created_ms>=0))",
+            "CREATE INDEX personal_tokens_owner ON personal_tokens(workspace_id,actor_id,created_ms)",
+            "CREATE TABLE event_states(workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, state_json TEXT NOT NULL, PRIMARY KEY(workspace_id,seq), FOREIGN KEY(workspace_id,seq) REFERENCES events(workspace_id,seq) ON DELETE CASCADE)",
+            "CREATE TABLE unsynced_messages(workspace_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))",
+            "CREATE TABLE workspace_profiles(workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), actor_id TEXT NOT NULL REFERENCES actors(actor_id), principal_id TEXT NOT NULL REFERENCES actors(actor_id), PRIMARY KEY(workspace_id,actor_id))",
+            "CREATE TABLE local_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1), user_id TEXT NOT NULL REFERENCES users(user_id))",
+            "CREATE TABLE task_setters(workspace_id TEXT NOT NULL, task_id TEXT NOT NULL, assigned_by TEXT REFERENCES actors(actor_id), needs_by TEXT REFERENCES actors(actor_id), PRIMARY KEY(workspace_id,task_id), FOREIGN KEY(workspace_id,task_id) REFERENCES tasks(workspace_id,root_message_id))",
+            "ALTER TABLE follows ADD COLUMN how TEXT NOT NULL DEFAULT 'asked' CHECK(how IN ('asked','posted','mentioned'))",
+            "UPDATE follows SET how='mentioned' WHERE target_type='thread' AND EXISTS (SELECT 1 FROM mentions n JOIN messages m ON m.workspace_id=n.workspace_id AND m.message_id=n.message_id WHERE n.workspace_id=follows.workspace_id AND n.actor_id=follows.actor_id AND m.thread_id=follows.target_id)",
+            "UPDATE follows SET how='posted' WHERE target_type='thread' AND EXISTS (SELECT 1 FROM messages m WHERE m.workspace_id=follows.workspace_id AND m.actor_id=follows.actor_id AND m.thread_id=follows.target_id)",
+        ],
+    })
+    plan
+}
 
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
     let out: [u8;32] = [0;32]

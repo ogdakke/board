@@ -1,0 +1,111 @@
+namespace board.api.board
+
+// What a request says about its caller beyond the credential: the profile it
+// writes as (`x-board-profile`) and the most it may do (`x-board-can`). One
+// that doesn't parse is refused, never read as if it weren't there.
+priv const PROFILE_BYTES:u64=128u64
+priv struct Claimed {name:str,avatar:Option<str>}
+
+priv fn letter(b:u8) -> bool {(b>=65u8 && b<=90u8) || (b>=97u8 && b<=122u8)}
+priv fn number(b:u8) -> bool {b>=48u8 && b<=57u8}
+// Parts joined by `/`. The first starts with a letter; one after it may start
+// with a number and hold `_`, and ends with a letter or a number.
+priv fn profile_name(s:str) -> bool {
+    let bs:[u8]=s
+    if bs.len==0u64 || bs.len>PROFILE_BYTES {return false}
+    let first=true;let start=true;let last=47u8
+    for b in bs {
+        if b==47u8 {
+            if start || (!first && !letter(last) && !number(last)) {return false}
+            first=false;start=true
+        } else if start {
+            if !letter(b) && (first || !number(b)) {return false}
+            start=false
+        } else if !letter(b) && !number(b) && b!=45u8 && (first || b!=95u8) {return false}
+        last=b
+    }
+    !start && (first || letter(last) || number(last))
+}
+priv fn token_byte(b:u8) -> bool {
+    letter(b) || number(b) || b==33u8 || (b>=35u8 && b<=39u8) || b==42u8 || b==43u8 || b==45u8 || b==46u8 || b==47u8 || b==58u8 || b==94u8 || b==95u8 || b==96u8 || b==124u8 || b==126u8
+}
+priv struct Item {quoted:bool,text:str,next:u64}
+// A string in quotes, or a run of token bytes.
+priv fn bare_item(bs:[u8],from:u64) -> Option<Item> {
+    let i=from
+    let out=std.bytes.Bytes.with_capacity(64u64)
+    if i<bs.len && bs[i]==34u8 {
+        i+=1u64
+        while i<bs.len {
+            let b=bs[i]
+            i+=1u64
+            if b==34u8 {return .Some(Item{quoted:true,text:(try out.into_str()).ok() ?? return .None,next:i})}
+            if b<32u8 || b>126u8 {return .None}
+            if b==92u8 {
+                if i>=bs.len || (bs[i]!=34u8 && bs[i]!=92u8) {return .None}
+                out.push_bytes(bs[i..i+1u64]);i+=1u64
+            } else {out.push_bytes(bs[i-1u64..i])}
+        }
+        return .None
+    }
+    while i<bs.len && token_byte(bs[i]) {i+=1u64}
+    if i==from {return .None}
+    .Some(Item{quoted:false,text:(try std.text.from_utf8_slice(bs[from..i])).ok() ?? return .None,next:i})
+}
+// An RFC 8941 item: `fixer;avatar="https://example.com/fixer.png"`.
+priv fn parse_profile(value:str) -> Option<Claimed> {
+    let bs:[u8]=value
+    let i=0u64
+    while i<bs.len && bs[i]==32u8 {i+=1u64}
+    let name=bare_item(bs,i) ?? return .None
+    if !profile_name(name.text) {return .None}
+    i=name.next
+    let avatar:Option<str>=.None
+    while i<bs.len && bs[i]==59u8 {
+        i+=1u64
+        while i<bs.len && bs[i]==32u8 {i+=1u64}
+        let begin=i
+        while i<bs.len && ((bs[i]>=97u8 && bs[i]<=122u8) || bs[i]==42u8 || (i>begin && (number(bs[i]) || bs[i]==95u8 || bs[i]==45u8 || bs[i]==46u8))) {i+=1u64}
+        if i==begin {return .None}
+        let key=(try std.text.from_utf8_slice(bs[begin..i])).ok() ?? return .None
+        if i<bs.len && bs[i]==61u8 {
+            // Another parameter's value may be of any kind; none of ours is.
+            let v=bare_item(bs,i+1u64) ?? return .None
+            i=v.next
+            if key=="avatar" {
+                if !v.quoted || !avatar_url(v.text) {return .None}
+                avatar=.Some(v.text.clone())
+            }
+        } else if key=="avatar" {return .None}
+    }
+    while i<bs.len && bs[i]==32u8 {i+=1u64}
+    if i<bs.len {return .None}
+    .Some(Claimed{name:name.text,avatar})
+}
+priv fn avatar_url(s:str) -> bool {
+    if s.len()>2048u64 {return false}
+    let bs:[u8]=s
+    for b in bs {if b<=32u8 || b>126u8 || b==34u8 || b==60u8 || b==62u8 || b==92u8 {return false}}
+    let rest=if std.text.starts_with(s,"https://") {8u64} else if std.text.starts_with(s,"http://localhost/") || std.text.starts_with(s,"http://localhost:") {7u64} else {return false}
+    bs.len>rest && bs[rest]!=47u8
+}
+priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:board.auth.accounts.Principal) -> board.auth.accounts.Principal needs {sql.Db} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let who=match header(req,"x-board-profile") {
+        .Invalid=>fail Error.InvalidProfile,
+        .Missing=>p,
+        .Value{value}=>if value=="" {p} else {
+            let said=parse_profile(value) ?? fail Error.InvalidProfile
+            // A read names a profile without making one.
+            try {board.auth.accounts.act_as(p,ws,said.name,said.avatar,writes)?} catch {board.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
+        },
+    }
+    // The name this one replaced. Ignored, it would leave the caller wider
+    // than whoever sent it meant.
+    if !(header(req,"x-board-scope") is .Missing) {fail Error.InvalidScope}
+    match header(req,"x-board-can") {
+        .Invalid=>fail Error.InvalidScope,
+        .Missing=>{},
+        .Value{value}=>{who.can=.Some(board.auth.policy.parse_can(value,board.workspaces.valid_path) ?? fail Error.InvalidScope)},
+    }
+    who
+}

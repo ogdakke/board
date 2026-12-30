@@ -85,6 +85,9 @@ pub fn handle_typing(c:Config,store:board.typing.Presence,meta:http.RequestMeta,
     try {typing_inner(c,store,meta,timeout,req)?} catch {
         Error.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.auth.policy.AuthError.InvalidInput =>err(400u16,"invalid_request"),
         board.messages.Error.MessageNotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),
+        Error.NotTask=>err(404u16,"not_a_task"),
+        Error.InvalidProfile=>err(400u16,"invalid_profile"),
+        Error.InvalidScope=>err(400u16,"invalid_scope"),
         Error.WrongOrigin | board.auth.policy.AuthError.Forbidden | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden=>err(403u16,"forbidden"),
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthenticated"),
         // Preserve the generic dependency-failure response, but name each

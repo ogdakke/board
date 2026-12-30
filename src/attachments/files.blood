@@ -6,7 +6,7 @@ pub enum Caller {Human(board.auth.accounts.Principal),Agent(board.auth.agents.Ve
 priv fn locks(c:Caller)->board.db.sqlite.AuthLocks {
     match c {.Human(p)=>board.auth.accounts.auth_locks(p),.Agent(v)=>board.auth.agents.auth_locks(v)}
 }
-priv fn actor_id(c:Caller)->str {match c {.Human(p)=>p.actor_id.clone(),.Agent(v)=>board.auth.agents.verified_actor(v)}}
+priv fn actor_id(c:Caller)->str {match c {.Human(p)=>board.auth.accounts.acting(p),.Agent(v)=>board.auth.agents.verified_actor(v)}}
 priv fn context(scope:board.db.sqlite.Scope,c:Caller,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     match c {.Human(p)=>board.workspaces.browser_context(scope,p,rid)?,.Agent(v)=>board.auth.agents.revalidate(scope,v,rid)?}
 }

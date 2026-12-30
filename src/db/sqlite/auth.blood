@@ -153,12 +153,43 @@ pub fn identity(scope:GlobalScope,issuer:str,subject:str) -> Option<Identity> ne
     global_one<Identity>(scope,sql"SELECT issuer,subject,user_id,provider FROM external_identities WHERE issuer=$issuer AND subject=$subject")?
 }
 
+// The one person who signs in on this computer without an identity provider.
+@derive(sql.Row)
+priv struct Joined { user_id: str }
+pub fn local_owner(scope:GlobalScope) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let .Some(owner)=global_one<Joined>(scope,sql"SELECT user_id FROM local_owner WHERE singleton=1")? else {return .None}
+    .Some(owner.user_id)
+}
+pub fn anyone_joined(scope:GlobalScope) -> bool needs { sql.Db } fails { sql.Error } {
+    global_one<Joined>(scope,sql"SELECT user_id FROM users ORDER BY user_id LIMIT 1")? is .Some(_)
+}
+pub fn set_local_owner(scope:GlobalScope,user:str) needs { sql.Db } fails { sql.Error,Error } {
+    require_one(global_execute(scope,sql"INSERT INTO local_owner(singleton,user_id) VALUES(1,$user)")?)?
+}
+
 pub fn global_insert_user(scope:GlobalScope,id:str,display:str) needs { sql.Db } fails { sql.Error,Error } {
     require_one(global_execute(scope,sql"INSERT INTO users(user_id,active,display_name) VALUES($id,${db_bool(true)},$display)")?)?
 }
 
 pub fn global_insert_actor(scope:GlobalScope,a:Actor) needs { sql.Db } fails { sql.Error,Error } {
     require_one(global_execute(scope,sql"INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(${a.actor_id},${a.kind},${a.user_id},${a.handle},${a.display_name},${a.avatar},${a.active})")?)?
+}
+
+// A profile's name and picture are its own to choose, so its row follows them.
+// The ID holds the person's, and is no one else's to write.
+pub fn put_profile(scope:GlobalScope,a:Actor) needs { sql.Db } fails { sql.Error,Error } {
+    if a.kind!="agent" || a.user_id is .Some(_) || !std.text.contains(a.actor_id,"+") {fail Error.InvalidInput}
+    require_one(global_execute(scope,sql"INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(${a.actor_id},${a.kind},${a.user_id},${a.handle},${a.display_name},${a.avatar},${a.active}) ON CONFLICT(actor_id) DO UPDATE SET handle=excluded.handle,display_name=excluded.display_name,avatar=excluded.avatar")?)?
+}
+
+// A profile a workspace has met: one that wrote there, or that one under it did.
+pub fn meet_profile(scope:GlobalScope,ws:str,a:Actor,principal_id:str) needs { sql.Db } fails { sql.Error,Error } {
+    if a.kind!="agent" || !std.text.starts_with(a.actor_id,"$principal_id+") {fail Error.InvalidInput}
+    let _=global_execute(scope,sql"INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(${a.actor_id},${a.kind},${a.user_id},${a.handle},${a.display_name},${a.avatar},${a.active}) ON CONFLICT(actor_id) DO NOTHING")?
+    let _=global_execute(scope,sql"INSERT INTO workspace_profiles(workspace_id,actor_id,principal_id) VALUES($ws,${a.actor_id},$principal_id) ON CONFLICT(workspace_id,actor_id) DO NOTHING")?
+}
+pub fn profile_met(scope:GlobalScope,ws:str,id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$id")?==1i64
 }
 
 // Insert only: uniqueness on verified canonical issuer+subject means no

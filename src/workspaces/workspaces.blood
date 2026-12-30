@@ -68,22 +68,34 @@ pub fn browser_context(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princip
         .Some(m)=>.Some(board.auth.policy.Membership{id:m.membership_id.clone(),user_id:m.user_id.clone(),workspace_id:ws,role:m.role.clone(),active:m.active}),
         .None=>.None,
     }
+    let kind=if verified.token_workspace is .Some(_) {board.auth.policy.CredentialKind.LocalCli} else {board.auth.policy.CredentialKind.BrowserSession}
     let member=match membership {.Some(m)=>m.active,.None=>false}
     board.auth.policy.AuthContext {
         available:true, transaction_id:std.json.encode(board.db.sqlite.scope_transaction_id(scope)),request_id:request_id.clone(),now:board.db.sqlite.clock_ms(scope),
-        expected_audience:verified.audience.clone(),transport:board.auth.policy.Transport.Browser,
+        expected_audience:verified.audience.clone(),transport:if verified.token_workspace is .Some(_) {board.auth.policy.Transport.Cli} else {board.auth.policy.Transport.Browser},
         principal:.Some(board.auth.policy.Principal {
-            actor_id:verified.actor_id.clone(),kind:board.auth.policy.PrincipalKind.Human,user_id:.Some(verified.user_id.clone()),
-            on_behalf_of_user_id:.None,grant_id:.None,credential_id:verified.credential_id.clone(),credential_kind:board.auth.policy.CredentialKind.BrowserSession,
+            actor_id:verified.actor_id.clone(),acts_as:if verified.profile is .Some(a) {.Some(a.actor_id.clone())} else {.None},kind:board.auth.policy.PrincipalKind.Human,user_id:.Some(verified.user_id.clone()),
+            on_behalf_of_user_id:.None,grant_id:.None,credential_id:verified.credential_id.clone(),credential_kind:kind,
             audience:verified.audience.clone(),scopes:scopes.clone(),expires_at:verified.expires_ms,
         }),
         credential:.Some(board.auth.policy.Credential {
-            id:verified.credential_id.clone(),actor_id:verified.actor_id.clone(),kind:board.auth.policy.CredentialKind.BrowserSession,
+            id:verified.credential_id.clone(),actor_id:verified.actor_id.clone(),kind:kind,
             audience:verified.audience.clone(),scopes:scopes,expires_at:verified.expires_ms,revoked:false,
         }),
         user:.Some(board.auth.policy.User{id:verified.user_id.clone(),active:true}),
-        membership:membership,service:.None,grant:.None,board_access:board.auth.governance.load(scope,"user",verified.user_id,member)?,allow_workspace_create:false,
+        membership:membership,service:.None,grant:.None,board_access:board.auth.governance.load(scope,"user",verified.user_id,member)?,allow_workspace_create:false,can:verified.can.clone(),
     }
+}
+// The channels it reads at most, for a query to hold its rows to.
+pub fn reach(p:board.auth.accounts.Principal) -> Vec<board.db.sqlite.Reach> {
+    let out:Vec<board.db.sqlite.Reach>=[]
+    let .Some(c)=p.can else {return out}
+    for r in c.rules {
+        let reads=false
+        for g in r.gives {if g=="read" {reads=true}}
+        out.push(board.db.sqlite.Reach{path:r.path.clone(),below:r.below,reads})
+    }
+    out
 }
 
 pub fn workspace_target(scope:board.db.sqlite.Scope) -> board.auth.policy.Target needs {sql.Db} fails {sql.Error} {
@@ -137,6 +149,23 @@ pub fn authorize_channel(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princ
     AuthorizedChannel{channel:row,actor:actor}
 }
 
+// The channel to write a new thread to. One that is not there is made by
+// whoever may make channels; to anyone else it stays not found, which is also
+// what a channel they may not see answers.
+pub fn open_channel(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,path:str,op:str) -> AuthorizedChannel needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.auth.trust.Error,sql.Error,board.db.sqlite.Error} {
+    if !valid_path(path) {fail Error.InvalidPath}
+    if board.db.sqlite.channel_path(scope,path)? is .None {
+        let _=authorize_workspace(scope,p,request_id,"workspace.read")?
+        // What it narrowed itself to is held to `op` below, before any of
+        // this is kept: whoever may post there may start it.
+        let ctx=browser_context(scope,p,request_id)?
+        ctx.can=.None
+        let _=try {consume(ctx,"channel.create",workspace_target(scope)?)?} catch {board.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
+        board.db.sqlite.insert_channel(scope,board.auth.trust.new_token()?,path,"workspace")?
+    }
+    authorize_channel(scope,p,request_id,path,op)?
+}
+
 pub fn read_workspace(p:board.auth.accounts.Principal,request_id:str,ws:str) -> board.db.sqlite.Workspace needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> board.db.sqlite.Workspace {
         let _=authorize_workspace(scope,p,request_id,"workspace.read")?
@@ -170,12 +199,30 @@ pub fn read_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:s
 
 // ID from trusted server crypto randomness. Only workspace-visible channel
 // creation currently supported (no unimplemented access-control UI).
+// Whoever may start a channel may ask for one that is there already.
+pub struct MadeChannel {pub channel:board.db.sqlite.Channel,pub created:bool}
+pub fn ensure_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> MadeChannel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    try {MadeChannel{channel:create_channel(p,request_id,ws,id,path)?,created:true}} catch {
+        Error.ChannelExists=>board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> MadeChannel {
+            let there=try {authorize_channel(scope,p,request_id,path,"channel.read")?} catch {
+                Error.ChannelNotFound=>fail Error.ChannelExists,
+                board.auth.policy.AuthError.NotFound=>fail Error.ChannelExists,
+                _=>?,
+            }
+            MadeChannel{channel:there.channel,created:false}
+        })?,
+        _=>?,
+    }
+}
+
 pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     if !valid_path(path) { fail Error.InvalidPath }
     if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
     board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
         let ctx=browser_context(scope,p,request_id)?
-        let _=consume(ctx,"channel.create",workspace_target(scope)?)?
+        let made=workspace_target(scope)?
+        made.path=.Some(path.clone())
+        let _=consume(ctx,"channel.create",made)?
         if (board.auth.policy.board_can_at(ctx.board_access,ws,path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
         if board.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
         board.db.sqlite.insert_channel(scope,id,path,"workspace")?
@@ -212,14 +259,14 @@ pub fn list_channels(p:board.auth.accounts.Principal,request_id:str,ws:str,prefi
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ChannelPage {
         let ctx=browser_context(scope,p,request_id)?
         let _=consume(ctx,"channel.list",workspace_target(scope)?)?
-        let rows=board.db.sqlite.list_visible_human_channels(scope,p.user_id,p.actor_id,prefix,after_path,limit)?
+        let rows=board.db.sqlite.list_visible_human_channels(scope,p.user_id,p.actor_id,prefix,after_path,limit,reach(p))?
         for row in rows {
             let _=consume(ctx,"channel.read",channel_target(scope,ctx,row)?)?
         }
         let next:Option<str>=.None
         if rows.len()==limit.to_u64() {
-            let last=rows[rows.len()-1u64].path
-            let more=board.db.sqlite.list_visible_human_channels(scope,p.user_id,p.actor_id,prefix,last,1)?
+            let last=rows[rows.len()-1u64].path.clone()
+            let more=board.db.sqlite.list_visible_human_channels(scope,p.user_id,p.actor_id,prefix,last,1,reach(p))?
             if more.len()>0u64 { next=.Some(last.clone()) }
         }
         ChannelPage{channels:rows,next_path:next}
@@ -231,5 +278,16 @@ pub fn list_workspaces(p:board.auth.accounts.Principal,after_id:str,limit:i64) -
     board.auth.accounts.list_user_workspaces(p,after_id,limit)?
 }
 
+pub struct Identity {pub actor:board.db.sqlite.Actor,pub access:Vec<board.auth.policy.PermissionsAt>}
+// What the caller may do everywhere they can see, in Vercel Board's words. The
+// role and the credential's scopes decide it; restricted channels still apply.
+pub fn identity(p:board.auth.accounts.Principal,request_id:str,ws:str)->Identity needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Identity {
+        let ctx=browser_context(scope,p,request_id)?
+        let _=consume(ctx,"workspace.read",workspace_target(scope)?)?
+        let .Some(actor)=board.db.sqlite.auth_actor(scope,p.actor_id)? else {fail Error.AuthUnavailable}
+        Identity{actor,access:board.auth.policy.wire_access(ctx)}
+    })?
+}
 // Presence uses the same canonical exact channel/subtree filter as reads.
 pub fn typing_filter_valid(filter:str)->bool {valid_filter(filter)}

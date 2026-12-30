@@ -13,6 +13,9 @@ pub enum AuthError { AuthRequired, InvalidCredential, ExpiredCredential, Revoked
 
 pub struct Principal {
     pub actor_id: str,
+    // The profile a person's credential writes as, `<actor_id>+<name>`. It is
+    // who a permit names; whose access it is stays the principal's.
+    pub acts_as: Option<str> = .None,
     pub kind: PrincipalKind,
     pub user_id: Option<str>,
     pub on_behalf_of_user_id: Option<str>,
@@ -64,6 +67,8 @@ pub struct AuthContext {
     pub grant: Option<Grant>,
     pub board_access: BoardAccess,
     pub allow_workspace_create: bool,
+    // What the caller narrowed itself to, if it did.
+    pub can: Option<Can> = .None,
 }
 
 pub struct Channel {
@@ -99,6 +104,8 @@ pub struct Lease {
 }
 pub struct TaskAccess {
     pub owner_user_id: str,
+    // Who made it a task: the profile, where one did.
+    pub by_actor_id: Option<str> = .None,
     pub assigned_actor_id: Option<str>,
     pub state: str,
     pub lease: Option<Lease>,
@@ -124,6 +131,8 @@ pub struct Target {
     pub resolved_workspace_id: Option<str>,
     pub channel_id: Option<str>,
     pub channel: Option<Channel>,
+    // Where a channel is to be, while there is none yet.
+    pub path: Option<str> = .None,
     pub object_id: Option<str>,
     pub exists: bool,
     pub visible: bool,
@@ -550,8 +559,21 @@ pub fn schema_manage_allowed(ctx:AuthContext)->bool {
     (can_resolve(root,"*","",CAN_ALL) & CAN_MANAGE)!=0i64
 }
 fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> Option<AuthError> {
+    // A session is the person's. An inbox is one actor's alone: a profile's
+    // is not its person's, nor the other way round.
+    let own = match op {
+        "session.revoke_self" => has_opt(t.owner_actor_id,p.actor_id),
+        "inbox.read_self" | "inbox.update_self" => has_opt(t.owner_actor_id,acting(p)),
+        _ => owns(p,t.owner_actor_id),
+    }
+    // Upstream's exact-owner equality is subsumed here: `own` is the same
+    // identity check on the acting profile, so profile-written content stays
+    // editable by the profile that wrote it.
+    if exact_self(op) && !own { return .Some(.Forbidden) }
+    // One credential serves all of a person's profiles, so nothing but this
+    // keeps one from changing what another wrote.
+    if op == "message.moderate" && p.acts_as.is_some() { return .Some(.Forbidden) }
     if op=="schema.create" && !schema_manage_allowed(ctx) {return .Some(.Forbidden)}
-    if exact_self(op) && !has_opt(t.owner_actor_id,p.actor_id) { return .Some(.Forbidden) }
     if op == "workspace.create" && !ctx.allow_workspace_create { return .Some(.Forbidden) }
     if op == "session.revoke_self" {
         if ctx.transport != Transport.Browser || !has_opt(t.session_credential_id,p.credential_id) {
@@ -579,20 +601,20 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
         let .Some(label) = t.label_kind else { return .Some(.Forbidden) }
         if label == LabelKind.SystemOwned { return .Some(.Forbidden) }
         if label == LabelKind.AuthorOnly {
-            let own = has_opt(t.owner_actor_id,p.actor_id) && scope_permitted(ctx,p,"message:write")
-            let moderator = p.kind == PrincipalKind.Human && rank >= 3u8 && scope_permitted(ctx,p,"workspace:manage")
+            let own = owns(p,t.owner_actor_id) && scope_permitted(ctx,p,"message:write")
+            let moderator = p.acts_as.is_none() && p.kind == PrincipalKind.Human && rank >= 3u8 && scope_permitted(ctx,p,"workspace:manage") && may_manage(ctx,t)
             if !own && !moderator { return .Some(.Forbidden) }
         }
     }
     if is_task_management(op) {
         let .Some(task) = t.task else { return .Some(.Forbidden) }
         let .Some(u) = ctx.user else { return .Some(.Forbidden) }
-        if task.owner_user_id == "" || ((p.kind != PrincipalKind.Human || rank < 3u8) && task.owner_user_id != u.id) { return .Some(.Forbidden) }
+        if task.owner_user_id == "" || ((p.kind != PrincipalKind.Human || rank < 3u8 || !may_manage(ctx,t)) && (task.owner_user_id != u.id || (p.acts_as.is_some() && !owns(p,task.by_actor_id)))) { return .Some(.Forbidden) }
     }
     if is_lease_work(op) {
         let .Some(task) = t.task else { return .Some(.Forbidden) }
         if op == "task.claim" {
-            if task.assigned_actor_id is .Some(actor) { if actor != p.actor_id { return .Some(.Forbidden) } }
+            if task.assigned_actor_id is .Some(actor) { if !may_take(p,actor) { return .Some(.Forbidden) } }
             if task.state == "ready" && task.lease.is_none() { return .None }
             if task.state == "claimed" {
                 if task.lease is .Some(old) { if ctx.now >= old.until { return .None } }
@@ -601,7 +623,7 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
         }
         if task.state != "claimed" { return .Some(.Conflict) }
         let .Some(l) = task.lease else { return .Some(.Conflict) }
-        if l.actor_id != p.actor_id { return .Some(.Forbidden) }
+        if l.actor_id != acting(p) { return .Some(.Forbidden) }
         if !l.proof_verified || l.epoch < 1i64 { return .Some(.Conflict) }
         // Internal denial-sealing operation has deliberately disjoint time
         // preconditions from all work permits; it cannot authorize work.
@@ -617,6 +639,9 @@ fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthErr
     if p.kind != PrincipalKind.Human && !r.delegates { return .Some(.Forbidden) }
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
+    // Both models must pass: the caller's own narrowing (x-board-can) and the
+    // workspace grant and board access model.
+    if narrowed(ctx,t,op) is .Some(e) { return .Some(e) }
     if t.channel is .Some(ch) {
         let access=board_can_at(ctx.board_access,ch.workspace_id,ch.path)
         if ctx.grant is .Some(g) {access=access & can_resolve(g.can,ch.path,ch.id,CAN_ALL)}
@@ -632,7 +657,7 @@ fn make_permit(ctx: AuthContext,p: Principal,t: Target,op: str,event_read: Optio
     let .Some(binding) = request_binding(ctx,op,t) else { return .Denied(.AuthRequired) }
     .Allowed(Permit {
         binding:binding,event_read_operation:event_read.clone(),
-        actor:ActorAttribution { actor_id:p.actor_id.clone(),kind:p.kind,
+        actor:ActorAttribution { actor_id:acting(p),kind:p.kind,
             on_behalf_of_user_id:p.on_behalf_of_user_id.clone(),credential_id:p.credential_id.clone(),grant_id:p.grant_id.clone() },
     })
 }
@@ -660,4 +685,19 @@ pub fn authorize_event(ctx: AuthContext, operation: str, target: Target, underly
     }
     if check_rule(ctx,p,target,underlying_operation) is .Some(e) { return .Denied(e) }
     make_permit(ctx,p,target,operation,.Some(underlying_operation.clone()))
+}
+
+// Vercel Board's permission names for what this credential and role allow.
+// Display only: every operation is still authorized by its own rule.
+pub fn wire_permissions(ctx:AuthContext)->Vec<str> {
+    let out:Vec<str>=[]
+    if revalidate(ctx).is_some() {return out}
+    let .Some(p)=ctx.principal else {return out}
+    let .Some(m)=ctx.membership else {return out}
+    let rank=effective_role(ctx,p,m.workspace_id)
+    for (name,op) in [("read","message.read"),("post","message.create"),("react","reaction.write"),("label","label.write"),("manage","channel.update")] {
+        let .Some(r)=rule(op) else {continue}
+        if rank>=r.min_role && scope_permitted(ctx,p,r.scope) {out.push(name.clone())}
+    }
+    out
 }

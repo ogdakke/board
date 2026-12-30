@@ -64,7 +64,7 @@ priv fn safe_id(s: str, max: u64) -> bool {
     let bs: [u8] = s
     if bs.len==0u64 || bs.len>max { return false }
     for b in bs {
-        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8||b==46u8||b==58u8) { return false }
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8||b==46u8||b==58u8||b==43u8||b==47u8) { return false }
     }
     true
 }
@@ -165,6 +165,13 @@ pub struct MessagePlan {
     priv actor: str,
     priv idem: Option<IdempotencyKey>,
     priv before: Option<board.db.sqlite.Message>,
+    priv labels: Vec<LabelState>,
+    priv emoji: Option<str>,
+    priv removed: bool,
+}
+// The reaction a plan is about to change.
+pub fn about_reaction(plan:MessagePlan,emoji:str,removed:bool) -> MessagePlan {
+    MessagePlan{ws:plan.ws.clone(),op:plan.op,id:plan.id.clone(),actor:plan.actor.clone(),idem:plan.idem.clone(),before:plan.before.clone(),labels:plan.labels.clone(),emoji:.Some(emoji.clone()),removed}
 }
 
 pub enum MessageStart {
@@ -175,7 +182,7 @@ pub enum MessageStart {
 // Call only after exact A2/A3 revalidation and target authorization in
 // the write Scope. A Replay is not authorized to return until caller
 // checks visibility of its immutable result_ref with current actor.
-pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,Error } {
+pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,Error } {
     if !safe_id(id,128u64) { fail Error.InvalidInput }
     if idem is .Some(k) { if !valid_key(k) { fail Error.InvalidInput } }
     if !safe_id(actor,256u64) { fail Error.PermissionDenied }
@@ -194,7 +201,8 @@ pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option
     } else {
         if before is .None { fail Error.Integrity }
     }
-    .Proceed(MessagePlan { ws:board.db.sqlite.workspace(scope),op:op,id:id.clone(),actor:actor.clone(),idem:idem.clone(),before:before })
+    let labels:Vec<LabelState>=if before is .Some(m) {label_states(scope,m)?} else {[]}
+    .Proceed(MessagePlan { ws:board.db.sqlite.workspace(scope),op:op,id:id.clone(),actor:actor.clone(),idem:idem.clone(),before:before,labels,emoji:.None,removed:false })
 }
 
 // Domain/projection writes have already executed in Scope. Must propagate
@@ -210,7 +218,7 @@ pub fn finish_message(scope:board.db.sqlite.Scope,plan:MessagePlan,changed:bool,
             if (plan.op==.Updated || plan.op==.Deleted) && after.revision<=old.revision { fail Error.Integrity }
         }
         let e=encode_message(plan.op,facts(after),plan.actor,event_id)?
-        let _=append_sqlite(scope,e)?
+        record_state(scope,append_sqlite(scope,e)?,plan.id,plan.labels,plan.emoji,plan.removed)?
     } else {
         if plan.op!=.ReactionChanged && plan.op!=.LabelChanged { fail Error.Integrity }
         if plan.before is .Some(old) {
@@ -265,7 +273,7 @@ pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,boar
 // subject is the persisted recipient-local item ID; policy_ref is immutable
 // recipient actor ID (NOT author or caller-provided filter). Channel is
 // the actual root message channel. Payload contains positive version only.
-pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str,version:i64,change:str,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
     if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(item_id,128u64) || version<1 {fail Error.InvalidInput}
     let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
     if !author.active {fail Error.PermissionDenied}
@@ -274,8 +282,11 @@ pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str
     let .Some(root)=board.db.sqlite.message(scope,item.root_id)? else {fail Error.Integrity}
     if root.root_id is .Some(_) || !safe_id(root.channel_id,128u64) {fail Error.Integrity}
     if !board.auth.agents.inbox_recipient(scope,root.channel_id,recipient)? {fail Error.PermissionDenied}
-    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+    if change!="arrived" && change!="added" && change!="read" && change!="unread" && change!="snoozed" && change!="woke" && change!="removed" {fail Error.InvalidInput}
+    let seq=board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
         event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
         subject_type:"inbox",subject_id:item_id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),
     })?
+    board.db.sqlite.insert_event_state(scope,seq,"{\"change\":\"$change\"}")?
+    seq
 }

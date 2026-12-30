@@ -9,19 +9,32 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, oidc:board.runtim
     let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
     let python="${oidc.provider_root}/google/venv/bin/python"
     let helper="${oidc.provider_root}/google/helper.py"
-    board.auth.trust.verify_package_tree("${oidc.provider_root}/google",mode)?
-    board.auth.trust.verify_installation(python,helper,mode)?
     let providers:Vec<board.auth.google.Config>=Vec.new()
-    for client in oidc.clients.view_of() {
-        providers.push(board.auth.google.Config {
-            provider:.Some(board.auth.google.Provider {id:client.id.clone(),issuer:client.issuer.clone()}),
-            client_id:client.client_id.clone(),client_secret:std.Redacted.expose(client.client_secret).to_owned(),
-            public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(oidc.session_key).to_owned(),
-        })
+    // Signing in on this computer never runs the Google helper or needs a provider.
+    let sign_in:Option<board.api.admin.LocalSignIn>=if oidc.sign_in_key is .Some(key) {
+        if !local {fail board.auth.trust.Error.UnsafeInstallation}
+        .Some(board.api.admin.LocalSignIn {key_digest:board.auth.trust.token_digest(std.Redacted.expose(key).to_owned())?,owner_name:oidc.owner_name.clone()})
+    } else {
+        board.auth.trust.verify_package_tree("${oidc.provider_root}/google",mode)?
+        board.auth.trust.verify_installation(python,helper,mode)?
+        for client in oidc.clients.view_of() {
+            providers.push(board.auth.google.Config {
+                provider:.Some(board.auth.google.Provider {id:client.id.clone(),issuer:client.issuer.clone()}),
+                client_id:client.client_id.clone(),client_secret:std.Redacted.expose(client.client_secret).to_owned(),
+                public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(oidc.session_key).to_owned(),
+            })
+        }
+        .None
     }
+    // Local sign-in has no provider, so the required field gets an inert placeholder.
+    let google=if providers.len()>0u64 {providers[0].clone()} else {board.auth.google.Config {
+        provider:.None,client_id:"",client_secret:"",public_origin:server.public_url.clone(),local_development:local,
+        session_key:std.Redacted.expose(oidc.session_key).to_owned(),
+    }}
     board.api.admin.Config {
+        local:sign_in,
         installation:board.auth.google.Installation {python,helper},
-        google:providers[0].clone(),providers:providers.clone(),
+        google,providers:providers.clone(),
         operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment","typing","listTyping"],
     }
 }
@@ -174,10 +187,43 @@ priv layer WorkerFiles(blob:SharedBlob,limit:u64,deadline:u64,meta:http.RequestM
 priv fn attachment_access(owner:view BlobOwner)->board.attachments.BlobAccess from {owner} {
     match blob_access(owner) {.Local(local)=>.Local(local),.Remote {store,probe:_}=>.Remote(store)}
 }
-priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
+// How many requests may be held at once. One past that is answered at once
+// with what there is, which a poll always allows.
+priv struct Waits {inner:std.sync.Shared<std.sync.Mutex<u64>>,most:u64}
+priv fn Waits.new(most:u64)->Waits {Waits{inner:std.sync.Shared.new_mutex(0u64),most}}
+priv fn Waits.release(move w:Waits) {let Waits{inner,most:_}=move w;std.sync.Shared.release_mutex(move inner)}
+priv fn Waits.enter(w:Waits)->bool {
+    let most=w.most
+    std.sync.Shared.with_mutex(w.inner,|mut n:u64|->bool {if n>=most {false} else {n+=1u64;true}})
+}
+priv fn Waits.leave(w:Waits) {std.sync.Shared.with_mutex(w.inner,|mut n:u64| {if n>0u64 {n-=1u64}})}
+priv fn hold_events(config:board.api.board.Config,waits:Waits,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native} {
+    let started=if meta.start_ns>0u64 {meta.start_ns} else {std.sys.Clock.now()}
+    let (ws,position,seconds)=match board.api.board.poll(config,req,.None,false) {.Answer(r)=>return r,.Hold{ws,position,seconds}=>(ws.clone(),position.clone(),seconds)}
+    if !waits.enter() {return match board.api.board.poll(config,req,.Some(position.clone()),true) {.Answer(r)=>r,.Hold{..}=>http.Response.status(500u16)}}
+    defer waits.leave()
+    // Answer well inside the server's own request limit.
+    let room=if timeout>4000000000u64 {timeout-3000000000u64} else {timeout/4u64}
+    let asked=seconds.to_u64()*1000000000u64
+    let until=started+(if asked<room {asked} else {room})
+    let looked=std.sys.Clock.now()
+    loop {
+        nap(150u64)
+        let now=std.sys.Clock.now()
+        let over=now>=until || meta.cancelled
+        // Look again when something changed, and now and then regardless, so
+        // that a revoked credential does not keep a request open.
+        let changed=(try board.messages.moved(ws,position.seq)).ok() ?? true
+        if !over && !changed && now<looked+5000000000u64 {continue}
+        looked=now
+        match board.api.board.poll(config,req,.Some(position.clone()),over) {.Answer(r)=>return r,.Hold{ws:_,position:at,seconds:_}=>{position=at.clone()}}
+    }
+}
+priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,std.sys.Stdio} {
-    if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
+    if board.api.admin.owns(req.route_id) {return .Reply(board.api.admin.handle(config.admin,req))}
     if board.api.board.is_typing(req.route_id) {return .Reply(board.api.board.handle_typing(config,typing,meta,timeout,req))}
+    if board.api.board.waits(req.route_id) {return .Reply(hold_events(config,waits,timeout,meta,req))}
     if board.api.board.owns(req.route_id) {return .Reply(board.api.board.handle(config,req))}
     if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
         let now=std.sys.Clock.now()
@@ -201,7 +247,7 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
     }
     .Reply(http.Response.status(404u16))
 }
-priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
+priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
     needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native,std.sys.Stdio} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
@@ -212,11 +258,11 @@ priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<s
             match db {
                 .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                     board.db.sqlite.configure()?
-                    route_db(config,mcp,state,typing,blob,upload_limit,timeout,meta,req)
+                    route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,meta,req)
                 },
                 .Pg {config:pg,flag}=>{
                     if flag.get()!=1u64 {return .Reply(http.Response.status(503u16))}
-                    provide {board.db.postgres.Open(pg)} {route_db(config,mcp,state,typing,blob,upload_limit,timeout,meta,req)}
+                    provide {board.db.postgres.Open(pg)} {route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,meta,req)}
                 },
             }
         }
@@ -314,12 +360,12 @@ priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.pos
         match db {
             .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                 board.db.sqlite.configure()?
-                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c') OR (version=5 AND checksum='4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7') OR (version=6 AND checksum='43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c') OR (version=7 AND checksum='a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886') OR (version=8 AND checksum='cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de'))",[])?==8i64
+                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c') OR (version=5 AND checksum='4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7') OR (version=6 AND checksum='43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c') OR (version=7 AND checksum='a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886') OR (version=8 AND checksum='cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de') OR (version=9 AND checksum='50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2'))",[])?==9i64
             },
             .Pg {config,flag}=>{
                 if flag.get()!=1u64 {return false}
                 provide {board.db.postgres.Open(config)} {
-                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0') OR (version=5 AND checksum='ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb') OR (version=6 AND checksum='297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9') OR (version=7 AND checksum='2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5') OR (version=8 AND checksum='448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208'))",[])?==8i64 && flag.get()==1u64
+                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0') OR (version=5 AND checksum='ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb') OR (version=6 AND checksum='297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9') OR (version=7 AND checksum='2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5') OR (version=8 AND checksum='448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208') OR (version=9 AND checksum='aa1a203f7adcf81cbf32a9752652a217a65121ecc5e01307bb652fb47a9a19c0'))",[])?==9i64 && flag.get()==1u64
                 }
             },
         }
@@ -339,7 +385,7 @@ priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<Blob
         .None=>true,
     }
     if !blob_ok {return false}
-    let auth_ok=(try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
+    let auth_ok=config.local.is_some() || ((try board.auth.google.readiness(config.installation,config.google)).ok() ?? false)
     auth_ok && match db {.Pg {config:_,flag}=>flag.get()==1u64,_=>true}
 }
 priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
@@ -360,9 +406,12 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
     let timeout=limits.request_ms*1000000u64
     let admission=board.runtime.http.admission.Limiter.new(std.sys.Clock.now())
     defer board.runtime.http.admission.Limiter.release(move admission)
+    // Half the workers at most, so held polls never keep other requests out.
+    let waits=Waits.new(limits.max_operations/2u64)
+    defer Waits.release(move waits)
     let typing=board.typing.Presence.new(limits.max_operations)
     defer board.typing.Presence.release(move typing)
-    provide {Worker(config,db,host,web_root,mcp,state,typing,store,upload_limit,timeout,admission),board.runtime.http.WorkerGate(c,handle,timeout)} {
+    provide {Worker(config,db,host,web_root,mcp,state,typing,store,upload_limit,timeout,waits,admission),board.runtime.http.WorkerGate(c,handle,timeout)} {
         scope {
             let checker=fork {monitor(c,config.admin,db,store)}
             let t_pool=fork {pool.run()}
@@ -383,7 +432,8 @@ priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api
     fails {board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
     errdefer drop_db(move db)
     errdefer {let _=close_db(move db_owner)}
-    if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.storage.local.Error.Unavailable}
+    // The web client folder failed its integrity check, so it is not the installed package.
+    if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.auth.trust.Error.UnsafeInstallation}
     let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
     let store=SharedBlob.new(open_blob(config,api.admin.google.local_development)?)
     errdefer SharedBlob.close(move store)
@@ -429,11 +479,16 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
         .Sqlite {path}=>{
             let lock=board.db.migrate.acquire_sqlite(path,auto)?
             let db_path=board.db.migrate.database_path(lock)
-            let migrated:Option<bool>=try {
+            // The migration's own error reaches serve, so each cause prints its own code.
+            let _=try {
                 provide {sql.sqlite.Open(db_path,busy_ms:3000u64)} {let _=board.db.migrate.apply_sqlite(lock,if auto {.Auto} else {.Check})?}
                 true
+            } catch {
+                board.db.migrate.Error.SchemaMismatch | board.db.migrate.Error.Pending=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.SchemaMismatch},
+                board.db.migrate.Error.CommitUnknown=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.CommitUnknown},
+                board.db.migrate.Error.AlreadyRunning=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.AlreadyRunning},
+                _=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.Unavailable},
             }
-            if !(migrated ?? false) {board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.Unavailable}
             with_resources(config,api,c,limits,mcp,.Sqlite {path:db_path},.Sqlite(move lock))?
         },
         .Postgres {dsn}=>{
@@ -469,18 +524,32 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
     }
     let mcp=try {mcp_config(admin,s,oidc)?} catch {_=>{std.sys.Stdio.write_err_bytes("serve: MCP_PROVIDER_UNAVAILABLE\n")?;return 70u8}}
     let api=board.api.board.Config {admin,cursor_key:std.Redacted.expose(oidc.cursor_key).to_owned()}
-    let result:Option<u8>=try {
+    // Each failure prints one fixed code, never a path, URL or secret, so the
+    // owner can see which setting or dependency to fix.
+    let code:u8=try {
         let c=board.runtime.http.Control.new(limits)?
         defer c.release()
         with_providers(config,api,c,limits,mcp)?
+    } catch {
+        board.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("serve: CONFIG_INVALID\n")?;return 78u8},
+        board.db.migrate.Error.InvalidPath=>{std.sys.Stdio.write_err_bytes("serve: CONFIG_INVALID\n")?;return 78u8},
+        board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("serve: SCHEMA_MISMATCH\n")?;return 78u8},
+        board.db.migrate.Error.AlreadyRunning=>{std.sys.Stdio.write_err_bytes("serve: ALREADY_RUNNING\n")?;return 75u8},
+        board.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("serve: MIGRATION_COMMIT_UNKNOWN\n")?;return 75u8},
+        board.db.migrate.Error.Unavailable | board.db.migrate.Error.Busy=>{std.sys.Stdio.write_err_bytes("serve: DATABASE_UNAVAILABLE\n")?;return 70u8},
+        board.db.migrate.Error.MigrationFailed=>{std.sys.Stdio.write_err_bytes("serve: MIGRATION_FAILED\n")?;return 70u8},
+        board.storage.local.Error.Unavailable=>{std.sys.Stdio.write_err_bytes("serve: STORAGE_UNAVAILABLE\n")?;return 70u8},
+        board.auth.trust.Error.UnsafeInstallation=>{std.sys.Stdio.write_err_bytes("serve: INSTALLATION_UNSAFE\n")?;return 78u8},
+        sql.Error.Busy=>{std.sys.Stdio.write_err_bytes("serve: DATABASE_BUSY\n")?;return 75u8},
+        _=>{std.sys.Stdio.write_err_bytes("serve: STARTUP_FAILED\n")?;return 70u8},
     }
-    let code=result ?? 70u8
     if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STARTUP_OR_RUNTIME_UNAVAILABLE\n")?}
     code
 }
 pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let oidc=config.oidc ?? return 78u8
+    if oidc.sign_in_key.is_some() {std.sys.Stdio.write_err_bytes("bootstrap: NOT_NEEDED_FOR_LOCAL_SIGN_IN\n")?;return 78u8}
     let proof=try {
         let admin=admin_config(s,oidc)?
         match config.database {

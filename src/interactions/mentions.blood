@@ -12,6 +12,8 @@ pub struct ResolvedMentions {
 }
 
 pub struct InboxChange {
+    // `arrived`, or `read` for the writer's own item.
+    pub change:str="arrived",
     pub recipient:str,
     pub item_id:str,
     pub version:i64,
@@ -45,6 +47,58 @@ pub fn resolve_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Princi
     let _=board.workspaces.consume(ctx,"actor.list",board.workspaces.channel_target(scope,ctx,ch)?)?
     resolve_tokens(scope,channel_id,text,prepared,false)?
 }
+priv fn utf16_units(s:str) -> u64 {
+    let bs:[u8]=s
+    let units=0u64
+    for b in bs {if b<128u8 || b>=192u8 {units+=if b>=240u8 {2u64} else {1u64}}}
+    units
+}
+priv fn exact_only(prepared:PreparedMentions,recipients:Vec<str>) -> Vec<str> {
+    let out:Vec<str>=[]
+    for t in prepared.tokens {if t.exact && has_actor(recipients,t.value) && !has_actor(out,t.value) {out.push(t.value.clone())}}
+    out
+}
+
+// What became of each handle a write typed: whom it names, or if it was left
+// as typed, whom it could have meant.
+@derive(std.Json)
+pub struct Named {pub id:str,pub handle:str,pub name:str}
+@derive(std.Json)
+pub struct Mentioned {pub written:str,pub actor:Option<Named>,pub candidates:Vec<Named>}
+pub fn explain_mentions(p:board.auth.accounts.Principal,request_id:str,ws:str,typed:str,stored:str) -> Vec<Mentioned> needs {sql.Db} fails {MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let was=mention_tokens(typed)?
+    let now=mention_tokens(stored)?
+    let out:Vec<Mentioned>=[]
+    // Changed since, by an edit: there is nothing left to say of it.
+    if was.len()!=now.len() {return out}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Vec<Mentioned> {
+        let _=board.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
+        for i in 0u64..was.len() {
+            if was[i].exact {continue}
+            let written="@${was[i].value}"
+            let said=false
+            for m in out {if std.text.lower(m.written)==std.text.lower(written) {said=true}}
+            if said {continue}
+            let key=std.text.lower(was[i].value)
+            let want=if now[i].exact {board.db.sqlite.Who{ids:[now[i].value.clone()],named:true}} else {board.db.sqlite.Who{handles:[key.clone()],named:true}}
+            let rows=board.db.sqlite.list_everyone(scope,board.auth.accounts.acting(p),board.workspaces.reach(p),want,"","",20i64)?
+            if rows.len()==0u64 && !now[i].exact && !std.text.contains(key,"/") {
+                rows=board.db.sqlite.list_everyone(scope,board.auth.accounts.acting(p),board.workspaces.reach(p),board.db.sqlite.Who{bare:[key.clone()],named:true},"","",20i64)?
+            }
+            let who:Vec<Named>=[]
+            for r in rows {who.push(Named{id:r.actor_id.clone(),handle:r.handle.clone(),name:r.display_name.clone()})}
+            if now[i].exact {out.push(Mentioned{written,actor:if who.len()==1u64 {.Some(who[0].clone())} else {.None},candidates:[]})}
+            else {out.push(Mentioned{written,actor:.None,candidates:who})}
+        }
+        out
+    })?
+}
+// A profile, for whoever may see the person it belongs to.
+priv fn profile_named(scope:board.db.sqlite.Scope,channel_id:str,tok:board.db.searchnorm.MentionToken) -> Option<str> needs {sql.Db} fails {board.db.sqlite.Error,sql.Error} {
+    let rows=board.db.sqlite.profiles_named(scope,tok.exact,tok.value)?
+    if rows.len()!=1u64 || !rows[0].active || !board.auth.agents.inbox_recipient(scope,channel_id,rows[0].actor_id)? {return .None}
+    .Some(rows[0].actor_id.clone())
+}
 pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepared:PreparedMentions,delegated:bool)->ResolvedMentions needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
     let recipients:Vec<str>=[]
     let unresolved=false
@@ -76,6 +130,9 @@ pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepar
     }
     out.push_bytes(bytes[at..bytes.len])
     let result=try {out.into_str()?} catch { _=>fail MentionError.Corrupt }
+    // IDs are longer than handles. Where they would not fit, it stays as it
+    // was typed and mentions no one.
+    if result!=text && utf16_units(result)>10000u64 {return ResolvedMentions{text:text.clone(),recipients:exact_only(prepared,recipients),unresolved:true}}
     ResolvedMentions{text:result,recipients:recipients,unresolved}
 }
 
@@ -122,7 +179,7 @@ priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:s
 
 // Writing in a thread follows it and reads the writer's own item for it.
 priv fn author_posted(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Option<InboxChange> needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
-    let _=board.db.sqlite.set_follow(scope,m.actor_id,"thread",m.thread_id,false)?
+    let _=board.db.sqlite.set_follow(scope,m.actor_id,"thread",m.thread_id,false,"posted")?
     let root=(m.root_id??m.message_id).clone()
     let .Some(item)=board.db.sqlite.inbox_item(scope,m.actor_id,root)? else {return .None}
     if item.unread_count==0 && item.unread_task.is_none() {return .None}
@@ -130,7 +187,7 @@ priv fn author_posted(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> 
     if !board.auth.agents.inbox_recipient(scope,m.channel_id,m.actor_id)? {return .None}
     item.unread_count=0;item.unread_from=.None;item.unread_task=.None
     if !board.db.sqlite.update_inbox(scope,item)? {fail MentionError.Corrupt}
-    .Some(InboxChange{recipient:m.actor_id.clone(),item_id:root,version:item.version+1})
+    .Some(InboxChange{change:"read",recipient:m.actor_id.clone(),item_id:root,version:item.version+1})
 }
 
 // Called after the actual message insert/update, before finish_message. A3
@@ -197,7 +254,7 @@ pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,reso
     }
     for recipient in mentioned {
         if !has_actor(following,recipient) {changes.push(notify(scope,m,recipient,["mention"])?)}
-        let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false)?
+        let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false,"mentioned")?
     }
     if author_posted(scope,m)? is .Some(own) {changes.push(own.clone())}
     changes
@@ -206,6 +263,6 @@ pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,reso
 // After the message's own event, in the same transaction.
 pub fn append_inbox_events(scope:board.db.sqlite.Scope,author_actor:str,changes:Vec<InboxChange>) needs {sql.Db,board.auth.trust.Native} fails {board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     for c in changes {
-        let _=board.events.log.append_inbox_change(scope,c.recipient,c.item_id,c.version,author_actor,board.auth.trust.new_token()?)?
+        let _=board.events.log.append_inbox_change(scope,c.recipient,c.item_id,c.version,c.change,author_actor,board.auth.trust.new_token()?)?
     }
 }

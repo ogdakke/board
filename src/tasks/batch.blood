@@ -24,6 +24,7 @@ priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {board.auth.
         for a in t.extra.attachments {fields.push(a.clone())}
         fields.push(std.json.encode(t.extra.labels.len()))
         for l in t.extra.labels {fields.push(l.key.clone());fields.push(l.value.clone())}
+        if t.extra.no_sync {fields.push("noSync")}
     }
     board.auth.trust.sha256(std.json.encode(fields))?
 }
@@ -93,7 +94,7 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
                 .Key(k)=>needs_ids.push(made[batch_position(tasks,k) ?? fail Error.InvalidNeeds].clone()),
             }}
             confirm_dependencies(scope,ctx,made[i],normalized_needs(before)?)?
-            let _=set_edges(scope,made[i],normalized_needs(needs_ids)?)?
+            let _=set_edges(scope,made[i],normalized_needs(needs_ids)?,maker.actor_id)?
         }
         let views:Vec<TaskView>=[]
         for id in made {

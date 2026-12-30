@@ -1,0 +1,48 @@
+namespace board.auth.policy
+
+// Each permission model must be able to refuse on its own. A request has to
+// pass both, so each model is tested here without the other.
+
+priv fn empty_context(move can: Option<Can>) -> AuthContext {
+    AuthContext{available:true,transaction_id:"t",request_id:"r",now:0i64,expected_audience:"a",transport:Transport.Browser,principal:.None,credential:.None,user:.None,membership:.None,service:.None,grant:.None,board_access:BoardAccess{workspace_id:"w",admitted:true,lines:[]},allow_workspace_create:false,can:can}
+}
+
+priv fn channel_target(move path: str) -> Target {
+    Target{workspace_id:.None,resolved_workspace_id:.None,channel_id:.None,channel:.Some(Channel{workspace_id:"w",id:"c",path:path,visibility:"open",explicit_users:[],explicit_services:[]}),path:.None,object_id:.None,exists:true,visible:true,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,session_credential_id:.None,delegation_request:.None,current_grant:.None}
+}
+
+// Model 1: the workspace's board access and grant rules (CanLine). Read only
+// access must refuse a post in that channel, with no narrowing involved.
+test "board access alone refuses a post that only read access allows" {
+    let access=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"general",anchor_id:.None,permissions:CAN_READ,level:3i64}]}
+    let granted=board_can_at(access,"w","general")
+    assert (granted & CAN_READ)==CAN_READ
+    assert (granted & operation_mask("message.create"))!=operation_mask("message.create")
+}
+
+test "board access alone allows a post where it grants post" {
+    let access=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"general",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]}
+    assert (board_can_at(access,"w","general") & operation_mask("message.create"))==operation_mask("message.create")
+}
+
+// Model 2: the caller's own narrowing (x-board-can). Read only narrowing must
+// refuse a post, even when board access and the grant would allow it.
+test "caller narrowing alone refuses a post that it did not request" {
+    let .Some(c)=parse_can("general=read",|p:str|->bool {true}) else { assert false }
+    let ctx=empty_context(.Some(c))
+    let t=channel_target("general")
+    assert narrowed(ctx,t,"message.create") is .Some(.Forbidden)
+}
+
+test "caller narrowing alone allows a read it requested" {
+    let .Some(c)=parse_can("general=read",|p:str|->bool {true}) else { assert false }
+    let ctx=empty_context(.Some(c))
+    let t=channel_target("general")
+    assert narrowed(ctx,t,"message.read") is .None
+}
+
+test "caller narrowing does not refuse when no narrowing was requested" {
+    let ctx=empty_context(.None)
+    let t=channel_target("general")
+    assert narrowed(ctx,t,"message.create") is .None
+}

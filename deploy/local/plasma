@@ -1,0 +1,102 @@
+#!/bin/sh
+# Runs a Plasma board on this computer and opens it, signed in as you.
+# Only this user account can sign in: each start makes a new key that only this
+# account can read, and the board answers on 127.0.0.1 only.
+set -eu
+umask 077
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in /*) self=$link ;; *) self=$(dirname -- "$self")/$link ;; esac
+done
+app=$(CDPATH='' cd -- "$(dirname -- "$self")/.." && pwd -P)
+data=${PLASMA_HOME:-$HOME/.plasma}
+port=${PLASMA_PORT:-4100}
+
+usage() {
+    cat <<'EOF'
+plasma           start your board and open it in the browser (Ctrl-C stops it)
+plasma serve     start it without opening the browser
+plasma open      open the board that is already running, signed in
+plasma link      print a link that signs you in, instead of opening it
+plasma status    say whether it is running, and where
+plasma check     check the settings without starting
+
+PLASMA_PORT  the port to use (default 4100)
+PLASMA_HOME  where the board keeps its data (default ~/.plasma)
+EOF
+}
+die() { echo "plasma: $1" >&2; exit "${2:-1}"; }
+new_key() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'; }
+answers() { # port
+    curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$1/api/session" 2>/dev/null | grep -q '"signInUrl":"/auth/local"'
+}
+running() {
+    [ -f "$data/port" ] || return 1
+    at=$(cat "$data/port")
+    case $at in ''|*[!0-9]*) return 1 ;; esac
+    answers "$at"
+}
+link() { printf 'http://127.0.0.1:%s/board/sign-in#key=%s\n' "$1" "$(cat "$data/sign-in.key")"; }
+browse() {
+    # The opener reads the link from a page only this account can read, so the
+    # key never shows in the list of running programs.
+    page=$data/open.html
+    printf '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Plasma</title><script>location.replace("%s")</script>' "$(link "$1")" > "$page"
+    if [ "$(uname -s)" = Darwin ]; then open "$page"; else xdg-open "$page" >/dev/null 2>&1; fi
+}
+board() { # command...
+    set -- "$app/bin/board" "$@"
+    exec env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="${TMPDIR:-/tmp}" \
+        BOARD_BIND=127.0.0.1 BOARD_PORT="$port" BOARD_PUBLIC_URL="http://127.0.0.1:$port" \
+        BOARD_DATA_DIR="$data/data" BOARD_WEB_ROOT="$app/web" \
+        BOARD_AUTH_PROVIDER=local \
+        BOARD_LOCAL_OWNER_NAME="$(id -F 2>/dev/null || id -un)" \
+        BOARD_LOCAL_SIGN_IN_KEY_FILE="$data/sign-in.key" \
+        BOARD_AUTH_SESSION_KEY_FILE="$data/session.key" BOARD_AUTH_CURSOR_KEY_FILE="$data/cursor.key" \
+        "$@"
+}
+prepare() {
+    mkdir -p "$data" "$data/data"
+    chmod 700 "$data" "$data/data"
+    for k in session cursor sign-in; do [ -s "$data/$k.key" ] || new_key > "$data/$k.key"; done
+}
+start() { # yes|no: open the browser
+    if running; then
+        echo "Plasma is already running at http://127.0.0.1:$at"
+        [ "$1" = no ] || browse "$at"
+        return 0
+    fi
+    if curl -s --noproxy '*' --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then
+        die "something else is using port $port. Choose another: PLASMA_PORT=4200 plasma" 69
+    fi
+    prepare
+    new_key > "$data/sign-in.key"
+    echo "$port" > "$data/port"
+    me=$$
+    (
+        n=0
+        until answers "$port"; do
+            n=$((n + 1))
+            kill -0 "$me" 2>/dev/null && [ "$n" -lt 150 ] || exit 0
+            sleep 0.2
+        done
+        echo "Plasma is running at http://127.0.0.1:$port, keeping its data in $data. Ctrl-C stops it."
+        if [ "$1" = yes ]; then browse "$port"; else echo "Run 'plasma open' to sign in."; fi
+    ) &
+    board serve
+}
+
+case $port in ''|*[!0-9]*) die "PLASMA_PORT must be a number" 64 ;; esac
+case $data in /*) ;; *) die "PLASMA_HOME must be an absolute path" 64 ;; esac
+[ "$#" -le 1 ] || { usage >&2; exit 64; }
+case ${1:-} in
+    '') start yes ;;
+    serve) start no ;;
+    open) running || die "it is not running. Start it with: plasma"; browse "$at" ;;
+    link) running || die "it is not running. Start it with: plasma"; link "$at" ;;
+    status) if running; then echo "Plasma is running at http://127.0.0.1:$at"; else echo "Plasma is not running."; exit 1; fi ;;
+    check) prepare; board check-config ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 64 ;;
+esac

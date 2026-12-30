@@ -1,0 +1,32 @@
+namespace board.api.admin
+
+// Local sign-in has no provider. Every provider or invitation route must be in
+// provider_route, so the local guard answers 404 for each of them.
+test "local mode refuses every provider sign-in, callback, link and invitation route" {
+    assert provider_route(21002u32)
+    assert provider_route(21003u32)
+    assert provider_route(21005u32)
+    assert provider_route(21006u32)
+    assert provider_route(21007u32)
+}
+test "local mode keeps the session, logout, grant, token and local sign-in routes" {
+    assert !provider_route(21001u32)
+    assert !provider_route(21004u32)
+    assert !provider_route(21008u32)
+    assert !provider_route(21009u32)
+    assert !provider_route(21010u32)
+    assert !provider_route(21011u32)
+    assert !provider_route(21012u32)
+    assert !provider_route(21013u32)
+    assert !provider_route(21014u32)
+    assert !provider_route(21015u32)
+    assert !provider_route(21016u32)
+    assert !provider_route(21017u32)
+}
+test "every route the admin module registers is owned" {
+    for id in 21001u32..21018u32 {
+        assert owns(id)
+    }
+    assert !owns(21000u32)
+    assert !owns(21018u32)
+}

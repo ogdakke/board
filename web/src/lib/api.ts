@@ -122,6 +122,12 @@ export async function startSignIn(session:Extract<Session,{state:"signedOut"}>,i
   if(uri.protocol!=="https:"||uri.origin!==new URL(provider.issuer).origin||uri.username||uri.password||uri.hash)throw new ApiError("unavailable")
   return uri.href
 }
+/** A board that runs on this computer signs its owner in with a key only they can read. */
+export const signsInHere=(session:Extract<Session,{state:"signedOut"}>)=>session.signInUrl==="/auth/local"
+export async function signInHere(session:Extract<Session,{state:"signedOut"}>,key:string,signal:AbortSignal){
+  if(!signsInHere(session)||!session.csrf)throw new ApiError("unsupported")
+  await request(session.signInUrl!,signal,{key},session.csrf)
+}
 export async function signOut(session:Extract<Session,{state:"signedIn"}>, signal:AbortSignal){if(!session.signOutUrl) throw new ApiError("unsupported"); await request(session.signOutUrl,signal,{},session.csrf)}
 const idPath=(id:string)=>{if(!nonempty(id)||id==="."||id===".."||/[\\/]/.test(id))throw new ApiError("invalid");return encodeURIComponent(id)}
 function message(x:unknown):Message {

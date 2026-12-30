@@ -51,3 +51,57 @@ test "TOML selects native types and paths are relative to supplied cwd, not file
         assert s.port == 8181u16 && s.public_url == "http://127.0.0.1:8181"
     }
 }
+
+priv fn local_entries(extra: Vec<(str,str)>) -> Vec<std.sys.EnvEntryBytes> fails { std.Malformed } {
+    let all: Vec<(str,str)> = [
+        ("BOARD_AUTH_PROVIDER","local"),
+        ("BOARD_LOCAL_SIGN_IN_KEY","DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA"),
+        ("BOARD_AUTH_SESSION_KEY","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        ("BOARD_AUTH_CURSOR_KEY","BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"),
+    ]
+    for pair in extra { all.push(pair.clone()) }
+    std.sys.EnvMap.from(all)?.entries_bytes()
+}
+test "normal Google setup keeps its client and accepts no local sign-in key" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],test_env()?,"/work")
+        let .Valid(c) = r else { assert false; return }
+        let .Some(o) = c.oidc else { assert false; return }
+        assert o.clients.len() == 1u64 && o.clients[0].id == "google"
+        assert o.sign_in_key.is_none()
+    }
+}
+test "local sign-in on loopback with SQLite has an empty provider list" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],local_entries([])?,"/work")
+        let .Valid(c) = r else { assert false; return }
+        let .Some(o) = c.oidc else { assert false; return }
+        assert o.clients.len() == 0u64 && o.sign_in_key.is_some()
+    }
+}
+test "local sign-in is refused on a non-loopback bind" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],local_entries([("BOARD_BIND","0.0.0.0"),("BOARD_PUBLIC_URL","https://board.example.com")])?,"/work")
+        let .Invalid(errs) = r else { assert false; return }
+        assert errs[0].code == "CONFIG_CONFLICT"
+    }
+}
+test "local sign-in is refused with PostgreSQL" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],local_entries([("BOARD_DB_DRIVER","postgres")])?,"/work")
+        let .Invalid(errs) = r else { assert false; return }
+        assert errs.len() > 0u64
+    }
+}
+test "local sign-in is refused together with Google settings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let r = load(["check-config"],local_entries([("BOARD_GOOGLE_CLIENT_ID","test-client")])?,"/work")
+        let .Invalid(errs) = r else { assert false; return }
+        assert errs[0].code == "CONFIG_CONFLICT"
+    }
+}

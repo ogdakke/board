@@ -8,7 +8,8 @@ pub struct LabelView {pub key:str,pub value:str}
 pub struct LabelExpect {pub key:str,pub value:Option<str>}
 pub struct LabelWrite {pub set:Vec<LabelView>,pub unset:Vec<str>,pub expect:Vec<LabelExpect>}
 // What a post carries besides its text, linked and set in the post's own write.
-pub struct Extras {pub attachments:Vec<str>,pub labels:Vec<LabelView>}
+// no_sync keeps the message, and so its copies, off every outside platform.
+pub struct Extras {pub attachments:Vec<str>,pub labels:Vec<LabelView>,pub no_sync:bool=false}
 priv const MAX_LABELS:u64=64u64
 
 pub fn valid_label_key(key:str) -> bool {

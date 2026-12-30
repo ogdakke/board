@@ -1,15 +1,28 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Input } from "../components/ui/input"
-import { startSignIn, type Enrollment } from "../lib/api"
+import { signInHere, startSignIn, type Enrollment } from "../lib/api"
 import { useAction } from "../lib/hooks"
 import { IconArrowRight,IconCircleInfo,IconGear,IconPerson } from "@pierre/icons/beta"
 import { Button } from "../components/ui/button"
 import { Badge } from "../components/ui/badge"
 import { Empty,ErrorNote } from "../components/common"
 import { RouteLink } from "../components/route-link"
-import type {Session} from "../lib/api"
+import type {Channels,Session} from "../lib/api"
 import { GrantPanel } from "./grants"
-export function SignIn({session}:{session:Extract<Session,{state:"signedOut"}>}){
+import { clearGrantReturn,rememberGrantReturn,type Route } from "../lib/routes"
+/** The key arrives after the #, which browsers never send to a server or in a referrer. */
+export function SignInHere({session,onSignedIn}:{session:Extract<Session,{state:"signedOut"}>;onSignedIn:()=>void}){
+  const [key]=useState(()=>new URLSearchParams(location.hash.slice(1)).get("key")??"")
+  const action=useAction()
+  useEffect(()=>{
+    if(!key)return
+    history.replaceState(history.state,"",location.pathname+location.search)
+    action.run(s=>signInHere(session,key,s),onSignedIn)
+  },[])
+  return <section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Plasma · On this computer</div><h1>Welcome to Plasma.</h1>
+    {key&&!action.error?<p role="status">Signing you in…</p>:<>{!!action.error&&<div className="notice" role="alert"><IconCircleInfo aria-hidden="true"/> That sign-in link didn’t work. Links stop working when Plasma restarts.</div>}<p>This board runs on your computer. To sign in, run this in a terminal:</p><pre><code>plasma open</code></pre></>}</section>
+}
+export function SignIn({session,route}:{session:Extract<Session,{state:"signedOut"}>;route:Route}){
   const [mode,setMode]=useState<Enrollment["enrollment"]>("existing"),[token,setToken]=useState(""),[workspaceId,setWorkspaceId]=useState("")
   const action=useAction()
   const providers=session.providers??[],[provider,setProvider]=useState(providers[0]?.id??"")

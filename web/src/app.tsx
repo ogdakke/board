@@ -1,7 +1,7 @@
 import { useEffect,useMemo,useState,useRef,useCallback } from "react"
 import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson,IconPlus } from "@pierre/icons/beta"
-import { BoardApi,ApiError,getSession,signOut,type Session,type Workspace,type Channels } from "./lib/api"
-import { href,navigate,useRoute,type Route } from "./lib/routes"
+import { BoardApi,ApiError,getSession,signOut,signsInHere,type Session,type Workspace,type Channels } from "./lib/api"
+import { clearGrantReturn,consumeGrantReturn,href,navigate,useRoute,type Route } from "./lib/routes"
 import { useAction,useView } from "./lib/hooks"
 import { useLiveListener,useLiveStream } from "./lib/live"
 import { useTheme,type Theme } from "./lib/theme"
@@ -11,7 +11,7 @@ import { Tooltip } from "@base-ui/react/tooltip"
 import { Separator } from "./components/ui/separator"
 import { RouteLink } from "./components/route-link"
 import { Empty,ErrorNote } from "./components/common"
-import { SignIn,Workspaces,Settings } from "./account/views"
+import { SignIn,SignInHere,Workspaces,Settings } from "./account/views"
 import { ChannelView,ChannelCreator,ThreadView,SearchView,InboxView,type Context } from "./threads/views"
 import { TasksView,TaskView } from "./tasks/views"
 type SignedIn=Extract<Session,{state:"signedIn"}>
@@ -116,7 +116,7 @@ export function App(){
     const missing=session.view.error instanceof ApiError&&session.view.error.kind==="unsupported"
     return <main className="gate"><section className="gate-card"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><div className="eyebrow">Plasma · Workspace</div><h1>{missing?"Plasma is not connected yet.":"Connection unavailable."}</h1><p>{missing?"The native server hasn’t supplied its session endpoint. No workspace data is available.":"The session could not be verified. Your private workspace remains closed."}</p><Button variant="outline" onClick={reset}><IconArrowsClockwise aria-hidden="true"/>Check connection</Button><Mode {...theme}/></section></main>
   }
-  if(session.view.data.state==="signedOut")return <main className="gate"><SignIn session={session.view.data}/></main>
+  if(session.view.data.state==="signedOut")return <main className="gate">{signsInHere(session.view.data)?<SignInHere session={session.view.data} onSignedIn={reset}/>:<SignIn session={session.view.data} route={route}/>}</main>
   if(!signed)return null
   if(route.page==="workspaces"||!route.workspace||route.page==="sign-in")return <AccountShell key={"account:"+revision} session={signed} theme={theme} onSessionEnd={reset}/>
   if(!workspace)return <main className="gate"><section className="gate-card"><Empty title="Workspace unavailable" description="Not found or no longer available."/><RouteLink className={buttonVariants({})} data-slot="button" to={{page:"workspaces"}}><IconArrowLeft aria-hidden="true"/> Workspaces</RouteLink></section></main>

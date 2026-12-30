@@ -65,11 +65,30 @@ priv fn labeled(scope:Scope,message:sql.Query,want:Option<LabelMatch>) -> sql.Qu
 
 // Whose channel access bounds a projection. A person's own membership and
 // ACL, or one live grant. The caller has revalidated either in this Scope.
-pub enum Viewer {Human{user_id:str,actor_id:str},Grant(str)}
+pub enum Viewer {Human{user_id:str,actor_id:str,reach:Vec<Reach>},Grant(str)}
+// Which channels a caller narrowed itself to reading, most specific first and
+// `path` empty for every channel. None at all is a caller that did not.
+pub struct Reach {pub path:str,pub below:bool,pub reads:bool}
+priv fn reached(rules:Vec<Reach>) -> sql.Query {
+    if rules.len()==0u64 {return sql"1=1"}
+    let out=sql"0"
+    let i=rules.len()
+    while i>0u64 {
+        i-=1u64
+        let r=rules[i]
+        let then=if r.reads {sql"1"} else {sql"0"}
+        if r.path=="" {out=then}
+        else if r.below {
+            let lead="${r.path}/"
+            out=sql"CASE WHEN c.path=${r.path} OR substr(c.path,1,length(CAST($lead AS TEXT)))=$lead THEN $then ELSE $out END"
+        } else {out=sql"CASE WHEN c.path=${r.path} THEN $then ELSE $out END"}
+    }
+    sql"($out)=1"
+}
 priv fn viewer_channels(scope:Scope,who:Viewer,required:i64=1i64) -> sql.Query needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     match who {
-        .Human{user_id,actor_id}=>sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$actor_id AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=va.actor_id WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_channels_for(scope,"user",user_id,required)})",
+        .Human{user_id,actor_id,reach}=>sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$actor_id AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=va.actor_id WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_channels_for(scope,"user",user_id,required)}) AND ${reached(reach)}",
         .Grant(grant)=>grant_channels(scope,grant,"",required)?,
     }
 }
@@ -123,21 +142,22 @@ pub struct Follow {
     pub target_type:str,
     pub target_id:str,
     pub followed_ms:i64,
+    pub how:str,
     pub excluded:bool,
 }
 
 pub fn follows(scope:Scope,actor:str,after_type:str,after_id:str,limit:i64) -> Vec<Follow> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND (target_type>$after_type OR (target_type=$after_type AND target_id>$after_id)) ORDER BY target_type,target_id LIMIT $limit")?
+    select<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded,how FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND (target_type>$after_type OR (target_type=$after_type AND target_id>$after_id)) ORDER BY target_type,target_id LIMIT $limit")?
 }
 
 pub fn follow(scope:Scope,actor:str,target_type:str,target_id:str) -> Option<Follow> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    one<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?
+    one<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded,how FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?
 }
 
-pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:bool) -> bool needs { sql.Db } fails { sql.Error,Error } {
+pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:bool,how:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     // Use fixed scoped targets, never arbitrary cross-workspace references.
     if target_type=="channel" || target_type=="subtree" {
         if channel(scope,target_id)? is .None { fail sql.Error.NotFound }
@@ -147,7 +167,7 @@ pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:b
     } else { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms WHERE follows.excluded<>excluded.excluded")?==1
+    execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded,$how) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms,how=excluded.how WHERE follows.excluded<>excluded.excluded OR (follows.how='posted' AND excluded.how='posted')")?==1
 }
 
 // Who one new message reaches by a follow, and which follow it was. A reader
@@ -158,16 +178,16 @@ pub struct Follower {pub actor_id:str,pub by_thread:i64,pub by_channel:i64}
 pub fn followers(scope:Scope,channel_id:str,path:str,thread_id:str,after:str,limit:i64) -> Vec<Follower> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Follower>(scope,sql"SELECT q.actor_id,q.by_thread,q.by_channel FROM (SELECT p.actor_id,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(false)}) AS BIGINT) AS by_thread,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='channel' AND f.target_id=$channel_id AND f.excluded=${db_bool(false)})+(SELECT count(*) FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=f.target_id CROSS JOIN (SELECT CAST($path AS TEXT) AS path) here WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='subtree' AND f.excluded=${db_bool(false)} AND (here.path=c.path OR substr(here.path,1,length(c.path)+1)=c.path||'/')) AS BIGINT) AS by_channel,(SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(true)}) AS gone FROM (SELECT a.actor_id FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} UNION SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL) p WHERE p.actor_id>$after) q WHERE q.gone=0 AND (q.by_thread>0 OR q.by_channel>0) ORDER BY q.actor_id LIMIT $limit")?
+    select<Follower>(scope,sql"SELECT q.actor_id,q.by_thread,q.by_channel FROM (SELECT p.actor_id,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(false)}) AS BIGINT) AS by_thread,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='channel' AND f.target_id=$channel_id AND f.excluded=${db_bool(false)})+(SELECT count(*) FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=f.target_id CROSS JOIN (SELECT CAST($path AS TEXT) AS path) here WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='subtree' AND f.excluded=${db_bool(false)} AND (here.path=c.path OR substr(here.path,1,length(c.path)+1)=c.path||'/')) AS BIGINT) AS by_channel,(SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(true)}) AS gone FROM (SELECT a.actor_id FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} UNION SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL UNION SELECT f.actor_id FROM follows f WHERE f.workspace_id=$ws AND f.actor_id LIKE '%+%') p WHERE p.actor_id>$after) q WHERE q.gone=0 AND (q.by_thread>0 OR q.by_channel>0) ORDER BY q.actor_id LIMIT $limit")?
 }
 
 // An actor's own follows, last followed first. A thread they left is not one.
 @derive(sql.Row)
-pub struct FollowRow {pub key:str,pub kind:str,pub path:str,pub root_id:str,pub followed_ms:i64}
+pub struct FollowRow {pub key:str,pub kind:str,pub path:str,pub root_id:str,pub followed_ms:i64,pub how:str}
 pub fn follow_page(scope:Scope,who:Viewer,actor:str,before:TimelineKey,limit:i64) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<FollowRow>(scope,sql"SELECT q.key,q.kind,q.path,q.root_id,q.followed_ms FROM (SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,COALESCE(m.message_id,'') AS root_id,f.followed_ms FROM follows f LEFT JOIN messages m ON m.workspace_id=f.workspace_id AND f.target_type='thread' AND m.thread_id=f.target_id AND m.root_id IS NULL JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=COALESCE(m.channel_id,f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND (m.message_id IS NULL OR m.deleted=${db_bool(false)}) AND c.channel_id IN (${viewer_channels(scope,who)?})) q WHERE q.followed_ms<${before.ms} OR (q.followed_ms=${before.ms} AND q.key<${before.id}) ORDER BY q.followed_ms DESC,q.key DESC LIMIT $limit")?
+    select<FollowRow>(scope,sql"SELECT q.key,q.kind,q.path,q.root_id,q.followed_ms,q.how FROM (SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,COALESCE(m.message_id,'') AS root_id,f.followed_ms,f.how FROM follows f LEFT JOIN messages m ON m.workspace_id=f.workspace_id AND f.target_type='thread' AND m.thread_id=f.target_id AND m.root_id IS NULL JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=COALESCE(m.channel_id,f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND (m.message_id IS NULL OR m.deleted=${db_bool(false)}) AND c.channel_id IN (${viewer_channels(scope,who)?})) q WHERE q.followed_ms<${before.ms} OR (q.followed_ms=${before.ms} AND q.key<${before.id}) ORDER BY q.followed_ms DESC,q.key DESC LIMIT $limit")?
 }
 
 pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> bool needs { sql.Db } fails { sql.Error } {

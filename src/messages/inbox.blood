@@ -13,17 +13,17 @@ pub struct InboxQuery {pub state:str,pub label:Option<board.db.sqlite.LabelMatch
 // A thread is any message in it. A channel ending in / is its whole subtree.
 pub enum FollowTarget {Channel(str),Thread(str)}
 @derive(std.Json)
-pub struct FollowView {pub kind:str,pub channel:str,pub thread:Option<str>,pub followed_ms:i64}
+pub struct FollowView {pub kind:str,pub channel:str,pub thread:Option<str>,pub followed_ms:i64,pub by:str}
 pub struct FollowPage {pub follows:Vec<FollowView>,pub next:Option<ThreadCursor>}
 pub struct InboxEntry {pub item:Notification,pub first:MessageView,pub last:MessageView}
-pub struct InboxView {pub items:Vec<InboxEntry>,pub unread:i64,pub next:Option<ThreadCursor>}
+pub struct InboxView {pub items:Vec<InboxEntry>,pub unread:i64,pub next:Option<ThreadCursor>,pub at:InboxPosition}
 // Two years. A longer snooze is a mistake, or a removal.
 priv const MAX_SNOOZE_MS:i64=63072000000i64
 
 priv struct Reader {ctx:board.auth.policy.AuthContext,actor:str,viewer:board.db.sqlite.Viewer}
 priv fn reader(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     match who {
-        .Browser(p)=>Reader{ctx:board.workspaces.browser_context(s,p,rid)?,actor:p.actor_id.clone(),viewer:.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}},
+        .Browser(p)=>Reader{ctx:board.workspaces.browser_context(s,p,rid)?,actor:board.auth.accounts.acting(p),viewer:.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:board.workspaces.reach(p)}},
         .Delegated(v)=>{
             let ctx=board.auth.agents.revalidate(s,v,rid)?
             let .Some(g)=ctx.grant else {fail Error.Corrupt}
@@ -90,11 +90,11 @@ priv fn named_item(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.I
     row
 }
 // Every change raises the item's version and appends its event with it.
-priv fn change_item(s:board.db.sqlite.Scope,r:Reader,next:board.db.sqlite.InboxItem) -> board.db.sqlite.InboxItem needs {sql.Db,board.auth.trust.Native} fails {Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn change_item(s:board.db.sqlite.Scope,r:Reader,next:board.db.sqlite.InboxItem,change:str) -> board.db.sqlite.InboxItem needs {sql.Db,board.auth.trust.Native} fails {Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     if !board.db.sqlite.update_inbox(s,next)? {fail Error.RevisionConflict}
     let done=next.clone()
     done.version+=1i64
-    let _=board.events.log.append_inbox_change(s,r.actor,done.item_id,done.version,r.actor,board.auth.trust.new_token()?)?
+    let _=board.events.log.append_inbox_change(s,r.actor,done.item_id,done.version,change,r.actor,board.auth.trust.new_token()?)?
     done
 }
 priv fn own_workspace(who:board.events.delivery.Access,ws:str) fails {Error} {
@@ -160,7 +160,7 @@ pub fn inbox_browser(p:board.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery
             next=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
         }
         if !more && items.len()<500u64 {next=.None}
-        InboxView{items,unread:board.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next}
+        InboxView{items,unread:board.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next,at:InboxPosition{seq:board.db.sqlite.head(s)?.last_seq,ms:board.db.sqlite.clock_ms(s)}}
     })?
 }
 pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,version:i64)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
@@ -173,7 +173,7 @@ pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,v
         if row.unread_count==0 && row.unread_task.is_none() && row.unread_from.is_none() {return current}
         let next=row.clone()
         next.unread_count=0i64;next.unread_task=.None;next.unread_from=.None
-        notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
+        notification(s,r,change_item(s,r,next,"read")?,"inbox.read_self")?
     })?
 }
 
@@ -214,7 +214,7 @@ pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:
             if m.created_ms>=row.at_ms {next.unread_task=.None}
         }
         if next.unread_count==row.unread_count && next.unread_from==row.unread_from && next.unread_task==row.unread_task {return notification(s,r,row,"inbox.read_self")?}
-        notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
+        notification(s,r,change_item(s,r,next,if next.unread_count>row.unread_count || (unread && next.unread_count>0i64) {"unread"} else {"read"})?,"inbox.read_self")?
     })?
 }
 // None ends a snooze. The item returns at its time or when anything arrives.
@@ -235,7 +235,7 @@ pub fn inbox_snooze(who:board.events.delivery.Access,rid:str,ws:str,id:str,until
         if until is .None {if row.snoozed_until_ms is .Some(old) {
             if old<=now && old>next.at_ms {next.at_ms=old}
         }}
-        notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
+        notification(s,r,change_item(s,r,next,if until is .Some(_) {"snoozed"} else {"woke"})?,"inbox.read_self")?
     })?
 }
 // A thread by its first message, or one reply by itself. Adding is not
@@ -256,7 +256,7 @@ pub fn inbox_add(who:board.events.delivery.Access,rid:str,ws:str,id:str)->Notifi
             let reasons=try {board.interactions.inbox_reasons(current.reasons,["added"])?} catch {_=>fail Error.Corrupt}
             let next=x.clone()
             next.reasons_json=std.json.encode(reasons)
-            return notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
+            return notification(s,r,change_item(s,r,next,"added")?,"inbox.read_self")?
         }}
         let newest=if m.root_id is .Some(_) {m.clone()} else {
             let latest=board.db.sqlite.latest_thread_messages(s,id,1i64)?
@@ -270,10 +270,10 @@ pub fn inbox_add(who:board.events.delivery.Access,rid:str,ws:str,id:str)->Notifi
         }
         if old is .Some(x) {
             item.version=x.version
-            return notification(s,r,change_item(s,r,item)?,"inbox.read_self")?
+            return notification(s,r,change_item(s,r,item,"added")?,"inbox.read_self")?
         }
         board.db.sqlite.insert_inbox(s,item)?
-        let _=board.events.log.append_inbox_change(s,r.actor,id,1i64,r.actor,board.auth.trust.new_token()?)?
+        let _=board.events.log.append_inbox_change(s,r.actor,id,1i64,"added",r.actor,board.auth.trust.new_token()?)?
         notification(s,r,item,"inbox.read_self")?
     })?
 }
@@ -286,7 +286,7 @@ pub fn inbox_remove(who:board.events.delivery.Access,rid:str,ws:str,id:str)->boo
         let next=row.clone()
         next.reasons_json="[]"
         next.unread_count=0i64;next.unread_from=.None;next.unread_task=.None;next.snoozed_until_ms=.None
-        let _=change_item(s,r,next)?
+        let _=change_item(s,r,next,"removed")?
         true
     })?
 }
@@ -321,7 +321,7 @@ pub fn set_following(who:board.events.delivery.Access,rid:str,ws:str,what:Follow
     board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> bool {
         let r=own_writer(s,who,rid)?
         let f=follow_key(s,r,what)?
-        if on || f.kind=="thread" {board.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on)?} else {board.db.sqlite.remove_follow(s,r.actor,f.kind,f.key)?}
+        if on || f.kind=="thread" {board.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on,"asked")?} else {board.db.sqlite.remove_follow(s,r.actor,f.kind,f.key)?}
     })?
 }
 // The reader's own follow of exactly this channel or thread, if there is one.
@@ -333,7 +333,7 @@ pub fn following(who:board.events.delivery.Access,rid:str,ws:str,what:FollowTarg
         let f=follow_key(s,r,what)?
         let follows:Vec<FollowView>=[]
         if board.db.sqlite.follow(s,r.actor,f.kind,f.key)? is .Some(row) {
-            if !row.excluded {follows.push(FollowView{kind:f.kind.clone(),channel:f.channel.clone(),thread:f.thread.clone(),followed_ms:row.followed_ms})}
+            if !row.excluded {follows.push(FollowView{kind:f.kind.clone(),channel:f.channel.clone(),thread:f.thread.clone(),followed_ms:row.followed_ms,by:row.how.clone()})}
         }
         FollowPage{follows,next:.None}
     })?
@@ -350,7 +350,7 @@ pub fn list_following(who:board.events.delivery.Access,rid:str,ws:str,before:Opt
         let next:Option<ThreadCursor>=.None
         for row in rows {
             if follows.len()>=limit.to_u64() {return FollowPage{follows,next}}
-            follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:if row.kind=="thread" {.Some(row.root_id.clone())} else {.None},followed_ms:row.followed_ms})
+            follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:if row.kind=="thread" {.Some(row.root_id.clone())} else {.None},followed_ms:row.followed_ms,by:row.how.clone()})
             next=.Some(ThreadCursor{ms:row.followed_ms,id:row.key.clone()})
         }
         FollowPage{follows,next:.None}

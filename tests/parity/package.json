@@ -1,0 +1,7 @@
+{
+  "name": "plasma-parity",
+  "private": true,
+  "type": "module",
+  "description": "Vercel Board's own conformance kit, pinned, run against Plasma",
+  "dependencies": { "@vercel/board": "0.89.0" }
+}

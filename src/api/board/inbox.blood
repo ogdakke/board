@@ -33,6 +33,10 @@ priv fn text_list(v:std.json.Value,name:str,max:u64) -> Vec<str> fails {Error} {
     out
 }
 priv fn wanted_label(pairs:Vec<(str,str)>) -> Option<board.db.sqlite.LabelMatch> fails {board.messages.Error} {
+    // One label where a read takes one. Several are refused, never dropped.
+    let given=0u64
+    for (k,_) in pairs {if k=="label" {given+=1u64}}
+    if given>1u64 {fail board.messages.Error.UnsupportedFeature}
     if q(pairs,"label") is .Some(text) {.Some(board.messages.label_filter(text)?)} else {.None}
 }
 // Repeated label query parameters are AND on one message/root. Each key
@@ -61,10 +65,18 @@ priv fn item_fields(mut w:std.json.Writer,n:board.messages.Notification,reader:s
     if n.snoozed_until_ms is .Some(ms) {w.str(timestamp(ms)?)} else {w.null()}
     w.field_str("at",timestamp(n.at_ms)?);w.field_i64("version",n.version)
 }
-priv fn single_item(n:board.messages.Notification,reader:str) -> http.Response fails {Error} {
+priv fn entry(mut w:std.json.Writer,e:board.messages.InboxEntry,reader:str) fails {Error} {
+    w.begin_object();item_fields(mut w,e.item,reader)?
+    w.key("first");message(mut w,e.first)?;w.key("last");message(mut w,e.last)?;w.end_object()
+}
+priv fn single_item(p:board.auth.accounts.Principal,rid:str,ws:str,n:board.messages.Notification) -> http.Response needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.messages.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let w=std.json.Writer.new()
-    w.begin_object();w.key("item");w.begin_object();item_fields(mut w,n,reader)?;w.end_object();w.end_object()
+    w.begin_object();w.key("item");entry(mut w,board.messages.inbox_entry(p,rid,ws,n.id)?,board.auth.accounts.acting(p))?;w.end_object()
     reply(200u16,w.finish())
+}
+priv fn follow_fields(mut w:std.json.Writer,f:board.messages.FollowView) fails {Error} {
+    if f.thread is .Some(id) {w.field_str("thread",id)} else {w.field_str("channel",f.channel)}
+    w.field_str("by",f.by);w.field_str("at",timestamp(f.followed_ms)?)
 }
 priv fn named_follow(channel:Option<str>,thread:Option<str>) -> board.messages.FollowTarget fails {Error} {
     match (channel,thread) {
@@ -73,8 +85,12 @@ priv fn named_follow(channel:Option<str>,thread:Option<str>) -> board.messages.F
         _=>fail Error.InvalidRequest,
     }
 }
+priv fn extras(v:std.json.Value) -> board.messages.Extras fails {Error} {
+    let off=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
+    board.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync:off}
+}
 priv fn batch_task(v:std.json.Value) -> board.tasks.BatchTask fails {Error} {
-    validate(v,["key","text","labels","attachments","needs","for"],["noSync","blocks","schema"])?
+    validate(v,["key","text","labels","attachments","needs","for","noSync"],["blocks","schema"])?
     let needs:Vec<board.tasks.BatchNeed>=[]
     if (try v.get("needs")).ok() is .Some(x) {
         let .List{items}=x else {fail Error.InvalidRequest}
@@ -84,7 +100,7 @@ priv fn batch_task(v:std.json.Value) -> board.tasks.BatchTask fails {Error} {
             needs.push(.Key(required(it,"key")?))
         }
     }
-    board.tasks.BatchTask{key:optional(v,"key")?,text:optional(v,"text")? ?? "",needs,assigned:task_assignment(v,false)?,extra:board.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?}}
+    board.tasks.BatchTask{key:optional(v,"key")?,text:optional(v,"text")? ?? "",needs,assigned:task_assignment(v,false)?,extra:extras(v)?}
 }
 
 priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.MentionError,board.events.log.Error,board.auth.trust.Error,board.db.sqlite.Error,sql.Error} {
@@ -106,15 +122,14 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             let page=board.messages.inbox_browser(p,rid,ws,board.messages.InboxQuery{state,label:wanted_label(qs)?},before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("items");w.begin_array()
             for row in page.items {
-                w.begin_object();item_fields(mut w,row.item,p.actor_id)?
-                w.key("first");message(mut w,row.first)?;w.key("last");message(mut w,row.last)?;w.end_object()
+                entry(mut w,row,board.auth.accounts.acting(p))?
             }
-            w.end_array();w.field_i64("unread",page.unread);w.field("older",seal_before(c,b,page.next)?);w.end_object()
+            w.end_array();w.field_i64("unread",page.unread);w.field_str("cursor",seal_inbox(c,ws,board.auth.accounts.acting(p),page.at)?);w.field("older",seal_before(c,b,page.next)?);w.end_object()
             reply(200u16,w.finish())
         },
         ADD_INBOX_ITEM=>{
             let v=body(req,["id"],[],8192u64)?
-            single_item(board.messages.inbox_add(who,rid,ws,required(v,"id")?)?,p.actor_id)?
+            single_item(p,rid,ws,board.messages.inbox_add(who,rid,ws,required(v,"id")?)?)?
         },
         REMOVE_INBOX_ITEM=>{
             let v=body(req,["id"],[],8192u64)?
@@ -124,13 +139,13 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
         MARK_INBOX_ITEM=>{
             let v=body(req,["id","unread"],[],8192u64)?
             let unread=if (try v.get("unread")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
-            single_item(board.messages.inbox_mark(who,rid,ws,required(v,"id")?,unread)?,p.actor_id)?
+            single_item(p,rid,ws,board.messages.inbox_mark(who,rid,ws,required(v,"id")?,unread)?)?
         },
         SNOOZE_INBOX_ITEM=>{
             let v=body(req,["id","until"],[],8192u64)?
             let x=(try v.get("until")).ok() ?? fail Error.InvalidRequest
             let until:Option<i64>=if x.is_null() {.None} else {.Some(instant(x.as_str() ?? fail Error.InvalidRequest)?)}
-            single_item(board.messages.inbox_snooze(who,rid,ws,required(v,"id")?,until)?,p.actor_id)?
+            single_item(p,rid,ws,board.messages.inbox_snooze(who,rid,ws,required(v,"id")?,until)?)?
         },
         FOLLOW | UNFOLLOW=>{
             let v=body(req,["channel","thread"],[],8192u64)?
@@ -140,7 +155,9 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             w.begin_object()
             if on {
                 w.key("follow");w.begin_object()
-                match what {.Channel(path)=>w.field_str("channel",path),.Thread(id)=>w.field_str("thread",id)}
+                let now=board.messages.following(who,rid,ws,what)?.follows
+                if now.len()!=1u64 {fail Error.Internal}
+                follow_fields(mut w,now[0])?
                 w.end_object()
             } else {w.field_bool("unfollowed",changed)}
             w.end_object();reply(200u16,w.finish())
@@ -157,8 +174,7 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             w.begin_object();w.key("follows");w.begin_array()
             for f in page.follows {
                 w.begin_object()
-                if f.thread is .Some(id) {w.field_str("thread",id)} else {w.field_str("channel",f.channel)}
-                w.field_str("at",timestamp(f.followed_ms)?);w.end_object()
+                follow_fields(mut w,f)?;w.end_object()
             }
             w.end_array();w.field("older",seal_before(c,b,page.next)?);w.end_object()
             reply(200u16,w.finish())
@@ -177,8 +193,19 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             for it in items.view_of() {tasks.push(batch_task(it)?)}
             let made=board.tasks.create_batch(who,rid,ws,required(v,"channel")?,tasks,idem(req,v)?)?
             w.begin_object();w.key("tasks");w.begin_array()
-            for t in made.tasks {message(mut w,board.messages.read_message(p,rid,ws,t.id)?)?}
-            w.end_array();w.end_object()
+            let said:Vec<board.interactions.Mentioned>=[]
+            let i=0u64
+            for t in made.tasks {
+                let m=board.messages.read_message(p,rid,ws,t.id)?
+                message(mut w,m)?
+                for one in board.interactions.explain_mentions(p,rid,ws,tasks[i].text,m.text)? {
+                    let had=false
+                    for x in said {if x.written==one.written {had=true}}
+                    if !had {said.push(one.clone())}
+                }
+                i+=1u64
+            }
+            w.end_array();if said.len()>0u64 {w.field("mentions",said)};w.end_object()
             reply(200u16,w.finish())
         },
         _=>err(404u16,"not_found"),

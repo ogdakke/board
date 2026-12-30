@@ -33,3 +33,38 @@ pub fn participant_candidates(s:Scope,mode:str,term:str,after_handle:str,after_i
     let now=s.now_ms
     select<Participant>(s,sql"WITH input AS (SELECT CAST($mode AS TEXT) AS mode,CAST($term AS TEXT) AS term,CAST($after_handle AS TEXT) AS after_handle,CAST($after_id AS TEXT) AS after_id) SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name FROM actors a CROSS JOIN input p WHERE a.active=${db_bool(true)} AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=a.user_id AND m.workspace_id=$ws AND m.active=${db_bool(true)}) OR EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=a.actor_id AND d.workspace_id=$ws AND d.revoked_ms IS NULL AND d.expires_ms>$now)) AND ((p.mode='id' AND a.actor_id=p.term) OR (p.mode='handle' AND lower(a.handle)=lower(p.term)) OR (p.mode='prefix' AND (substr(lower(a.handle),1,length(p.term))=lower(p.term) OR substr(lower(a.display_name),1,length(p.term))=lower(p.term)))) AND (lower(a.handle)>p.after_handle OR (lower(a.handle)=p.after_handle AND a.actor_id>p.after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
 }
+
+// Everyone in a workspace, by handle: its members, the profiles they have
+// written as here, and the agents that hold a live grant.
+@derive(sql.Row)
+pub struct Listed {pub actor_id:str,pub kind:str,pub handle:str,pub handle_key:str,pub display_name:str,pub avatar:Option<str>}
+pub struct Who {pub ids:Vec<str>=[],pub handles:Vec<str>=[],pub bare:Vec<str>=[],pub prefix:str="",pub named:bool=false}
+// A narrowed caller sees itself and whoever wrote, reacted or was named by ID
+// where it reads; `reach` empty is one that was not narrowed.
+pub fn list_everyone(scope:Scope,me:str,reach:Vec<Reach>,want:Who,after_handle:str,after_id:str,limit:i64) -> Vec<Listed> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let slashes=sql"(length(a.handle)-length(replace(a.handle,'/','')))"
+    let pick=if want.named {
+        let any=sql"1=0"
+        if want.ids.len()>0u64 {any=sql"$any OR a.actor_id IN ${sql.list(want.ids)}"}
+        if want.handles.len()>0u64 {any=sql"$any OR lower(a.handle) IN ${sql.list(want.handles)}"}
+        for b in want.bare {
+            let tail="/$b"
+            any=sql"$any OR ($slashes=1 AND substr(lower(a.handle),length(a.handle)-length(CAST($tail AS TEXT))+1)=$tail)"
+        }
+        sql"($any)"
+    } else {
+        // What is under a profile is listed only by a prefix past that profile.
+        let deep=0i64
+        let bs:[u8]=want.prefix
+        for b in bs {if b==47u8 {deep+=1i64}}
+        if deep<1i64 {deep=1i64}
+        sql"$slashes<=$deep AND substr(lower(a.handle),1,length(CAST(${want.prefix} AS TEXT)))=${want.prefix}"
+    }
+    let seen=if reach.len()==0u64 {sql"1=1"} else {
+let here=sql"c.visibility='workspace' AND m.deleted=${db_bool(false)} AND ${reached(reach)}"
+        sql"(a.actor_id=$me OR a.actor_id IN (SELECT m.actor_id FROM messages m JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE m.workspace_id=$ws AND $here) OR a.actor_id IN (SELECT r.actor_id FROM reactions r JOIN messages m ON m.workspace_id=r.workspace_id AND m.message_id=r.message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE r.workspace_id=$ws AND $here) OR a.actor_id IN (SELECT n.actor_id FROM mentions n JOIN messages m ON m.workspace_id=n.workspace_id AND m.message_id=n.message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE n.workspace_id=$ws AND $here))"
+    }
+    select<Listed>(scope,sql"SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name,a.avatar FROM actors a WHERE a.active=${db_bool(true)} AND (a.user_id IN (SELECT m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.active=${db_bool(true)}) OR a.actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp JOIN actors o ON o.actor_id=wp.principal_id AND o.active=${db_bool(true)} JOIN memberships m ON m.workspace_id=wp.workspace_id AND m.user_id=o.user_id AND m.active=${db_bool(true)} WHERE wp.workspace_id=$ws) OR a.actor_id IN (SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL)) AND $pick AND $seen AND (lower(a.handle)>$after_handle OR (lower(a.handle)=$after_handle AND a.actor_id>$after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
+}

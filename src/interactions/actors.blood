@@ -86,6 +86,43 @@ pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:st
     })?
 }
 
+pub struct Everyone {pub actors:Vec<ActorView>,pub next:Option<ActorCursor>,pub position:i64}
+priv fn listed_view(a:board.db.sqlite.Listed) -> ActorView {
+    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},name:a.display_name.clone(),handle:a.handle.clone(),avatar:a.avatar.clone(),verified:true}
+}
+// The workspace's actors, a page at a time by handle, or only those named.
+pub fn everyone(p:board.auth.accounts.Principal,request_id:str,ws:str,want:board.db.sqlite.Who,after:Option<ActorCursor>,limit:i64) -> Everyone needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 || !valid_filter(want.prefix,true) {fail ActorError.InvalidRequest}
+    let who=want.clone()
+    who.prefix=std.text.lower(want.prefix);who.handles=[];who.bare=[]
+    for h in want.handles {who.handles.push(std.text.lower(h))}
+    for b in want.bare {
+        // A handle in full is no bare name.
+        if !std.text.contains(b,"/") {who.bare.push(std.text.lower(b))}
+    }
+    for list in [who.ids.clone(),who.handles.clone(),who.bare.clone()] {
+        if list.len()>100u64 {fail ActorError.InvalidRequest}
+        for v in list {if !valid_filter(v,false) {fail ActorError.InvalidRequest}}
+    }
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Everyone {
+        let _=board.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
+        let at=after??ActorCursor{handle_key:"",id:""}
+        let me=board.auth.accounts.acting(p)
+        let rows=board.db.sqlite.list_everyone(scope,me,board.workspaces.reach(p),who,at.handle_key,at.id,limit)?
+        let actors:Vec<ActorView>=[]
+        let next:Option<ActorCursor>=.None
+        for row in rows {
+            actors.push(listed_view(row))
+            next=.Some(ActorCursor{handle_key:row.handle_key.clone(),id:row.actor_id.clone()})
+        }
+        if rows.len()<limit.to_u64() {next=.None}
+        else if next is .Some(k) {
+            if board.db.sqlite.list_everyone(scope,me,board.workspaces.reach(p),who,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
+        }
+        Everyone{actors,next,position:board.db.sqlite.head(scope)?.last_seq}
+    })?
+}
+
 // Exact ID lookup for rendering selected actor mentions. Hidden, inactive,
 // absent and foreign IDs all produce None. Never use global actor lookup.
 pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,id:str) -> Option<ActorView> needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {

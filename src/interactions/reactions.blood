@@ -30,7 +30,7 @@ priv fn mutate_reaction(p:board.auth.accounts.Principal,request_id:str,ws:str,id
             // Zero changed rows must roll back relation mutation.
             if !board.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}
         }
-        board.events.log.finish_message(scope,plan,changed,if changed {event_id.clone()} else {""})?
+        board.events.log.finish_message(scope,board.events.log.about_reaction(plan,canonical,remove),changed,if changed {event_id.clone()} else {""})?
     })?
 }
 

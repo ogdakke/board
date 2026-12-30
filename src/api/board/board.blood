@@ -7,7 +7,7 @@ pub struct Config {
     pub cursor_key:str,
 }
 
-priv enum Error { InvalidRequest, GrantLockout, GrantInvalid, GrantEmpty, GrantMissingPrincipal, GrantNotFound, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
+priv enum Error { InvalidRequest, GrantLockout, GrantInvalid, GrantEmpty, GrantMissingPrincipal, GrantNotFound, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, NotTask, InvalidProfile, InvalidScope, Internal }
 priv enum Header { Missing, Invalid, Value{value:str} }
 priv fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
@@ -642,6 +642,11 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
     try {handle_inner(c,req)?} catch {
         board.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
         board.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
+        board.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
+        board.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
+        Error.NotTask=>err(404u16,"not_a_task"),
+        Error.InvalidProfile=>err(400u16,"invalid_profile"),
+        Error.InvalidScope=>err(400u16,"invalid_scope"),
         board.tasks.Error.NotFound=>err(404u16,"not_found"),
         board.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
         board.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
@@ -693,6 +698,135 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.auth.agents.Error.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
         Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
         board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
-        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.CursorExpired | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
+        board.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
+        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }
+
+// Ported from the pending board module (merge): helpers the pending event and claim paths use.
+priv fn principal(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    as_claimed(req,ws,unsafe_verb,signed_in(c,req,ws,unsafe_verb)?)?
+}
+
+priv fn signed_in(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    match header(req,"authorization") {
+        .Missing=>board.api.admin.authenticate(c.admin,req,unsafe_verb)?,
+        .Invalid=>fail board.auth.accounts.Error.InvalidCredential,
+        .Value{value}=>{
+            if !(header(req,"cookie") is .Missing) {fail Error.WrongOrigin}
+            let bytes:[u8]=value
+            if bytes.len()<8u64 || bytes.len()>512u64 {fail board.auth.accounts.Error.InvalidCredential}
+            let scheme=std.text.from_utf8_slice(bytes[0u64..7u64]) ?? fail board.auth.accounts.Error.InvalidCredential
+            if !scheme.eq_ignore_ascii_case("Bearer ") {fail board.auth.accounts.Error.InvalidCredential}
+            let presented=std.text.from_utf8_slice(bytes[7u64..bytes.len()]) ?? fail board.auth.accounts.Error.InvalidCredential
+            let secret=board.auth.tokens.secret(presented) ?? fail board.auth.accounts.Error.InvalidCredential
+            board.auth.accounts.authenticate_token(c.admin.google,ws,secret)?
+        },
+    }
+}
+
+priv fn named_by(mut w:std.json.Writer,actor:Option<str>) {
+    let .Some(id)=actor else {w.null();return}
+    w.begin_object();w.field_str("actor",id);w.field_str("principal",board.auth.accounts.principal_id(id));w.field("profile",board.auth.accounts.profile_path(id));w.end_object()
+}
+
+priv const NO_TASK:str="{\"task\":null}"
+
+priv fn claim_wait(v:std.json.Value) -> i64 fails {Error} {
+    let x=(try v.get("wait")).ok() ?? return 0i64
+    let secs=x.as_i64() ?? fail Error.InvalidRequest
+    if secs<0i64 || secs>MAX_WAIT_S {fail Error.InvalidRequest}
+    secs
+}
+
+priv fn what_became(mut w:std.json.Writer,p:board.auth.accounts.Principal,rid:str,ws:str,typed:str,stored:str) needs {sql.Db} fails {board.interactions.MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let said=board.interactions.explain_mentions(p,rid,ws,typed,stored)?
+    if said.len()>0u64 {w.field("mentions",said)}
+}
+// Says a thread is no task only to who may read it.
+priv fn names_task(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db} fails {Error,board.messages.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let m=try {board.messages.read_message(p,rid,ws,id)?} catch {board.auth.policy.AuthError.NotFound=>fail board.messages.Error.MessageNotFound,_=>?}
+    if m.task.is_none() {fail Error.NotTask}
+}
+
+priv fn every(pairs:Vec<(str,str)>,key:str) -> Vec<str> fails {Error} {
+    let out:Vec<str>=[]
+    for (k,v) in pairs {if k==key {if !valid_key(v,1200u64) {fail Error.InvalidRequest};out.push(v.clone())}}
+    if out.len()>100u64 {fail Error.InvalidRequest}
+    out
+}
+priv fn workspace_actors(c:Config,p:board.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>) -> http.Response needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    let want=board.db.sqlite.Who{ids:every(qs,"id")?,handles:every(qs,"handle")?,bare:every(qs,"bare")?,prefix:q(qs,"prefix")??"",named:q(qs,"id").is_some() || q(qs,"handle").is_some() || q(qs,"bare").is_some()}
+    let keys:Vec<str>=[want.prefix.clone(),std.json.encode(want.ids),std.json.encode(want.handles),std.json.encode(want.bare)]
+    let b=binding(p,ws,"everyone",std.json.encode(keys))?
+    let page=board.interactions.everyone(p,rid,ws,want,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+    let w=std.json.Writer.new()
+    w.begin_object();w.field("actors",page.actors);w.field_str("cursor",seal_position(c,ws,page.position)?);w.field("next",seal_actor(c,b,page.next)?);w.end_object()
+    reply(200u16,w.finish())
+}
+
+priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+    try {handle_inner(c,req)?} catch {
+        board.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
+        board.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
+        board.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
+        board.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
+        Error.NotTask=>err(404u16,"not_a_task"),
+        Error.InvalidProfile=>err(400u16,"invalid_profile"),
+        Error.InvalidScope=>err(400u16,"invalid_scope"),
+        board.tasks.Error.NotFound=>err(404u16,"not_found"),
+        board.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
+        board.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
+        board.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
+        board.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
+        board.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
+        board.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
+        board.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
+        board.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
+        board.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
+        board.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
+        board.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
+        board.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
+        board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
+        board.tasks.Error.Corrupt=>err(500u16,"internal"),
+        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.GrantInvalid=>err(400u16,"invalid_grant"),
+        Error.GrantEmpty=>err(400u16,"grant_empty"),
+        Error.GrantMissingPrincipal=>err(400u16,"not_in_grant"),
+        Error.GrantNotFound=>err(404u16,"grant_not_found"),
+        Error.GrantLockout=>err(409u16,"grant_lockout"),
+        Error.InvalidCursor=>err(400u16,"invalid_cursor"),
+        Error.InvalidPost=>err(404u16,"post_not_found"),
+        Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
+        board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
+        board.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
+        board.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
+        board.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        board.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
+        board.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
+        board.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
+        board.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
+        board.schemas.Error.Corrupt=>err(500u16,"internal"),
+        board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
+        board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
+        board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
+        board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
+        board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
+        board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
+        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
+        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
+        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
+        board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
+        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.auth.agents.Error.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
+        Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
+        board.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
+        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
+    }
+}
+

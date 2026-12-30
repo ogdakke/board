@@ -112,7 +112,8 @@ priv struct Recipient {
 }
 priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> Recipient needs {sql.Db} fails {Error,sql.Error} {
     let .Some(a)=board.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.NotFound}
-    if !a.active || a.user_id is .Some(_) {fail Error.RevokedCredential}
+    // A person's profile is no agent of its own to give access to.
+    if !a.active || a.user_id is .Some(_) || board.auth.accounts.profile_path(actor_id) is .Some(_) {fail Error.RevokedCredential}
     if a.kind=="agent" {
         let .Some(uid)=owner else {fail Error.InvalidCredential}
         if service is .Some(_) {fail Error.InvalidCredential}
@@ -511,12 +512,15 @@ pub fn query_task_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCont
 // A delegated inbox belongs to its actor, never the granting user's inbox.
 // Check a single live grant for all required scopes and this exact channel.
 pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    // A profile is told what the person it belongs to may read: the person's
+    // visibility and the person's board ceiling apply, never a looser one.
+    let who=if board.auth.accounts.profile_path(actor) is .Some(_) {board.auth.accounts.principal_id(actor)} else {actor.clone()}
     let .Some(ch)=board.db.sqlite.channel(s,channel)? else {return false}
     let ws=board.db.sqlite.workspace(s)
-    if board.db.sqlite.visible_actors(s,channel,"id",actor,"","",2i64)?.len()==1u64 {
+    if board.db.sqlite.visible_actors(s,channel,"id",who,"","",2i64)?.len()==1u64 {
         // The exact scoped row already proved active human membership, user
         // and restricted-channel ACL. V6 board policy is a separate ceiling.
-        let .Some(h)=board.db.sqlite.auth_actor(s,actor)? else {fail board.db.sqlite.Error.Corrupt}
+        let .Some(h)=board.db.sqlite.auth_actor(s,who)? else {fail board.db.sqlite.Error.Corrupt}
         let .Some(uid)=h.user_id else {fail board.db.sqlite.Error.Corrupt}
         let access=board.auth.governance.load(s,"user",uid,true)?
         return (board.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==1i64

@@ -6,7 +6,10 @@ pub struct Config {
     pub providers:Vec<board.auth.google.Config>,
     // Coordinator supplies only the operations actually registered and tested.
     pub operations: Vec<str>,
+    // Set when the owner signs in on this computer instead of with Google.
+    pub local: Option<LocalSignIn> = .None,
 }
+pub struct LocalSignIn { pub key_digest: str, pub owner_name: str }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Get,"/api/session",21001u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
@@ -21,6 +24,18 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/api/credentials/issue-local",21010u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/credentials/revoke",21011u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Get,"/api/grants/manage/{workspace}",21012u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Get,"/api/grants/manage/{workspace}/{actor}",21013u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/api/tokens/issue",21014u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Post,"/api/tokens/revoke",21015u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+    b.add_with_plan(.Get,"/api/tokens/{workspace}",21016u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
+    b.add_with_plan(.Post,"/auth/local",21017u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
+}
+pub fn owns(route:u32)->bool {route>=21001u32 && route<=21017u32}
+// Sign-in with a provider, its callback, linking, and invitations. A board that
+// signs in on this computer has no provider, so these answer 404 before any
+// provider code or provider config is read.
+pub fn provider_route(route:u32)->bool {
+    route==21002u32 || route==21003u32 || route==21005u32 || route==21006u32 || route==21007u32
 }
 
 priv enum SingleHeader { Missing, Invalid, Value { value:str } }
@@ -192,6 +207,8 @@ priv struct SignedIn {state:str,actor:Actor,workspaces:Vec<Workspace>,csrf:str,@
 @derive(std.Json)
 priv struct Start {enrollment:str,token:Option<str>,@std.Json(rename:"workspaceId") workspace_id:Option<str>,@std.Json(rename:"resumeOAuth") resume_oauth:Option<bool>}
 @derive(std.Json)
+priv struct LocalKey {key:str}
+@derive(std.Json)
 priv struct Begin {@std.Json(rename:"authorizationUrl") authorization_url:str}
 @derive(std.Json)
 priv struct Invite {@std.Json(rename:"workspaceId") workspace_id:str,role:str,email:Option<str>,issuer:Option<str>,subject:Option<str>}
@@ -203,8 +220,10 @@ priv struct InviteResult {@std.Json(rename:"invitationId") invitation_id:str,tok
 priv fn signed_out(c:Config) -> http.Response needs {std.sys.Process,board.auth.trust.Native} fails {board.auth.accounts.Error} {
     let binding=try {board.auth.trust.new_token()?} catch {_=>fail board.auth.accounts.Error.AuthUnavailable}
     if !opaque(binding) {fail board.auth.accounts.Error.AuthUnavailable}
+    // Upstream's provider list, with the local sign-in page when it is enabled.
     let providers=choices(c)
-    reply(200u16,std.json.encode(SignedOut {state:"signedOut",sign_in_url:providers[0].sign_in_url.clone(),providers,csrf:binding.clone()}),cookie_line(c,"preauth",binding,600u64))
+    let sign_in_url=if c.local.is_some() {"/auth/local"} else {providers[0].sign_in_url.clone()}
+    reply(200u16,std.json.encode(SignedOut {state:"signedOut",sign_in_url:sign_in_url,providers:providers,csrf:binding.clone()}),cookie_line(c,"preauth",binding,600u64))
 }
 
 priv fn session(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
@@ -393,6 +412,59 @@ priv fn grant_action(c:Config,req:http.Request)->http.Response needs {std.sys.Pr
         _=>fail board.auth.accounts.Error.AuthUnavailable,
     }
 }
+@derive(std.Json)
+priv struct TokenIssue {
+    @std.Json(rename:"workspaceId") workspace_id:str,
+    name:str,
+    access:str,
+    days:i64,
+}
+@derive(std.Json)
+priv struct TokenRevoke {@std.Json(rename:"workspaceId") workspace_id:str,@std.Json(rename:"credentialId") credential_id:str}
+@derive(std.Json)
+priv struct TokenRow {
+    @std.Json(rename:"credentialId") credential_id:str,
+    name:str,
+    access:str,
+    @std.Json(rename:"createdMs") created_ms:i64,
+    @std.Json(rename:"expiresMs") expires_ms:i64,
+}
+@derive(std.Json)
+priv struct TokenRows {tokens:Vec<TokenRow>}
+// Personal access tokens. Cookie, exact origin and CSRF are required to make
+// or revoke one; the secret is shown once, in this response only.
+priv fn token_action(c:Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+    let p=authenticate(c,req,req.route_id!=21016u32)?
+    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput|board.auth.trust.Error.UnsafeInstallation|board.auth.trust.Error.Unavailable=>fail board.auth.accounts.Error.AuthUnavailable}
+    try {
+        if req.route_id==21014u32 {
+            let i=grant_json<TokenIssue>(req,["workspaceId","name","access","days"])?
+            if i.access!="full" && i.access!="read" {fail board.auth.accounts.Error.InvalidInput}
+            let made=board.auth.tokens.issue(p,rid,i.workspace_id,board.auth.accounts.token_audience(c.google),i.name,i.access=="read",i.days)?
+            reply(201u16,std.json.encode(LocalResult{credential_id:made.credential_id.clone(),token:made.token.clone(),expires_ms:made.expires_ms}))
+        } else if req.route_id==21015u32 {
+            let i=grant_json<TokenRevoke>(req,["workspaceId","credentialId"])?
+            board.auth.tokens.revoke(p,rid,i.workspace_id,i.credential_id)?
+            reply(204u16)
+        } else {
+            let out:Vec<TokenRow>=[]
+            for t in board.auth.tokens.list(p,rid,need(req.param(0u64))?)?.view_of() {
+                out.push(TokenRow{credential_id:t.credential_id.clone(),name:t.name.clone(),access:if t.scopes_json==board.auth.accounts.TOKEN_READ_SCOPES {"read"} else {"full"},created_ms:t.created_ms,expires_ms:t.expires_ms})
+            }
+            reply(200u16,std.json.encode(TokenRows{tokens:out}))
+        }
+    } catch {
+        board.auth.accounts.Error.InvalidCredential=>fail board.auth.accounts.Error.InvalidCredential,
+        board.auth.accounts.Error.RevokedCredential=>fail board.auth.accounts.Error.RevokedCredential,
+        board.auth.accounts.Error.ExpiredCredential=>fail board.auth.accounts.Error.ExpiredCredential,
+        board.auth.accounts.Error.AuthRequired=>fail board.auth.accounts.Error.AuthRequired,
+        board.auth.tokens.Error.InvalidInput|board.auth.accounts.Error.InvalidInput|board.auth.policy.AuthError.InvalidInput=>fail board.auth.accounts.Error.InvalidInput,
+        board.auth.tokens.Error.NotFound|board.auth.accounts.Error.NotFound|board.auth.policy.AuthError.NotFound|board.workspaces.Error.WorkspaceNotFound|sql.Error.NotFound=>fail board.auth.accounts.Error.NotFound,
+        board.auth.tokens.Error.Forbidden|board.auth.accounts.Error.Forbidden|board.auth.policy.AuthError.Forbidden|board.workspaces.Error.Forbidden=>fail board.auth.accounts.Error.Forbidden,
+        board.auth.tokens.Error.TooMany|board.auth.accounts.Error.Conflict|board.db.sqlite.Error.Conflict=>fail board.auth.accounts.Error.Conflict,
+        _=>fail board.auth.accounts.Error.AuthUnavailable,
+    }
+}
 priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     let p=authenticate(c,req,false)?
     let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput|board.auth.trust.Error.UnsafeInstallation|board.auth.trust.Error.Unavailable=>fail board.auth.accounts.Error.AuthUnavailable}
@@ -411,11 +483,26 @@ priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.P
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
-    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 {
+    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 || req.route_id==21013u32 || req.route_id==21016u32 {
         if req.body_bytes().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
     }
+    // A board that signs in on this computer has no Google client to send
+    // anyone to, and nobody else who could accept an invitation.
+    if c.local.is_some() && provider_route(req.route_id) {return reply(404u16)}
     match req.route_id {
         21001u32=>session(c,req)?,
+        21017u32=>{
+            let .Some(local)=c.local else {return reply(404u16)}
+            let _=require_origin(c,req)?
+            if cookie(req,name(c,"preauth"))?!=.Some(csrf(req)?) {fail board.auth.accounts.Error.Forbidden}
+            let given=json<LocalKey>(req)?
+            if !opaque(given.key) {fail board.auth.accounts.Error.InvalidCredential}
+            let digest=try {board.auth.trust.token_digest(given.key)?} catch {_=>fail board.auth.accounts.Error.InvalidCredential}
+            if !board.auth.trust.same_digest(digest,local.key_digest) {fail board.auth.accounts.Error.InvalidCredential}
+            let s=board.auth.accounts.local_sign_in(c.installation,c.google,local.owner_name)?
+            if !opaque(s.session_handle) || !opaque(s.csrf_token) {fail board.auth.accounts.Error.AuthUnavailable}
+            reply(204u16,"",cat(cat(cookie_line(c,"session",s.session_handle,86400u64),cookie_line(c,"csrf",s.csrf_token,86400u64)),cookie_line(c,"preauth","",0u64)))
+        },
         21002u32=>{
             let _=require_origin(c,req)?
             let token=csrf(req)?
@@ -448,7 +535,8 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(204u16)
         },
         21008u32 | 21009u32 | 21010u32 | 21011u32=>grant_action(c,req)?,
-        21012u32=>manage_grants(c,req)?,
+        21012u32 | 21013u32=>manage_grants(c,req)?,
+        21014u32 | 21015u32 | 21016u32=>token_action(c,req)?,
         _=>reply(404u16),
     }
 }

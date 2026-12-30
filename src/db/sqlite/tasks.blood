@@ -54,6 +54,24 @@ pub fn insert_task(scope:Scope,id:str,owner:str,actor:str,state:str,assigned:Opt
     if m.deleted || m.root_id is .Some(_) { fail Error.InvalidInput }
     let ws=scope.workspace_id
     require_one(execute(scope,sql"INSERT INTO tasks(workspace_id,root_message_id,owner_user_id,by_actor_id,state,assigned_actor_id) VALUES($ws,$id,$owner,$actor,$state,$assigned)")?)?
+    // Whoever makes it says who it is for, anyone included.
+    require_one(execute(scope,sql"INSERT INTO task_setters(workspace_id,task_id,assigned_by,needs_by) VALUES($ws,$id,$actor,NULL)")?)?
+}
+
+// Absent for a task from before this was kept.
+@derive(sql.Row)
+pub struct TaskSetters {pub assigned_by:Option<str>,pub needs_by:Option<str>}
+pub fn task_setters(scope:Scope,id:str) -> Option<TaskSetters> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<TaskSetters>(scope,sql"SELECT assigned_by,needs_by FROM task_setters WHERE workspace_id=$ws AND task_id=$id")?
+}
+pub fn set_assigned_by(scope:Scope,id:str,actor:str) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO task_setters(workspace_id,task_id,assigned_by,needs_by) VALUES($ws,$id,$actor,NULL) ON CONFLICT(workspace_id,task_id) DO UPDATE SET assigned_by=excluded.assigned_by")?)?
+}
+pub fn set_needs_by(scope:Scope,id:str,actor:Option<str>) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO task_setters(workspace_id,task_id,assigned_by,needs_by) VALUES($ws,$id,NULL,$actor) ON CONFLICT(workspace_id,task_id) DO UPDATE SET needs_by=excluded.needs_by")?)?
 }
 
 pub fn dependencies(scope:Scope,id:str) -> Vec<Dependency> needs { sql.Db } fails { sql.Error } {
@@ -131,12 +149,28 @@ priv fn lease_end(now:i64,lease_ms:i64) -> i64 fails { Error } {
 
 // B4 chooses candidate, verifies assignment + actor policy, then calls this
 // CAS under the write lock. Match state/epoch/owner/digest/expiry exactly.
+// A task assigned to `a` may be claimed by `actor` when it is the same actor, or
+// when `actor` is a profile ("person+profile") and `a` is a profile under it
+// ("person+profile/..."). A task assigned to the person itself is not taken by
+// its profile.
+pub fn assignee_allows(a:str,actor:str) -> bool {
+    a==actor || (std.text.contains(actor,"+") && std.text.starts_with(a,"${actor}/"))
+}
+test "a profile takes its own and sub-profile tasks, not the person's" {
+    assert assignee_allows("ada+writer","ada+writer")
+    assert assignee_allows("ada+writer/editor","ada+writer")
+    assert !assignee_allows("ada","ada+writer")
+    assert !assignee_allows("ada+writer","ada")
+    assert !assignee_allows("ada+other","ada+writer")
+    assert !assignee_allows("ada+writerx","ada+writer")
+}
 pub fn claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,lease_ms:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(digest) { fail Error.InvalidInput }
     let .Some(m)=message(scope,id)? else { fail sql.Error.NotFound }
     if m.deleted || !dependencies_complete(scope,id)? { return false }
     let .Some(t)=task(scope,id)? else { fail sql.Error.NotFound }
-    if t.assigned_actor_id is .Some(a) { if a!=actor { return false } }
+    // Its own, or as a profile, one for a profile under it.
+    if t.assigned_actor_id is .Some(a) { if !assignee_allows(a,actor) { return false } }
     let ws=scope.workspace_id
     let now=cas_clock(scope)?
     let until=lease_end(now,lease_ms)?
@@ -149,6 +183,7 @@ pub fn renew_claim(scope:Scope,id:str,expected:LeaseProof,actor:str,digest:str,l
     if !valid_digest(digest) || expected.state!="claimed" { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=cas_clock(scope)?
+    // A renewal never shortens a lease (verification/Spec/Leases.lean, nonshortening_renewal).
     let requested=lease_end(now,lease_ms)?
     let old=expected.claim_until_ms ?? fail Error.Corrupt
     let until=if old>requested {old} else {requested}
@@ -260,9 +295,6 @@ pub fn task_list_rows(scope:Scope,viewer:Viewer,f:TaskSelection)->Vec<TaskPageRo
     let order=if f.latest {sql"COALESCE(live.last_ms,m.created_ms) DESC,m.created_ms DESC,t.root_message_id DESC"} else {sql"m.created_ms,t.root_message_id"}
     let page=if f.latest {sql"1=1"} else {sql"(m.created_ms>${f.after.ms} OR (m.created_ms=${f.after.ms} AND t.root_message_id>${f.after.id}))"}
     select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id $activity CROSS JOIN (SELECT CAST(${f.state} AS TEXT) AS st, CAST(${f.owner} AS TEXT) AS own, CAST(${f.by} AS TEXT) AS creator, CAST(${f.assigned} AS TEXT) AS assignee, CAST($now AS BIGINT) AS tick) q WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN ($visible) AND (${f.channel_id}='' OR m.channel_id=${f.channel_id}) AND (${f.subtree}='' OR c.path=${f.subtree} OR substr(c.path,1,length(${f.subtree})+1)=(${f.subtree} || '/')) AND (q.st='all' OR (q.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=q.tick THEN 'ready' ELSE t.state END)=q.st) AND (q.own='' OR t.owner_user_id=q.own) AND (q.creator='' OR t.by_actor_id=q.creator) AND (q.assignee='' OR t.assigned_actor_id=q.assignee) AND $labels AND $needs AND $page ORDER BY $order LIMIT ${f.limit}")?
-}
-pub fn visible_human_task_ids(scope:Scope,user_id:str,actor_id:str,channel_id:str,state:str,owner_filter:str,actor_filter:str,assigned_filter:str,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
-    task_list_rows(scope,.Human{user_id:user_id.clone(),actor_id:actor_id.clone()},TaskSelection{channel_id:channel_id.clone(),subtree:"",state:state.clone(),owner:owner_filter.clone(),by:actor_filter.clone(),assigned:assigned_filter.clone(),needs:"",labels:[],latest:false,after:after.clone(),limit})?
 }
 
 // Claim-ready is a work queue, not a read listing. The same candidate set is
