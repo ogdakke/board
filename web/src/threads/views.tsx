@@ -10,8 +10,8 @@ import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
 import { navigate } from "../lib/routes"
-import { BoardApi,ApiError,explain,requiresReview,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
-import { useAction,useView,type View } from "../lib/hooks"
+import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
+import { useAction,useReconcile,useView,type View } from "../lib/hooks"
 import { touches,useLiveListener } from "../lib/live"
 import { MessageBody } from "./message-body"
 import {useMentionLabels,renderMentionText} from "./mention-labels"
@@ -147,21 +147,21 @@ export function ChannelCreator({ctx,open,onOpenChange,onCreated,returnFocus}:{ct
   const action=useAction(ctx.onSessionEnd),refresh=useAction(ctx.onSessionEnd)
   const inputRef=useRef<HTMLInputElement>(null),created=useRef(false)
   useEffect(()=>{if(open)created.current=false},[open])
-  const blocked=requiresReview(action.error)
   const busy=action.busy||refresh.busy
+  // An unknown result may already have created the channel: read the list now and open it if so.
+  useEffect(()=>{if(action.error instanceof ApiError&&action.error.kind==="unknownCommit")refresh.run(s=>ctx.api.channels(s,undefined,path),r=>{if(r.channels.some(c=>c.path===path))done(path)})},[action.error])
   const valid=/^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/.test(path)&&path.length<=2048&&!path.split("/").some(x=>x==="."||x==="..")
   function clear(){setPath("");action.clear();refresh.clear()}
   function done(p:string){created.current=true;onOpenChange(false);clear();onCreated();navigate({page:"channel",workspace:ctx.api.workspace.id,path:p})}
-  function dismiss(next:boolean){if(!next){if(blocked||busy)return;clear()}else created.current=false;onOpenChange(next)}
+  function dismiss(next:boolean){if(!next){if(busy)return;clear()}else created.current=false;onOpenChange(next)}
   if(!ctx.api.canWrite("createChannel"))return null
-  return <Dialog.Root open={open} onOpenChange={dismiss} disablePointerDismissal={blocked||busy}><Dialog.Portal><Dialog.Backdrop className="channel-dialog-backdrop"/><Dialog.Popup className="channel-dialog" initialFocus={inputRef} finalFocus={()=>created.current?false:returnFocus.current?.isConnected?returnFocus.current:true}>
+  return <Dialog.Root open={open} onOpenChange={dismiss} disablePointerDismissal={busy}><Dialog.Portal><Dialog.Backdrop className="channel-dialog-backdrop"/><Dialog.Popup className="channel-dialog" initialFocus={inputRef} finalFocus={()=>created.current?false:returnFocus.current?.isConnected?returnFocus.current:true}>
     <Dialog.Title className="channel-dialog-title">Create channel</Dialog.Title><Dialog.Description className="channel-dialog-description">Give the channel a path to organize conversations.</Dialog.Description>
-    <form className="channel-create-form" onSubmit={e=>{e.preventDefault();if(!valid||blocked||busy)return;created.current=false;action.run(s=>ctx.api.createChannel(s,path),done)}}>
-      <label htmlFor="new-channel-path">Channel path</label><Input ref={inputRef} id="new-channel-path" placeholder="engineering" value={path} maxLength={2048} readOnly={blocked||busy} onChange={e=>setPath(e.target.value)}/>
+    <form className="channel-create-form" onSubmit={e=>{e.preventDefault();if(!valid||busy)return;created.current=false;action.run(s=>ctx.api.createChannel(s,path),done)}}>
+      <label htmlFor="new-channel-path">Channel path</label><Input ref={inputRef} id="new-channel-path" placeholder="engineering" value={path} maxLength={2048} readOnly={busy} onChange={e=>setPath(e.target.value)}/>
       {!!action.error&&<ErrorNote error={action.error}/>}
-      {blocked&&<Button type="button" variant="outline" disabled={refresh.busy} onClick={()=>refresh.run(s=>ctx.api.channels(s,undefined,path),r=>{if(r.channels.some(c=>c.path===path)){done(path);return}if(!r.next)action.clear()})}>Refresh before retrying</Button>}
       {!!refresh.error&&<ErrorNote error={refresh.error}/>}
-      <div className="channel-dialog-actions"><Dialog.Close render={<Button type="button" variant="ghost" size="sm" disabled={blocked||busy}/>}>Cancel</Dialog.Close><Button type="submit" size="sm" disabled={!valid||blocked||busy}>Create channel</Button></div>
+      <div className="channel-dialog-actions"><Dialog.Close render={<Button type="button" variant="ghost" size="sm" disabled={busy}/>}>Cancel</Dialog.Close><Button type="submit" size="sm" disabled={!valid||busy}>Create channel</Button></div>
     </form>
   </Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
@@ -197,23 +197,23 @@ function AttachmentList({message,ctx}:{message:Message;ctx:Context}){
   </div>
 }
 function ReactionBar({message:m,ctx,onChanged}:{message:Message;ctx:Context;onChanged:()=>void}){
-  const action=useAction(ctx.onSessionEnd),refresh=useAction(ctx.onSessionEnd)
-  const blocked=requiresReview(action.error)
+  const action=useAction(ctx.onSessionEnd)
+  useReconcile(action.error,onChanged)
   const groups=Object.entries(m.reactions??{}).filter(([emoji,ids])=>/^[a-z0-9_+-]{1,64}$/.test(emoji)&&Array.isArray(ids)&&ids.every(id=>typeof id==="string"))
   const icons:Record<string,string>={thumbs_up:"👍",heart:"❤️",eyes:"👀",party:"🎉",check:"✅"}
   const can=ctx.api.canWrite("react")
   const [expanded,setExpanded]=useState(false)
   const available=["thumbs_up","heart","eyes","party","check"]
-  function toggle(emoji:string,ids:string[]){if(!can||blocked||action.busy)return;action.run(s=>ctx.api.react(s,m.id,emoji,ids.includes(ctx.actorId)),()=>{setExpanded(false);onChanged()})}
+  function toggle(emoji:string,ids:string[]){if(!can||action.busy)return;action.run(s=>ctx.api.react(s,m.id,emoji,ids.includes(ctx.actorId)),()=>{setExpanded(false);onChanged()})}
   if(!groups.length&&!can)return null
-  return <div className="reaction-bar" aria-label="Reactions">{groups.map(([emoji,ids])=><button key={emoji} type="button" className="reaction-pill" disabled={!can||blocked||action.busy} aria-pressed={ids.includes(ctx.actorId)} aria-label={emoji+" "+ids.length+" reactions"} onClick={()=>toggle(emoji,ids)}>{icons[emoji]??":"+emoji+":"} {ids.length}</button>)}{can&&<button type="button" className="reaction-pill" aria-label="Add reaction" disabled={blocked||action.busy} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>+</button>}{expanded&&available.map(emoji=><button key={emoji} type="button" className="reaction-pill" aria-label={"React "+emoji} disabled={blocked||action.busy} onClick={()=>toggle(emoji,groups.find(g=>g[0]===emoji)?.[1]??[])}>{icons[emoji]}</button>)}{blocked&&<Button variant="ghost" disabled={refresh.busy} onClick={()=>refresh.run(s=>ctx.api.thread(s,m.re??m.id),()=>{onChanged();action.clear()})}>Refresh before retrying</Button>}{!!action.error&&<ErrorNote error={action.error}/>}</div>
+  return <div className="reaction-bar" aria-label="Reactions">{groups.map(([emoji,ids])=><button key={emoji} type="button" className="reaction-pill" disabled={!can||action.busy} aria-pressed={ids.includes(ctx.actorId)} aria-label={emoji+" "+ids.length+" reactions"} onClick={()=>toggle(emoji,ids)}>{icons[emoji]??":"+emoji+":"} {ids.length}</button>)}{can&&<button type="button" className="reaction-pill" aria-label="Add reaction" disabled={action.busy} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>+</button>}{expanded&&available.map(emoji=><button key={emoji} type="button" className="reaction-pill" aria-label={"React "+emoji} disabled={action.busy} onClick={()=>toggle(emoji,groups.find(g=>g[0]===emoji)?.[1]??[])}>{icons[emoji]}</button>)}{!!action.error&&<ErrorNote error={action.error}/>}</div>
 }
 function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLocked=false}:{m:Message;ctx:Context;onChanged:()=>void;root?:boolean;replyTarget?:Message;onReplyTo?:(id:string)=>void;replyLocked?:boolean}){
   const [edit,setEdit]=useState(false),[draft,setDraft]=useState(m.text),[confirm,setConfirm]=useState(false)
   // base: the text when this edit began. sent: the edit last sent, whose answer may have been lost.
   const [base,setBase]=useState(m.text),[sent,setSent]=useState<string|null>(null)
   const action=useAction(ctx.onSessionEnd)
-  const blocked=requiresReview(action.error)
+  useReconcile(action.error,onChanged)
   const owner=typeof m.by==="string"?m.by:(m.by&&typeof m.by==="object"&&"actor" in m.by)?(m.by as {actor:unknown}).actor:undefined
   const own=owner===ctx.actorId&&m.author?.verified===true&&!m.deleted
   const canEdit=own&&ctx.api.canWrite("edit"),canDelete=own&&ctx.api.canWrite("delete")
@@ -227,11 +227,11 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
     <ActorAvatar message={m}/><div className="message-content"><div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {edit&&sent!==null&&m.text!==base&&<div className="notice" role="status"><strong>Changed while you were editing.</strong><p>Current version:</p><blockquote className="muted">{m.text}</blockquote></div>}
-    {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(blocked||action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} readOnly={blocked} onChange={e=>{if(!blocked)setDraft(e.target.value)}}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={blocked||action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy||blocked}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
+    {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
     {!m.deleted&&<LabelList message={m}/>}{!m.deleted&&<AttachmentList message={m} ctx={ctx}/>}{!m.deleted&&<ReactionBar message={m} ctx={ctx} onChanged={onChanged}/>}
-    {(canEdit||canDelete||onReplyTo)&&!edit&&<div className="message-actions">{onReplyTo&&!m.deleted&&<button type="button" className="context-reply" aria-label="Reply to this message" title="Reply to this message" disabled={replyLocked} onClick={()=>onReplyTo(m.id)}><IconComment size={16} aria-hidden="true"/></button>}{canEdit&&<button type="button" disabled={blocked||action.busy} onClick={()=>{setBase(m.text);setEdit(true)}}>Edit</button>}{canDelete&&<button type="button" disabled={blocked||action.busy} onClick={()=>setConfirm(true)}>Delete</button>}</div>}
-    {confirm&&<div className="notice" role="group" aria-label="Confirm message deletion"><div><strong>Delete this message?</strong><p>Its content will become a tombstone; replies remain.</p><div className="button-row mt-2"><Button variant="outline" disabled={blocked||action.busy} onClick={()=>setConfirm(false)}>Keep message</Button><Button variant="destructive" disabled={action.busy||blocked} onClick={()=>{if(blocked||action.busy)return;action.run(s=>ctx.api.delete(s,m.id,m.revision),()=>{setConfirm(false);onChanged()})}}>Delete message</Button></div></div></div>}
-    {!!action.error&&<ErrorNote error={action.error} retry={blocked?()=>{onChanged();action.clear()}:undefined}/>}</div>
+    {(canEdit||canDelete||onReplyTo)&&!edit&&<div className="message-actions">{onReplyTo&&!m.deleted&&<button type="button" className="context-reply" aria-label="Reply to this message" title="Reply to this message" disabled={replyLocked} onClick={()=>onReplyTo(m.id)}><IconComment size={16} aria-hidden="true"/></button>}{canEdit&&<button type="button" disabled={action.busy} onClick={()=>{setBase(m.text);setEdit(true)}}>Edit</button>}{canDelete&&<button type="button" disabled={action.busy} onClick={()=>setConfirm(true)}>Delete</button>}</div>}
+    {confirm&&<div className="notice" role="group" aria-label="Confirm message deletion"><div><strong>Delete this message?</strong><p>Its content will become a tombstone; replies remain.</p><div className="button-row mt-2"><Button variant="outline" disabled={action.busy} onClick={()=>setConfirm(false)}>Keep message</Button><Button variant="destructive" disabled={action.busy} onClick={()=>{if(action.busy)return;action.run(s=>ctx.api.delete(s,m.id,m.revision),()=>{setConfirm(false);onChanged()})}}>Delete message</Button></div></div></div>}
+    {!!action.error&&<ErrorNote error={action.error}/>}</div>
   </article>
 }
 export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;reload:()=>void}){
@@ -266,10 +266,10 @@ export function InboxView({ctx}:{ctx:Context}){
   const [state,setState]=useState<InboxState>("all")
   const {view,reload,refresh:quiet,accept}=useView("inbox:"+state,s=>ctx.api.inbox(s,state),ctx.onSessionEnd)
   useLiveListener(b=>{if(b.inbox||b.reset)quiet()})
-  const action=useAction(ctx.onSessionEnd),refreshAction=useAction(ctx.onSessionEnd)
-  const blocked=requiresReview(action.error)
-  const busy=action.busy||blocked||refreshAction.busy
-  function refresh(){if(blocked)refreshAction.run(s=>ctx.api.inbox(s,state),fresh=>{accept(fresh);action.clear()});else reload()}
+  const action=useAction(ctx.onSessionEnd)
+  useReconcile(action.error,quiet)
+  const busy=action.busy
+  function refresh(){quiet()}
   const [extra,setExtra]=useState<Inbox["items"]>([]),[cursor,setCursor]=useState<string|null|undefined>(),[snoozing,setSnoozing]=useState<string>()
   useEffect(()=>{setExtra([]);setCursor(undefined);setSnoozing(undefined)},[view.kind,state])
   // A snooze ends with no event, so read the inbox again just after the first one in view ends.
@@ -279,9 +279,9 @@ export function InboxView({ctx}:{ctx:Context}){
     const t=window.setTimeout(()=>quiet(),Math.min(wakeAt-Date.now()+250,2147483647))
     return()=>clearTimeout(t)
   },[wakeAt])
-  function change(fn:(signal:AbortSignal)=>Promise<unknown>){if(!busy)action.run(fn,reload)}
-  return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} disabled={refreshAction.busy} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header>
-  <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,label])=><Button key={value} size="sm" variant={state===value?"secondary":"ghost"} aria-pressed={state===value} disabled={blocked} onClick={()=>setState(value)}>{label}</Button>)}</div>
+  function change(fn:(signal:AbortSignal)=>Promise<unknown>){if(!busy)action.run(fn,quiet)}
+  return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header>
+  <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,label])=><Button key={value} size="sm" variant={state===value?"secondary":"ghost"} aria-pressed={state===value} onClick={()=>setState(value)}>{label}</Button>)}</div>
   <ViewState view={view} retry={refresh}>{d=>{
     const rows=[...d.items,...extra],older=cursor===undefined?d.older:cursor
     return <><div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>{rows.length?<ul className="thread-list inbox-list">{rows.map(item=>{
@@ -294,6 +294,6 @@ export function InboxView({ctx}:{ctx:Context}){
         </div></div>
         {snoozing===id&&<div className="snooze-choices" role="group" aria-label={"Snooze "+title}>{snoozeChoices().map(([label,until])=><Button key={label} size="sm" variant="outline" disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,until.toISOString()))}>{label}</Button>)}</div>}
       </li>})}</ul>:state==="all"?<Empty title="You’re caught up" description="New activity will appear here when it arrives." icon={<IconInbox size={24} aria-hidden="true"/>}/>:<Empty title={state==="unread"?"Nothing unread":"Nothing snoozed"} description="Choose All to see the rest of your inbox." icon={<IconInbox size={24} aria-hidden="true"/>}/>}
-    {older&&<Button variant="outline" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.inbox(s,state,older),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>} {!!refreshAction.error&&<ErrorNote error={refreshAction.error}/>}</>
+    {older&&<Button variant="outline" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.inbox(s,state,older),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>}</>
   }}</ViewState></>
 }

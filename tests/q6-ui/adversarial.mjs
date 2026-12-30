@@ -24,10 +24,10 @@ try {
  await go(p,"/board/task?workspace=w1&root=r3");await p.getByRole("button",{name:"Claim task"}).waitFor();
  let claims=0;
  await p.route("**/fixture/w1/tasks/r3/claim",async r=>{claims++;await r.abort("connectionreset")});
- await p.getByRole("button",{name:"Claim task"}).click();await p.getByText(/result is uncertain/i).waitFor();
- check("Unknown claim prevents immediate second claim",await p.getByRole("button",{name:"Claim task"}).isDisabled());
- if(await p.getByRole("button",{name:"Claim task"}).isEnabled()){await p.getByRole("button",{name:"Claim task"}).click();await p.waitForTimeout(100)}
- check("Unknown claim no second mutation",claims===1,{claims});
+ await p.getByRole("button",{name:"Claim task"}).click();await p.getByText(/could not confirm the result/i).waitFor();
+ await p.waitForTimeout(300);
+ check("Unknown claim is read back and not sent again by itself",claims===1,{claims});
+ check("Unknown claim leaves the person free to decide",await p.getByRole("button",{name:"Claim task"}).isEnabled());
  await p.unroute("**/fixture/w1/tasks/r3/claim");
  await p.getByRole("button",{name:"Refresh task"}).click();await p.getByRole("button",{name:"Claim task"}).click();
  await p.getByRole("button",{name:"Complete task"}).waitFor();

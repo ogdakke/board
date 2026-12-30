@@ -17,12 +17,15 @@ try{
  for(const width of [2048,390,320]){
   const context=await browser.newContext({viewport:{width,height:width===2048?1250:800},colorScheme:"dark"});
   const page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
-  let channels=[],writes=0,failNext=false,losingReply=false;
+  let channels=[],writes=0,failNext=false,losingReply="";
   fixture.setSession(session());
   await page.route("**/fixture/w1/channels*",async route=>{
    if(route.request().method()==="POST"){
-    const {path}=route.request().postDataJSON();writes++;assert(!channels.includes(path));channels.push(path);
-    if(losingReply){losingReply=false;return route.abort("connectionreset")}
+    const {path}=route.request().postDataJSON();writes++;assert(!channels.includes(path));
+    // "before": the server never stored the channel. "after": it stored it, then the answer was lost.
+    const lost=losingReply;losingReply=false;
+    if(lost!=="before")channels.push(path);
+    if(lost)return route.abort("connectionreset");
     return route.fulfill({json:{channel:{path}}});
    }
    if(failNext){failNext=false;return route.fulfill({status:503,json:{error:{code:"unavailable"}}})}
@@ -52,9 +55,14 @@ try{
   await input.waitFor();await expect(input).toBeFocused();assert(await submit.isDisabled());
   await input.fill("bad/path/..");assert(await submit.isDisabled());await input.fill("engineering");assert(await submit.isEnabled());
   await page.waitForTimeout(200);await axe(page,`dialog ${width}`);if(output)await page.screenshot({path:`${output}/dialog-${width}.png`});
-  if(width===2048){losingReply=true;await submit.click();await dialog.getByRole("alert").waitFor();assert(await submit.isDisabled());await page.keyboard.press("Escape");assert(await dialog.isVisible());assert.equal(writes,1);await dialog.getByRole("button",{name:"Refresh before retrying"}).click()}
-  else await submit.click();
-  await dialog.waitFor({state:"hidden"});await page.getByRole("heading",{name:/engineering/}).waitFor();assert.equal(writes,1);
+  // Not stored: the typed path stays, nothing is sent again, and the person sends it again.
+  if(width===2048){losingReply="before";await submit.click();await dialog.getByRole("alert").waitFor();await expect(input).toHaveValue("engineering");assert(await submit.isEnabled());assert.equal(writes,1);await submit.click()}
+  else{
+   // Stored but the answer was lost: the list is read back and the channel opens by itself.
+   if(width===390)losingReply="after";
+   await submit.click();
+  }
+  await dialog.waitFor({state:"hidden"});await page.getByRole("heading",{name:/engineering/}).waitFor();assert.equal(writes,width===2048?2:1);
   await page.goto(fixture.origin+"/board/channel?workspace=w1");await empty.getByRole("heading",{name:"Select a channel"}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
   await page.getByRole("button",{name:"Refresh channels"}).click();await empty.getByRole("heading",{name:"Select a channel"}).waitFor();

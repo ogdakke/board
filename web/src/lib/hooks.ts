@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ApiError } from "./api"
+import { ApiError, requiresReview } from "./api"
 export type View<T> = {kind:"loading"}|{kind:"value";data:T}|{kind:"error";error:unknown}
 type Stored<T> = {generation:string;epoch:number;view:View<T>}
 /**
@@ -44,6 +44,12 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
     refresh:()=>setQuiet(v=>v+1),
     accept:(data:T)=>{controller.current?.abort();setStored(s=>({generation,epoch:s.epoch,view:{kind:"value",data}}))},
   }
+}
+/** After an action whose result is unknown or superseded, read the current state now.
+ * Nothing is sent again: the person keeps what they typed and decides what to do next. */
+export function useReconcile(error:unknown,reread:()=>void){
+  const latest=useRef(reread);latest.current=reread
+  useEffect(()=>{if(requiresReview(error))latest.current()},[error])
 }
 export function useAction(onSessionEnd?:()=>void){
   const active=useRef<AbortController|null>(null)

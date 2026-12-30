@@ -5,8 +5,8 @@ import { Input } from "../components/ui/input"
 import { Empty,ErrorNote,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
-import { ApiError,requiresReview,type ClaimProof,type Summary,type TaskState } from "../lib/api"
-import { useAction,useView } from "../lib/hooks"
+import { ApiError,type ClaimProof,type Summary,type TaskState } from "../lib/api"
+import { useAction,useReconcile,useView } from "../lib/hooks"
 import { touches,useLiveListener } from "../lib/live"
 import { Composer,ThreadConversation,ThreadList,MessageTitle,type Context } from "../threads/views"
 const filters=["open","ready","waiting","claimed","blocked","completed","failed","canceled","all"] as const
@@ -30,9 +30,9 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
   // Claims are secret and scoped to the live mounted detail. A refresh/navigation
   // intentionally loses proof rather than attempting to retrieve it from a read.
   const [proof,setProof]=useState<ClaimProof|null>(null),[result,setResult]=useState(""),[now,setNow]=useState(Date.now)
-  const action=useAction(ctx.onSessionEnd),refreshAction=useAction(ctx.onSessionEnd)
-  const blocked=requiresReview(action.error)
-  function refresh(){if(blocked){refreshAction.run(s=>ctx.api.thread(s,id),fresh=>{accept(fresh);action.clear()})}else reload()}
+  const action=useAction(ctx.onSessionEnd)
+  useReconcile(action.error,quiet)
+  function refresh(){quiet()}
   useEffect(()=>{const t=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(t)},[])
   const task=view.kind==="value"?view.data.message.task:undefined
   useEffect(()=>{
@@ -46,21 +46,21 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
     const owned=!!proof&&t.state==="claimed"&&t.epoch===proof.epoch&&t.claim?.actor===ctx.actorId&&Date.parse(proof.until)>now&&Date.parse(t.claim.until)>now
     const expired=t.state==="claimed"&&!!t.claim&&Date.parse(t.claim.until)<=now
     function perform(op:"renewTask"|"completeTask"|"releaseTask"){
-      if(!owned||!proof||blocked||action.busy||refreshAction.busy)return
+      if(!owned||!proof||action.busy)return
       const current=proof
       if(op==="renewTask")action.run(s=>ctx.api.renew(s,id,current,ctx.actorId),p=>{setProof(p);reload()})
       else action.run(s=>ctx.api.taskAction(s,id,op,current,op==="completeTask"?result.trim():undefined),()=>{setProof(null);reload()})
     }
-    return <><header className="page-header"><div><RouteLink className="breadcrumb-back" to={{page:"tasks",workspace:ctx.api.workspace.id,state:"open"}}><IconArrowLeft size={12} aria-hidden="true"/> Tasks</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1><p>#{data.message.channel}</p></div><Button variant="ghost" aria-label="Refresh task" disabled={refreshAction.busy} onClick={refresh}><IconArrowsClockwise aria-hidden="true"/></Button></header>
+    return <><header className="page-header"><div><RouteLink className="breadcrumb-back" to={{page:"tasks",workspace:ctx.api.workspace.id,state:"open"}}><IconArrowLeft size={12} aria-hidden="true"/> Tasks</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1><p>#{data.message.channel}</p></div><Button variant="ghost" aria-label="Refresh task" onClick={refresh}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     <div className="task-detail-layout"><section className="task-panel" aria-label="Task status"><div className="task-panel-top"><h2>Status</h2><StateBadge state={t.state}/></div>
       <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
       {t.reason&&<p className="task-reason">{t.reason}</p>}{t.result&&<p className="task-reason">{t.result}</p>}
       {expired&&<div className="notice"><IconCircleClock aria-hidden="true"/> Lease may have expired. Refresh for the authoritative state.</div>}
       {t.state==="claimed"&&t.claim?.actor===ctx.actorId&&!owned&&!expired&&<p className="muted">Claimed by this actor; proof unavailable in this tab.</p>}
-      {t.state==="ready"&&ctx.api.canWrite("claimTask")&&<Button className="claim-button" disabled={action.busy||blocked||refreshAction.busy} onClick={()=>{if(blocked||action.busy||refreshAction.busy)return;action.run(s=>ctx.api.claim(s,id),p=>{setProof(p);reload()})}}>Claim task<IconArrowRight aria-hidden="true"/></Button>}
-      {owned&&<><label htmlFor="task-result" className="muted text-sm">Completion note (optional)</label><Input id="task-result" maxLength={1000} value={result} onChange={e=>setResult(e.target.value)}/><div className="task-actions">{ctx.api.canWrite("completeTask")&&<Button disabled={action.busy||blocked||refreshAction.busy} onClick={()=>perform("completeTask")}>Complete task</Button>}{ctx.api.canWrite("renewTask")&&<Button variant="outline" disabled={action.busy||blocked||refreshAction.busy} onClick={()=>perform("renewTask")}>Renew lease</Button>}{ctx.api.canWrite("releaseTask")&&<Button variant="outline" disabled={action.busy||blocked||refreshAction.busy} onClick={()=>perform("releaseTask")}>Release claim</Button>}</div></>}
+      {t.state==="ready"&&ctx.api.canWrite("claimTask")&&<Button className="claim-button" disabled={action.busy} onClick={()=>{if(action.busy)return;action.run(s=>ctx.api.claim(s,id),p=>{setProof(p);reload()})}}>Claim task<IconArrowRight aria-hidden="true"/></Button>}
+      {owned&&<><label htmlFor="task-result" className="muted text-sm">Completion note (optional)</label><Input id="task-result" maxLength={1000} value={result} onChange={e=>setResult(e.target.value)}/><div className="task-actions">{ctx.api.canWrite("completeTask")&&<Button disabled={action.busy} onClick={()=>perform("completeTask")}>Complete task</Button>}{ctx.api.canWrite("renewTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("renewTask")}>Renew lease</Button>}{ctx.api.canWrite("releaseTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("releaseTask")}>Release claim</Button>}</div></>}
       {!!action.error&&<ErrorNote error={action.error}/>}
-      {!!refreshAction.error&&<ErrorNote error={refreshAction.error}/>}
+      
     </section><div className="task-conversation"><ThreadConversation ctx={ctx} data={data} reload={quiet}/></div></div></>
   }}</ViewState>
 }

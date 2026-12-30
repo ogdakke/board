@@ -209,10 +209,10 @@ export function explain(error:unknown):string {
     case "signedOut":return "Your session has ended. Sign in again."
     case "denied":return "You do not have permission for this operation."
     case "missing":return "Not found or no longer available."
-    case "conflict":return "This item changed. Refresh and review it before trying again."
+    case "conflict":return "Someone changed this since you started. The current version is loaded; your text is still here."
     case "tooLarge":return "This is larger than the connected Plasma allows."
     case "invalid":return "The server rejected the input. Check your entry."
-    case "unknownCommit":return "The result is uncertain. Refresh and inspect the current state before sending again."
+    case "unknownCommit":return "Plasma could not confirm the result. The current version is loaded; check it before trying again."
     default:return "Plasma could not respond. Check the connection and try again."
   }
 }
