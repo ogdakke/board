@@ -226,7 +226,7 @@ with connect(v2) as db:
 old_history=history(v2)
 run("production-check",v2)
 run("production",v2,"ok 9 1")
-assert history(v2)==old_history+[(9,"sqlite","22a335dadd022b83db0ad030dd6f8e1161eaaad0951c75aa993a083ecaa6a32b")]
+assert history(v2)==old_history+[(9,"sqlite","8d05b37b1523c46b9fca948f076aeacc706c69329631ebc62831f5eaaef87b4f")]
 run("v8-check",v2)
 run("production-check",v2,"ok 9 0")
 with connect(v2) as db:

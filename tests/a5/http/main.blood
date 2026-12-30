@@ -229,7 +229,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             // worker, restart harness, scheduler tick or delayed send runs.
             let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let ws=need(input.workspace)?
-            board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->Output {
+            board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|s:board.db.sqlite.Scope|->Output {
                 let rid="watch-storage-fixture"
                 let ctx=board.workspaces.browser_context(s,p,rid)?
                 let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
@@ -246,8 +246,14 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
                     let repeated=board.db.sqlite.replace_watch_registration(s,binding,hash,stored)?
                     if repeated.activated_seq!=reg.activated_seq||repeated.updated_ms!=reg.updated_ms||board.db.sqlite.watch_specs(s,p.actor_id)?.len()!=2u64 {fail board.db.sqlite.Error.Corrupt}
                     let timing=try {board.schedules.validate(board.schedules.TimingInput{delay:.Some("0s"),every:.Some("1m")},board.db.sqlite.clock_ms(s))?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
-                    let post=board.db.sqlite.insert_scheduled_post(s,binding,"schedule-fixture",ch.channel_id,.None,false,"Scheduled fixture","{}",true,timing)?
-                    if post.sent!=0i64||!post.no_sync||board.db.sqlite.due_schedules(s,10i64)?.len()!=1u64||board.db.sqlite.human_scheduled_posts(s,p.user_id,p.actor_id,"","",false,10i64)?.len()!=1u64 {fail board.db.sqlite.Error.Corrupt}
+                    let text="Scheduled fixture @[${p.actor_id}] @future-unresolved"
+                    let resolved=board.interactions.resolve_mentions(s,p,rid,ch.channel_id,text,board.interactions.prepare_mentions(text)?)?
+                    let frozen:Vec<board.schedules.Label>=[board.schedules.Label{key:"state",value:"planned"}]
+                    if resolved.text!=text||resolved.recipients!=[p.actor_id.clone()] {fail board.db.sqlite.Error.Corrupt}
+                    let denied=try {let _=board.db.sqlite.insert_scheduled_post(s,binding,"bad-schedule",ch.channel_id,.None,false,text,frozen,["not-in-text"],true,timing)?;false} catch {board.db.sqlite.Error.InvalidInput=>true,_=>?}
+                    if !denied {fail board.db.sqlite.Error.Corrupt}
+                    let post=board.db.sqlite.insert_scheduled_post(s,binding,"schedule-fixture",ch.channel_id,.None,false,resolved.text,frozen,resolved.recipients,true,timing)?
+                    if post.sent!=0i64||!post.no_sync||board.db.sqlite.frozen_scheduled_mentions(post)?!=[p.actor_id.clone()]||board.db.sqlite.frozen_scheduled_labels(post)?!=frozen||board.db.sqlite.due_schedules(s,10i64)?.len()!=1u64||board.db.sqlite.human_scheduled_posts(s,p.user_id,p.actor_id,"","",false,10i64)?.len()!=1u64 {fail board.db.sqlite.Error.Corrupt}
                     let updated=try {board.schedules.update(board.db.sqlite.scheduled_state(post),"2m",board.db.sqlite.clock_ms(s))?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
                     if !board.db.sqlite.update_scheduled_cadence(s,post,updated)? {fail board.db.sqlite.Error.Corrupt}
                     let .Some(new)=board.db.sqlite.scheduled_post(s,"schedule-fixture")? else {fail board.db.sqlite.Error.Corrupt}

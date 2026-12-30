@@ -97,8 +97,8 @@ priv fn pg_manifest() -> Vec<Migration> {
     let plan=pg_manifest_v8()
     plan.push(Migration {
         version: 9,
-        checksum: "f1afe8fbb7be26fd75587054c9d7482efd6a3439ce886a3a029a0aa75b7a1925",
-        catalog_hash: "413f3b7ef13def91e75af024c4bb5e1a223f7676ee76e9cdc3af32751218c547",
+        checksum: "b4155451a644aa6161b557cd711a1aa671d10fb88e00ec5b8cde656605e50561",
+        catalog_hash: "111af6db4005eac413b25991eff1973260cf8466707ff34eaf3722df971e3ae5",
         statements:board.db.postgres.watch_schedule_migration(),
     })
     plan

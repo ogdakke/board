@@ -19,10 +19,11 @@ def after_v9(db, Constraint, postgres):
     refused("UPDATE watch_matches SET terminal_reason='acked' WHERE match_id='match1'")
     db.execute("UPDATE watch_matches SET terminal_reason='acked',event_view_json=NULL WHERE match_id='match1'")
     refused(m.replace("'match1'","'match2'"))
-    values=f"""INSERT INTO scheduled_posts(workspace_id,schedule_id,channel_id,root_id,creator_actor_id,creator_credential_id,creator_user_id,creator_kind,grant_id,captured_scopes_json,blind,text,labels_json,no_sync,created_ms,first_ms,every_ms,next_ms) VALUES('w5','sched1','other','search-v8-000','agent5','v9-c','oidc-a','agent','exact','["message:write"]',{f},'x','{{}}',{f},1,2,60000,2)"""
+    values=f"""INSERT INTO scheduled_posts(workspace_id,schedule_id,channel_id,root_id,creator_actor_id,creator_credential_id,creator_user_id,creator_kind,grant_id,captured_scopes_json,blind,text,labels_json,frozen_mentions_json,no_sync,created_ms,first_ms,every_ms,next_ms) VALUES('w5','sched1','other','search-v8-000','agent5','v9-c','oidc-a','agent','exact','["message:write"]',{f},'x','[]','[]',{f},1,2,60000,2)"""
     refused(values.replace("'exact'","NULL"))
     refused(values.replace("'other'","'old'"))
     db.execute(values)
+    refused("UPDATE scheduled_posts SET frozen_mentions_json='' WHERE schedule_id='sched1'")
     refused("UPDATE scheduled_posts SET until_ms=3,times=1 WHERE schedule_id='sched1'")
     refused("UPDATE scheduled_posts SET sent=1 WHERE schedule_id='sched1'")
     refused("UPDATE scheduled_posts SET canceled_reason='canceled' WHERE schedule_id='sched1'")

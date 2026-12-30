@@ -281,7 +281,7 @@ def suite(binary, cfg):
     before=history(real)
     invoke(real,"production-check")
     invoke(real,"production","ok 9 1")
-    assert history(real)==before+[(9,"postgres","f1afe8fbb7be26fd75587054c9d7482efd6a3439ce886a3a029a0aa75b7a1925")]
+    assert history(real)==before+[(9,"postgres","b4155451a644aa6161b557cd711a1aa671d10fb88e00ec5b8cde656605e50561")]
     invoke(real,"v8-check")
     invoke(real,"production-check","ok 9 0")
     with connect(real) as c:

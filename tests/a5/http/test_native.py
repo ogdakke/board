@@ -313,6 +313,12 @@ class HttpOAuth(unittest.TestCase):
         second=self.json_response(self.post_json(path,{"re":first,"text":"second fixture message"}))["message"]["id"]
         self.assertTrue(self.ok(self.admin("watch_schedule_queue",channel=first,path=second))["changed"])
         self.assertEqual(self.sql("SELECT sent,canceled_reason FROM scheduled_posts"),[(0,"canceled")])
+        text,mentions,labels=self.sql("SELECT text,frozen_mentions_json,labels_json FROM scheduled_posts")[0]
+        self.assertIn("@future-unresolved",text)
+        ids=json.loads(mentions)
+        self.assertEqual(len(ids),1)
+        self.assertIn("@["+ids[0]+"]",text)
+        self.assertEqual(json.loads(labels),[{"key":"state","value":"planned"}])
         self.assertEqual(self.sql("SELECT terminal_reason,event_view_json,lease_digest FROM watch_matches WHERE match_id='m1'"),[("acked",None,None)])
         self.assertEqual(self.sql("SELECT count(*) FROM watch_matches"),[(3,)])
     def test_signed_consent_path_verb_map(self):
