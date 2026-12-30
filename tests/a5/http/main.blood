@@ -118,7 +118,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
     let ac=board.api.mcp_auth.Config{admin:board.api.admin.Config{providers:[c.clone()],installation:installation.clone(),google:c.clone(),operations:[]},installation:mcp.clone(),oauth:mc.clone(),review_key:(input.cursor_key??"").clone()}
     match input.action {
-        "http"|"http_enrollment_commit_loss"=>{
+        "http"|"http_enrollment_commit_loss"|"http_grant_second_write_failure"=>{
             // Disposable fixture ONLY: real failure at commit after grant and
             // code inserts, never an auth/runtime fault-injection product hook.
             if input.action=="http_enrollment_commit_loss" {
@@ -131,6 +131,20 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
                 } else {
                     let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TABLE a5_enrollment_commit_fixture(code TEXT REFERENCES mcp_oauth_codes(digest) DEFERRABLE INITIALLY DEFERRED)",[],0u64)?
                     let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TRIGGER a5_enrollment_commit_loss AFTER INSERT ON mcp_oauth_codes BEGIN INSERT INTO a5_enrollment_commit_fixture VALUES('nonexistent'); END",[],0u64)?
+                }
+                sql.Db.commit(id)?;closed=true
+            }
+            if input.action=="http_grant_second_write_failure" {
+                // Install only in this disposable fixture after startup schema
+                // validation. The second actual write fails after the first.
+                let id=sql.Db.begin(.Immediate)?
+                let closed=false
+                defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
+                if sql.Db.dialect()==.Postgres {
+                    let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE FUNCTION fail_second_board_grant() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 THEN RAISE EXCEPTION ''fixture second write'' USING ERRCODE=''23514''; END IF; RETURN NEW; END;'",[],0u64)?
+                    let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants FOR EACH ROW EXECUTE FUNCTION fail_second_board_grant()",[],0u64)?
+                } else {
+                    let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants WHEN (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 BEGIN SELECT RAISE(ABORT,'fixture second write'); END",[],0u64)?
                 }
                 sql.Db.commit(id)?;closed=true
             }

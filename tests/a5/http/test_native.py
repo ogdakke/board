@@ -380,18 +380,17 @@ class HttpOAuth(unittest.TestCase):
         epoch=self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,))
         # Disposable fixture only: make the second actual native insert fail
         # after the first grant and authorization-epoch bump have executed.
-        if self.extra_config().get("pg"):
-            self.sql("CREATE FUNCTION fail_second_board_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 THEN RAISE EXCEPTION 'fixture second write' USING ERRCODE='23514'; END IF; RETURN NEW; END $$")
-            self.sql("CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants FOR EACH ROW EXECUTE FUNCTION fail_second_board_grant()")
-        else:
-            self.sql("CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants WHEN (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 BEGIN SELECT RAISE(ABORT,'fixture second write'); END")
         try:
-            refused=self.post_json(path+"/batch",{"grants":[g,g]})
-            self.assertGreaterEqual(refused["status"],400)
+            refused=self.request(path+"/batch",method="POST",body=json.dumps({"grants":[g,g]}),origin=ORIGIN,ctype="application/json",extra=f"X-Board-CSRF: {self.csrf}\r\n",fixture_action="http_grant_second_write_failure")
+            self.assertEqual(refused["status"],503)
+            self.assertIsNone(refused["error"])
             self.assertEqual(self.sql("SELECT grant_id FROM board_grants ORDER BY grant_id"),before)
             self.assertEqual(self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,)),epoch)
         finally:
-            self.sql("DROP TRIGGER fail_second_board_grant ON board_grants" if self.extra_config().get("pg") else "DROP TRIGGER fail_second_board_grant")
+            if self.extra_config().get("pg"):
+                self.sql("DROP TRIGGER IF EXISTS fail_second_board_grant ON board_grants")
+                self.sql("DROP FUNCTION IF EXISTS fail_second_board_grant()")
+            else:self.sql("DROP TRIGGER IF EXISTS fail_second_board_grant")
         self.assertEqual(len(self.json_response(self.post_json(path+"/batch",{"grants":[g,g]}))["grants"]),2)
     def test_grant_explain_precedence_ties_and_named_admission(self):
         path="/workspaces/"+self.ws+"/grants"

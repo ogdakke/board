@@ -44,12 +44,21 @@ priv fn written_rules(v:std.json.Value)->Vec<board.db.sqlite.BoardGrantRule> fai
 priv fn grant_view(mut w:std.json.Writer,s:board.db.sqlite.Scope,g:board.db.sqlite.BoardGrant) needs {sql.Db} fails {Error,sql.Error} {
     w.begin_object();w.field_str("id",g.grant_id);w.key("principals");w.begin_array()
     let capped=false
-    for p in g.principals {
-        w.begin_object();w.field_str("kind",p.kind)
-        if p.kind=="user" {w.field_str("userId",p.principal_key);w.field_null("email");capped=true}
-        if p.kind=="all-users"||p.kind=="everyone" {capped=true}
-        if p.kind=="app" {w.field_str("clientId",board.db.sqlite.board_client_id(s,p.principal_key)?);w.field_null("name")}
-        w.end_object()
+    // Stored principals are a set, not an ordered policy. Use one canonical
+    // display order for create/update, list and explain on either DB.
+    let ordered:Vec<str>=[]
+    for p in g.principals {ordered.push("${p.kind}:${p.principal_key}")}
+    ordered.sort()
+    for key in ordered {
+        for p in g.principals {
+            if key!="${p.kind}:${p.principal_key}" {continue}
+            w.begin_object();w.field_str("kind",p.kind)
+            if p.kind=="user" {w.field_str("userId",p.principal_key);w.field_null("email");capped=true}
+            if p.kind=="all-users"||p.kind=="everyone" {capped=true}
+            if p.kind=="app" {w.field_str("clientId",board.db.sqlite.board_client_id(s,p.principal_key)?);w.field_null("name")}
+            w.end_object()
+            break
+        }
     }
     w.end_array();w.key("can");w.begin_object()
     for r in g.can {
