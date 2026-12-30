@@ -29,12 +29,19 @@ pub fn upload_tool(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,
         _=>?,
     }
 }
+// Offsets come from tool arguments and may be any u64. Past the file, end is
+// left at offset so the range check still reports InvalidRange and + never traps.
+pub fn chunk_end(offset:u64,size:u64)->u64 {if offset>=size {offset} else {offset+TOOL_CHUNK-1u64}}
+test "chunk end never overflows for hostile offsets" {
+    assert chunk_end(18446744073709551615u64,100u64)==18446744073709551615u64
+    assert chunk_end(0u64,100u64)==TOOL_CHUNK-1u64
+}
 pub fn chunk_tool(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error} {
     let who:Caller=.Agent(v.clone())
     let ws=board.auth.agents.verified_workspace(v)
     try {
         let meta=metadata(who,rid,ws,id)?
-        let range:RangeRequest=if offset==0u64 && meta.size<=TOOL_CHUNK {.Full} else {.From{start:offset,end:.Some(offset+TOOL_CHUNK-1u64)}}
+        let range:RangeRequest=if offset==0u64 && meta.size<=TOOL_CHUNK {.Full} else {.From{start:offset,end:.Some(chunk_end(offset,meta.size))}}
         download(who,rid,ws,id,range,access,deadline,cancelled)?
     } catch {
         board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput | board.auth.agents.Error.InvalidInput | board.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
