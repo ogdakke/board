@@ -8,6 +8,7 @@ import sys
 from provider_fixture import before_v4, after_v4
 from can_fixture import before_v5, after_v5
 from board_grant_fixture import before_v6, after_v6
+from schema_fixture import after_v7, persisted_v7
 
 binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 root.mkdir(mode=0o700)
@@ -179,33 +180,42 @@ with connect(v2) as db:
     before_v6(db)
 # A v6 seed encountering an exhausted authorization epoch must roll back
 # its DDL, inserted grants and history together.
-run("production",v2)
+run("v6",v2)
 run("v5-check",v2,"ok 5 0")
 with connect(v2) as db:
     assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='board_grants'").fetchall()
     db.execute("UPDATE stream_heads SET auth_epoch=9 WHERE workspace_id='w5'")
-run("production-check",v2)
-run("production",v2,"ok 6 1")
+run("v6-check",v2)
+run("v6",v2,"ok 6 1")
 run("v5-check",v2)
-run("production-check",v2,"ok 6 0")
+run("v6-check",v2,"ok 6 0")
 assert history(v2)[-1]==(6,"sqlite","43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c")
 with connect(v2) as db:
     db.execute("PRAGMA foreign_keys=ON")
     after_v6(db)
     assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+run("production-check",v2)
+run("production",v2,"ok 7 1")
+run("v6-check",v2)
+run("production-check",v2,"ok 7 0")
+assert history(v2)[-1]==(7,"sqlite","a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886")
+with connect(v2) as db:
+    db.execute("PRAGMA foreign_keys=ON")
+    after_v7(db,sqlite3.IntegrityError)
 old_history=history(v2)
-run("production",v2,"ok 6 0")
+run("production",v2,"ok 7 0")
 assert history(v2)==old_history
 with connect(v2) as db:
+    persisted_v7(db)
     assert db.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
     db.execute("DROP INDEX board_principal_matching")
 run("production-check",v2)
 run("production",v2)
-print("D3 native SQLite v2→v3→v4→v5→v6 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+print("D3 native SQLite v2→v3→v4→v5→v6→v7 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
 fresh6=root/"fresh-v6.sqlite"
 run("production-check",fresh6)
-run("production",fresh6,"ok 6 6")
-run("production-check",fresh6,"ok 6 0")
+run("production",fresh6,"ok 7 7")
+run("production-check",fresh6,"ok 7 0")
 with connect(fresh6) as db:
     assert db.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)

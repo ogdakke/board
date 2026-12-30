@@ -223,7 +223,7 @@ class Postgres:
             db.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {}').format(sql.Identifier(self.pg['user']),sql.Literal(self.pg['password'])))
             db.execute(sql.SQL('CREATE DATABASE {} OWNER {}').format(sql.Identifier(self.pg['database']),sql.Identifier(self.pg['user'])))
             db.execute(sql.SQL('REVOKE ALL ON DATABASE {} FROM PUBLIC').format(sql.Identifier(self.pg['database'])))
-        super().setUp();self.assertEqual(self.sql('SELECT version FROM schema_migrations ORDER BY version'),[(1,),(2,),(3,),(4,),(5,),(6,)])
+        super().setUp();self.assertEqual(self.sql('SELECT version FROM schema_migrations ORDER BY version'),[(1,),(2,),(3,),(4,),(5,),(6,),(7,)])
     def pg_conn(self,c):
         import psycopg
         return psycopg.connect(host=c['host'],hostaddr=c['hostaddr'],port=c['port'],dbname=c['database'],user=c['user'],password=c['password'],sslmode='verify-full',sslrootcert=c['ca'],channel_binding='require',autocommit=True,connect_timeout=3)

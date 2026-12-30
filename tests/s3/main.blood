@@ -89,7 +89,7 @@ pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.
                 provide {board.db.postgres.Open(c)} {
                     let (guard,version)=board.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
                     defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
-                    if version.current_version!=6 {fail board.db.migrate.Error.SchemaMismatch}
+                    if version.current_version!=7 {fail board.db.migrate.Error.SchemaMismatch}
                     board.db.migrate.verify_postgres_guard(guard)?
                     dispatch(input,conf,args[3].clone())?
                 }

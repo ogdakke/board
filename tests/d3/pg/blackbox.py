@@ -22,6 +22,7 @@ sys.path.insert(0,str(ROOT/"tests/d3"))
 from provider_fixture import before_v4, after_v4
 from can_fixture import before_v5, after_v5
 from board_grant_fixture import before_v6, after_v6
+from schema_fixture import after_v7, persisted_v7
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -237,31 +238,39 @@ def suite(binary, cfg):
     with connect(real) as c:
         after_v5(c)
         before_v6(c)
-    invoke(real,"production")
+    invoke(real,"v6")
     invoke(real,"v5-check","ok 5 0")
     with connect(real) as c:
         assert c.execute("SELECT to_regclass('public.board_grants')").fetchone()==(None,)
         c.execute("UPDATE stream_heads SET auth_epoch=9 WHERE workspace_id='w5'")
-    invoke(real,"production-check")
-    invoke(real,"production","ok 6 1")
+    invoke(real,"v6-check")
+    invoke(real,"v6","ok 6 1")
     invoke(real,"v5-check")
-    invoke(real,"production-check","ok 6 0")
+    invoke(real,"v6-check","ok 6 0")
     assert history(real)[-1]==(6,"postgres","297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9")
     with connect(real) as c:
         after_v6(c)
+    invoke(real,"production-check")
+    invoke(real,"production","ok 7 1")
+    invoke(real,"v6-check")
+    invoke(real,"production-check","ok 7 0")
+    assert history(real)[-1]==(7,"postgres","2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5")
+    with connect(real) as c:
+        after_v7(c,psycopg.IntegrityError)
     before=history(real)
-    invoke(real,"production","ok 6 0")
+    invoke(real,"production","ok 7 0")
     assert history(real)==before
     with connect(real) as c:
+        persisted_v7(c)
         assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
         c.execute("DROP INDEX board_principal_matching")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5→v6 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
     fresh="d3fresh6";create_db(fresh)
     invoke(fresh,"production-check")
-    invoke(fresh,"production","ok 6 6")
-    invoke(fresh,"production-check","ok 6 0")
+    invoke(fresh,"production","ok 7 7")
+    invoke(fresh,"production-check","ok 7 0")
     with connect(fresh) as c:
         assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 
