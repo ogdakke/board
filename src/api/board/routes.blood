@@ -37,8 +37,8 @@ priv const LIST_FOLLOWS: u32 = 22034u32
 priv const WRITE_LABELS: u32 = 22035u32
 priv const CREATE_TASK_BATCH: u32 = 22036u32
 
-priv const TYPING_START:u32=22037u32
-priv const TYPING_LIST:u32=22038u32
+priv const TYPING_START: u32 = 22037u32
+priv const TYPING_LIST: u32 = 22038u32
 
 pub fn owns(route_id: u32) -> bool {
     route_id >= LIST_CHANNELS && route_id <= TYPING_LIST

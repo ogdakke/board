@@ -87,6 +87,16 @@ pub fn handle_typing(c:Config,store:board.typing.Presence,meta:http.RequestMeta,
         board.messages.Error.MessageNotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),
         Error.WrongOrigin | board.auth.policy.AuthError.Forbidden | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden=>err(403u16,"forbidden"),
         board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthenticated"),
-        _=>err(503u16,"unavailable"),
+        // Preserve the generic dependency-failure response, but name each
+        // remaining failure so new domain errors cannot be swallowed by a
+        // catch-all. Never expose database/provider diagnostics to callers.
+        Error.Unsupported | Error.InvalidCursor | Error.InvalidPost | Error.Internal |
+        board.messages.Error.TextTooLong | board.messages.Error.InvalidAfter | board.messages.Error.NewerMessage | board.messages.Error.RevisionConflict | board.messages.Error.MessageDeleted | board.messages.Error.Corrupt | board.messages.Error.UnsupportedFeature | board.messages.Error.ReactionProjectionTooLarge | board.messages.Error.AttachmentNotFound | board.messages.Error.NotInInbox | board.messages.Error.LabelConflict | board.messages.Error.ReservedLabel | board.messages.Error.TooManyLabels |
+        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.ChannelNotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.AuthUnavailable |
+        board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable |
+        board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.AuthUnavailable |
+        board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt |
+        board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation |
+        sql.Error.NotFound | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }
