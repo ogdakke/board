@@ -81,7 +81,7 @@ class NativeMessages(fixture.NativeAccounts):
         self.assertNotIn("credential",json.dumps(thread))
         self.assertNotIn("grant_id",json.dumps(thread))
         self.assertEqual(self.sql("SELECT actor_id,credential_id FROM messages WHERE message_id=?",(root_id,)),[(owner["actor"],owner["credential"])])
-        self.assertEqual(self.sql("SELECT terms FROM search_documents WHERE message_id=?",(second,)),[("t68c3a96c6c6f",)])
+        self.assertEqual(self.sql("SELECT text_lower FROM search_documents WHERE message_id=?",(second,)),[("héllo",)])
         summaries=self.assert_ok(self.req("summaries",member,ws,path="general",limit=1))["summaries"]
         self.assertEqual(summaries["threads"][0]["message"]["id"],root_id)
         self.assertEqual(summaries["threads"][0]["last"]["id"],nested)
@@ -97,7 +97,7 @@ class NativeMessages(fixture.NativeAccounts):
         self.assert_error(self.req("edit",owner,ws,id=root_id,text="incorrect",revision=2),"REVISION_CONFLICT")
         self.assert_ok(self.req("edit",owner,ws,id=root_id,text="edited text",revision=1))
         self.assertEqual(self.sql("SELECT text,version,revision FROM messages WHERE message_id=?",(root_id,)),[("edited text",2,2)])
-        self.assertEqual(self.sql("SELECT terms FROM search_documents WHERE message_id=?",(root_id,)),[("t656469746564 t74657874",)])
+        self.assertEqual(self.sql("SELECT text_lower FROM search_documents WHERE message_id=?",(root_id,)),[("edited text",)])
         self.assert_ok(self.req("rename_channel",owner,ws,path="general",new_path="renamed"))
         thread = self.assert_ok(self.req("thread",member,ws,id=nested))["thread"]
         self.assertEqual(thread["root"]["channel"],"renamed")

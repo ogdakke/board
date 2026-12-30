@@ -54,7 +54,7 @@ def suite(binary,cfg,data,invoke):
     check("schema")
     # schema/index/constraints obtained from actual native static migration
     assert sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")[0][0]>=25
-    assert sql("SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='search_fts_gin'")[0][0].find("USING gin")>=0
+    assert not sql("SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='search_fts_gin'")
     check("seed",workspace="alpha")
     check("seed",workspace="beta")
     check("seed","UNIQUE",workspace="alpha")
@@ -159,18 +159,16 @@ def suite(binary,cfg,data,invoke):
     sql("DROP FUNCTION abort_d2_commit()")
     print("native lost COMMIT response conservatively surfaced, no retry")
 
-    # Real GIN-indexed search, current actor/membership and visibility filtered
+    # Real native literal search, current actor/membership and visibility filtered
     # before paging; 505 extra visible channels, match in later stable ID.
     check("fill_search",workspace="beta",transaction_ms=30000)
     hits=json.loads(invoke("search",workspace="beta",actor="a"))
-    assert set(hits)=={"task","dependent","last-visible"} and "private-doc" not in hits
+    assert set(hits)=={"dependent","last-visible"} and "private-doc" not in hits
     assert sql("SELECT count(*) FROM channels WHERE workspace_id='beta'")[0][0]==507
-    with observer() as db:
-        db.execute("SET enable_seqscan=off")
-        plan=db.execute("EXPLAIN SELECT message_id FROM search_documents WHERE search_vector @@ plainto_tsquery('simple','t666f6f')").fetchall()
-        assert "search_fts_gin" in "\n".join(p[0] for p in plan)
+    assert sql("SELECT text_lower FROM search_documents WHERE workspace_id='beta' AND message_id='last-visible'")==[("prefixfoosuffix",)]
+    assert not sql("SELECT column_name FROM information_schema.columns WHERE table_name='search_documents' AND column_name IN ('terms','search_vector')")
     assert "private-doc" not in json.loads(invoke("search",workspace="alpha",actor="a"))
-    print("native indexed 507-channel search excludes private rows")
+    print("native literal 507-channel search excludes private rows")
 
     shared=start("shared_lock","LOCKED",ms=1200)
     try:

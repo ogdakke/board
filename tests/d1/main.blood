@@ -5,7 +5,7 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -43,15 +43,15 @@ fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
         add_message(scope,"private-msg","private","hidden","a","ca","private")?
         board.db.sqlite.insert_task(scope,"task","alice","a","ready",.None)?
         board.db.sqlite.insert_task(scope,"dep","alice","a","ready",.None)?
-        board.db.sqlite.put_search(scope,"task","t7465727665 t6d6161696c6d61")?
-        board.db.sqlite.put_search(scope,"private-msg","t7465727665 t6d6161696c6d61")?
+        board.db.sqlite.put_search(scope,"task")?
+        board.db.sqlite.put_search(scope,"private-msg")?
         assert append(scope,"created","task.created","task","a")?==1
     })?
     board.db.sqlite.create_workspace("beta","beta","Beta", |scope:board.db.sqlite.Scope| -> () {
         add_person(scope,"eve","e","ce")?
         board.db.sqlite.insert_channel(scope,"public","public","workspace")?
         add_message(scope,"task","public","thread","e","ce","other tenant")?
-        board.db.sqlite.put_search(scope,"task","t7465727665 t6d6161696c6d61")?
+        board.db.sqlite.put_search(scope,"task")?
         assert append(scope,"beta-created","message.created","task","e")?==1
     })?
 }
@@ -61,12 +61,14 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
         let .Some(m)=board.db.sqlite.message(scope,"task")? else { assert false; return }
         assert m.text=="Terve maailma"
         assert board.db.sqlite.channel(scope,"alpha-only")? is .Some(_)
-        let hits=board.db.sqlite.search(scope,["public"],"t7465727665 t6d6161696c6d61",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
+        let hits=board.db.sqlite.search(scope,["public"],"rve maa",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
         assert hits.len()==1u64 && hits[0].message_id=="task" && hits[0].channel_id=="public"
-        let none=board.db.sqlite.search(scope,[],"t7465727665",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
+        let none=board.db.sqlite.search(scope,[],"terve",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
         assert none.len()==0u64
-        let invalid:Option<Vec<board.db.sqlite.SearchHit>>=try board.db.sqlite.search(scope,["public"],"t7465727665 OR *",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)
-        assert invalid is .None
+        let literal=board.db.sqlite.search(scope,["public"],"Terve OR *",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
+        assert literal.len()==0u64
+        let partial=board.db.sqlite.search(scope,["public"],"ERve MAA",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1)?
+        assert partial.len()==1u64 && partial[0].message_id=="task"
         // Read capability refuses writes before execution.
         let denied:Option<()>=try board.db.sqlite.insert_channel(scope,"bad","bad","workspace")
         assert denied is .None
@@ -104,7 +106,7 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
         assert board.db.sqlite.remove_dependency(scope,"dep","task")?
         assert board.db.sqlite.update_message(scope,"task",1,"changed")?
         assert !board.db.sqlite.update_message(scope,"task",1,"stale")?
-        board.db.sqlite.put_search(scope,"task","t6368616e676564")?
+        board.db.sqlite.put_search(scope,"task")?
         assert board.db.sqlite.add_reaction(scope,"task","ok","a")?
         assert !board.db.sqlite.add_reaction(scope,"task","ok","a")?
         assert board.db.sqlite.set_label(scope,"task","test","value")?
@@ -114,9 +116,9 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     board.db.sqlite.read("alpha", |scope:board.db.sqlite.Scope| -> () {
         let .Some(m)=board.db.sqlite.message(scope,"task")? else { assert false; return }
         assert m.text=="changed" && m.revision==2 && m.version==2
-        let old=board.db.sqlite.search(scope,["public"],"t7465727665",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },100)?
+        let old=board.db.sqlite.search(scope,["public"],"terve",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },100)?
         assert old.len()==0u64
-        let hits=board.db.sqlite.search(scope,["public"],"t6368616e676564",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },100)?
+        let hits=board.db.sqlite.search(scope,["public"],"hange",board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },100)?
         assert hits.len()==1u64 && hits[0].message_id=="task"
     })?
 }
@@ -208,8 +210,9 @@ fn verify_board_grants() needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} 
         let denied:Option<()>=try board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"open",principals:[alice],can:[invalid],updated_by_actor_id:.None,updated_ms:.None},false,"a")
         assert denied.is_none()
         // Search and task list must omit denied candidates before LIMIT.
-        assert board.db.sqlite.search_human_threads(scope,"alice","a","","t6368616e676564",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==1u64
-        assert board.db.sqlite.search_human_threads(scope,"bob","b","","t6368616e676564",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==0u64
+        let criteria=board.db.sqlite.SearchCriteria{text_lower:.Some("hange"),path:.None,subtree:false,author:.None,mentions:.None,origin:.None,re:.None,labels:[]}
+        assert board.db.sqlite.search_thread_summaries(scope,board.db.sqlite.Viewer.Human{user_id:"alice",actor_id:"a"},criteria,board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==1u64
+        assert board.db.sqlite.search_thread_summaries(scope,board.db.sqlite.Viewer.Human{user_id:"bob",actor_id:"b"},criteria,board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==0u64
         assert board.db.sqlite.visible_human_task_ids(scope,"alice","a","","all","","","",board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==1u64
         assert board.db.sqlite.visible_human_task_ids(scope,"bob","b","","all","","","",board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==0u64
         let agent=board.db.sqlite.BoardGrantPrincipal{kind:"app",principal_key:"agent"}

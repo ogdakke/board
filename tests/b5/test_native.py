@@ -19,7 +19,7 @@ class Search(h1.H1):
         if self.pg:self.assertNotIn(self.pg['password'],p.stdout+p.stderr)
         return json.loads(p.stdout)
     def search(self,text='needle',**query):
-        return self.req(self.base+'/threads?'+urlencode({'text':text,**query}))
+        return self.req(self.base+'/threads?'+urlencode({'text':text,**query},doseq=True))
     def seed_channels(self):
         # Actual schema setup; all further messages, match projection and reads
         # are production native H1 actions. The last channel sorts after 500.
@@ -51,17 +51,60 @@ class Search(h1.H1):
         self.sql("DELETE FROM channel_access WHERE workspace_id=? AND actor_id=?",(self.ws,self.owner))
         p=self.search(limit=1,before=cursor);self.assertEqual(len(p['threads']),1);cursor=p['older']
         q=self.search(limit=1,before=cursor);self.assertEqual(len(q['threads']),1);self.assertIsNone(q['older'])
-        self.assertEqual({p['threads'][0]['message']['id'],q['threads'][0]['message']['id']},{root['id'],older['id']})
+        self.assertEqual([p['threads'][0]['message']['id'],q['threads'][0]['message']['id']],[older['id'],root['id']])
         edge=next(t for t in p['threads']+q['threads'] if t['message']['id']==root['id']);self.assertEqual(edge['replies'],2);self.assertEqual(edge['last']['id'],last['id'])
         self.assertEqual(self.search(channel='bulk-0502')['threads'][0]['message']['id'],root['id'])
         self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'needle','channel':'secret'}))['status'],404)
         self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'other','before':cursor}))['status'],400)
         self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'needle','before':'tampered'}))['status'],400)
-        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'needle','label':'unsupported'}))['status'],501)
+        self.assertEqual(self.search(label='missing')['threads'],[])
         self.assertEqual(self.search('needle OR impossible')['threads'],[])
         # Revoke all channel permissions without changing actor identity.
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=?",(self.ws,));self.assertEqual(self.search()['threads'],[])
         self.assertIsNone(self.search()['older'])
+    def test_literal_filters_same_message_and_subtree(self):
+        for path in ('project/api','project/ui','projectish'):
+            self.req(self.base+'/channels',{'path':path})
+        actor=self.req('/api/session')['actor']['id']
+        self.sql("UPDATE actors SET handle='tester' WHERE actor_id=?",(actor,))
+        post=self.base+'/messages'
+        first=self.req(post,{'channel':'project/api','text':'Crème Brûlée 100%_MATCH @[unknown/sub] @UnknownTyped `@notprose`','labels':{'kind':'issue'}})['message']
+        second=self.req(post,{'re':first['id'],'text':'more match','labels':{'status':'done'}})['message']
+        other=self.req(post,{'channel':'project/ui','text':'100%_MATCH','labels':{'kind':'issue','status':'done'}})['message']
+        excluded=self.req(post,{'channel':'projectish','text':'100%_MATCH','labels':{'kind':'issue','status':'done'}})['message']
+        ids=lambda result:[t['message']['id'] for t in result['threads']]
+        self.assertEqual(ids(self.search('RÈME BRÛ')), [first['id']])
+        self.assertEqual(set(ids(self.search('%_match',channel='project/'))),{first['id'],other['id']})
+        self.assertEqual(ids(self.search('%_match',channel='project/api')), [first['id']])
+        self.assertEqual(ids(self.search('100XXMATCH')), [])
+        self.assertEqual(ids(self.search('100%_match',channel='project/',label=['kind=issue','status=done'])),[other['id']])
+        self.assertEqual(ids(self.search('more match',channel='project/',label=['kind=issue','status=done'])),[first['id']])
+        self.assertEqual(ids(self.search('CREME')),[])
+        self.assertEqual(ids(self.search('100%_match',channel='project/',by='TESTER',mentions='unknown/')),[first['id']])
+        self.assertEqual(ids(self.search('100%_match',mentions='unknowntyped')),[first['id']])
+        self.assertEqual(ids(self.search('100%_match',mentions='notprose')),[])
+        self.assertEqual(ids(self.search('more match',re=second['id'],by='me',**{'from':'board'})),[first['id']])
+        self.assertEqual(ids(self.search('more match',re=second['id'],**{'from':'other'})),[])
+        self.assertEqual(ids(self.search('more match',re=first['id'])),[first['id']])
+        rows=self.sql("SELECT term,exact FROM search_mentions WHERE workspace_id=? AND message_id=? ORDER BY term",(self.ws,first['id']))
+        self.assertEqual(rows,[('unknown/sub',True),('unknowntyped',False)])
+        self.assertEqual(self.sql("SELECT count(*) FROM mentions WHERE workspace_id=? AND message_id=?",(self.ws,first['id']))[0][0],0)
+        # Newest matching activity is on the other thread even when the
+        # first has a newer unrelated reply. Assert exact timestamps.
+        self.sql("UPDATE messages SET created_ms=10 WHERE workspace_id=? AND message_id=?",(self.ws,first['id']))
+        self.sql("UPDATE messages SET created_ms=30 WHERE workspace_id=? AND message_id=?",(self.ws,other['id']))
+        self.sql("UPDATE messages SET created_ms=50 WHERE workspace_id=? AND message_id=?",(self.ws,second['id']))
+        page=self.search('100%_match',channel='project/',limit=1)
+        self.assertEqual(ids(page),[other['id']])
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'100%_match','channel':'project/','before':page['older'],'by':'me'}))['status'],400)
+        tail=self.search('100%_match',channel='project/',before=page['older'],limit=1)
+        self.assertEqual(ids(tail),[first['id']]);self.assertIsNone(tail['older'])
+        self.assertEqual(tail['threads'][0]['last']['id'],second['id'])
+        self.assertEqual(set(ids(self.req(self.base+'/threads?channel=project%2F'))),{first['id'],other['id']})
+        # Exact channel denial and subtree future-only filter reveal no hidden match.
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='project/ui'",(self.ws,))
+        self.assertEqual(ids(self.search('100%_match',channel='project/')),[first['id']])
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'match','channel':'project/ui'}))['status'],404)
 class PgSearch(Search):
     def setUp(self):
         import psycopg
@@ -89,4 +132,4 @@ class PgSearch(Search):
         with self.conn() as db,db.cursor() as c:c.executemany(s.replace('?','%s'),rows)
 if __name__=='__main__':
     cls=PgSearch if os.environ.get('B5_PG_NATIVE') else Search
-    sys.exit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls('test_b5_501_authorized_ties_hidden_revoked_and_no_count')])).wasSuccessful())
+    sys.exit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls('test_b5_501_authorized_ties_hidden_revoked_and_no_count'),cls('test_literal_filters_same_message_and_subtree')])).wasSuccessful())

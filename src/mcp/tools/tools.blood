@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
+priv enum Kind {SearchText,SearchName,LabelFilters,Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -15,12 +15,12 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_workspace_get",description:"Read the exact workspace bound to this credential.",scope:"board:read",read:true,fields:[],output:["workspace"]},
       Spec{name:"board_channels_list",description:"List currently visible channels in path order, with an opaque next cursor.",scope:"board:read",read:true,fields:[f("limit",.Page,false),f("cursor",.Cursor,false)],output:["channels","nextCursor"]},
       Spec{name:"board_channel_messages",description:"Read chronological messages in one visible channel. Optional label is key, key=value or key=a|b, on a message or its thread root. Use nextCursor for the next page.",scope:"board:read",read:true,fields:[f("channel",.Path,true),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
-      Spec{name:"board_thread_get",description:"Read a visible thread root and chronological replies. Use nextCursor for next replies.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["root","replies","nextCursor"]},
+      Spec{name:"board_thread_get",description:"Read a visible thread root and chronological replies. Optional after names an exact message in the same thread; alternatively use nextCursor as cursor for next replies.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Id,false)],output:["root","replies","nextCursor"]},
       Spec{name:"board_typing",description:"Show your typing status in the thread of an exact message ID. Optional status and lease of 1–120 seconds (default 120). A later committed post ends it. No durable message or event is written.",scope:"message:write",read:false,fields:[f("id",.Id,true),f("status",.TypingStatus,false),f("lease",.TypingLease,false)],output:["targets"]},
       Spec{name:"board_typing_list",description:"Read who is typing now in the channels you may read, optionally one exact channel or its subtree with trailing slash. The cursor identifies this visible snapshot. Repeat to see changes.",scope:"board:read",read:true,fields:[f("channel",.Tree,false)],output:["typing","cursor"]},
       Spec{name:"board_post",description:"Create a plain text root in a permitted channel. Use idempotencyKey for safe retry. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
-      Spec{name:"board_search",description:"Search visible messages for literal terms, newest indexed first. Optional exact channel.",scope:"board:read",read:true,fields:[f("query",.Text,true),f("channel",.Path,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
+      Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor for the next page.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
       Spec{name:"board_tasks_list",description:"List visible tasks oldest first. State defaults to open. Use ready for claim candidates or all for history. Optional label is key, key=value or key=a|b.",scope:"task:read",read:true,fields:[f("channel",.Path,false),f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
       Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
@@ -88,6 +88,7 @@ priv fn field_schema(k:Kind)->std.json.Value {
         b.push("type",jstr("object"));b.push("additionalProperties",value.finish());b.push("maxProperties",jint(if k==.Expect {16i64} else {64i64}))
         return b.finish()
     }
+    if k==.LabelFilters {b.push("type",jstr("array"));b.push("items",field_schema(.Label));b.push("maxItems",jint(16i64));return b.finish()}
     if k==.Needs {
         let named=std.json.object();named.push("key",field_schema(.Key))
         let one=std.json.object();one.push("type",jstr("object"));one.push("properties",named.finish());one.push("required",strings(["key"]));one.push("additionalProperties",jbool(false))
@@ -111,7 +112,7 @@ priv fn field_schema(k:Kind)->std.json.Value {
     } else {
         b.push("type",jstr("string"))
         b.push("minLength",jint(if k==.Token {43i64} else if k==.Hash {64i64} else {1i64}))
-        let max=match k {.Path=>2048i64,.Tree=>2049i64,.Label=>4096i64,.Text=>10000i64,.Detail=>1000i64,.TypingStatus=>50i64,.Key=>200i64,.Cursor=>5500i64,.Token=>43i64,.Hash=>64i64,.Name=>255i64,.Data=>983040i64,_=>128i64}
+        let max=match k {.SearchText=>4096i64,.SearchName=>257i64,.Path=>2048i64,.Tree=>2049i64,.Label=>4096i64,.Text=>10000i64,.Detail=>1000i64,.TypingStatus=>50i64,.Key=>200i64,.Cursor=>5500i64,.Token=>43i64,.Hash=>64i64,.Name=>255i64,.Data=>983040i64,_=>128i64}
         b.push("maxLength",jint(max))
         if k==.Path {b.push("pattern",jstr("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$"))}
         if k==.Tree {b.push("pattern",jstr("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*/?$"))}
@@ -192,6 +193,12 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         }
         return true
     }
+    if k==.LabelFilters {
+        let .List{items}=v else {return false}
+        if items.len()>16u64 {return false}
+        for item in items.view_of() {if !validate_field(item,.Label) {return false}}
+        return true
+    }
     if k==.Needs {
         let .List{items}=v else {return false}
         if items.len()>20u64 {return false}
@@ -232,7 +239,7 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         return true
     }
     // C2 text/description byte/UTF16 validation is repeated by domain.
-    let max=match k {.Text=>40000u64,.Detail=>4000u64,.Key=>800u64,.Cursor=>5500u64,.Label=>16384u64,.Name=>255u64,.Data=>983040u64,_=>128u64}
+    let max=match k {.SearchText=>4096u64,.SearchName=>257u64,.Text=>40000u64,.Detail=>4000u64,.Key=>800u64,.Cursor=>5500u64,.Label=>16384u64,.Name=>255u64,.Data=>983040u64,_=>128u64}
     bs.len<=max
 }
 priv fn validate_args(spec:Spec,v:std.json.Value)->bool {validate_fields(v,spec.fields)}
@@ -430,7 +437,10 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
         },
         "board_thread_get"=>{
             let id=req(args,"id")?
-            let after=open(key,c,name,id,opt(args,"cursor"))?
+            let anchor=opt(args,"after")
+            let cursor=opt(args,"cursor")
+            if anchor.is_some()&&cursor.is_some() {fail Error.InvalidArgs}
+            let after=if anchor.is_some() {anchor} else {open(key,c,name,id,cursor)?}
             let page=board.messages.thread_delegated(v,rid,id,after,limit)?
             let b=std.json.object();b.push("root",encode(page.root)?);b.push("replies",encode(page.replies)?);b.push("nextCursor",seal(key,c,name,id,page.next)?);b.finish()
         },
@@ -539,13 +549,15 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
         },
         "board_inbox_read"=>wrap("item",encode(board.messages.acknowledge_delegated(v,rid,req(args,"id")?,number(args,"version",0i64))?)?),
         "board_search"=>{
-            let query=req(args,"query")?
-            let filter=board.auth.trust.sha256(std.json.encode(strings([opt(args,"channel")??"",query.clone()])))?
+            let labels=ids(args,"labels")?
+            if opt(args,"label") is .Some(l) {labels.push(l.clone())}
+            let criteria=board.messages.SearchFilter{text:opt(args,"query"),path:opt(args,"channel"),by:opt(args,"by"),mentions:opt(args,"mentions"),origin:opt(args,"from"),re:opt(args,"re"),labels}
+            let filter=board.auth.trust.sha256(std.json.encode(criteria))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
             let before:Option<board.messages.ThreadCursor>=if pos is .Some(raw) {
                 try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.messages.search_delegated(v,rid,opt(args,"channel"),query,before,limit)?
+            let page=board.messages.search_delegated(v,rid,criteria,before,limit)?
             let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_tasks_list"=>{

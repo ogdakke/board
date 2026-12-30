@@ -1,0 +1,51 @@
+namespace board.db.searchnorm
+
+@derive(sql.Row)
+priv struct ExistingDocument {doc_no:i64,workspace_id:str,message_id:str,text:str}
+@derive(sql.Row)
+priv struct DocumentCount {count:i64}
+
+// V8 startup-lock migration only. Bounded keyset batches transform actual
+// persisted message text, and every write is part of the D3 transaction.
+pub fn backfill(id:u64) needs {sql.Db} fails {sql.Error} {
+    let after=-9223372036854775807i64
+    let dialect=sql.Db.dialect()
+    let count_q=sql"SELECT count(*) AS count FROM search_documents"
+    let (count_sql,count_args)=count_q.build(dialect)?
+    let counted=match sql.Db.run(sql.TxScope.In(id),.Query,count_sql,count_args.view_of(),0u64)? {
+        sql.BatchOut.Rows{rows}=>move rows,
+        _=>fail sql.Error.Internal,
+    }
+    if counted.items.len()!=1u64 {fail sql.Error.Decode}
+    let columns=DocumentCount.columns()
+    let indexes=sql.resolve_columns(columns.view_of(),counted.columns.view_of())?
+    let expected=DocumentCount.from_indexed(counted.items[0],indexes.view_of())?.count
+    let migrated=0i64
+    loop {
+        let q=sql"SELECT d.doc_no,d.workspace_id,d.message_id,m.text FROM search_documents d JOIN messages m ON m.workspace_id=d.workspace_id AND m.message_id=d.message_id AND m.channel_id=d.channel_id WHERE d.doc_no>$after ORDER BY d.doc_no LIMIT 100"
+        let (statement,params)=q.build(dialect)?
+        let found=match sql.Db.run(sql.TxScope.In(id),.Query,statement,params.view_of(),0u64)? {
+            sql.BatchOut.Rows{rows}=>move rows,
+            _=>fail sql.Error.Internal,
+        }
+        if found.items.len()==0u64 {break}
+        let columns=ExistingDocument.columns()
+        let map=sql.resolve_columns(columns.view_of(),found.columns.view_of())?
+        for row in found.items.view_of() {
+            let item=ExistingDocument.from_indexed(row,map.view_of())?
+            if item.doc_no<=after {fail sql.Error.Decode}
+            let text_lower=try {folded(item.text)?} catch {_=>fail sql.Error.Decode}
+            let doc_no=item.doc_no
+            let q=sql"UPDATE search_documents SET text_lower=$text_lower WHERE doc_no=$doc_no"
+            let (write,args)=q.build(dialect)?
+            match sql.Db.run(sql.TxScope.In(id),.Exec,write,args.view_of(),0u64)? {
+                sql.BatchOut.Exec{changes}=>{if changes!=1i64 {fail sql.Error.Decode}},
+                _=>fail sql.Error.Internal,
+            }
+            replace_mentions(id,item.workspace_id,item.message_id,item.text)?
+            migrated+=1i64
+            after=item.doc_no
+        }
+    }
+    if migrated!=expected {fail sql.Error.Decode}
+}

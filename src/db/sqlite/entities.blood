@@ -386,10 +386,24 @@ pub struct ThreadSummaryRow {
 // Exact channel must be authorized in this same scope by the caller.
 // The internal activity key is ordered newest first. Root tombstones retain
 // identity, deleted replies do not contribute to count or latest activity.
-pub fn list_channel_threads(scope:Scope,channel_id:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<ThreadSummaryRow> needs {sql.Db} fails {sql.Error,Error} {
+pub fn list_channel_threads(scope:Scope,channel_id:str,wants:Vec<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<ThreadSummaryRow> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
+    if wants.len()>128u64 {fail Error.InvalidInput}
     let ws=scope.workspace_id
-    select<ThreadSummaryRow>(scope,sql"WITH activity AS (SELECT COALESCE(root_id,message_id) AS thread_root,message_id,created_ms FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (root_id IS NULL OR deleted=${db_bool(false)})), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND ${labeled(scope,sql"ranked.thread_root",want)} AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
+    // Each criterion is matched on the SAME hit or its thread root. Do not
+    // admit a thread because two different replies satisfy different labels.
+    // Candidate roots are selected before ranking, but last/reply count
+    // still summarize the entire eligible thread, not only its matching hit.
+    let matching=sql"1=1"
+    if wants.len()>0u64 {
+        let predicate=sql"1=1"
+        for w in wants.view_of() {
+            let value=if w.values.len()==0u64 {sql"1=1"} else {sql"l.value IN ${sql.list(w.values)}"}
+            predicate=sql"$predicate AND EXISTS (SELECT 1 FROM labels l WHERE l.workspace_id=$ws AND l.message_id IN (hit.message_id,hit.root_id) AND l.key=${w.key} AND $value)"
+        }
+        matching=sql"COALESCE(root_id,message_id) IN (SELECT DISTINCT COALESCE(hit.root_id,hit.message_id) FROM messages hit WHERE hit.workspace_id=$ws AND hit.channel_id=$channel_id AND $predicate)"
+    }
+    select<ThreadSummaryRow>(scope,sql"WITH activity AS (SELECT COALESCE(root_id,message_id) AS thread_root,message_id,created_ms FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (root_id IS NULL OR deleted=${db_bool(false)}) AND $matching), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
 }
 
 // A typing lease stops after the actor's next committed post. Counting even

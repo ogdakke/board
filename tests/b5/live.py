@@ -72,7 +72,7 @@ def exercise(browser,base,root,pg):
     initial=search(limit=1);assert initial['threads'][0]['message']['id']==rev['id'] and initial['older']
     execute(root,pg,'DELETE FROM channel_access WHERE workspace_id=? AND actor_id=?',(ws,actor))
     p=search(limit=1,before=initial['older']);q=search(limit=1,before=p['older']);assert q['older'] is None
-    ids={p['threads'][0]['message']['id'],q['threads'][0]['message']['id']};assert ids=={edge['id'],older['id']}
+    ids={p['threads'][0]['message']['id'],q['threads'][0]['message']['id']};assert ids=={edge['id'],older['id']};assert p['threads'][0]['message']['id']==older['id']
     result=next(t for t in p['threads']+q['threads'] if t['message']['id']==edge['id']);assert result['last']['id']==last['id'] and result['replies']==2
     assert search(channel='bulk-0502')['threads'][0]['message']['id']==edge['id']
     def status(path,expected):
@@ -82,7 +82,7 @@ def exercise(browser,base,root,pg):
         return json.loads(raw)
     status(base+'/threads?'+urlencode({'text':'needle','channel':'secret'}),404)
     status(base+'/threads?'+urlencode({'text':'different','before':initial['older']}),400)
-    status(base+'/threads?'+urlencode({'text':'needle','label':'unsupported'}),501)
+    assert search(label='missing')['threads']==[]
     assert bench.request(browser.port,base+'/threads?text=needle',timeout=30)[0]==401
     foreign=secrets.token_urlsafe(32)
     execute(root,pg,'INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,0)',(foreign,'other-tenant','Other tenant'))

@@ -1,105 +1,34 @@
 namespace board.db.sqlite
 
 @derive(sql.Row)
-pub struct SearchHit {
-    pub message_id: str,
-    pub channel_id: str,
-    pub updated_ms: i64,
-}
+pub struct SearchHit {pub message_id:str,pub channel_id:str,pub updated_ms:i64}
 
-@derive(sql.Row)
-priv struct SearchKey {
-    pub doc_no: i64,
-}
-
-priv fn search_key(scope:Scope,id:str) -> Option<SearchKey> needs { sql.Db } fails { sql.Error } {
+pub fn remove_search(scope:Scope,id:str) needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
-    one<SearchKey>(scope,sql"SELECT doc_no FROM search_documents WHERE workspace_id=$ws AND message_id=$id")?
+    let n=execute(scope,sql"DELETE FROM search_documents WHERE workspace_id=$ws AND message_id=$id")?
+    if n>1i64 {fail Error.Corrupt}
 }
-
-// Only pre-normalized ASCII literal tokens ('t' + even lowercase hex digits),
-// whitespace separated, not raw FTS syntax. C2 owns Unicode normalization.
-priv fn valid_terms(terms:str, max_tokens:u64, allow_empty:bool) -> bool {
-    let bytes:[u8]=terms
-    if bytes.len==0u64 { return allow_empty }
-    if bytes.len>65536u64 { return false }
-    let tokens=0u64
-    let pos=0u64
-    for b in bytes {
-        if b==32u8 {
-            if pos<3u64 || pos%2u64!=1u64 { return false }
-            pos=0u64
-        } else if pos==0u64 {
-            if b!=116u8 { return false }
-            tokens+=1u64
-            if tokens>max_tokens { return false }
-            pos+=1u64
-        } else {
-            if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)) { return false }
-            pos+=1u64
-        }
-    }
-    pos>=3u64 && pos%2u64==1u64
-}
-
-pub fn remove_search(scope:Scope,id:str) needs { sql.Db } fails { sql.Error,Error } {
-    let ws=scope.workspace_id
-    if search_key(scope,id)? is .Some(key) {
-        if !is_pg() {require_one(execute(scope,sql"DELETE FROM search_fts WHERE rowid=${key.doc_no}")?)?}
-        require_one(execute(scope,sql"DELETE FROM search_documents WHERE workspace_id=$ws AND message_id=$id")?)?
-    }
-}
-
-pub fn put_search(scope:Scope,id:str,terms:str) needs { sql.Db } fails { sql.Error,Error } {
-    if !valid_terms(terms,10000u64,true) { fail Error.InvalidInput }
-    let .Some(m)=message(scope,id)? else { fail sql.Error.NotFound }
-    if m.deleted { fail Error.Conflict }
+// Always normalize the actual stored message, atomically with the writer.
+pub fn put_search(scope:Scope,id:str) needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(m)=message(scope,id)? else {fail sql.Error.NotFound}
+    if m.deleted {fail Error.Conflict}
     let ws=scope.workspace_id
     let now=scope.now_ms
-    remove_search(scope,id)?
-    require_one(execute(scope,sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,terms,updated_ms) VALUES($ws,${m.channel_id},$id,$terms,$now)")?)?
-    let .Some(key)=search_key(scope,id)? else { fail Error.Corrupt }
-    // same transaction as document and message; any index failure aborts.
-    if !is_pg() {require_one(execute(scope,sql"INSERT INTO search_fts(rowid,terms) VALUES(${key.doc_no},$terms)")?)?}
+    let text_lower=try {board.db.searchnorm.folded(m.text)?} catch {_=>fail Error.Corrupt}
+    require_one(execute(scope,sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,text_lower,updated_ms) VALUES($ws,${m.channel_id},$id,$text_lower,$now) ON CONFLICT(workspace_id,message_id) DO UPDATE SET channel_id=excluded.channel_id,text_lower=excluded.text_lower,updated_ms=excluded.updated_ms")?)?
+    board.db.searchnorm.replace_mentions(scope.transaction_id,ws,id,m.text)?
 }
-
-pub fn search(scope:Scope,authorized_channels:Vec<str>,literal_terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs { sql.Db } fails { sql.Error,Error } {
-    check_limit(limit)?
-    if !valid_terms(literal_terms,32u64,false) || authorized_channels.len()>500u64 { fail Error.InvalidInput }
-    if authorized_channels.len()==0u64 { return [] }
-    let ws=scope.workspace_id
-    // Filter workspace and allowed stable channel IDs BEFORE order/limit.
-    // No snippets or count are returned. The FTS index supplies matching rowids.
-    if is_pg() {
-        return select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$literal_terms) AND d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
-    }
-    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no WHERE search_fts MATCH $literal_terms AND d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
+// Literal substring, never wildcard LIKE. Native fold is the same on both engines.
+priv fn literal_contains(folded:str)->sql.Query needs {sql.Db} {
+    if is_pg() {sql"strpos(d.text_lower,$folded)>0"} else {sql"instr(d.text_lower,$folded)>0"}
 }
-
-// Browser-human text search uses current membership + actor + channel ACL
-// inside the same read snapshot; no capped or stale list of channel IDs.
-// First the FTS/GIN index finds matching live messages, deduplicated to root;
-// only their authorized roots participate in activity ordering/pagination.
-// Caller validates current browser principal + A3 search permit in this scope.
-pub fn search_human_threads(scope:Scope,user_id:str,actor_id:str,channel_id:str,literal_terms:str,before:TimelineKey,limit:i64) -> Vec<ThreadSummaryRow> needs {sql.Db} fails {sql.Error,Error} {
+// Low-level authorized-message index query. Product thread searches group
+// all matching messages in literal_search.blood before cursor/limit.
+pub fn search(scope:Scope,authorized_channels:Vec<str>,text:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
-    if !valid_terms(literal_terms,32u64,false) {fail Error.InvalidInput}
-    let lexeme=0u64
-    let term_bytes:[u8]=literal_terms
-    for b in term_bytes {if b==32u8 {lexeme=0u64} else {lexeme+=1u64;if lexeme>1023u64 {fail Error.InvalidInput}}}
+    if text.is_empty() || text.len()>4096u64 || authorized_channels.len()>500u64 {fail Error.InvalidInput}
+    if authorized_channels.len()==0u64 {return []}
     let ws=scope.workspace_id
-    let all_channels=if channel_id=="" {1i64} else {0i64}
-    let before_older=before.ms
-    let before_equal=before.ms
-    let before_id=before.id.clone()
-    // Actor/channel access PK makes LEFT JOIN unique (not a multiplicity or
-    // authorization expansion); native SQLite rejects correlated EXISTS
-    // combined with FTS MATCH in this candidate CTE.
-    // Separate bound dialect queries: do not embed a Query containing a
-    // placeholder in another Query (native SQLite binding is positional).
-    if sql.Db.dialect()==.Postgres {
-        return select<ThreadSummaryRow>(scope,sql"WITH matched AS (SELECT DISTINCT d.workspace_id,d.channel_id,COALESCE(hit.root_id,hit.message_id) AS thread_root FROM search_documents d JOIN messages hit ON hit.workspace_id=d.workspace_id AND hit.channel_id=d.channel_id AND hit.message_id=d.message_id JOIN channels c ON c.workspace_id=d.workspace_id AND c.channel_id=d.channel_id JOIN memberships mem ON mem.workspace_id=d.workspace_id AND mem.user_id=$user_id AND mem.active=TRUE JOIN users u ON u.user_id=mem.user_id AND u.active=TRUE JOIN actors a ON a.actor_id=$actor_id AND a.user_id=u.user_id AND a.kind='human' AND a.active=TRUE LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$literal_terms) AND d.workspace_id=$ws AND hit.deleted=FALSE AND ($all_channels = 1 OR d.channel_id=$channel_id) AND (c.visibility='workspace' OR (c.visibility='restricted' AND ca.actor_id IS NOT NULL)) AND c.channel_id IN (${board_human_read_channels(scope,user_id)})), activity AS (SELECT roots.thread_root,m.message_id,m.created_ms FROM matched roots JOIN messages m ON m.workspace_id=roots.workspace_id AND m.channel_id=roots.channel_id AND (m.message_id=roots.thread_root OR m.root_id=roots.thread_root) WHERE (m.root_id IS NULL OR m.deleted=FALSE)), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND (created_ms<$before_older OR (created_ms=$before_equal AND message_id<$before_id)) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
-    }
-    select<ThreadSummaryRow>(scope,sql"WITH matched AS (SELECT DISTINCT d.workspace_id,d.channel_id,COALESCE(hit.root_id,hit.message_id) AS thread_root FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no JOIN messages hit ON hit.workspace_id=d.workspace_id AND hit.channel_id=d.channel_id AND hit.message_id=d.message_id JOIN channels c ON c.workspace_id=d.workspace_id AND c.channel_id=d.channel_id JOIN memberships mem ON mem.workspace_id=d.workspace_id AND mem.user_id=$user_id AND mem.active=1 JOIN users u ON u.user_id=mem.user_id AND u.active=1 JOIN actors a ON a.actor_id=$actor_id AND a.user_id=u.user_id AND a.kind='human' AND a.active=1 LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id WHERE search_fts MATCH $literal_terms AND d.workspace_id=$ws AND hit.deleted=0 AND ($all_channels = 1 OR d.channel_id=$channel_id) AND (c.visibility='workspace' OR (c.visibility='restricted' AND ca.actor_id IS NOT NULL)) AND c.channel_id IN (${board_human_read_channels(scope,user_id)})), activity AS (SELECT roots.thread_root,m.message_id,m.created_ms FROM matched roots JOIN messages m ON m.workspace_id=roots.workspace_id AND m.channel_id=roots.channel_id AND (m.message_id=roots.thread_root OR m.root_id=roots.thread_root) WHERE (m.root_id IS NULL OR m.deleted=0)), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND (created_ms<$before_older OR (created_ms=$before_equal AND message_id<$before_id)) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
-
+    let folded=try {board.db.searchnorm.folded(text)?} catch {_=>fail Error.InvalidInput}
+    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d WHERE d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND ${literal_contains(folded)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
 }

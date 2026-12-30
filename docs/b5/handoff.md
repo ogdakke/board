@@ -1,5 +1,43 @@
 # B5 — exact authorized literal thread search
 
+## V8 literal-search candidate
+
+The replacement projects actual persisted message text to Unicode 17
+ECMAScript default lowercase in native Blood, including contextual final
+sigma and multi-codepoint lowercase mappings. It does not tokenize, strip
+punctuation, remove accents or apply locale-sensitive matching. SQLite
+`instr` and PostgreSQL `strpos` therefore implement literal substring
+matching, including percent and underscore. Current channel/app/actor
+visibility, text, author, prose mentions, source, root/exact message and
+repeated label predicates all apply to the **same candidate** before
+grouping threads. Each thread contributes its newest matching message,
+and backward keyset pagination uses that match's original creation time
+and ID, not the most recently edited or most active thread. Browser
+summaries retain the actual latest visible reply and reply count. An
+exact path is checked immediately; a trailing slash selects existing
+visible descendants, even if the exact parent does not exist.
+
+Use `board_search` with optional `query`, `channel`, `by`, `mentions`,
+`from`, `re`, `label` or up to 16 `labels`. The browser `/threads`
+query uses `text`, repeated `label` and the same remaining selectors;
+the CLI accepts `search --text` (or `--query`) and repeated `--label`.
+Multiple labels are AND, each key can match any supplied value, and each
+candidate can inherit labels from its own root. A cursor is sealed to
+the entire filter and current authorization rechecked on every page.
+
+`by=me` selects the exact caller. Actual actor IDs and handles are
+supported; hierarchical profile-name ancestry needs an explicit profile
+model and is not inferred. Mentions index only prose tokens (not inline
+or fenced code). Unknown literal mentions generate no notification and
+no actor discovery. `from=board` selects local content; external source
+ingestion is not implemented. Forward active-after traversal remains
+out of scope. The native tests use the actual query and writer on both
+engines, not an extracted stock-SQL FTS oracle. Run Unicode differential
+tests with `sh tests/b5/normalize.sh` (Node 24 Unicode 17 is test oracle
+only, no runtime dependency).
+
+## Historical v1–v7 evidence (not a current-feature claim)
+
 Browser H1 existing GET /workspaces/{workspace}/threads?text=...&channel?&limit?&before?; no separate raw search endpoint. Response keeps C2 thread summaries {message,replies,last}, older cursor only when another authorized result exists. Root advertises searchThreads only after native route test and actual listener integration. Without text, prior exact-channel listing unchanged. Other filters (by/mentions/label/from/re) and forward traversal remain explicit unsupported (501), not broad or partial results. The C2 literal term encoder is the existing B2 index producer; ASCII case-fold, non-ASCII UTF8 bytes preserved exactly, 32 tokens, lexeme <=1023 encoded bytes cross-driver, no raw FTS syntax. Search text 1–4096 bytes; empty/punctuation-only invalid.
 
 The shared D1/D2 typed search_human_threads query uses current membership + actual actor + exact tenant/channel ACL joins before candidate matching/order/limit; no materialized allowlist or 500-channel ceiling. Actual SQLite FTS5 MATCH / PG generated search_vector GIN predicate. Deduplicate matching **live** messages to root; thread latest activity across its current live replies and root identity, sorted descending (created_ms,message_id). No snippet/count from inaccessible messages; only authorized C2 projection, no global result count. Optional exact channel resolves to current authorized channel ID in the same scope. A2/C3 current principal and search operation checked in actual read snapshot; every returned root/last reauthorized; cursor bound to actor, credential, workspace, operation and exact filter, revalidate current access on every page. Old low-level capped vector helper is legacy D1 fixture port, not used by B5 product path. No migration/schema changes. Delegated/M4 search not advertised.

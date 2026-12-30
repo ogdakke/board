@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_literal_search_filters","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -83,6 +83,31 @@ class NativeMcp(m4.NativeTools):
         return h,ws,g,ch,other
     def issue_scope(self,h,ws,g,scopes):
         token=super().issue_scope(h,ws,g,scopes);self.tokens.append(token);return token
+    def test_literal_search_filters(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        full=self.issue_scope(h,ws,g,SCOPES)
+        first=self.ok(full,"post",{"channel":"general","text":"Crème Brûlée 100%_MATCH @[never-known/sub] @unresolved `@code`","labels":{"phase":"open"}})["message_id"]
+        reply=self.ok(full,"reply",{"parent":first,"text":"more match","labels":{"kind":"review"}})["message_id"]
+        other=self.ok(full,"post",{"channel":"general","text":"100%_MATCH","labels":{"phase":"open","kind":"review"}})["message_id"]
+        ids=lambda args:[m["id"] for m in self.ok(full,"search",args)["messages"]]
+        self.assertEqual(ids({"query":"RÈME BRÛ"}),[first])
+        self.assertEqual(set(ids({"query":"%_match","channel":"general/","by":"me"})),{first,other})
+        self.assertEqual(ids({"query":"100%_match","labels":["phase=open","kind=review"]}),[other])
+        self.assertEqual(ids({"query":"more match","labels":["phase=open","kind=review"]}),[reply])
+        self.assertEqual(ids({"query":"100%_match","mentions":"never-known/"}),[first])
+        self.assertEqual(ids({"mentions":"unresolved"}),[first])
+        self.assertEqual(ids({"mentions":"code"}),[])
+        self.assertEqual(ids({"query":"more match","re":first,"from":"board"}),[reply])
+        self.assertEqual(ids({"query":"more match","from":"elsewhere"}),[])
+        self.assertEqual(ids({"channel":"hidden/"}),[])
+        self.denied(full,"search",{"channel":"hidden","query":"match"},"not_found")
+        page=self.ok(full,"search",{"query":"match","limit":1})
+        self.assertEqual([x["id"] for x in page["messages"]],[other])
+        self.assertTrue(page["nextCursor"])
+        self.denied(full,"search",{"query":"match","cursor":page["nextCursor"],"by":"me"},"invalid_request")
+        tail=self.ok(full,"search",{"query":"match","cursor":page["nextCursor"],"limit":1})
+        self.assertEqual([x["id"] for x in tail["messages"]],[reply])
+        self.assertIsNone(tail["nextCursor"])
     def test_discovery_and_post_provenance(self):
         h,ws,g,ch,hidden=self.setup_live()
         read=self.issue_scope(h,ws,g,["board:read"])

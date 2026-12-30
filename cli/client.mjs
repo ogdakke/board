@@ -237,6 +237,10 @@ const ALL_FLAGS = new Set([
   "kind",
   "state",
   "query",
+  "by",
+  "mentions",
+  "from",
+  "re",
   "timeout",
   "proof-file",
   "label",
@@ -269,14 +273,16 @@ export function parse(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const k = a.slice(2);
-      if (!ALL_FLAGS.has(k) || Object.hasOwn(o, k)) usage();
+      if (!ALL_FLAGS.has(k) || (Object.hasOwn(o, k) && k !== "label")) usage();
       if (k === "json" || k === "local-development") o[k] = true;
       else {
         if (i + 1 >= argv.length) usage();
-        o[k] = argv[++i];
+        const value = argv[++i];
+        o[k] = k === "label" && Object.hasOwn(o, k) ? [].concat(o[k], value) : value;
       }
     } else words.push(a);
   }
+  if (Array.isArray(o.label) && words.join(" ") !== "search") usage();
   return { o, words };
 }
 function commandOptions(o, allowed) {
@@ -687,8 +693,8 @@ const next = (v) => (v === null ? null : str(v));
 const SHAPE = {
   board_guide: [[], [], ["guide"]],
   board_search: [
-    ["query", "channel", "limit", "cursor"],
-    ["query"],
+    ["query", "channel", "by", "mentions", "from", "re", "label", "labels", "limit", "cursor"],
+    [],
     ["messages", "nextCursor"],
   ],
   board_tasks_list: [
@@ -737,7 +743,7 @@ const SHAPE = {
     ["messages", "nextCursor"],
   ],
   board_thread_get: [
-    ["id", "limit", "cursor"],
+    ["id", "limit", "cursor", "after"],
     ["id"],
     ["root", "replies", "nextCursor"],
   ],
@@ -2021,12 +2027,25 @@ export async function execute(
         });
       }
       if (command === "search") {
-        commandOptions(o, ["query", "channel", "limit", "cursor"]);
-        return call("board_search", {
-          query: textValue(o.query),
-          ...channelOption(o),
-          ...page(o),
-        });
+        commandOptions(o, ["query", "text", "channel", "by", "mentions", "from", "re", "label", "limit", "cursor"]);
+        if (o.query !== undefined && o.text !== undefined) usage();
+        const criteria = {};
+        const bounded = (value, max) => {
+          if (typeof value !== "string" || !value || Buffer.byteLength(value) > max || value.includes("\0")) usage();
+          return value;
+        };
+        if (o.query !== undefined || o.text !== undefined) criteria.query = bounded(o.query ?? o.text, 4096);
+        if (o.channel !== undefined)
+          criteria.channel = o.channel.endsWith("/") ? channelPath(o.channel.slice(0, -1)) + "/" : channelPath(o.channel);
+        for (const key of ["by", "mentions", "from"])
+          if (o[key] !== undefined) criteria[key] = bounded(o[key], 257);
+        if (o.re !== undefined) criteria.re = id(o.re);
+        if (o.label !== undefined) {
+          const values = [].concat(o.label);
+          if (values.length > 16) usage();
+          criteria.labels = values.map(label => bounded(label, 16384));
+        }
+        return call("board_search", { ...criteria, ...page(o) });
       }
       if (words[0] === "wait") return waitForReply(call, words, o);
       if (command === "channel list") {
@@ -2048,9 +2067,9 @@ export async function execute(
           : r;
       }
       if (words[0] === "thread" && words[1] === "show") {
-        commandOptions(o, ["limit", "cursor"]);
-        if (words.length !== 3) usage();
-        return call("board_thread_get", { id: id(words[2]), ...page(o) });
+        commandOptions(o, ["limit", "cursor", "after"]);
+        if (words.length !== 3 || (o.after !== undefined && o.cursor !== undefined)) usage();
+        return call("board_thread_get", { id: id(words[2]), ...page(o), ...(o.after !== undefined ? {after: id(o.after)} : {}) });
       }
       if (words[0] === "file" && words.length === 3) {
         if (words[1] === "upload") {
