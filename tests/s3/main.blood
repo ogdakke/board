@@ -4,8 +4,10 @@ priv const UPLOAD_LIMIT:u64=8388608u64
 @derive(std.Json)
 priv struct PgInput {host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,statement_ms:u32,lock_ms:u32,transaction_ms:u32}
 @derive(std.Json)
+priv struct TenantSeed {workspace:str,owner:str,membership:str,channel:str}
+@derive(std.Json)
 priv struct Input {
-    config:board.auth.google.Config,cursor_key:str,action:str,method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,body_b64:Option<str>,remote:Option<board.storage.s3.Config>,s3_python:Option<str>,s3_helper:Option<str>,pg:Option<PgInput>,
+    config:board.auth.google.Config,cursor_key:str,action:str,method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,body_b64:Option<str>,remote:Option<board.storage.s3.Config>,s3_python:Option<str>,s3_helper:Option<str>,pg:Option<PgInput>,tenant:Option<TenantSeed>,
 }
 @derive(std.Json)
 priv struct Output {status:u16,headers:str,body:str,binary:Option<str>}
@@ -79,6 +81,17 @@ priv fn dispatch(input:Input,conf:board.api.admin.Config,blob_path:str)->Output 
     match input.action {
         "init"=>{if sql.Db.dialect()!=.Postgres {schema()?};Output{status:200u16,headers:"",body:"",binary:.None}},
         "seed"=>{let proof=board.auth.accounts.seed_bootstrap(conf.installation,conf.google)?;Output{status:200u16,headers:"",body:proof.token,binary:.None}},
+        // Privileged disposable fixture only. Use the actual V6 workspace
+        // creation transaction: it seeds the ordinary default Board grant
+        // with the workspace + head, not a bespoke attachment permission.
+        "seed_second_tenant"=>{
+            let t=input.tenant ?? fail board.db.sqlite.Error.InvalidInput
+            board.db.sqlite.create_workspace(t.workspace,"tenant-two","Tenant two",|scope:board.db.sqlite.Scope|->(){
+                board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership{membership_id:t.membership.clone(),user_id:t.owner.clone(),role:"owner",active:true})?
+                board.db.sqlite.insert_channel(scope,t.channel,"general","workspace")?
+            })?
+            Output{status:200u16,headers:"",body:"",binary:.None}
+        },
         _=>{
             if input.remote is .Some(remote) {
                 let blob=board.storage.s3.open_store(remote.clone(),board.storage.s3.Installation{python:(input.s3_python ?? "").clone(),helper:(input.s3_helper ?? "").clone()},board.storage.s3.Limits{staging_quota_bytes:134217728u64,max_concurrent:4u64,operation_timeout_seconds:60u64})?

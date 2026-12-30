@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as raw:
         return res
     run("check",False)
     assert not db.exists()
-    assert "applied 5" in run("auto", True).stdout
+    assert "applied 6" in run("auto", True).stdout
     assert db.is_file()
     with sqlite3.connect(db) as c:
         assert c.execute("SELECT version,driver FROM schema_migrations").fetchall()==[(1,"sqlite"),(2,"sqlite"),(3,"sqlite"),(4,"sqlite"),(5,"sqlite"),(6,"sqlite")]

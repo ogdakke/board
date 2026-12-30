@@ -124,10 +124,14 @@ class Lifecycle(h1.H1):
         member=self.member()
         uid=self.sql("SELECT user_id FROM actors WHERE actor_id=?",(member,))[0][0]
         second=secrets.token_urlsafe(32);channel=secrets.token_urlsafe(32)
-        self.sql("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,0)",(second,"tenant-two","Tenant two"))
-        self.sql("INSERT INTO stream_heads(workspace_id) VALUES(?)",(second,))
-        self.sql("INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,?,'owner',TRUE)",(second,uid,secrets.token_urlsafe(32)))
-        self.sql("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES(?,?,?,0,'workspace')",(second,channel,"general"))
+        # Workspace creation now owns the V6 default Board grant. Creating
+        # bare SQL rows bypassed that production transaction and correctly
+        # denied the genuine second tenant's upload. Seed through it instead.
+        self.assertEqual(self.call('seed_second_tenant',tenant=dict(workspace=second,owner=uid,membership=secrets.token_urlsafe(32),channel=channel))['status'],200)
+        self.assertEqual(self.sql("SELECT grant_id FROM board_grants WHERE workspace_id=?",(second,)),[('default',)])
+        self.assertEqual(self.sql("SELECT kind,principal_key FROM board_grant_principals WHERE workspace_id=? ORDER BY kind",(second,)),[('all-apps',''),('all-users','')])
+        self.assertEqual(self.sql("SELECT pattern,permissions,written FROM board_grant_can WHERE workspace_id=?",(second,)),[('*',63,64)])
+        self.assertEqual(self.sql("SELECT user_id,role FROM memberships WHERE workspace_id=? AND active=TRUE",(second,)),[(uid,'owner')])
         first=self.base;self.base="/workspaces/"+second
         a=self.upload(b"private tenant two")
         self.assertEqual(self.download(a["id"])[0],b"private tenant two")

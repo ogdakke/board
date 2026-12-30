@@ -3,7 +3,7 @@
 actual OAuth AS and signed A2 fixture helper (Google transport only synthetic).
 No seeded tokens or grants; no secrets/opaque IDs in report. Dev diagnostic.
 """
-import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time,concurrent.futures
+import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time,concurrent.futures,traceback
 from html.parser import HTMLParser
 from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
@@ -75,13 +75,17 @@ def main():
      with psycopg.connect(db_env['BOARD_DB_URL'],channel_binding='require',autocommit=True) as conn:
       conn.execute('SET default_transaction_read_only = on')
       return conn.execute(sql.replace('?','%s'),params).fetchall()
-   def fixture_write(sql,params=()):
-    # Test-only mutations of the isolated synthetic database. No live DSN.
+   def fixture_write_many(statements):
+    # Test-only mutations of the isolated synthetic database. One transaction
+    # per synthetic state change, on either database; no live DSN.
     if a.backend=='sqlite':
-     with sqlite3.connect(db,timeout=5) as conn:conn.execute('PRAGMA foreign_keys=ON');conn.execute(sql,params)
+     with sqlite3.connect(db,timeout=5) as conn:
+      conn.execute('PRAGMA foreign_keys=ON')
+      for sql,params in statements:conn.execute(sql,params)
     else:
-     with psycopg.connect(db_env['BOARD_DB_URL'],channel_binding='require',autocommit=True) as conn:
-      conn.execute(sql.replace('?','%s'),params)
+     with psycopg.connect(db_env['BOARD_DB_URL'],channel_binding='require') as conn:
+      for sql,params in statements:conn.execute(sql.replace('?','%s'),params)
+   def fixture_write(sql,params=()):fixture_write_many([(sql,params)])
    if a.backend=='postgres':
     observe('actual PG TLS session + pinned SCRAM fixture',fetch('SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()')==[(True,)] and not db.exists(),database='postgres',channelBinding='required',fallback=False)
    observe('no seeded grant or bearer before DCR',fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
@@ -197,10 +201,26 @@ def main():
     # its actual registered agent grant is made through native signed browser API.
     foreign_ws='fixture-unrelated';foreign_channel='fixture-foreign-channel'
     member_id=fetch('SELECT user_id FROM users WHERE user_id<>?',(owner,))[0][0]
-    fixture_write("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('fixture-unrelated','fixture-unrelated','Unrelated synthetic workspace',1)")
-    fixture_write("INSERT INTO stream_heads(workspace_id,last_seq) VALUES('fixture-unrelated',0)")
-    fixture_write("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES('fixture-unrelated','fixture-foreign-channel','secret-synthetic-channel',1,'workspace')")
-    fixture_write("INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,'fixture-foreign-membership','owner',TRUE)",(foreign_ws,member_id))
+    # Workspace creation is not exposed as a second-tenant browser API. This
+    # synthetic insertion must mirror native create_workspace() including its
+    # v6 seed_board_grants() ordinary default, in the same fixture transaction.
+    # It does NOT insert any OAuth client, delegation or access credential.
+    fixture_write_many([
+     ("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?, 'Unrelated synthetic workspace',1)",(foreign_ws,foreign_ws)),
+     ("INSERT INTO stream_heads(workspace_id,last_seq) VALUES(?,0)",(foreign_ws,)),
+     ("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES(?,?,'secret-synthetic-channel',1,'workspace')",(foreign_ws,foreign_channel)),
+     ("INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,'fixture-foreign-membership','owner',TRUE)",(foreign_ws,member_id)),
+     ("INSERT INTO board_grants(workspace_id,grant_id) VALUES(?,'default')",(foreign_ws,)),
+     ("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES(?,'default','all-users','')",(foreign_ws,)),
+     ("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES(?,'default','all-apps','')",(foreign_ws,)),
+     ("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES(?,'default','*',63,64)",(foreign_ws,)),
+    ])
+    def default_governance(workspace):
+     return (fetch('SELECT grant_id,updated_by_actor_id,updated_ms FROM board_grants WHERE workspace_id=? ORDER BY grant_id',(workspace,)),
+             fetch('SELECT grant_id,kind,principal_key FROM board_grant_principals WHERE workspace_id=? ORDER BY grant_id,kind,principal_key',(workspace,)),
+             fetch('SELECT grant_id,pattern,permissions,written FROM board_grant_can WHERE workspace_id=? ORDER BY grant_id,pattern',(workspace,)))
+    expected=([('default',None,None)],[('default','all-apps',''),('default','all-users','')],[('default','*',63,64)])
+    observe('synthetic unrelated workspace has exact native-created default governance without seeded OAuth authority',default_governance(foreign_ws)==default_governance(ws)==expected and fetch('SELECT count(*) FROM mcp_oauth_clients')==[(0,)] and fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
     bench.dcr_enroll(member,foreign_client,REDIRECT,['board:read'])
     foreign_actor,foreign_grant=bench.dcr_actor_grant(member,foreign_ws,foreign_client)
     foreign_view=member.json_call('/api/grants/manage/'+foreign_ws);observe('foreign owner sees only own registered client and restricted grant metadata',len(foreign_view['clients'])==1 and foreign_view['clients'][0]['actorId']==foreign_actor and len(foreign_view['grants'])==1 and foreign_view['grants'][0]['grantId']==foreign_grant and foreign_view['grants'][0]['can']=={'secret-synthetic-channel':['read']} and foreign_view['grants'][0]['hiddenRules']==0 and foreign_view['grants'][0]['state']=='active' and foreign_channel not in json.dumps(foreign_view) and member_id not in json.dumps(foreign_view))
@@ -335,6 +355,8 @@ def main():
  except Failure as e:
   report['status']='fail';report['failure']=str(e);save();print('Actual MCP diagnostic FAILED:',str(e));return 1
  except Exception as e:
-  report['status']='inconclusive';report['failureType']=type(e).__name__;save();print('Actual MCP diagnostic INCONCLUSIVE:',type(e).__name__);return 2
+  # Localize failures without logging exception arguments, source lines or locals.
+  location=traceback.extract_tb(e.__traceback__)[-1];where=f'{P(location.filename).name}:{location.lineno}'
+  report['status']='inconclusive';report['failureType']=type(e).__name__;report['failureAt']=where;save();print('Actual MCP diagnostic INCONCLUSIVE:',type(e).__name__,where);return 2
  return 0
 if __name__=='__main__':raise SystemExit(main())
