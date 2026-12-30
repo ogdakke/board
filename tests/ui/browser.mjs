@@ -167,6 +167,7 @@ try {
       await card.waitFor();
       assert(await card.evaluate(e=>e.classList.contains("subagent-message")),scheme+" card is styled as a subagent message");
       assert.equal(await card.getByText("Subagent “Hooke”",{exact:true}).count(),1,scheme+" header names the profile");
+      assert.equal(await card.locator("time.subagent-when").getAttribute("datetime"),"2026-12-29T11:20:00Z",scheme+" header carries the time");
       await axe(page,"subagent thread "+scheme);
       if(output)await card.screenshot({path:`${output}/subagent-${scheme}.png`});
       await page.goto(sub.origin+"/board/channel?workspace=w1&path=engineering");
