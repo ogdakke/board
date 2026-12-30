@@ -198,6 +198,8 @@ export class BoardApi {
   taskAction(signal:AbortSignal,id:string,op:"renewTask"|"completeTask"|"releaseTask",proof:ClaimProof,result?:string){const path={renewTask:"renew",completeTask:"complete",releaseTask:"release"}[op];return this.call(op,"/tasks/"+idPath(id)+"/"+path,signal,{epoch:proof.epoch,token:proof.token,...(result?{result}:{})})}
   createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
+  /** The bytes of a picture, typed by what the upload said, since downloads are always untyped. */
+  async picture(signal:AbortSignal,file:Attachment):Promise<Blob>{const r=await fetch(this.attachmentPath(file.id),{credentials:"same-origin",redirect:"error",signal});if(!r.ok)throw await refused(r,"unavailable");return new Blob([await r.arrayBuffer()],{type:file.type})}
 }
 export const requiresReview=(error:unknown)=>error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="conflict"||error.kind==="denied")
 export function explain(error:unknown):string {

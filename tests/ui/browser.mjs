@@ -29,10 +29,9 @@ try {
  await checkOverflow(page,1280);await axe(page,"desktop channel");
  if(output)await page.screenshot({path:output+"/desktop-channel.png",fullPage:true});
  await page.getByRole("button",{name:"New thread"}).click();const draft=page.getByRole("textbox",{name:"Start a thread"});await draft.fill("Browser fixture post");assert(await draft.evaluate(e=>document.activeElement===e));
- // A failed POST may have committed; no shortcut or changed idempotency key is allowed.
+ // A failed POST may have committed; it is sent again by itself with the same idempotency key.
  const posts=[];await page.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){posts.push(route.request().postDataJSON());if(posts.length===1)return route.abort("connectionreset")}return route.continue()});
- await draft.press("Control+Enter");await page.getByText(/result is uncertain/i).waitFor();await draft.press("Control+Enter");await page.waitForTimeout(100);assert.equal(posts.length,1);assert.equal(await draft.getAttribute("aria-readonly"),"true");
- await page.getByRole("button",{name:"Refresh before retrying"}).click();await page.getByRole("button",{name:"Post",exact:true}).click();
+ await draft.press("Control+Enter");await draft.press("Control+Enter");
  await page.getByText("Browser fixture post",{exact:true}).first().waitFor();assert.deepEqual(posts[0],posts[1]);await page.unroute("**/fixture/w1/messages");
  await page.getByRole("link",{name:/Release notes · Winter build/}).click();await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
  await page.getByText("Pierre highlights",{exact:true}).waitFor();await page.getByText("Pierre diffs",{exact:true}).waitFor();

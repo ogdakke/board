@@ -1,5 +1,5 @@
 import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType,type RefObject } from "react"
-import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck,IconBell,IconBellFill,IconCircleClock,IconEnvelope,IconTrash,IconX } from "@pierre/icons/beta"
+import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck,IconBell,IconBellFill,IconCircleClock,IconEnvelope,IconTrash,IconX,IconCircleBang } from "@pierre/icons/beta"
 import { Dialog } from "@base-ui/react/dialog"
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
@@ -7,8 +7,10 @@ import { Textarea } from "../components/ui/textarea"
 import { Badge } from "../components/ui/badge"
 import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
+import { ImagePreview } from "../components/image-preview"
+import { distinctNames,drawable,incomingFiles } from "../lib/files"
 import { navigate } from "../lib/routes"
-import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
+import { BoardApi,ApiError,explain,requiresReview,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useView,type View } from "../lib/hooks"
 import { touches,useLiveListener } from "../lib/live"
 import { MessageBody } from "./message-body"
@@ -53,70 +55,88 @@ export function ThreadList({items,workspace,channelContext=false,compact=false}:
     </RouteLink></li>
   })}</ul>
 }
-export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,refreshCollection,onReconciled,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;refreshCollection?:(signal:AbortSignal)=>Promise<void>;onReconciled?:(fresh:Thread)=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
-  const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen),[locked,setLocked]=useState(false)
-  const action=useAction(ctx.onSessionEnd),reconcile=useAction(ctx.onSessionEnd)
-  const pending=useRef<{text:string;id:string;channel?:string;re?:string;after?:string;attachments?:string[]}|null>(null)
-  const [files,setFiles]=useState<File[]>([]),picker=useRef<HTMLInputElement>(null)
+const RETRY_MS=[1000,3000]
+type Draft={text:string;id:string;channel?:string;re?:string;attachments?:string[]}
+class EarlierArrived extends Error{}
+const pause=(ms:number,s:AbortSignal)=>new Promise<void>((done,stop)=>{const t=setTimeout(done,ms);s.addEventListener("abort",()=>{clearTimeout(t);stop(s.reason)},{once:true})})
+/** The draft always stays, stays editable, and can be sent again. */
+function sendProblem(error:unknown,task:boolean):string{
+  if(error instanceof EarlierArrived)return "Your earlier version was already posted. Send again to post this one too."
+  if(error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="unavailable"))return "Couldn’t reach Plasma. Your "+(task?"task":"message")+" is still here. Sending it again won’t post it twice."
+  if(error instanceof ApiError&&error.kind==="conflict")return "Plasma didn’t accept that. Your "+(task?"task":"message")+" is still here. Try sending it again."
+  if(error instanceof ApiError&&error.kind==="missing")return "This conversation is no longer available. Your "+(task?"task":"message")+" is still here."
+  return explain(error)
+}
+export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
+  const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen)
+  const action=useAction(ctx.onSessionEnd)
+  const pending=useRef<Draft|null>(null)
+  // Sent, but the answer was lost, so it may be there already.
+  const unsure=useRef<Draft|null>(null)
+  const [files,setFiles]=useState<File[]>([]),[fileNote,setFileNote]=useState(""),picker=useRef<HTMLInputElement>(null)
   const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
   const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
   const op=task?"createTask":"post"
   const can=ctx.api.canWrite(op)
-  const uncertain=action.error instanceof ApiError&&action.error.kind==="unknownCommit"
-  const blocked=requiresReview(action.error)
-  const readOnly=locked||blocked
-  useEffect(()=>{if(uncertain)setLocked(true)},[uncertain])
-  useEffect(()=>{onReplyTargetLock?.(readOnly||action.busy||reconcile.busy)},[readOnly,action.busy,reconcile.busy,onReplyTargetLock])
-  useEffect(()=>{if(!readOnly&&!action.busy)pending.current=null},[replyTo])
+  useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
+  useEffect(()=>{if(!action.busy)pending.current=null},[replyTo])
   useEffect(()=>{if(!editing&&restore.current){trigger.current?.focus();restore.current=false}},[editing,thread])
-  function finish(){setText("");setFiles([]);setEditing(false);pending.current=null;setLocked(false);onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
-  function refreshBeforeRetry(){
-    const body=pending.current;if(!body||reconcile.busy)return
-    const wasUncertain=uncertain
-    reconcile.run(async s=>{
-      // Do not unlock on refresh start; the current producer read must succeed.
-      if(thread){const fresh=await ctx.api.thread(s,thread.message.id);if(!s.aborted)onReconciled?.(fresh);if(fresh.message.deleted||body.re&&!([fresh.message,...fresh.replies].some(m=>m.id===body.re&&!m.deleted)))throw new ApiError("missing")}
-      else if(refreshCollection)await refreshCollection(s)
-      else if(task)await ctx.api.tasks(s,"all")
-      else await ctx.api.threads(s,{channel:body.channel})
-      // If available use the actor-scoped creation key lookup, never infer from text.
-      const existing=ctx.api.can("posted")?await ctx.api.posted(s,body.id):null
-      if(existing){if(!existing.deleted&&(existing.text!==body.text||!!existing.task!==task||(body.channel!==undefined&&existing.channel!==body.channel)||(thread&&existing.re!==thread.message.id)))throw new ApiError("conflict");return true}
-      return false
-    },committed=>{if(committed){finish();return}if(!wasUncertain){pending.current=null;setLocked(false)}action.clear()})
+  function addFiles(chosen:File[]){
+    if(action.busy||!chosen.length)return
+    if(!canAttach){setFileNote(task?"Files can’t be attached to a new task.":"You can’t attach files here.");return}
+    setFileNote(files.length+chosen.length>MAX_FILES?`A message can have at most ${MAX_FILES} files.`:"")
+    setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
+  }
+  function finish(){setText("");setFiles([]);setFileNote("");setEditing(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
+  // The same ID every time: a message that did arrive is answered with, not posted twice.
+  async function deliver(s:AbortSignal,body:Draft){
+    for(let attempt=0;;attempt++){
+      try{return await (task?ctx.api.createTask(s,body.channel!,body.text,body.id):ctx.api.post(s,body))}
+      catch(e){
+        if(s.aborted||!(e instanceof ApiError)||e.kind!=="unknownCommit")throw e
+        unsure.current=body
+        if(attempt>=RETRY_MS.length)throw e
+        await pause(RETRY_MS[attempt],s)
+      }
+    }
   }
   function submit(e?:FormEvent){
     e?.preventDefault()
     // Keyboard shortcuts and native form submission share the same gate.
-    if(!can||!filled||text.length>10000||action.busy||reconcile.busy||blocked)return
-    const body=pending.current??{text,id:crypto.randomUUID(),...(thread?{re:replyTo??thread.message.id,after:thread.replies.at(-1)?.id??thread.message.id}:{channel})}
+    if(!can||!filled||text.length>10000||action.busy)return
+    // What others post meanwhile never holds a reply back, so no "after" is sent.
+    const body=pending.current??{text,id:crypto.randomUUID(),...(thread?{re:replyTo??thread.message.id}:{channel})}
     pending.current=body
     action.run(async s=>{
-      if(task)return ctx.api.createTask(s,body.channel!,body.text,body.id)
+      // Changed since a send whose answer was lost: if that one arrived, say so instead of posting both.
+      const earlier=unsure.current
+      if(earlier&&earlier.id!==body.id&&ctx.api.can("posted")){
+        const arrived=await ctx.api.posted(s,earlier.id)
+        unsure.current=null
+        if(arrived&&!arrived.deleted){onSent();throw new EarlierArrived()}
+      }
       // Sent once per draft; a retry of an uncertain post links the same uploads.
       if(files.length&&!body.attachments){const ids:string[]=[];for(const f of files)ids.push((await ctx.api.upload(s,channel??thread!.message.channel,f)).id);body.attachments=ids}
-      try{return await ctx.api.post(s,body)}
-      catch(e){if(e instanceof ApiError&&e.code==="attachment_not_found")pending.current=null;throw e}
+      try{return await deliver(s,body)}
+      catch(e){if(e instanceof ApiError&&(e.code==="attachment_not_found"||e.kind==="conflict"))pending.current=null;throw e}
     },finish)
   }
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
-  return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit}>
-    {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={readOnly||action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
+  return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit} onPaste={e=>addFiles(incomingFiles(e.clipboardData))} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}} onDrop={e=>{const dropped=[...e.dataTransfer.files];if(dropped.length){e.preventDefault();addFiles(dropped)}}}>
+    {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
-    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={readOnly} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={value=>{if(readOnly)return;setText(value);pending.current=null}} onSubmit={()=>submit()}/>
-    {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}><IconFile size={12} aria-hidden="true"/><span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={readOnly||action.busy} onClick={()=>{setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
-    {!!action.error&&<ErrorNote error={action.error}/>}
-    {!!reconcile.error&&<ErrorNote error={reconcile.error}/>}
-    {locked&&!blocked&&<p className="muted text-xs">Retry sends the identical request with its original idempotency key.</p>}
+    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={value=>{setText(value);pending.current=null}} onSubmit={()=>submit()}/>
+    {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}>{drawable(f)?<ImagePreview source={f} load={()=>Promise.resolve(f)} name={"Preview of "+f.name}/>:<IconFile size={12} aria-hidden="true"/>}<span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={action.busy} onClick={()=>{setFileNote("");setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
+    {fileNote&&<p role="status" className="muted text-xs">{fileNote}</p>}
+    {!!action.error&&<div className="notice" role="alert"><IconCircleBang aria-hidden="true"/><strong>{sendProblem(action.error,task)}</strong></div>}
     {text.length>10000&&<p role="status" className="muted text-xs">Maximum length is 10,000 characters.</p>}
     <div className="composer-footer"><div className="button-row">
-      {canAttach&&<><input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e=>{const chosen=[...(e.target.files??[])];e.target.value="";if(readOnly||action.busy||!chosen.length)return;setFiles(a=>[...a,...chosen].slice(0,MAX_FILES));pending.current=null}}/><Button variant="ghost" type="button" aria-label="Attach files" title={full?`At most ${MAX_FILES} files`:"Attach files"} disabled={readOnly||action.busy||full} onClick={()=>picker.current?.click()}><IconPaperclip aria-hidden="true"/></Button></>}
-      {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);action.clear();restore.current=true;onClose?.()}} disabled={action.busy||readOnly}>Cancel</Button>}
-      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!filled||text.length>10000||action.busy||reconcile.busy||blocked}>{!thread&&(action.busy?"Sending…":task?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
+      {canAttach&&<><input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e=>{const chosen=[...(e.target.files??[])];e.target.value="";addFiles(chosen)}}/><Button variant="ghost" type="button" aria-label="Attach files" title={full?`At most ${MAX_FILES} files`:"Attach files"} disabled={action.busy||full} onClick={()=>picker.current?.click()}><IconPaperclip aria-hidden="true"/></Button></>}
+      {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);action.clear();restore.current=true;onClose?.()}} disabled={action.busy}>Cancel</Button>}
+      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!filled||text.length>10000||action.busy}>{!thread&&(action.busy?"Sending…":task?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
     </div></div>
-    {blocked&&<Button type="button" variant="outline" disabled={reconcile.busy} onClick={refreshBeforeRetry}>Refresh before retrying</Button>}
   </form>
 }
 /** First-run and subsequent channel creation uses the actual C2 endpoint.
@@ -152,7 +172,7 @@ export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannel
   useLiveListener(b=>{if(touches(b,path))refresh()})
   useEffect(()=>{if(!path||view.kind!=="value"||!ctx.api.canWrite("post")||!("requestIdleCallback" in window))return;const idle=window.requestIdleCallback(()=>{void editorLoad().catch(()=>{})},{timeout:1200});return()=>window.cancelIdleCallback(idle)},[path,view.kind,ctx.api])
   useEffect(()=>{setExtra([]);setCursor(undefined)},[path,epoch])
-  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}{path&&<FollowButton ctx={ctx} what={{channel:path}} label="this channel"/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
+  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload}/>}{path&&<FollowButton ctx={ctx} what={{channel:path}} label="this channel"/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
       const older=cursor===undefined?data.older:cursor
@@ -173,7 +193,7 @@ function AttachmentList({message,ctx}:{message:Message;ctx:Context}){
   const allowed=ctx.api.can("attachment")
   const treeEligible=a.length>=2&&new Set(a.map(f=>f.name)).size===a.length&&a.every(f=>/^[^/\\\x00-\x1f]{1,160}$/.test(f.name)&&f.name!=="."&&f.name!==".."&&!f.name.endsWith("/"))
   return <div role="group" className="attachment-section" aria-label="Attachments"><div className="section-head"><span className="muted text-sm">{a.length} {a.length===1?"attachment":"attachments"}</span>{treeEligible&&allowed&&<Button variant="ghost" type="button" onClick={()=>setTree(v=>!v)}><IconFileTree aria-hidden="true"/>{tree?"List view":"Tree view"}</Button>}</div>
-    {tree&&treeEligible&&allowed?<Suspense fallback={<div role="status">Loading file tree…</div>}><Files key={a.map(f=>f.id).join("|")} files={a} path={id=>ctx.api.attachmentPath(id)}/></Suspense>:<ul className="attachments">{a.map(f=><li key={f.id}>{allowed?<a download href={ctx.api.attachmentPath(f.id)} className="attachment"><IconFile aria-hidden="true"/><span><strong>{f.name}</strong><small><FileSize size={f.size}/></small></span><IconArrowRight aria-hidden="true"/></a>:<span className="attachment"><IconFile aria-hidden="true"/><span>{f.name}<small>Download unavailable</small></span></span>}</li>)}</ul>}
+    {tree&&treeEligible&&allowed?<Suspense fallback={<div role="status">Loading file tree…</div>}><Files key={a.map(f=>f.id).join("|")} files={a} path={id=>ctx.api.attachmentPath(id)}/></Suspense>:<ul className="attachments">{a.map(f=><li key={f.id}>{allowed?<a download href={ctx.api.attachmentPath(f.id)} className="attachment">{drawable(f)?<ImagePreview source={f.id} load={s=>ctx.api.picture(s,f)} name={f.name}/>:<IconFile aria-hidden="true"/>}<span><strong>{f.name}</strong><small><FileSize size={f.size}/></small></span><IconArrowRight aria-hidden="true"/></a>:<span className="attachment"><IconFile aria-hidden="true"/><span>{f.name}<small>Download unavailable</small></span></span>}</li>)}</ul>}
   </div>
 }
 function ReactionBar({message:m,ctx,onChanged}:{message:Message;ctx:Context;onChanged:()=>void}){
@@ -209,18 +229,18 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
     {!!action.error&&<ErrorNote error={action.error} retry={blocked?onChanged:undefined}/>}</div>
   </article>
 }
-export function ThreadConversation({ctx,data,reload,accept}:{ctx:Context;data:Thread;reload:()=>void;accept?:(fresh:Thread)=>void}){
+export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;reload:()=>void}){
   const [target,setTarget]=useState<string|undefined>(),[replyLocked,setReplyLocked]=useState(false)
   const canReply=!data.message.deleted&&ctx.api.canWrite("post")
   function chooseReply(id:string){if(replyLocked||!canReply)return;setTarget(id);requestAnimationFrame(()=>document.getElementById("compose-text")?.focus())}
-  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{data.replies.length>0&&<div className="section-head thread-divider"><h2>{data.replies.length} {data.replies.length===1?"reply":"replies"} shown</h2></div>}{data.replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...data.replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onReconciled={accept} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
+  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{data.replies.length>0&&<div className="section-head thread-divider"><h2>{data.replies.length} {data.replies.length===1?"reply":"replies"} shown</h2></div>}{data.replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...data.replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
   const actualChannel=view.kind==="value"?view.data.message.channel:undefined
   useLiveListener(b=>{if(touches(b,actualChannel))refresh()})
   useEffect(()=>{if(actualChannel)onChannel?.(id,actualChannel)},[id,actualChannel,onChannel])
-  return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><div className="button-row detail-actions"><FollowButton ctx={ctx} what={{thread:data.message.id}} label="this thread"/><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></div></header><ThreadConversation ctx={ctx} data={data} reload={reload} accept={accept}/></>}</ViewState>
+  return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><div className="button-row detail-actions"><FollowButton ctx={ctx} what={{thread:data.message.id}} label="this thread"/><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></div></header><ThreadConversation ctx={ctx} data={data} reload={reload}/></>}</ViewState>
 }
 export function SearchView({ctx}:{ctx:Context}){
   const [input,setInput]=useState(""),[text,setText]=useState(""),[submitted,setSubmitted]=useState(false)
