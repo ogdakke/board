@@ -205,9 +205,18 @@ class NativeTools(a5.DurableOAuth):
         self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
     def test_inbox_recipient_governance_denial_does_not_backfill(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
-        inv=self.invite(h,ws,email="recipient@example.invalid")
+        inv=self.invite(h,ws,email="member@example.invalid")
         member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
         agent=self.agent;human=member["actor"]
+        # A distinct admitted DCR caller can query the channel while the
+        # recipient app itself is governance-denied there.
+        peer_client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=peer_client["token"],peer_client["actor"]
+        self.assertNotEqual(self.agent,agent)
+        peer_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        peer=self.issue_scope(h,ws,peer_grant,SCOPES)
+        def participants(token):return {a["id"] for a in self.ok(token,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(agent,participants(peer))
         def make(who=h):return self.assert_ok(self.admin("fixture_create_task",who,ws,path="general"))["message_id"]
         def reply(root,text):return self.ok(tok,"reply",{"parent":root,"text":text})["message_id"]
         def deny(grant,kind,key):
@@ -225,8 +234,10 @@ class NativeTools(a5.DurableOAuth):
         self.ok(tok,"follow",{"channel":"general"})
         before=make();self.assertEqual(notified(agent,before),[(1,None)])
         deny("app-inbox-denied","app",agent)
+        self.assertNotIn(agent,participants(peer))
         missed=make();self.assertEqual(notified(agent,missed),[])
         restore("app-inbox-denied")
+        self.assertIn(agent,participants(peer))
         after=make();self.assertEqual(notified(agent,after),[(1,None)])
         self.assertEqual({i["id"] for i in self.ok(tok,"inbox_list")["items"]},{before,after})
         self.assertEqual(notified(agent,missed),[])
