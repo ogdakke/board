@@ -97,7 +97,7 @@ export async function makeFixture(){
     let file=pathname==="/"? "landing.html":pathname==="/privacy"?"privacy.html":pathname.startsWith("/board/assets/")?pathname.slice(7):pathname.startsWith("/board/")&&/\.(?:png|svg|css)$/.test(pathname)?pathname.slice(7):pathname.startsWith("/board/")?"index.html":null;
     if(!file||file.includes("..")||!/^[-a-zA-Z0-9_./]+$/.test(file)){res.writeHead(404).end();return}
     try{let bytes=await readFile(path.join(dist,file));if(file==="index.html"&&inject)bytes=bytes.toString().replace("</head>",'<meta name="board-session-endpoint" content="/fixture/session"></head>');
-      res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
+      res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
   });await new Promise(r=>server.listen(0,"127.0.0.1",r));
   return {origin:"http://127.0.0.1:"+server.address().port,recorded,close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
