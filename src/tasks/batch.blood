@@ -1,0 +1,109 @@
+namespace board.tasks
+
+// Several tasks for one channel in one write: all of them or none, and no
+// event before every one is stored. Each is checked as a single task is.
+pub enum BatchNeed {Task(str),Key(str)}
+pub struct BatchTask {
+    // The name the batch's other tasks know this one by. It lasts no longer.
+    pub key:Option<str>,
+    pub text:str,
+    pub needs:Vec<BatchNeed>,
+    pub assigned:Option<str>,
+    pub extra:board.messages.Extras,
+}
+pub struct BatchResult {pub tasks:Vec<TaskView>,pub replayed:bool}
+pub const BATCH_MAX:u64=100u64
+
+priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let fields:Vec<str>=["task.batch/v1",channel.clone(),std.json.encode(tasks.len())]
+    for t in tasks {
+        fields.push(std.json.encode(t.key));fields.push(t.text.clone());fields.push(std.json.encode(t.assigned))
+        fields.push(std.json.encode(t.needs.len()))
+        for n in t.needs {match n {.Task(id)=>{fields.push("task");fields.push(id.clone())},.Key(k)=>{fields.push("key");fields.push(k.clone())}}}
+        fields.push(std.json.encode(t.extra.attachments.len()))
+        for a in t.extra.attachments {fields.push(a.clone())}
+        fields.push(std.json.encode(t.extra.labels.len()))
+        for l in t.extra.labels {fields.push(l.key.clone());fields.push(l.value.clone())}
+    }
+    board.auth.trust.sha256(std.json.encode(fields))?
+}
+priv fn valid_key(s:str) -> bool {
+    let bs:[u8]=s
+    let units=0u64
+    for b in bs {if b==0u8 {return false};if b<128u8 || b>=192u8 {units+=1u64}}
+    units>0u64 && units<=200u64
+}
+// Which earlier or later task each key names. Cycles are refused when the
+// edges are stored, by the same walk that checks a single task's.
+priv fn batch_position(tasks:Vec<BatchTask>,key:str) -> Option<u64> {
+    for i in 0u64..tasks.len() {if tasks[i].key==.Some(key.clone()) {return .Some(i)}}
+    .None
+}
+
+pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>) -> BatchResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+    if tasks.len()==0u64 {fail Error.InvalidRequest}
+    if tasks.len()>BATCH_MAX {fail Error.BatchTooLarge}
+    for i in 0u64..tasks.len() {
+        if tasks[i].needs.len()>20u64 {fail Error.InvalidNeeds}
+        if tasks[i].key is .Some(k) {
+            if !valid_key(k) {fail Error.InvalidRequest}
+            if batch_position(tasks,k)!=.Some(i) {fail Error.InvalidNeeds}
+        }
+        for n in tasks[i].needs {if n is .Key(k) {
+            let .Some(at)=batch_position(tasks,k) else {fail Error.InvalidNeeds}
+            if at==i {fail Error.InvalidNeeds}
+        }}
+    }
+    if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
+    if who is .Delegated(v) {if board.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
+    let digest=batch_digest(channel,tasks)?
+    let locks=match who {.Browser(p)=>board.auth.accounts.auth_locks(p),.Delegated(v)=>board.auth.agents.auth_locks(v)}
+    board.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:board.db.sqlite.Scope| -> BatchResult {
+        let ctx=match who {.Browser(p)=>board.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>board.auth.agents.revalidate(scope,v,rid)?}
+        require_task_scope(ctx,"task:read",false)?
+        let maker=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        if key is .Some(k) {
+            if board.db.sqlite.idempotency(scope,maker.actor_id,"task.batch",k)? is .Some(old) {
+                if old.request_digest!=digest {fail board.events.log.Error.DuplicateId}
+                let made=try {std.json.decode<Vec<str>>(old.result_ref)?} catch {_=>fail Error.Corrupt}
+                let views:Vec<TaskView>=[]
+                for id in made {views.push(view(scope,ctx,id)?)}
+                return BatchResult{tasks:views,replayed:true}
+            }
+        }
+        let made:Vec<str>=[]
+        for t in tasks {
+            let id=match who {
+                .Browser(p)=>board.messages.create_current(scope,p,rid,.Channel(channel.clone()),t.text,.None,t.extra)?.result_ref.clone(),
+                .Delegated(_)=>board.messages.post_current(scope,ctx,.Channel(channel.clone()),t.text,.None,t.extra)?.message_id.clone(),
+            }
+            let m=message(scope,id)?
+            let a=board.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
+            let .Some(principal)=ctx.principal else {fail Error.Corrupt}
+            let owner=(if principal.kind==board.auth.policy.PrincipalKind.Human {principal.user_id.clone()} else {a.on_behalf_of_user_id.clone()}) ?? fail board.auth.policy.AuthError.Forbidden
+            check_assignment(scope,m,t.assigned)?
+            board.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
+            made.push(id)
+        }
+        for i in 0u64..tasks.len() {
+            let needs_ids:Vec<str>=[]
+            let before:Vec<str>=[]
+            for n in tasks[i].needs {match n {
+                .Task(id)=>{needs_ids.push(id.clone());before.push(id.clone())},
+                .Key(k)=>needs_ids.push(made[batch_position(tasks,k) ?? fail Error.InvalidNeeds].clone()),
+            }}
+            confirm_dependencies(scope,ctx,made[i],normalized_needs(before)?)?
+            let _=set_edges(scope,made[i],normalized_needs(needs_ids)?)?
+        }
+        let views:Vec<TaskView>=[]
+        for id in made {
+            if board.db.sqlite.dependencies_complete(scope,id)? {
+                if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {fail Error.Corrupt}
+            }
+            emit(scope,.Created,id,maker.actor_id,false)?
+            views.push(view(scope,ctx,id)?)
+        }
+        if key is .Some(k) {board.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,board.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}
+        BatchResult{tasks:views,replayed:false}
+    })?
+}

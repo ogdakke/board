@@ -34,6 +34,7 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/assign",22024u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
     b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/needs",22025u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
     b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/{id}/cancel",22026u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    inbox_routes(mut b)?
 }
 
 priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
@@ -343,10 +344,12 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.end_object()
     // B2 message text is the canonical mention wire: settled selected
     // actors appear as @[id], unresolved prose remains literal.
-    // Remaining optional projections are empty because no write is advertised.
     w.key("labels");w.begin_object()
+    for l in m.labels {w.field_str(l.key,l.value)}
     if m.task is .Some(t) {w.field_str("board.task",t.state)}
-    w.end_object();w.key("undelivered");w.begin_object();w.end_object()
+    w.end_object()
+    // Remaining optional projections are empty because no write is advertised.
+    w.key("undelivered");w.begin_object();w.end_object()
     if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
     w.field("attachments",m.attachments)
     for key in ["links","blocks"] {w.key(key);w.begin_array();w.end_array()}
@@ -365,7 +368,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
@@ -397,23 +400,24 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_channel(board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
         },
         22004u32=>{
-            let qs=query(req,["channel","limit","after"],["text","label","by","mentions","from","re"])?
+            let qs=query(req,["channel","label","limit","after"],["text","by","mentions","from","re"])?
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
-            let b=binding(p,ws,"channelMessages",path)?
-            let page=board.messages.list_channel(p,rid,ws,path,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
+            let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
+            let page=board.messages.list_channel_labeled(p,rid,ws,path,wanted_label(qs)?,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.end_object()
             reply(200u16,w.finish())
         },
         22005u32=>{
-            let v=body(req,["channel","text","re","after","id","attachments"],["labels","noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","after","id","attachments","labels"],["noSync","blocks","schema"],131072u64)?
             let target:board.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
                 (.Some(path),.None,.None)=>.Channel(path.clone()),
                 (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
                 _=>fail Error.InvalidRequest,
             }
-            let r=board.messages.create_with_attachments(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,attachment_ids(v)?)?
+            let r=board.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,board.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?})?
             single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         22006u32=>{
@@ -448,13 +452,16 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_message(m)?
         },
         22010u32=>{
-            let qs=query(req,["channel","limit","before","text"],["label","by","mentions","from","re","after"])?
+            let qs=query(req,["channel","label","limit","before","text"],["by","mentions","from","re","after"])?
             let path=q(qs,"channel")
             let text=q(qs,"text")
-            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {binding(p,ws,"threads",path ?? fail Error.Unsupported)?}
+            let label=q(qs,"label") ?? ""
+            // Search has its own index; a label filter does not reach it yet.
+            if text.is_some() && label!="" {fail Error.Unsupported}
+            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {let filters:Vec<str>=[(path ?? fail Error.Unsupported).clone(),label.clone()];binding(p,ws,"threads",std.json.encode(filters))?}
             let cursor=before_cursor(c,b,q(qs,"before"))?
             let limit=page_limit(qs,50i64)?
-            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_channel_threads(p,rid,ws,path ?? fail Error.Unsupported,cursor,limit)?}
+            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.Unsupported,wanted_label(qs)?,cursor,limit)?}
             w.begin_object();w.key("threads");w.begin_array()
             for t in data.threads {
                 w.begin_object();w.key("message");message(mut w,t.message)?;w.field_i64("replies",t.replies);w.key("last");message(mut w,t.last)?;w.end_object()
@@ -568,7 +575,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let t=board.tasks.manage(p,rid,ws,id,action)?
             task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,false)?
         },
-        _=>err(404u16,"not_found"),
+        _=>handle_inbox(c,req,p,ws,rid)?,
     }
 }
 
@@ -579,7 +586,7 @@ priv fn missing(req:http.Request) -> http.Response {
             let v=(try std.json.decode_value_bytes(req.body_bytes(),8u64)).ok() ?? return err(404u16,"not_found")
             if v.get_view("channel") is .Some(_) {err(404u16,"channel_not_found")} else {err(404u16,"message_not_found")}
         },
-        22006u32 | 22007u32 | 22008u32 | 22012u32=>err(404u16,"message_not_found"),
+        22006u32 | 22007u32 | 22008u32 | 22012u32 | 22027u32 | 22028u32 | 22029u32 | 22030u32 | 22031u32 | 22035u32=>err(404u16,"message_not_found"),
         22009u32=>err(404u16,"post_not_found"),
         _=>err(404u16,"not_found"),
     }
@@ -597,8 +604,13 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
         board.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
         board.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
+        board.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
+        board.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
+        board.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
+        board.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
+        board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
         board.tasks.Error.Corrupt=>err(500u16,"internal"),
-        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
@@ -614,13 +626,13 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
         board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
-        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>missing(req),
-        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
-        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
+        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
+        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
+        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
         board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
-        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
+        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.auth.agents.Error.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
         Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
         board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
-        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.CursorExpired | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
+        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.CursorExpired | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }

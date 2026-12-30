@@ -58,6 +58,11 @@ const ERRORS = {
   cursor_scope_changed: [77, "Event cursor scope changed. Resynchronize under the current grant."],
   revision_conflict: [1, "Item changed. Read the current version before retrying."],
   task_assigned: [1, "Task assigned elsewhere."],
+  not_in_inbox: [66, "Item is not in your inbox."],
+  label_conflict: [1, "A label changed. Read the message before retrying."],
+  reserved_label: [64, "This label key belongs to Plasma."],
+  too_many_labels: [64, "A message holds at most 64 labels."],
+  batch_too_large: [64, "A batch holds at most 100 tasks."],
   claim_lost: [1, "Task lease proof expired or no longer valid."],
   unavailable: [
     75,
@@ -233,6 +238,14 @@ const ALL_FLAGS = new Set([
   "query",
   "timeout",
   "proof-file",
+  "label",
+  "labels",
+  "set",
+  "unset",
+  "if",
+  "until",
+  "thread",
+  "file-tasks",
 ]);
 const GLOBAL = [
   "client-root",
@@ -407,16 +420,15 @@ function readBounded(f, max, tooLarge) {
     fs.closeSync(fd);
   }
 }
-function readText(f) {
+function readUtf8(f, max) {
   try {
-    return textValue(
-      new TextDecoder("utf-8", { fatal: true }).decode(readBounded(f, 40000, usage)),
-    );
+    return new TextDecoder("utf-8", { fatal: true }).decode(readBounded(f, max, usage));
   } catch (e) {
     if (e instanceof Failure) throw e;
     usage();
   }
 }
+const readText = (f) => textValue(readUtf8(f, 40000));
 function readUpload(f) {
   try {
     return readBounded(f, MAX_FILE, () => fail(64, "too_large", ERRORS.too_large[1]));
@@ -453,9 +465,20 @@ async function transfer(origin, fetcher, request, method, body) {
   if (r.status === 403) fail(77, "forbidden", ERRORS.forbidden[1]);
   if (r.status === 404) fail(66, "not_found", ERRORS.not_found[1]);
   if (r.status === 413) fail(64, "too_large", ERRORS.too_large[1]);
-  if (r.status === 408 || r.status === 429 || r.status >= 500)
+  if (r.status === 429) limited(r);
+  if (r.status === 408 || r.status >= 500)
     fail(75, "unavailable", ERRORS.unavailable[1]);
   protocol();
+}
+// The server turns a request away by rate before reading it.
+function limited(r) {
+  const s = r.headers.get("retry-after") ?? "";
+  fail(
+    75,
+    "rate_limited",
+    "Too many requests. The server did not run this one; try again " +
+      (/^[1-9][0-9]{0,3}$/.test(s) ? `in ${s} seconds.` : "later."),
+  );
 }
 async function readAll(r, max) {
   const parts = [];
@@ -512,6 +535,18 @@ async function saveAttachment(call, send, attachmentId, output) {
   }
   return { attachment: made.attachment, sha256: made.sha256, output };
 }
+// Where an agent's host looks for skills. The directory may not exist yet.
+function saveGuide(guide, output) {
+  if (!output) usage();
+  try {
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, guide, { flag: "wx" });
+  } catch (e) {
+    if (e.code === "EEXIST") fail(64, "output_exists", "Output file already exists.");
+    fail(73, "output_failed", "Output file could not be written.");
+  }
+  return { output };
+}
 function textOption(o) {
   if ((o.text === undefined) === (o["file-text"] === undefined)) usage();
   return o.text !== undefined ? textValue(o.text) : readText(o["file-text"]);
@@ -567,6 +602,7 @@ const message = (v) => {
     "created_ms",
     "revision",
     "version",
+    "labels",
   ]);
   return {
     id: str(x.id),
@@ -587,7 +623,18 @@ const message = (v) => {
     }),
     reactions_more: bool(x.reactions_more),
     attachments: arr(x.attachments, attachment),
+    labels: arr(x.labels, label, 500),
   };
+};
+const label = (v) => {
+  const x = obj(v);
+  keys(x, ["key", "value"]);
+  return { key: str(x.key), value: str(x.value) };
+};
+const follow = (v) => {
+  const x = obj(v);
+  keys(x, ["kind", "channel", "thread", "followed_ms"]);
+  return { kind: str(x.kind), channel: str(x.channel), thread: nullable(x.thread, str), followed_ms: int(x.followed_ms) };
 };
 const claim = (v) => {
   const x = obj(v);
@@ -637,20 +684,31 @@ const task = (v) => {
 };
 const next = (v) => (v === null ? null : str(v));
 const SHAPE = {
+  board_guide: [[], [], ["guide"]],
   board_search: [
     ["query", "channel", "limit", "cursor"],
     ["query"],
     ["messages", "nextCursor"],
   ],
   board_tasks_list: [
-    ["channel", "state", "limit", "cursor"],
+    ["channel", "state", "label", "limit", "cursor"],
     [],
     ["tasks", "nextCursor"],
   ],
   board_actors_list: [["channel","prefix","limit","cursor"], ["channel"], ["actors","nextCursor"]],
   board_events_replay: [["start", "cursor", "kind", "limit"], [], ["events", "cursor"]],
-  board_inbox_list: [["limit", "cursor"], [], ["items", "nextCursor"]],
+  board_inbox_list: [["state", "label", "limit", "cursor"], [], ["items", "nextCursor"]],
   board_inbox_read: [["id", "version"], ["id", "version"], ["item"]],
+  board_inbox_mark: [["id", "unread"], ["id"], ["item"]],
+  board_inbox_add: [["id"], ["id"], ["item"]],
+  board_inbox_remove: [["id"], ["id"], ["changed"]],
+  board_inbox_snooze: [["id", "until"], ["id", "until"], ["item"]],
+  board_inbox_unsnooze: [["id"], ["id"], ["item"]],
+  board_follow: [["channel", "thread"], [], ["changed"]],
+  board_unfollow: [["channel", "thread"], [], ["changed"]],
+  board_follows_list: [["limit", "cursor"], [], ["follows", "nextCursor"]],
+  board_label: [["id", "set", "unset", "if"], ["id"], ["message_id", "changed", "revision", "version"]],
+  board_task_create_many: [["channel", "tasks", "idempotencyKey"], ["channel", "tasks", "idempotencyKey"], ["tasks", "replayed"]],
   board_task_create: [
     ["channel", "text", "idempotencyKey", "assigned", "needs"],
     ["channel", "text", "idempotencyKey"],
@@ -669,11 +727,11 @@ const SHAPE = {
   board_task_reopen: [["id"], ["id"], ["task"]],
   board_task_assign: [["id", "assigned"], ["id"], ["task"]],
   board_task_needs: [["id", "needs"], ["id", "needs"], ["task"]],
-  board_task_claim_ready: [["channel", "lease", "token"], [], ["claim"]],
+  board_task_claim_ready: [["channel", "label", "lease", "token"], [], ["claim"]],
   board_workspace_get: [[], [], ["workspace"]],
   board_channels_list: [["limit", "cursor"], [], ["channels", "nextCursor"]],
   board_channel_messages: [
-    ["channel", "limit", "cursor"],
+    ["channel", "label", "limit", "cursor"],
     ["channel"],
     ["messages", "nextCursor"],
   ],
@@ -683,12 +741,12 @@ const SHAPE = {
     ["root", "replies", "nextCursor"],
   ],
   board_post: [
-    ["channel", "text", "idempotencyKey", "attachments"],
+    ["channel", "text", "idempotencyKey", "attachments", "labels"],
     ["channel", "text"],
     ["message_id", "replayed"],
   ],
   board_reply: [
-    ["parent", "text", "after", "idempotencyKey", "attachments"],
+    ["parent", "text", "after", "idempotencyKey", "attachments", "labels"],
     ["parent", "text"],
     ["message_id", "replayed"],
   ],
@@ -746,7 +804,7 @@ function catalog(c) {
       t.annotations?.readOnlyHint !==
       (READ.includes(t.name) ||
         TASK_READ.includes(t.name) ||
-        ["board_tasks_list", "board_search", "board_inbox_list", "board_events_replay", "board_actors_list", "board_attachment_get", "board_attachment_download_url"].includes(t.name))
+        ["board_guide", "board_tasks_list", "board_search", "board_inbox_list", "board_follows_list", "board_events_replay", "board_actors_list", "board_attachment_get", "board_attachment_download_url"].includes(t.name))
     )
       protocol();
     for (const [schema, fields, required] of [
@@ -775,7 +833,8 @@ function catalog(c) {
 }
 function notification(v) {
   const x = obj(v);
-  keys(x, ["id", "root", "reasons", "unread_from", "unread_count", "unread_task", "at_ms", "version"]);
+  keys(x, ["id", "root", "reasons", "unread_from", "unread_count", "unread_task", "snoozed_until_ms", "at_ms", "version", "reply"]);
+  nullable(x.reply, str); nullable(x.snoozed_until_ms, int);
   str(x.id); str(x.root); arr(x.reasons, str);
   nullable(x.unread_from, str); nullable(x.unread_task, str);
   int(x.unread_count); int(x.at_ms); int(x.version);
@@ -796,7 +855,7 @@ function eventEnvelope(v) {
     if (x.kind === "message.created") {
       keys(data, ["rootId", "version", "parentId"]);
       nullable(data.parentId, str);
-    } else if (x.kind === "message.reaction.changed") {
+    } else if (["message.reaction.changed", "message.label.changed"].includes(x.kind)) {
       keys(data, ["rootId", "version"]);
     } else {
       keys(data, ["rootId", "version", "revision"]);
@@ -813,6 +872,8 @@ function decode(name, value) {
   const x = obj(value);
   keys(x, SHAPE[name][2]);
   switch (name) {
+    case "board_guide":
+      return { guide: str(x.guide) };
     case "board_workspace_get":
       return { workspace: workspace(x.workspace) };
     case "board_channels_list":
@@ -831,7 +892,22 @@ function decode(name, value) {
     case "board_inbox_list":
       return {items: arr(x.items, notification), nextCursor: next(x.nextCursor)};
     case "board_inbox_read":
+    case "board_inbox_mark":
+    case "board_inbox_add":
+    case "board_inbox_snooze":
+    case "board_inbox_unsnooze":
       return {item: notification(x.item)};
+    case "board_inbox_remove":
+    case "board_follow":
+    case "board_unfollow":
+      return {changed: bool(x.changed)};
+    case "board_follows_list":
+      return {follows: arr(x.follows, follow), nextCursor: next(x.nextCursor)};
+    case "board_task_create_many":
+      return {tasks: arr(x.tasks, t => {
+        keys(obj(t), ["id", "state"]);
+        return {id: str(t.id), state: str(t.state)};
+      }, 100), replayed: bool(x.replayed)};
     case "board_tasks_list":
       return { tasks: arr(x.tasks, task), nextCursor: next(x.nextCursor) };
     case "board_task_claim_ready":
@@ -871,6 +947,7 @@ function decode(name, value) {
     case "board_message_delete":
     case "board_react":
     case "board_unreact":
+    case "board_label":
       return {
         message_id: str(x.message_id),
         changed: bool(x.changed),
@@ -985,7 +1062,8 @@ async function withNetwork(origin, token, run, fetcher = fetch) {
         if (r.status === 401 && nativeChallenge(r, origin))
           fail(77, "unauthorized", "Credential rejected or expired.");
         if (r.status === 403) fail(77, "forbidden", "Access denied.");
-        if (r.status === 429 || r.status >= 500)
+        if (r.status === 429) limited(r);
+        if (r.status >= 500)
           fail(
             75,
             "unavailable",
@@ -1068,16 +1146,22 @@ async function withNetwork(origin, token, run, fetcher = fetch) {
       const toolDefinition = tools.get(name);
       if (!toolDefinition)
         fail(77, "forbidden", "Credential does not authorize this operation.");
-      const r = await client.callTool(
-        { name, arguments: args },
-        {
-          signal,
-          timeout: 15000,
-          maxTotalTimeout: 15000,
-          allowInputRequired: true,
-          toolDefinition,
-        },
-      );
+      let r;
+      try {
+        r = await client.callTool(
+          { name, arguments: args },
+          {
+            signal,
+            timeout: 15000,
+            maxTotalTimeout: 15000,
+            allowInputRequired: true,
+            toolDefinition,
+          },
+        );
+      } catch (e) {
+        // The SDK wraps what the transport threw.
+        throw saved ?? e;
+      }
       if (
         (r.resultType !== undefined && r.resultType !== "complete") ||
         typeof r.isError !== "boolean" ||
@@ -1249,6 +1333,45 @@ function attachOption(o) {
   if (!attachments.length || attachments.length > 10) usage();
   return { attachments };
 }
+const json = (raw) => {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    usage();
+  }
+};
+function labelMap(raw, { absent = false } = {}) {
+  const v = json(raw);
+  if (!v || typeof v !== "object" || Array.isArray(v)) usage();
+  const entries = Object.entries(v);
+  if (
+    !entries.length ||
+    entries.length > (absent ? 16 : 64) ||
+    entries.some(([k, x]) => !k || !(typeof x === "string" || (absent && x === null)))
+  )
+    usage();
+  return v;
+}
+function labelKeys(raw) {
+  const v = json(raw);
+  if (!Array.isArray(v) || !v.length || v.length > 64) usage();
+  return v.map(id);
+}
+const labelsOption = (o) =>
+  o.labels === undefined ? {} : { labels: labelMap(o.labels) };
+const labelOption = (o) => {
+  if (o.label === undefined) return {};
+  if (!o.label || o.label.length > 4096 || o.label.includes("\0")) usage();
+  return { label: o.label };
+};
+// A channel ending in / is the channel with everything under it.
+function followTarget(o) {
+  if ((o.channel === undefined) === (o.thread === undefined)) usage();
+  if (o.thread !== undefined) return { thread: id(o.thread) };
+  const whole = o.channel.endsWith("/");
+  const channel = channelPath(whole ? o.channel.slice(0, -1) : o.channel);
+  return { channel: whole ? channel + "/" : channel };
+}
 function prerequisites(raw) {
   let ids;
   try {
@@ -1318,10 +1441,10 @@ async function taskWork(call, tools, o, words, credential, ws) {
       commandOptions(
         o,
         ready
-          ? ["proof-file", "lease-seconds", "channel"]
+          ? ["proof-file", "lease-seconds", "channel", "label"]
           : ["proof-file", "lease-seconds"],
       );
-      const selector = ready ? channelOption(o) : { id: taskId };
+      const selector = ready ? { ...channelOption(o), ...labelOption(o) } : { id: taskId };
       if (fs.existsSync(f))
         fail(
           75,
@@ -1338,7 +1461,14 @@ async function taskWork(call, tools, o, words, credential, ws) {
         { ...binding, token, epoch: 0, state: "pending" },
         { create: true },
       );
-      const r = await call(name, { ...selector, lease, token });
+      let r;
+      try {
+        r = await call(name, { ...selector, lease, token });
+      } catch (e) {
+        // Refused before it ran, so no lease can exist for this proof.
+        if (e instanceof Failure && e.error === "rate_limited") removeProof(f);
+        throw e;
+      }
       if (ready && r === null) {
         removeProof(f);
         return { task: null };
@@ -1757,6 +1887,11 @@ export async function execute(
         commandOptions(o, []);
         return { workspace: await workspaceRead(), tools: [...tools.keys()] };
       }
+      if (command === "guide") {
+        commandOptions(o, ["output"]);
+        const r = await call("board_guide", {});
+        return o.output === undefined ? r : saveGuide(r.guide, o.output);
+      }
       if (command === "workspace list") {
         commandOptions(o, []);
         return { workspaces: [await workspaceRead()] };
@@ -1773,8 +1908,40 @@ export async function execute(
           ...(o.query !== undefined ? {prefix:id(o.query)} : {})});
       }
       if (command === "inbox" || command === "inbox list") {
+        commandOptions(o, ["state","label","limit","cursor"]);
+        return call("board_inbox_list", {...page(o), ...labelOption(o), ...(o.state !== undefined ? {state: id(o.state)} : {})});
+      }
+      if (words[0] === "inbox" && words.length === 3) {
+        const item = {id: id(words[2])};
+        if (["add","remove","unsnooze"].includes(words[1])) {
+          commandOptions(o, []);
+          return call("board_inbox_" + words[1], item);
+        }
+        if (words[1] === "mark") {
+          commandOptions(o, ["state"]);
+          if (!["read","unread"].includes(o.state)) usage();
+          return call("board_inbox_mark", {...item, unread: o.state === "unread"});
+        }
+        if (words[1] === "snooze") {
+          commandOptions(o, ["until"]);
+          return call("board_inbox_snooze", {...item, until: id(o.until)});
+        }
+      }
+      if (command === "follow" || command === "unfollow") {
+        commandOptions(o, ["channel","thread"]);
+        return call("board_" + command, followTarget(o));
+      }
+      if (command === "follows") {
         commandOptions(o, ["limit","cursor"]);
-        return call("board_inbox_list", page(o));
+        return call("board_follows_list", page(o));
+      }
+      if (words[0] === "label" && words.length === 2) {
+        commandOptions(o, ["set","unset","if"]);
+        if (o.set === undefined && o.unset === undefined) usage();
+        return call("board_label", {id: id(words[1]),
+          ...(o.set !== undefined ? {set: labelMap(o.set)} : {}),
+          ...(o.unset !== undefined ? {unset: labelKeys(o.unset)} : {}),
+          ...(o.if !== undefined ? {if: labelMap(o.if, {absent: true})} : {})});
       }
       if (words[0] === "inbox" && words[1] === "read" && words.length === 3) {
         commandOptions(o, ["version"]);
@@ -1800,6 +1967,14 @@ export async function execute(
           await new Promise(resolve => setTimeout(resolve, Math.min(delay, left)));
           delay = Math.min(delay * 2, 2000);
         }
+      }
+      if (command === "task create-many") {
+        commandOptions(o, ["channel", "file-tasks", "id"]);
+        const tasks = json(readUtf8(o["file-tasks"], CAP - 65_536));
+        if (!Array.isArray(tasks) || !tasks.length || tasks.length > 100) usage();
+        return call("board_task_create_many", {
+          channel: channelPath(o.channel), tasks, idempotencyKey: idKey(o.id),
+        });
       }
       if (command === "task create") {
         commandOptions(o, ["channel", "text", "file-text", "id", "assigned", "needs"]);
@@ -1835,9 +2010,10 @@ export async function execute(
         }
       }
       if (command === "task list" || command === "tasks list") {
-        commandOptions(o, ["state", "channel", "limit", "cursor"]);
+        commandOptions(o, ["state", "channel", "label", "limit", "cursor"]);
         return call("board_tasks_list", {
           ...channelOption(o),
+          ...labelOption(o),
           ...page(o),
           ...(o.state !== undefined ? { state: id(o.state) } : {}),
         });
@@ -1856,9 +2032,10 @@ export async function execute(
         return call("board_channels_list", page(o));
       }
       if (command === "channel messages" || command === "thread list") {
-        commandOptions(o, ["channel", "limit", "cursor"]);
+        commandOptions(o, ["channel", "label", "limit", "cursor"]);
         const r = await call("board_channel_messages", {
           channel: channelPath(o.channel),
+          ...labelOption(o),
           ...page(o),
         });
         return command === "thread list"
@@ -1888,12 +2065,13 @@ export async function execute(
         }
       }
       if (command === "post") {
-        commandOptions(o, ["channel", "text", "file-text", "id", "attach"]);
+        commandOptions(o, ["channel", "text", "file-text", "id", "attach", "labels"]);
         return call("board_post", {
           channel: channelPath(o.channel),
           text: textOption(o),
           idempotencyKey: idKey(o.id),
           ...attachOption(o),
+          ...labelsOption(o),
         });
       }
       if (words.length === 2 && ["edit", "delete"].includes(words[0])) {
@@ -1918,6 +2096,7 @@ export async function execute(
           "file-text",
           "id",
           "attach",
+          "labels",
         ]);
         const root = id(o.root),
           parent = id(o.parent);
@@ -1930,6 +2109,7 @@ export async function execute(
           idempotencyKey: idKey(o.id),
           ...(o.after !== undefined ? { after: id(o.after) } : {}),
           ...attachOption(o),
+          ...labelsOption(o),
         });
       }
       if (words[0] === "task" && words[1] === "show") {

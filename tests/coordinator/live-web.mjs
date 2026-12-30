@@ -54,9 +54,27 @@ try {
  await p.reload();
  await p.locator(".message-card").filter({hasText:"Actual native browser reply"}).waitFor();
  assert(await p.getByRole("button",{name:"thumbs_up 1 reactions"}).count());
+ // A file, a follow and the inbox against the real routes. Nobody else can
+ // write here, so the thread enters the inbox by its own request.
+ await p.getByLabel("Choose files").setInputFiles({name:"evidence.txt",mimeType:"text/plain",buffer:Buffer.from("real bytes")});
+ await p.getByRole("textbox",{name:"Write a reply"}).fill("Reply with a file");
+ await p.getByRole("button",{name:"Reply",exact:true}).click();
+ const file=p.locator(".message-card").filter({hasText:"Reply with a file"}).getByRole("link",{name:/evidence\.txt/});await file.waitFor();
+ assert.equal(await (await p.request.get(new URL(await file.getAttribute("href"),origin).href)).text(),"real bytes");
+ await p.locator("[aria-pressed=true][aria-label='Follow this thread']").click();
+ await p.locator("[aria-pressed=false][aria-label='Follow this thread']").click();
+ await p.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
+ const root=new URL(p.url()).searchParams.get("root");
+ const added=await p.evaluate(async([ws,id])=>{const s=await (await fetch("/api/session",{cache:"no-store"})).json();const r=await fetch(`/workspaces/${ws}/me/inbox`,{method:"POST",headers:{"content-type":"application/json","x-board-csrf":s.csrf},body:JSON.stringify({id})});return r.status},[ws.id,root]);
+ assert.equal(added,200);
+ await p.getByRole("link",{name:"Inbox",exact:true}).first().click();
+ await p.getByRole("button",{name:/^Snooze:/}).click();await p.locator(".snooze-choices button").first().click();
+ await p.getByRole("button",{name:"Snoozed",exact:true}).click();await p.getByRole("button",{name:/^End snooze:/}).click();
+ await p.getByRole("button",{name:"All",exact:true}).click();await p.getByRole("button",{name:/^Remove:/}).click();
+ await p.getByRole("button",{name:/^Remove:/}).waitFor({state:"detached"});
  const axe=await new AxeBuilder({page:p}).analyze();
  assert.deepEqual(axe.violations.map(v=>v.id),[]);
  assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
- console.log("Actual native Plasma browser bootstrap, channel, ProseMirror post/reply, reaction, reload, axe PASS");
+ console.log("Actual native Plasma browser bootstrap, channel, ProseMirror post/reply, reaction, reload, attachment, follow, inbox, axe PASS");
  await context.close();
 }finally{await browser.close()}

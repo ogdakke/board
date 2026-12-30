@@ -1,7 +1,8 @@
 // The agent guide must name exactly the tools and commands that exist, in both directions.
-import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
+import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import {source} from '../../skills/build.mjs';
 const read=p=>fs.readFileSync(new URL('../../'+p,import.meta.url),'utf8');
 const guide=read('skills/plasma/SKILL.md'),tools=read('src/mcp/tools/tools.blood'),launcher=read('src/cli/cli.blood'),client=read('cli/client.mjs');
+test('server carries exactly this guide',()=>assert.equal(read('src/mcp/guide/guide.blood'),source(guide)));
 const uniq=x=>[...new Set(x)].sort(),all=(s,re)=>uniq([...s.matchAll(re)].map(m=>m[1]));
 const section=name=>{const s=guide.split('\n## ').find(x=>x.startsWith(name+'\n'));assert.ok(s,name);return s};
 const specs=all(tools,/Spec\{name:"([a-z_]+)"/g);

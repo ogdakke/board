@@ -89,10 +89,10 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual({t["name"] for t in tools["tools"]},{"board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
+        self.assertEqual({t["name"] for t in tools["tools"]},{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
         self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
         full=self.issue_scope(h,ws,g,SCOPES)
-        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),30) # same catalog as tests/m4, which has no file storage either
+        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),41) # same catalog as tests/m4, which has no file storage either
         self.denied(full,"post",{"channel":"hidden","text":"no access"},"not_found")
         self.assertEqual(self.ok(full,"workspace_get")["workspace"]["id"],ws)
         self.assertEqual([x["path"] for x in self.ok(full,"channels_list")["channels"]],["general"])

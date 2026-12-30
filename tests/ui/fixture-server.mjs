@@ -9,7 +9,7 @@ const author={name:"Alex Morgan",kind:"person",verified:true},agent={name:"Build
 const stamp="2026-12-29T11:20:00Z";
 const msg=(id,channel,text,opts={})=>({id,channel,text,re:null,replyTo:null,thread:"thread-"+id,author,by:{actor:actor.id},createdAt:stamp,deleted:false,revision:1,version:1,attachments:[],labels:{},reactions:{},...opts});
 const roots=[
- msg("r1","engineering","Release notes · Winter build\n\n**Ready for review.** The server contracts are pinned. The next step is a clean build and an integration run.",{author:agent,by:{actor:"agent-1"},attachments:[{id:"f1",name:"build-report.txt",type:"text/plain",size:4075},{id:"f2",name:"checks.json",type:"application/json",size:2850}]}),
+ msg("r1","engineering","Release notes · Winter build\n\n**Ready for review.** The server contracts are pinned. The next step is a clean build and an integration run.",{labels:{status:"planned","board.task":"hidden"},author:agent,by:{actor:"agent-1"},attachments:[{id:"f1",name:"build-report.txt",type:"text/plain",size:4075},{id:"f2",name:"checks.json",type:"application/json",size:2850}]}),
  msg("r2","engineering","Native HTTP transport\n\nThe stateless protocol and authorization boundary have been tested. We should run the compatibility fixture before opening the API."),
  msg("r3","engineering","Review the SQLite migration",{author:agent,by:{actor:"agent-1"},task:{state:"ready",epoch:0,owner:"person-1",for:null,needs:[],claim:null}}),
  msg("r4","general","Welcome to the workspace\n\nKeep durable decisions here. Use task claims when picking up work."),
@@ -21,8 +21,9 @@ const replies={r1:[
 ]};
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
-const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","markInboxItem","attachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
-let signed=true,inject=true,sessionOverride=null,marked=false,delayWorkspace=false;
+const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
+let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
+let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
 const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".css":"text/css",".wasm":"application/wasm",".svg":"image/svg+xml",".png":"image/png"};
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
@@ -46,10 +47,26 @@ export async function makeFixture(){
       const [_,w,resource]=m;const data=w==="w1"?roots:secondary;
       if(req.method==="POST"){
         if(req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
+        if(resource==="/attachments"){
+          const channel=decodeURIComponent(req.headers["x-board-channel"]??""),name=decodeURIComponent(req.headers["x-board-filename"]??"");let size=0;for await(const chunk of req)size+=chunk.length
+          if(!data.some(m=>m.channel===channel)||!name)return failure(res,400,"invalid_request");if(size>1000)return failure(res,413,"too_large")
+          const file={id:"upload-"+(++uploads),name,type:req.headers["content-type"],size};uploaded.set(file.id,file);return reply(res,file)
+        }
         let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
-        if(resource==="/messages"){if(body.channel&&body.text){data.unshift(msg(body.id,body.channel,body.text));return reply(res,{message:data[0]})}
-          if(body.re&&body.text){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
-        if(resource==="/me/inbox/read"){marked=true;return reply(res,{})}
+        const attachments=(body.attachments??[]).map(id=>uploaded.get(id));if(attachments.includes(undefined))return failure(res,404,"attachment_not_found")
+        if(resource==="/messages"){if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments}));return reply(res,{message:data[0]})}
+          if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
+        if(resource.startsWith("/me/inbox/")){
+          const action=resource.slice(10),target=body.thread??body.channel
+          if(action==="follow"){following.add(target);return reply(res,{follow:body})}
+          if(action==="unfollow")return reply(res,{unfollowed:following.delete(target)})
+          if(body.id!=="r1"||inbox.removed)return failure(res,404,"not_in_inbox")
+          if(action==="read")inbox.unread=body.unread?2:0
+          else if(action==="snooze"){if(body.until!==null&&!(Date.parse(body.until)>Date.now()))return failure(res,400,"invalid_request");inbox.snoozed=body.until}
+          else if(action==="remove"){inbox.removed=true;return reply(res,{removed:true})}
+          else return failure(res,501,"unsupported_feature")
+          return reply(res,{item:{thread:"r1"}})
+        }
         if(resource==="/tasks"){
           const created=msg(body.id,body.channel,body.text,{task:{state:"ready",epoch:0,owner:actor.id,for:null,needs:[],claim:null}});data.push(created);return reply(res,{message:created})
         }
@@ -68,7 +85,11 @@ export async function makeFixture(){
       if(resource==="/channels")return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next:null})
       if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase())));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
       if(resource==="/tasks"){const s=u.searchParams.get("state");return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)).map(summary),cursor:"cursor"})}
-      if(resource==="/me/inbox")return reply(res,{items:[{thread:"r1",message:null,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),unread:marked?0:2,unreadTask:null,reasons:["mention","thread"],at:stamp}],unread:marked?0:1,older:null})
+      if(resource==="/me/inbox/follows"){const target=u.searchParams.get("thread")??u.searchParams.get("channel");return reply(res,{follows:following.has(target)?[{channel:target}]:[],older:null})}
+      if(resource==="/me/inbox"){
+        const shown=!inbox.removed&&(u.searchParams.get("snoozed")==="true"?!!inbox.snoozed:!inbox.snoozed&&(u.searchParams.get("unread")!=="true"||inbox.unread>0))
+        return reply(res,{items:shown?[{thread:"r1",message:null,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),unread:inbox.unread,unreadTask:null,reasons:["mention","thread"],snoozed:inbox.snoozed,at:stamp}]:[],unread:!inbox.removed&&!inbox.snoozed&&inbox.unread?1:0,older:null})
+      }
       if(resource.startsWith("/messages/")){const id=decodeURIComponent(resource.slice(10));const r=data.find(x=>x.id===id);return r?reply(res,{message:r,replies:replies[id]??[],cursor:"cursor"}):failure(res,404,"message_not_found")}
       if(resource.startsWith("/attachments/")){res.writeHead(200,{"Content-Type":"text/plain","Content-Disposition":"attachment; filename=fixture.txt","Cache-Control":"no-store"});return res.end("synthetic")}
       return failure(res,404,"not_found")

@@ -17,7 +17,7 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runt
             client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
             public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
         },
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","attachment","uploadAttachment"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment"],
     }
 }
 
@@ -172,7 +172,7 @@ priv fn attachment_access(owner:view BlobOwner)->board.attachments.BlobAccess fr
 priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,std.sys.Stdio} {
     if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
-    if req.route_id>=22001u32 && req.route_id<=22026u32 {return .Reply(board.api.board.handle(config,req))}
+    if board.api.board.owns(req.route_id) {return .Reply(board.api.board.handle(config,req))}
     if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
         let now=std.sys.Clock.now()
         let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}

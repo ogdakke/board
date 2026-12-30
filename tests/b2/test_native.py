@@ -88,7 +88,11 @@ class NativeMessages(fixture.NativeAccounts):
         self.assertEqual(summaries["threads"][0]["replies"],2)
         next_page=self.assert_ok(self.req("summaries",member,ws,path="general",before=summaries["next_before"],limit=1))["summaries"]
         self.assertEqual(next_page["threads"][0]["message"]["id"],second)
-        self.assertEqual(self.event_count(),4)
+        # Authors follow their threads: the owner hears of the member's reply, the
+        # member hears of the answer, and answering reads the owner's own item.
+        self.assertEqual(self.sql("SELECT policy_ref FROM events WHERE kind='inbox.changed' ORDER BY seq"),[(owner["actor"],),(member["actor"],),(owner["actor"],)])
+        self.assertEqual(self.sql("SELECT actor_id,unread_count,unread_from FROM inbox ORDER BY unread_count"),[(owner["actor"],0,None),(member["actor"],1,nested)])
+        self.assertEqual(self.event_count(),7)
         self.assert_error(self.req("edit",member,ws,id=root_id,text="intrusion",revision=1),"FORBIDDEN")
         self.assert_error(self.req("edit",owner,ws,id=root_id,text="incorrect",revision=2),"REVISION_CONFLICT")
         self.assert_ok(self.req("edit",owner,ws,id=root_id,text="edited text",revision=1))
@@ -105,7 +109,7 @@ class NativeMessages(fixture.NativeAccounts):
         self.assertEqual(tombstone["text"],"")
         self.assertEqual((tombstone["version"],tombstone["revision"]),(3,3))
         self.assertEqual(self.sql("SELECT count(*) FROM search_documents WHERE message_id=?",(root_id,)),[(0,)])
-        self.assertEqual(self.event_count(),6)
+        self.assertEqual(self.event_count(),9)
         self.assert_error(self.req("edit",owner,ws,id=root_id,text="revive"),"MESSAGE_DELETED")
 
     def test_pages_permissions_and_revoked_replay(self):
@@ -154,10 +158,10 @@ class NativeMessages(fixture.NativeAccounts):
             results=list(ex.map(lambda i:self.req("reply",member,ws,id=root,after=root,text=f"race {i}"),range(4)))
         self.assertEqual(sum(r["error"] is None for r in results),1)
         self.assertEqual(sum(r["error"]=="NEWER_MESSAGE" for r in results),3)
-        self.assertEqual(self.event_count(),2)
         self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(2,)])
-        rows=self.sql("SELECT kind,subject_id,data_json FROM events ORDER BY seq")
-        self.assertEqual([r[0] for r in rows],["message.created","message.created"])
+        rows=self.sql("SELECT kind,subject_id,data_json,policy_ref FROM events ORDER BY seq")
+        self.assertEqual([r[0] for r in rows],["message.created","message.created","inbox.changed"])
+        self.assertEqual(rows[2][3],owner["actor"])
         self.assertEqual(json.loads(rows[1][2])["parentId"],root)
 
 if __name__ == "__main__":

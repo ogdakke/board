@@ -1,0 +1,190 @@
+namespace board.api.board
+
+// The signed-in person's own inbox and follows, labels, and batch task
+// creation. Same session, origin and CSRF checks as every other board route.
+priv fn inbox_routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+    b.add_with_plan(.Get,"/workspaces/{workspace}/me/inbox",22027u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox",22028u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/remove",22029u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/read",22030u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/snooze",22031u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/follow",22032u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/unfollow",22033u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
+    b.add_with_plan(.Get,"/workspaces/{workspace}/me/inbox/follows",22034u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/labels",22035u32,http.BodyPlan.Worker{max_bytes:.Some(131072u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/batch",22036u32,http.BodyPlan.Worker{max_bytes:.Some(1048576u64)})?
+}
+priv const LAST_ROUTE:u32=22036u32
+pub fn owns(route_id:u32) -> bool {route_id>=22001u32 && route_id<=LAST_ROUTE}
+
+priv fn label_map(v:std.json.Value,name:str) -> Vec<board.messages.LabelView> fails {Error} {
+    let out:Vec<board.messages.LabelView>=[]
+    let x=(try v.get(name)).ok() ?? return out
+    let .Object{keys,values}=x else {fail Error.InvalidRequest}
+    for i in 0u64..keys.len() {
+        let value=values.get(i).as_str() ?? fail Error.InvalidRequest
+        out.push(board.messages.LabelView{key:keys.get(i).clone(),value:value.clone()})
+    }
+    out
+}
+priv fn label_expect(v:std.json.Value) -> Vec<board.messages.LabelExpect> fails {Error} {
+    let out:Vec<board.messages.LabelExpect>=[]
+    let x=(try v.get("if")).ok() ?? return out
+    let .Object{keys,values}=x else {fail Error.InvalidRequest}
+    for i in 0u64..keys.len() {
+        let value=values.get(i)
+        let want:Option<str>=if value.is_null() {.None} else {.Some((value.as_str() ?? fail Error.InvalidRequest).clone())}
+        out.push(board.messages.LabelExpect{key:keys.get(i).clone(),value:want})
+    }
+    out
+}
+priv fn text_list(v:std.json.Value,name:str,max:u64) -> Vec<str> fails {Error} {
+    let out:Vec<str>=[]
+    let x=(try v.get(name)).ok() ?? return out
+    let .List{items}=x else {fail Error.InvalidRequest}
+    if items.len()>max {fail Error.InvalidRequest}
+    for it in items.view_of() {out.push((it.as_str() ?? fail Error.InvalidRequest).clone())}
+    out
+}
+priv fn wanted_label(pairs:Vec<(str,str)>) -> Option<board.db.sqlite.LabelMatch> fails {board.messages.Error} {
+    if q(pairs,"label") is .Some(text) {.Some(board.messages.label_filter(text)?)} else {.None}
+}
+priv fn flag(pairs:Vec<(str,str)>,name:str) -> bool fails {Error} {
+    let .Some(v)=q(pairs,name) else {return false}
+    if v!="" && v!="true" {fail Error.InvalidRequest}
+    true
+}
+priv fn instant(text:str) -> i64 fails {Error} {
+    let at=try {std.time.parse_rfc3339(text)?} catch {_=>fail Error.InvalidRequest}
+    at.ns/1000000i64
+}
+priv fn item_fields(mut w:std.json.Writer,n:board.messages.Notification,reader:str) fails {Error} {
+    w.field_str("thread",n.root);w.field("message",n.reply);w.field_str("reader",reader)
+    w.field_i64("unread",n.unread_count);w.field("unreadFrom",n.unread_from);w.field("unreadTask",n.unread_task)
+    w.field("reasons",n.reasons);w.key("snoozed")
+    if n.snoozed_until_ms is .Some(ms) {w.str(timestamp(ms)?)} else {w.null()}
+    w.field_str("at",timestamp(n.at_ms)?);w.field_i64("version",n.version)
+}
+priv fn single_item(n:board.messages.Notification,reader:str) -> http.Response fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("item");w.begin_object();item_fields(mut w,n,reader)?;w.end_object();w.end_object()
+    reply(200u16,w.finish())
+}
+priv fn named_follow(channel:Option<str>,thread:Option<str>) -> board.messages.FollowTarget fails {Error} {
+    match (channel,thread) {
+        (.Some(path),.None)=>.Channel(path.clone()),
+        (.None,.Some(id))=>.Thread(id.clone()),
+        _=>fail Error.InvalidRequest,
+    }
+}
+priv fn batch_task(v:std.json.Value) -> board.tasks.BatchTask fails {Error} {
+    validate(v,["key","text","labels","attachments","needs","for"],["noSync","blocks","schema"])?
+    let needs:Vec<board.tasks.BatchNeed>=[]
+    if (try v.get("needs")).ok() is .Some(x) {
+        let .List{items}=x else {fail Error.InvalidRequest}
+        for it in items.view_of() {
+            if it.as_str() is .Some(id) {needs.push(.Task(id.clone()));continue}
+            validate(it,["key"],[])?
+            needs.push(.Key(required(it,"key")?))
+        }
+    }
+    board.tasks.BatchTask{key:optional(v,"key")?,text:optional(v,"text")? ?? "",needs,assigned:task_assignment(v,false)?,extra:board.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?}}
+}
+
+priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.MentionError,board.events.log.Error,board.auth.trust.Error,board.db.sqlite.Error,sql.Error} {
+    let who=board.events.delivery.Access.Browser(p.clone())
+    let w=std.json.Writer.new()
+    if req.route_id!=22036u32 && req.route_id!=22027u32 && req.route_id!=22034u32 {
+        if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
+    }
+    match req.route_id {
+        22027u32=>{
+            let qs=query(req,["unread","read","snoozed","label","limit","before"],[])?
+            let unread=flag(qs,"unread")?
+            let read=flag(qs,"read")?
+            let snoozed=flag(qs,"snoozed")?
+            if (unread && read) || (snoozed && (unread || read)) {fail Error.InvalidRequest}
+            let state=if unread {"unread"} else if read {"read"} else if snoozed {"snoozed"} else {"all"}
+            let filters:Vec<str>=[state.clone(),q(qs,"label") ?? ""]
+            let b=binding(p,ws,"inboxItems",std.json.encode(filters))?
+            let page=board.messages.inbox_browser(p,rid,ws,board.messages.InboxQuery{state,label:wanted_label(qs)?},before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
+            w.begin_object();w.key("items");w.begin_array()
+            for row in page.items {
+                w.begin_object();item_fields(mut w,row.item,p.actor_id)?
+                w.key("first");message(mut w,row.first)?;w.key("last");message(mut w,row.last)?;w.end_object()
+            }
+            w.end_array();w.field_i64("unread",page.unread);w.field("older",seal_before(c,b,page.next)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22028u32=>{
+            let v=body(req,["id"],[],8192u64)?
+            single_item(board.messages.inbox_add(who,rid,ws,required(v,"id")?)?,p.actor_id)?
+        },
+        22029u32=>{
+            let v=body(req,["id"],[],8192u64)?
+            w.begin_object();w.field_bool("removed",board.messages.inbox_remove(who,rid,ws,required(v,"id")?)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22030u32=>{
+            let v=body(req,["id","unread"],[],8192u64)?
+            let unread=if (try v.get("unread")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
+            single_item(board.messages.inbox_mark(who,rid,ws,required(v,"id")?,unread)?,p.actor_id)?
+        },
+        22031u32=>{
+            let v=body(req,["id","until"],[],8192u64)?
+            let x=(try v.get("until")).ok() ?? fail Error.InvalidRequest
+            let until:Option<i64>=if x.is_null() {.None} else {.Some(instant(x.as_str() ?? fail Error.InvalidRequest)?)}
+            single_item(board.messages.inbox_snooze(who,rid,ws,required(v,"id")?,until)?,p.actor_id)?
+        },
+        22032u32 | 22033u32=>{
+            let v=body(req,["channel","thread"],[],8192u64)?
+            let what=named_follow(optional(v,"channel")?,optional(v,"thread")?)?
+            let on=req.route_id==22032u32
+            let changed=board.messages.set_following(who,rid,ws,what,on)?
+            w.begin_object()
+            if on {
+                w.key("follow");w.begin_object()
+                match what {.Channel(path)=>w.field_str("channel",path),.Thread(id)=>w.field_str("thread",id)}
+                w.end_object()
+            } else {w.field_bool("unfollowed",changed)}
+            w.end_object();reply(200u16,w.finish())
+        },
+        22034u32=>{
+            let qs=query(req,["limit","before","channel","thread"],[])?
+            let b=binding(p,ws,"follows","")?
+            let limit=page_limit(qs,50i64)?
+            if limit>100i64 {fail Error.InvalidRequest}
+            // Naming one channel or thread asks only whether it is followed.
+            let one=q(qs,"channel").is_some() || q(qs,"thread").is_some()
+            if one && (q(qs,"limit").is_some() || q(qs,"before").is_some()) {fail Error.InvalidRequest}
+            let page=if one {board.messages.following(who,rid,ws,named_follow(q(qs,"channel"),q(qs,"thread"))?)?} else {board.messages.list_following(who,rid,ws,before_cursor(c,b,q(qs,"before"))?,limit)?}
+            w.begin_object();w.key("follows");w.begin_array()
+            for f in page.follows {
+                w.begin_object()
+                if f.thread is .Some(id) {w.field_str("thread",id)} else {w.field_str("channel",f.channel)}
+                w.field_str("at",timestamp(f.followed_ms)?);w.end_object()
+            }
+            w.end_array();w.field("older",seal_before(c,b,page.next)?);w.end_object()
+            reply(200u16,w.finish())
+        },
+        22035u32=>{
+            let v=body(req,["set","unset","if"],[],131072u64)?
+            let _=board.messages.write_labels(who,rid,ws,path_arg(req,1u64,128u64)?,board.messages.LabelWrite{set:label_map(v,"set")?,unset:text_list(v,"unset",64u64)?,expect:label_expect(v)?})?
+            reply(200u16,"{\"ok\":true}")
+        },
+        22036u32=>{
+            let v=body(req,["channel","tasks","id"],["request"],1048576u64)?
+            let x=(try v.get("tasks")).ok() ?? fail Error.InvalidRequest
+            let .List{items}=x else {fail Error.InvalidRequest}
+            if items.len()>board.tasks.BATCH_MAX {fail board.tasks.Error.BatchTooLarge}
+            let tasks:Vec<board.tasks.BatchTask>=[]
+            for it in items.view_of() {tasks.push(batch_task(it)?)}
+            let made=board.tasks.create_batch(who,rid,ws,required(v,"channel")?,tasks,idem(req,v)?)?
+            w.begin_object();w.key("tasks");w.begin_array()
+            for t in made.tasks {message(mut w,board.messages.read_message(p,rid,ws,t.id)?)?}
+            w.end_array();w.end_object()
+            reply(200u16,w.finish())
+        },
+        _=>err(404u16,"not_found"),
+    }
+}

@@ -9,7 +9,7 @@ pub struct DelegatedMessage {
     pub id:str,pub channel:str,pub thread_id:str,pub root_id:Option<str>,
     pub reply_to_id:Option<str>,pub actor_id:str,pub on_behalf_of:Option<str>,
     pub text:str,pub deleted:bool,pub created_ms:i64,pub revision:i64,pub version:i64,
-    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,
+    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,pub labels:Vec<LabelView>,
 }
 @derive(std.Json)
 pub struct DelegatedPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>}
@@ -49,7 +49,7 @@ priv fn delegated_view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) ->
             if reactions.len()>=20u64 {reactions_more=true} else {reactions.push(ReactionView{emoji:r.emoji.clone(),actor_id:r.actor_id.clone()})}
         }
     }
-    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?}
+    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?}
 }
 priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     match target {
@@ -68,19 +68,21 @@ priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
         },
     }
 }
-pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,target:PostTarget,text:str,key:Option<str>,ids:Vec<str>) -> DelegatedPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,target:PostTarget,text:str,key:Option<str>,extra:Extras) -> DelegatedPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     let idem:Option<board.events.log.IdempotencyKey>=match key {
-        .Some(k)=>.Some(board.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text,ids)?}),
+        .Some(k)=>.Some(board.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text,extra)?}),
         .None=>.None,
     }
-    board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),board.interactions.mention_tokens(text)?.len()>0u64,|scope:board.db.sqlite.Scope| -> DelegatedPost {
+    board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|scope:board.db.sqlite.Scope| -> DelegatedPost {
         let ctx=board.auth.agents.revalidate(scope,v,rid)?
-        post_current(scope,ctx,target,text,idem,ids)?
+        post_current(scope,ctx,target,text,idem,extra)?
     })?
 }
 // Used by the task producer inside the same authorized writer.
-pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,text:str,idem:Option<board.events.log.IdempotencyKey>,ids:Vec<str>) -> DelegatedPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,text:str,idem:Option<board.events.log.IdempotencyKey>,extra:Extras) -> DelegatedPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let ids=extra.attachments
     validate_attachments(ids)?
+    validate_labels(extra.labels)?
     valid_text_inner(text,ids.len()>0u64)?
     if target is .Reply{parent_id,after} {
         if !valid_id(parent_id) {fail Error.InvalidRequest}
@@ -123,12 +125,11 @@ pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
             valid_text_inner(resolved.text,ids.len()>0u64)?
             board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
             if ids.len()>0u64 {link_staged(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,b,id,ids)?}
+            if extra.labels.len()>0u64 {label_posted(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,id,b.actor.actor_id,extra.labels)?}
             board.db.sqlite.put_search(scope,id,literal_terms(resolved.text)?)?
             let _=board.events.log.finish_message(scope,plan,true,event_id)?
-            if resolved.recipients.len()>0u64 {
-                let changes=board.interactions.apply_resolved(scope,find_message(scope,id)?,resolved,b.actor.actor_id)?
-                board.interactions.append_mention_events(scope,b.actor.actor_id,changes,prepared)?
-            }
+            let changes=board.interactions.apply_resolved(scope,find_message(scope,id)?,resolved,b.actor.actor_id)?
+            board.interactions.append_inbox_events(scope,b.actor.actor_id,changes)?
             DelegatedPost{message_id:id.clone(),replayed:false}
         },
     }
@@ -136,6 +137,7 @@ pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
 priv fn delegated_size(m:DelegatedMessage)->u64 {
     let n=6u64*m.text.len+1024u64
     for r in m.reactions {n+=reaction_cost(r.emoji,r.actor_id)}
+    for l in m.labels {n+=6u64*(l.key.len+l.value.len)+32u64}
     for a in m.attachments {n+=6u64*(a.id.len+a.name.len+a.media_type.len)+96u64}
     n
 }
@@ -171,11 +173,11 @@ pub fn edit_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,text:str
         let changes=board.interactions.apply_resolved(scope,find_message(scope,id)?,resolved,a.actor_id)?
         try {board.tasks.after_root_edit(scope,id,a.actor_id,a.on_behalf_of_user_id??"")?} catch {
             board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
-            board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+            board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
             _=>?,
         }
         let _=board.events.log.finish_message(scope,plan,true,event_id)?
-        board.interactions.append_mention_events(scope,a.actor_id,changes,prepared)?
+        board.interactions.append_inbox_events(scope,a.actor_id,changes)?
         delegated_change(scope,id,true)?
     })?
 }
@@ -190,7 +192,7 @@ pub fn delete_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,revisi
         let .Proceed(plan)=board.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
         try {board.tasks.before_root_delete(scope,id,a.actor_id)?} catch {
             board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
-            board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.Corrupt=>fail Error.Corrupt,
+            board.tasks.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.tasks.Error.NotFound | board.tasks.Error.AlreadyTask | board.tasks.Error.TaskClaimed | board.tasks.Error.TaskWaiting | board.tasks.Error.TaskBlocked | board.tasks.Error.TaskFinished | board.tasks.Error.TaskAssigned | board.tasks.Error.BatchTooLarge | board.tasks.Error.Corrupt=>fail Error.Corrupt,
             _=>?,
         }
         if !board.db.sqlite.tombstone_message(scope,id,r)? {fail Error.RevisionConflict}
@@ -231,7 +233,7 @@ priv fn bounded_page(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthConte
     }
     DelegatedPage{messages:result,next:.None}
 }
-pub fn channel_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:str,after:Option<str>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn channel_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<str>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 {fail Error.InvalidRequest}
     board.db.sqlite.read(board.auth.agents.verified_workspace(v),|scope:board.db.sqlite.Scope| -> DelegatedPage {
         let ctx=board.auth.agents.revalidate(scope,v,rid)?
@@ -244,7 +246,7 @@ pub fn channel_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:str,aft
             let _=delegated_allow(scope,ctx,m,"message.read")?
             board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()}
         } else {board.db.sqlite.TimelineKey{ms:-1,id:""}}
-        bounded_page(scope,ctx,board.db.sqlite.list_channel_messages(scope,ch.channel.channel_id,k,limit+1i64)?,limit)?
+        bounded_page(scope,ctx,board.db.sqlite.list_channel_messages(scope,ch.channel.channel_id,want,k,limit+1i64)?,limit)?
     })?
 }
 pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:Option<str>,limit:i64) -> DelegatedThread needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
@@ -292,60 +294,5 @@ pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<s
             next=.Some(std.json.encode(ThreadCursor{ms:row.updated_ms,id:row.message_id.clone()}))
         }
         DelegatedPage{messages,next:.None}
-    })?
-}
-
-@derive(std.Json)
-pub struct Notification {
-    pub id:str,pub root:str,pub reasons:Vec<str>,pub unread_from:Option<str>,
-    pub unread_count:i64,pub unread_task:Option<str>,pub at_ms:i64,pub version:i64,
-}
-pub struct InboxPage {pub items:Vec<Notification>,pub next:Option<str>}
-priv fn notification(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,row:board.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
-    let m=find_message(s,row.root_id)?
-    if m.deleted {fail Error.MessageNotFound}
-    let _=delegated_allow(s,ctx,m,"message.read")?
-    let t=delegated_target(s,ctx,m)?
-    t.owner_actor_id=.Some(row.actor_id.clone())
-    t.object_id=.Some(row.item_id.clone())
-    let _=board.workspaces.consume(ctx,op,t)?
-    let reasons=try {std.json.decode<Vec<str>>(row.reasons_json)?} catch {_=>fail Error.Corrupt}
-    Notification{id:row.item_id.clone(),root:row.root_id.clone(),reasons,unread_from:row.unread_from.clone(),unread_count:row.unread_count,unread_task:row.unread_task.clone(),at_ms:row.at_ms,version:row.version}
-}
-pub fn inbox_delegated(v:board.auth.agents.VerifiedAccess,rid:str,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>50 {fail Error.InvalidRequest}
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> InboxPage {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let .Some(g)=ctx.grant else {fail Error.Corrupt}
-        let t=board.workspaces.workspace_target(s)?
-        t.owner_actor_id=.Some(g.actor_id.clone())
-        let _=board.workspaces.consume(ctx,"inbox.read_self",t)?
-        let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=board.db.sqlite.delegated_inbox(s,g.id,g.actor_id,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
-        let items:Vec<Notification>=[]
-        let next:Option<str>=.None
-        for row in rows {
-            if items.len()>=limit.to_u64() {return InboxPage{items,next}}
-            items.push(notification(s,ctx,row,"inbox.read_self")?)
-            next=.Some(std.json.encode(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()}))
-        }
-        InboxPage{items,next:.None}
-    })?
-}
-pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,version:i64)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|s:board.db.sqlite.Scope| -> Notification {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let .Some(g)=ctx.grant else {fail Error.Corrupt}
-        let .Some(row)=board.db.sqlite.inbox_item(s,g.actor_id,id)? else {fail Error.MessageNotFound}
-        let current=notification(s,ctx,row,"inbox.read_self")?
-        let _=notification(s,ctx,row,"inbox.update_self")?
-        if current.version!=version {fail Error.RevisionConflict}
-        if row.unread_count==0 && row.unread_task.is_none() && row.unread_from.is_none() {return current}
-        let next=row.clone()
-        next.unread_count=0i64;next.unread_task=.None;next.unread_from=.None
-        if !board.db.sqlite.update_inbox(s,next)? {fail Error.RevisionConflict}
-        next.version+=1i64
-        let _=board.events.log.append_inbox_change(s,g.actor_id,id,next.version,g.actor_id,board.auth.trust.new_token()?)?
-        notification(s,ctx,next,"inbox.read_self")?
     })?
 }

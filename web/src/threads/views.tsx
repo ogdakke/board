@@ -1,5 +1,5 @@
 import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType,type RefObject } from "react"
-import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck } from "@pierre/icons/beta"
+import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck,IconBell,IconBellFill,IconCircleClock,IconEnvelope,IconTrash,IconX } from "@pierre/icons/beta"
 import { Dialog } from "@base-ui/react/dialog"
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge"
 import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
-import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox,type Channels } from "../lib/api"
+import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useView,type View } from "../lib/hooks"
 import { MessageBody } from "./message-body"
 import {useMentionLabels,renderMentionText} from "./mention-labels"
@@ -18,6 +18,7 @@ let editorPromise:Promise<typeof import("../editor/composer-editor")>|undefined,
 const editorLoad=()=>editorPromise??=import("../editor/composer-editor").then(m=>{LoadedEditor=m.default;return m})
 function ComposerEditor(props:EditorProps){const [Editor,setEditor]=useState<ComponentType<EditorProps>|undefined>(()=>LoadedEditor);useEffect(()=>{let active=true;editorLoad().then(m=>{if(active)setEditor(()=>m.default)}).catch(()=>{});return()=>{active=false}},[]);return Editor?<Editor {...props}/>:<div className="editor-loading" role="status">Loading editor…</div>}
 
+const MAX_FILES=10
 const Files=lazy(()=>import("./technical/files"))
 
 export type Context={api:BoardApi;actorId:string;dark:boolean;onSessionEnd:()=>void}
@@ -27,6 +28,16 @@ const previewText=(text:string)=>text.replace(/```([^\n]*)\n[\s\S]*?```/g,(_matc
 const snippet=(text:string)=>previewText(text).slice(0,200)||"(No text)"
 function titleOf(m:Message){return m.deleted?"Message deleted":(previewText(m.text.split("\n")[0]).slice(0,120)||"Attachment")}
 export function MessageTitle({message,ctx}:{message:Message;ctx:Context}){const title=titleOf(message),labels=useMentionLabels(title,ctx.api,message.channel);return <>{renderMentionText(title,labels)}</>}
+/** Toggles the reader's own follow. Repeating either request is harmless, so any failure just reads the state again. */
+function FollowButton({ctx,what,label}:{ctx:Context;what:FollowTarget;label:string}){
+  const can=ctx.api.can("follows")&&ctx.api.canWrite("follow")&&ctx.api.canWrite("unfollow")
+  const {view,accept,reload}=useView("follow:"+JSON.stringify(what),s=>can?ctx.api.following(s,what):Promise.resolve(false),ctx.onSessionEnd)
+  const action=useAction(ctx.onSessionEnd)
+  if(!can)return null
+  if(view.kind==="error"||action.error)return <Button className="toolbar-follow" variant="ghost" title="Could not change or read this follow" aria-label={"Check whether you follow "+label} onClick={()=>{action.clear();reload()}}><IconArrowsClockwise aria-hidden="true"/></Button>
+  const on=view.kind==="value"&&view.data
+  return <Button className="toolbar-follow" variant="ghost" aria-pressed={on} aria-label={"Follow "+label} title={on?"Following. News reaches your inbox.":"Follow to get news in your inbox"} disabled={view.kind!=="value"||action.busy} onClick={()=>action.run(s=>ctx.api.follow(s,what,!on),()=>accept(!on))}>{on?<IconBellFill aria-hidden="true"/>:<IconBell aria-hidden="true"/>}</Button>
+}
 export function ThreadList({items,workspace,channelContext=false,compact=false}:{items:Summary[];workspace:string;channelContext?:boolean;compact?:boolean}){
   return <ul className={"thread-list "+(compact?"compact-list":"")} aria-label={compact?"Tasks":"Threads"}>{items.map(row=>{
     const m=row.message,last=row.last??m,title=titleOf(m)
@@ -44,7 +55,10 @@ export function ThreadList({items,workspace,channelContext=false,compact=false}:
 export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,refreshCollection,onReconciled,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;refreshCollection?:(signal:AbortSignal)=>Promise<void>;onReconciled?:(fresh:Thread)=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
   const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen),[locked,setLocked]=useState(false)
   const action=useAction(ctx.onSessionEnd),reconcile=useAction(ctx.onSessionEnd)
-  const pending=useRef<{text:string;id:string;channel?:string;re?:string;after?:string}|null>(null)
+  const pending=useRef<{text:string;id:string;channel?:string;re?:string;after?:string;attachments?:string[]}|null>(null)
+  const [files,setFiles]=useState<File[]>([]),picker=useRef<HTMLInputElement>(null)
+  const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
+  const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
   const op=task?"createTask":"post"
   const can=ctx.api.canWrite(op)
@@ -55,7 +69,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   useEffect(()=>{onReplyTargetLock?.(readOnly||action.busy||reconcile.busy)},[readOnly,action.busy,reconcile.busy,onReplyTargetLock])
   useEffect(()=>{if(!readOnly&&!action.busy)pending.current=null},[replyTo])
   useEffect(()=>{if(!editing&&restore.current){trigger.current?.focus();restore.current=false}},[editing,thread])
-  function finish(){setText("");setEditing(false);pending.current=null;setLocked(false);onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
+  function finish(){setText("");setFiles([]);setEditing(false);pending.current=null;setLocked(false);onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
   function refreshBeforeRetry(){
     const body=pending.current;if(!body||reconcile.busy)return
     const wasUncertain=uncertain
@@ -74,10 +88,16 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   function submit(e?:FormEvent){
     e?.preventDefault()
     // Keyboard shortcuts and native form submission share the same gate.
-    if(!can||!text.trim()||text.length>10000||action.busy||reconcile.busy||blocked)return
+    if(!can||!filled||text.length>10000||action.busy||reconcile.busy||blocked)return
     const body=pending.current??{text,id:crypto.randomUUID(),...(thread?{re:replyTo??thread.message.id,after:thread.replies.at(-1)?.id??thread.message.id}:{channel})}
     pending.current=body
-    action.run(s=>task?ctx.api.createTask(s,body.channel!,body.text,body.id):ctx.api.post(s,body),finish)
+    action.run(async s=>{
+      if(task)return ctx.api.createTask(s,body.channel!,body.text,body.id)
+      // Sent once per draft; a retry of an uncertain post links the same uploads.
+      if(files.length&&!body.attachments){const ids:string[]=[];for(const f of files)ids.push((await ctx.api.upload(s,channel??thread!.message.channel,f)).id);body.attachments=ids}
+      try{return await ctx.api.post(s,body)}
+      catch(e){if(e instanceof ApiError&&e.code==="attachment_not_found")pending.current=null;throw e}
+    },finish)
   }
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
@@ -85,13 +105,15 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={readOnly||action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
     <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={readOnly} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={value=>{if(readOnly)return;setText(value);pending.current=null}} onSubmit={()=>submit()}/>
+    {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}><IconFile size={12} aria-hidden="true"/><span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={readOnly||action.busy} onClick={()=>{setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
     {!!action.error&&<ErrorNote error={action.error}/>}
     {!!reconcile.error&&<ErrorNote error={reconcile.error}/>}
     {locked&&!blocked&&<p className="muted text-xs">Retry sends the identical request with its original idempotency key.</p>}
     {text.length>10000&&<p role="status" className="muted text-xs">Maximum length is 10,000 characters.</p>}
     <div className="composer-footer"><div className="button-row">
+      {canAttach&&<><input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e=>{const chosen=[...(e.target.files??[])];e.target.value="";if(readOnly||action.busy||!chosen.length)return;setFiles(a=>[...a,...chosen].slice(0,MAX_FILES));pending.current=null}}/><Button variant="ghost" type="button" aria-label="Attach files" title={full?`At most ${MAX_FILES} files`:"Attach files"} disabled={readOnly||action.busy||full} onClick={()=>picker.current?.click()}><IconPaperclip aria-hidden="true"/></Button></>}
       {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);action.clear();restore.current=true;onClose?.()}} disabled={action.busy||readOnly}>Cancel</Button>}
-      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!text.trim()||text.length>10000||action.busy||reconcile.busy||blocked}>{!thread&&(action.busy?"Sending…":task?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
+      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!filled||text.length>10000||action.busy||reconcile.busy||blocked}>{!thread&&(action.busy?"Sending…":task?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
     </div></div>
     {blocked&&<Button type="button" variant="outline" disabled={reconcile.busy} onClick={refreshBeforeRetry}>Refresh before retrying</Button>}
   </form>
@@ -128,7 +150,7 @@ export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannel
   const load=useAction(ctx.onSessionEnd)
   useEffect(()=>{if(!path||view.kind!=="value"||!ctx.api.canWrite("post")||!("requestIdleCallback" in window))return;const idle=window.requestIdleCallback(()=>{void editorLoad().catch(()=>{})},{timeout:1200});return()=>window.cancelIdleCallback(idle)},[path,view.kind,ctx.api])
   useEffect(()=>{setExtra([]);setCursor(undefined)},[path,view.kind,view.kind==="value"?view.data.cursor:undefined])
-  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
+  return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}{path&&<FollowButton ctx={ctx} what={{channel:path}} label="this channel"/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
       const older=cursor===undefined?data.older:cursor
@@ -137,15 +159,20 @@ export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannel
     }}</ViewState>}
   </>
 }
+// board.* labels repeat what the page already shows, such as the task state.
+function LabelList({message}:{message:Message}){
+  const labels=Object.entries(message.labels??{}).filter(([k,v])=>!k.startsWith("board.")&&typeof v==="string").sort(([a],[b])=>a<b?-1:1)
+  return labels.length?<ul className="label-list" aria-label="Labels">{labels.map(([k,v])=><li key={k}><Badge variant="outline">{v?k+": "+v:k}</Badge></li>)}</ul>:null
+}
 function AttachmentList({message,ctx}:{message:Message;ctx:Context}){
   const [tree,setTree]=useState(false)
   const a=message.attachments
   if(!a.length)return null
   const allowed=ctx.api.can("attachment")
   const treeEligible=a.length>=2&&new Set(a.map(f=>f.name)).size===a.length&&a.every(f=>/^[^/\\\x00-\x1f]{1,160}$/.test(f.name)&&f.name!=="."&&f.name!==".."&&!f.name.endsWith("/"))
-  return <section className="attachment-section" aria-label="Attachments"><div className="section-head"><span className="muted text-sm">{a.length} {a.length===1?"attachment":"attachments"}</span>{treeEligible&&allowed&&<Button variant="ghost" type="button" onClick={()=>setTree(v=>!v)}><IconFileTree aria-hidden="true"/>{tree?"List view":"Tree view"}</Button>}</div>
+  return <div role="group" className="attachment-section" aria-label="Attachments"><div className="section-head"><span className="muted text-sm">{a.length} {a.length===1?"attachment":"attachments"}</span>{treeEligible&&allowed&&<Button variant="ghost" type="button" onClick={()=>setTree(v=>!v)}><IconFileTree aria-hidden="true"/>{tree?"List view":"Tree view"}</Button>}</div>
     {tree&&treeEligible&&allowed?<Suspense fallback={<div role="status">Loading file tree…</div>}><Files key={a.map(f=>f.id).join("|")} files={a} path={id=>ctx.api.attachmentPath(id)}/></Suspense>:<ul className="attachments">{a.map(f=><li key={f.id}>{allowed?<a download href={ctx.api.attachmentPath(f.id)} className="attachment"><IconFile aria-hidden="true"/><span><strong>{f.name}</strong><small><FileSize size={f.size}/></small></span><IconArrowRight aria-hidden="true"/></a>:<span className="attachment"><IconFile aria-hidden="true"/><span>{f.name}<small>Download unavailable</small></span></span>}</li>)}</ul>}
-  </section>
+  </div>
 }
 function ReactionBar({message:m,ctx,onChanged}:{message:Message;ctx:Context;onChanged:()=>void}){
   const action=useAction(ctx.onSessionEnd),refresh=useAction(ctx.onSessionEnd)
@@ -174,7 +201,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
     <ActorAvatar message={m}/><div className="message-content"><div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(blocked||action.busy)return;action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} readOnly={blocked} onChange={e=>{if(!blocked)setDraft(e.target.value)}}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={blocked||action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy||blocked}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
-    {!m.deleted&&<AttachmentList message={m} ctx={ctx}/>}{!m.deleted&&<ReactionBar message={m} ctx={ctx} onChanged={onChanged}/>}
+    {!m.deleted&&<LabelList message={m}/>}{!m.deleted&&<AttachmentList message={m} ctx={ctx}/>}{!m.deleted&&<ReactionBar message={m} ctx={ctx} onChanged={onChanged}/>}
     {(canEdit||canDelete||onReplyTo)&&!edit&&<div className="message-actions">{onReplyTo&&!m.deleted&&<button type="button" className="context-reply" aria-label="Reply to this message" title="Reply to this message" disabled={replyLocked} onClick={()=>onReplyTo(m.id)}><IconComment size={16} aria-hidden="true"/></button>}{canEdit&&<button type="button" disabled={blocked||action.busy} onClick={()=>setEdit(true)}>Edit</button>}{canDelete&&<button type="button" disabled={blocked||action.busy} onClick={()=>setConfirm(true)}>Delete</button>}</div>}
     {confirm&&<div className="notice" role="group" aria-label="Confirm message deletion"><div><strong>Delete this message?</strong><p>Its content will become a tombstone; replies remain.</p><div className="button-row mt-2"><Button variant="outline" disabled={blocked||action.busy} onClick={()=>setConfirm(false)}>Keep message</Button><Button variant="destructive" disabled={action.busy||blocked} onClick={()=>{if(blocked||action.busy)return;action.run(s=>ctx.api.delete(s,m.id,m.revision),()=>{setConfirm(false);onChanged()})}}>Delete message</Button></div></div></div>}
     {!!action.error&&<ErrorNote error={action.error} retry={blocked?onChanged:undefined}/>}</div>
@@ -190,7 +217,7 @@ export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:
   const {view,reload,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
   const actualChannel=view.kind==="value"?view.data.message.channel:undefined
   useEffect(()=>{if(actualChannel)onChannel?.(id,actualChannel)},[id,actualChannel,onChannel])
-  return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></header><ThreadConversation ctx={ctx} data={data} reload={reload} accept={accept}/></>}</ViewState>
+  return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><div className="button-row detail-actions"><FollowButton ctx={ctx} what={{thread:data.message.id}} label="this thread"/><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></div></header><ThreadConversation ctx={ctx} data={data} reload={reload} accept={accept}/></>}</ViewState>
 }
 export function SearchView({ctx}:{ctx:Context}){
   const [input,setInput]=useState(""),[text,setText]=useState(""),[submitted,setSubmitted]=useState(false)
@@ -201,16 +228,36 @@ export function SearchView({ctx}:{ctx:Context}){
   return <><header className="compact-view-header"><h1>Search</h1></header><form className="search-form" onSubmit={submit}><label htmlFor="search-query" className="sr-only">Search threads</label><Input id="search-query" placeholder="Search threads…" value={input} onChange={e=>setInput(e.target.value)} maxLength={1000}/><Button type="submit" disabled={!input.trim()}><IconMagnifyingGlass aria-hidden="true"/> Search</Button></form>
   {!submitted?<Empty title="Find a conversation" description="Search is limited to this workspace and authorized threads." icon={<IconMagnifyingGlass size={24} aria-hidden="true"/>}/>:<ViewState view={view} retry={reload}>{d=>{const rows=[...d.threads,...extra];const older=cursor===undefined?d.older:cursor;return <><div className="section-head"><h2>Results</h2><span className="muted">{rows.length} shown</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id}/>:<Empty title="No results" description="Try a different search term."/>}{older&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.threads(s,{text,before:older}),d=>{setExtra(x=>[...x,...d.threads]);setCursor(d.older??null)})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState>}</>
 }
+const inboxStates:[InboxState,string][]=[["all","All"],["unread","Unread"],["snoozed","Snoozed"]]
+/** Local wall-clock choices. Monday means the next one, never today. */
+export function snoozeChoices(now=new Date()):[string,Date][]{
+  const morning=(days:number)=>{const d=new Date(now);d.setDate(d.getDate()+days);d.setHours(9,0,0,0);return d}
+  return [["In 3 hours",new Date(now.getTime()+3*60*60*1000)],["Tomorrow morning",morning(1)],["Next Monday",morning((8-now.getDay())%7||7)]]
+}
 export function InboxView({ctx}:{ctx:Context}){
-  const {view,reload,accept}=useView("inbox",s=>ctx.api.inbox(s),ctx.onSessionEnd)
+  const [state,setState]=useState<InboxState>("all")
+  const {view,reload,accept}=useView("inbox:"+state,s=>ctx.api.inbox(s,state),ctx.onSessionEnd)
   const action=useAction(ctx.onSessionEnd),refreshAction=useAction(ctx.onSessionEnd)
   const blocked=requiresReview(action.error)
-  function refresh(){if(blocked)refreshAction.run(s=>ctx.api.inbox(s),fresh=>{accept(fresh);action.clear()});else reload()}
-  const [extra,setExtra]=useState<Inbox["items"]>([]),[cursor,setCursor]=useState<string|null|undefined>()
-  useEffect(()=>{setExtra([]);setCursor(undefined)},[view.kind])
-  return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} disabled={refreshAction.busy} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header><ViewState view={view} retry={refresh}>{d=>{
+  const busy=action.busy||blocked||refreshAction.busy
+  function refresh(){if(blocked)refreshAction.run(s=>ctx.api.inbox(s,state),fresh=>{accept(fresh);action.clear()});else reload()}
+  const [extra,setExtra]=useState<Inbox["items"]>([]),[cursor,setCursor]=useState<string|null|undefined>(),[snoozing,setSnoozing]=useState<string>()
+  useEffect(()=>{setExtra([]);setCursor(undefined);setSnoozing(undefined)},[view.kind,state])
+  function change(fn:(signal:AbortSignal)=>Promise<unknown>){if(!busy)action.run(fn,reload)}
+  return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} disabled={refreshAction.busy} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header>
+  <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,label])=><Button key={value} size="sm" variant={state===value?"secondary":"ghost"} aria-pressed={state===value} disabled={blocked} onClick={()=>setState(value)}>{label}</Button>)}</div>
+  <ViewState view={view} retry={refresh}>{d=>{
     const rows=[...d.items,...extra],older=cursor===undefined?d.older:cursor
-    return <><div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>{rows.length?<ul className="thread-list inbox-list">{rows.map(item=><li key={item.message??item.thread}><div className="inbox-row"><RouteLink className="thread-row" to={rootRoute(ctx.api.workspace.id,item.thread,!!item.first.task)}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={item.unread||item.unreadTask?"default":"outline"}>{item.unread||item.unreadTask?"Unread":"Read"}</Badge><Time value={item.at}/></div><strong>{titleOf(item.first)}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>{ctx.api.canWrite("markInboxItem")&&(item.unread>0||item.unreadTask)&&<Button variant="ghost" aria-label={"Mark read: "+titleOf(item.first)} disabled={action.busy||blocked||refreshAction.busy} onClick={()=>{if(blocked||action.busy||refreshAction.busy)return;action.run(s=>ctx.api.markInbox(s,item.message??item.thread),reload)}}><IconCheck aria-hidden="true"/></Button>}</div></li>)}</ul>:<Empty title="You’re caught up" description="New activity will appear here when it arrives." icon={<IconInbox size={24} aria-hidden="true"/>}/>}
-    {older&&<Button variant="outline" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.inbox(s,older),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>} {!!refreshAction.error&&<ErrorNote error={refreshAction.error}/>}</>
+    return <><div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>{rows.length?<ul className="thread-list inbox-list">{rows.map(item=>{
+      const id=item.message??item.thread,title=titleOf(item.first),unread=item.unread>0||!!item.unreadTask
+      return <li key={id}><div className="inbox-row"><RouteLink className="thread-row" to={rootRoute(ctx.api.workspace.id,item.thread,!!item.first.task)}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={unread?"default":"outline"}>{unread?"Unread":"Read"}</Badge>{item.snoozed&&<span>Snoozed until <Time value={item.snoozed}/></span>}<Time value={item.at}/></div><strong>{title}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>
+        <div className="inbox-actions">
+          {ctx.api.canWrite("markInboxItem")&&<Button variant="ghost" title={unread?"Mark read":"Mark unread"} aria-label={(unread?"Mark read: ":"Mark unread: ")+title} disabled={busy} onClick={()=>change(s=>ctx.api.markInbox(s,id,!unread))}>{unread?<IconCheck aria-hidden="true"/>:<IconEnvelope aria-hidden="true"/>}</Button>}
+          {ctx.api.canWrite("snoozeInboxItem")&&(item.snoozed?<Button variant="ghost" title="End snooze" aria-label={"End snooze: "+title} disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,null))}><IconInbox aria-hidden="true"/></Button>:<Button variant="ghost" title="Snooze" aria-label={"Snooze: "+title} aria-expanded={snoozing===id} disabled={busy} onClick={()=>setSnoozing(v=>v===id?undefined:id)}><IconCircleClock aria-hidden="true"/></Button>)}
+          {ctx.api.canWrite("removeInboxItem")&&<Button variant="ghost" title="Remove from inbox" aria-label={"Remove: "+title} disabled={busy} onClick={()=>change(s=>ctx.api.removeInbox(s,id))}><IconTrash aria-hidden="true"/></Button>}
+        </div></div>
+        {snoozing===id&&<div className="snooze-choices" role="group" aria-label={"Snooze "+title}>{snoozeChoices().map(([label,until])=><Button key={label} size="sm" variant="outline" disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,until.toISOString()))}>{label}</Button>)}</div>}
+      </li>})}</ul>:state==="all"?<Empty title="You’re caught up" description="New activity will appear here when it arrives." icon={<IconInbox size={24} aria-hidden="true"/>}/>:<Empty title={state==="unread"?"Nothing unread":"Nothing snoozed"} description="Choose All to see the rest of your inbox." icon={<IconInbox size={24} aria-hidden="true"/>}/>}
+    {older&&<Button variant="outline" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.inbox(s,state,older),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>} {!!refreshAction.error&&<ErrorNote error={refreshAction.error}/>}</>
   }}</ViewState></>
 }

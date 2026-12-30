@@ -65,11 +65,12 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
+        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
         self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
         full=self.issue_scope(h,ws,g,SCOPES)
         tools=self.rpc(full,"tools/list")["result"]["tools"]
-        self.assertEqual(len(tools),30)
+        self.assertEqual(len(tools),41)
+        self.assertIn("name: plasma",self.ok(read,"guide")["guide"])
         for t in tools:
             self.assertEqual(t["inputSchema"]["$schema"],"https://json-schema.org/draft/2020-12/schema")
             self.assertFalse(t["inputSchema"]["additionalProperties"])
@@ -202,6 +203,96 @@ class NativeTools(a5.DurableOAuth):
         self.ok(tok,"message_delete",dict(id=b,revision=2));self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(b,)),[("canceled",)])
         self.denied(tok,"message_edit",dict(id=b,text="back",revision=3),"message_deleted");self.denied(tok,"react",dict(id=b,emoji="eyes"),"message_deleted")
         self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
+    def test_follow_snooze_and_inbox_actions(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        reader=self.issue_scope(h,ws,g,["board:read","inbox:read"])
+        human=lambda path="general":self.assert_ok(self.admin("fixture_create_task",h,ws,path=path))["message_id"]
+        def listed(**args):return [(i["root"],i["reply"],i["reasons"],i["unread_count"]) for i in self.ok(tok,"inbox_list",args)["items"]]
+        # Nobody is told about a channel they do not follow.
+        quiet=human();self.assertEqual(listed(),[])
+        self.denied(reader,"follow",{"channel":"general"},"forbidden")
+        for args in ({},{"channel":"general","thread":quiet}):self.denied(tok,"follow",args,"invalid_request")
+        self.denied(tok,"follow",{"channel":"hidden"},"not_found")
+        self.assertEqual([self.ok(tok,"follow",{"channel":"general"})["changed"] for _ in range(2)],[True,False])
+        self.assertEqual([(f["kind"],f["channel"],f["thread"]) for f in self.ok(reader,"follows_list")["follows"]],[("channel","general",None)])
+        root=human();self.assertEqual([x[0] for x in listed()],[root]);self.assertIn("channel",listed()[0][2])
+        # The agent's own posts are not news to itself, but the thread is followed.
+        mine=self.ok(tok,"post",{"channel":"general","text":"mine","idempotencyKey":"mine"})["message_id"]
+        self.assertNotIn(mine,[x[0] for x in listed()])
+        self.assertIn(("thread","general",mine),[(f["kind"],f["channel"],f["thread"]) for f in self.ok(tok,"follows_list")["follows"]])
+        # Read, unread, snooze and its early end.
+        self.assertEqual(self.ok(tok,"inbox_mark",{"id":root})["item"]["unread_count"],0)
+        self.assertEqual((listed(state="unread"),[x[0] for x in listed(state="read")]),([],[root]))
+        self.assertEqual(self.ok(tok,"inbox_mark",{"id":root,"unread":True})["item"]["unread_count"],1)
+        for until in ("2001-01-01T00:00:00Z","2999-01-01T00:00:00Z","tomorrow"):self.denied(tok,"inbox_snooze",{"id":root,"until":until},"invalid_request")
+        from datetime import datetime,timedelta,timezone
+        soon=(datetime.now(timezone.utc)+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertIsNotNone(self.ok(tok,"inbox_snooze",{"id":root,"until":soon})["item"]["snoozed_until_ms"])
+        self.assertEqual((listed(),[x[0] for x in listed(state="snoozed")]),([],[root]))
+        self.assertIsNone(self.ok(tok,"inbox_unsnooze",{"id":root})["item"]["snoozed_until_ms"]);self.assertEqual([x[0] for x in listed()],[root])
+        self.sql("UPDATE inbox SET snoozed_until_ms=1 WHERE actor_id='agent-a' AND item_id=?",(root,))
+        self.assertIsNone(self.ok(tok,"inbox_list")["items"][0]["snoozed_until_ms"])
+        # Removal is final until something new or an explicit add, and never lowers the version.
+        version=self.ok(tok,"inbox_list")["items"][0]["version"]
+        self.assertTrue(self.ok(tok,"inbox_remove",{"id":root})["changed"]);self.assertEqual(listed(),[])
+        self.denied(tok,"inbox_read",{"id":root,"version":version},"not_in_inbox");self.denied(tok,"inbox_mark",{"id":root},"not_in_inbox")
+        back=self.ok(tok,"inbox_add",{"id":root})["item"];self.assertGreater(back["version"],version)
+        self.denied(tok,"inbox_add",{"id":human("hidden")},"not_found")
+        # Leaving a thread beats following its channel; a mention still gets through.
+        self.assertTrue(self.ok(tok,"unfollow",{"channel":"general"})["changed"]);self.assertFalse(self.ok(tok,"unfollow",{"channel":"general"})["changed"])
+        before=len(listed());human();self.assertEqual(len(listed()),before)
+        # Another agent's inbox is its own.
+        self.assertEqual({r[0] for r in self.sql("SELECT DISTINCT actor_id FROM inbox")},{"agent-a"})
+    def test_labels_and_filters(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES);writer=self.issue_scope(h,ws,g,["board:read","message:write"])
+        def labels(i):return {l["key"]:l["value"] for l in self.ok(tok,"thread_get",{"id":i})["root"]["labels"]}
+        mid=self.ok(tok,"post",{"channel":"general","text":"triage","idempotencyKey":"l","labels":{"status":"new","board.author.model":"x"}})["message_id"]
+        self.assertEqual(labels(mid),{"status":"new","board.author.model":"x"})
+        self.denied(tok,"post",{"channel":"general","text":"triage","idempotencyKey":"l","labels":{"status":"old"}},"duplicate_id")
+        self.denied(writer,"label",{"id":mid,"set":{"a":"b"}},"forbidden")
+        done=self.ok(tok,"label",{"id":mid,"set":{"status":"planned","area":"ui"},"unset":["board.author.model"],"if":{"status":"new","area":None}});self.assertTrue(done["changed"])
+        self.assertEqual(labels(mid),{"status":"planned","area":"ui"})
+        self.assertFalse(self.ok(tok,"label",{"id":mid,"set":{"area":"ui"}})["changed"])
+        self.denied(tok,"label",{"id":mid,"set":{"area":"api"},"if":{"status":"new"}},"label_conflict");self.assertEqual(labels(mid)["area"],"ui")
+        for bad,code in (({"board.task":"ready"},"reserved_label"),({"Bad Key":"x"},"invalid_request"),({"a":"line\nbreak"},"invalid_request")):self.denied(tok,"label",{"id":mid,"set":bad},code)
+        self.denied(tok,"label",{"id":mid,"set":{f"k{i}":"v" for i in range(63)}},"too_many_labels");self.assertEqual(len(labels(mid)),2)
+        theirs=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"];hidden=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        self.assertTrue(self.ok(tok,"label",{"id":theirs,"set":{"status":"new"}})["changed"])
+        self.denied(tok,"label",{"id":theirs,"set":{"board.author.model":"x"}},"forbidden");self.denied(tok,"label",{"id":hidden,"set":{"a":"b"}},"not_found")
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.label.changed'"),[(2,)])
+        def found(label,tool="channel_messages",**a):
+            r=self.ok(tok,tool,{"label":label,**a});return [m["id"] for m in r.get("messages",r.get("tasks"))]
+        self.assertEqual([found(x,channel="general") for x in ("status","status=new","status=new|planned","area=none")],[[mid,theirs],[theirs],[mid,theirs],[]])
+        self.assertEqual((found("status=new","tasks_list"),found("status=other","tasks_list")),([theirs],[]))
+        self.denied(tok,"tasks_list",{"label":"=x"},"invalid_request")
+        # A cursor belongs to the filter it was made with.
+        page=self.ok(tok,"channel_messages",{"channel":"general","label":"status","limit":1});self.assertIsNotNone(page["nextCursor"])
+        self.denied(tok,"channel_messages",{"channel":"general","limit":1,"cursor":page["nextCursor"]},"invalid_request")
+        self.assertIsNone(self.ok(tok,"task_claim_ready",{"label":"status=other"})["claim"])
+        self.assertEqual(self.ok(tok,"task_claim_ready",{"label":"status=new"})["claim"]["task"]["id"],theirs)
+    def test_batch_tasks_all_or_none(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        self.denied(self.issue_scope(h,ws,g,SCOPES[:-1]),"task_create_many",{"channel":"general","tasks":[{"text":"x"}],"idempotencyKey":"b"},"forbidden")
+        old=self.ok(tok,"task_create",dict(channel="general",text="old",idempotencyKey="old"))["task"]["id"]
+        plan=[{"key":"ship","text":"ship","needs":[{"key":"build"},{"key":"test"}]},{"key":"build","text":"build","labels":{"area":"ci"}},{"key":"test","text":"test","needs":[old,{"key":"build"}],"assigned":"agent-a"}]
+        args={"channel":"general","tasks":plan,"idempotencyKey":"b"};counts=lambda:tuple(self.sql(f"SELECT count(*) FROM {t}")[0][0] for t in ("messages","tasks","events","task_dependencies"))
+        before=counts()
+        a,b={"key":"a","text":"a"},{"key":"b","text":"b","needs":[{"key":"a"}]}
+        for bad,code in (([a,a],"invalid_request"),([b],"invalid_request"),([dict(a,needs=[{"key":"a"}])],"invalid_request"),([dict(a,needs=[{"key":"b"}]),b],"invalid_request"),([a,{"text":"b","needs":["missing"]}],"not_found"),([a,{"text":"b","assigned":"nobody"}],"invalid_request"),([a,{"text":" "}],"invalid_request")):
+            self.denied(tok,"task_create_many",dict(args,tasks=bad),code);self.assertEqual(counts(),before)
+        self.denied(tok,"task_create_many",dict(args,channel="hidden"),"not_found");self.assertEqual(counts(),before)
+        made=self.ok(tok,"task_create_many",args);self.assertFalse(made["replayed"]);self.assertEqual([t["state"] for t in made["tasks"]],["waiting","ready","waiting"])
+        ship,build,test=[t["id"] for t in made["tasks"]]
+        self.assertEqual(set(self.ok(tok,"task_get",{"id":ship})["task"]["needs"]),{build,test});self.assertEqual(set(self.ok(tok,"task_get",{"id":test})["task"]["needs"]),{old,build})
+        after=counts();self.assertEqual((after[0]-before[0],after[1]-before[1],after[3]-before[3]),(3,3,4))
+        again=self.ok(tok,"task_create_many",args);self.assertTrue(again["replayed"]);self.assertEqual([t["id"] for t in again["tasks"]],[ship,build,test]);self.assertEqual(counts(),after)
+        self.denied(tok,"task_create_many",dict(args,tasks=plan[1:2]),"duplicate_id")
+        self.assertEqual([t["id"] for t in self.ok(tok,"tasks_list",{"label":"area=ci"})["tasks"]],[build])
+        held=self.ok(tok,"task_claim_ready",{"label":"area=ci","lease":900,"token":"A"*43})["claim"];self.assertEqual(held["task"]["id"],build)
+        self.ok(tok,"task_release",dict(id=build,epoch=held["epoch"],token=held["token"]))
+        self.assertEqual(self.rpc(tok,"tools/call",name="board_task_create_many",arguments=dict(args,tasks=[{"text":"x"}]*101))["error"]["code"],-32602)
+        full=self.ok(tok,"task_create_many",dict(channel="general",tasks=[{"text":f"t{i}","key":str(i),**({"needs":[{"key":str(i-1)}]} if i else {})} for i in range(100)],idempotencyKey="full"));self.assertEqual(len(full["tasks"]),100)
+        self.assertEqual([t["state"] for t in full["tasks"]],["ready"]+["waiting"]*99)
     def test_actual_delegated_task_claim_proof_and_revoke(self):
         h,ws,g,ch,other=self.setup_m4()
         tok=self.issue_scope(h,ws,g,SCOPES)

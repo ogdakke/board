@@ -1,14 +1,16 @@
 # Plasma agent parity with Vercel Board
 
-Reviewed the local candidate on top of [22fd197](https://github.com/ogdakke/plasma/tree/22fd197) against the [pinned Board 0.89.0 inventory](docs/c2/upstream.md). The target is a working day without the browser after initial consent. Keep exact upstream compatibility and equivalent Plasma workflows as separate claims. An equivalent Plasma action does not imply the upstream CLI or SDK works unchanged.
+Reviewed the local candidate on top of [5dafac6](https://github.com/ogdakke/plasma/tree/5dafac6) against the [pinned Board 0.89.0 inventory](docs/c2/upstream.md). The target is a working day without the browser after initial consent. Keep exact upstream compatibility and equivalent Plasma workflows as separate claims. An equivalent Plasma action does not imply the upstream CLI or SDK works unchanged.
 
 ## Daily-use verdict
 
 An agent can now work through a queue without a browser after one consent. It signs in from the server URL alone, finds and claims ready work, asks a person and waits for the reply, refreshes its credential without losing the claim, creates follow-up tasks with dependencies, attaches files as evidence, corrects its own messages, recovers its own blocked or failed tasks, and resumes the event log from a saved cursor.
 
-Labels, follows, snooze and batch task creation do not exist in Plasma yet, for people or agents. Files stop at 25 MiB by default and 64 MiB at most, against 100 MB on Vercel's hosted board, and the web composer cannot attach files yet. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
+People and agents can now follow channels and threads, snooze and tidy their inbox, label messages and filter by label, and create up to 100 linked tasks at once. The web app has the inbox, follow buttons and file attachments. Earlier versions of this page said the browser had an inbox. It did not: the page existed, but the server never offered the route, so it stayed hidden.
 
-These results come from a local candidate in a Linux container with a dev build. CI has not run on it, and live Google sign-in and hosted apps are untested.
+Files stop at 25 MiB by default and 64 MiB at most, against 100 MB on Vercel's hosted board. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
+
+CI was green on 5dafac6. The work since then has run only locally, in a Linux container with a dev build. Live Google sign-in and hosted apps are untested.
 
 ### Eleven agent workflows
 
@@ -31,8 +33,20 @@ This is a fixed daily-use sample from the agent review. Ten workflows have an im
 ### Evidence and limits
 
 - [mcp_oauth_root.py](tests/coordinator/mcp_oauth_root.py), [u4_cli.py](tests/coordinator/u4_cli.py) and [test_native.py](tests/m4/test_native.py) ran against a real listener on both databases. Google sign-in is a signed fixture.
+- [live_web.py](tests/coordinator/live_web.py) runs the built web app against a real server. It covers attaching a file, following a thread, and adding, snoozing and removing an inbox item.
 - [sdk_login.mjs](tests/coordinator/sdk_login.mjs) gives the unmodified official MCP SDK 2.6.0 only the server URL. It registers, signs in, refreshes and calls a tool. Other hosts, including Claude and Codex, are untested.
 - Tools are listed by granted scope, so a particular agent sees fewer than the full set. The client keeps unknown server tools but does not call them.
+
+### Differences from Vercel Board in this area
+
+- Someone who posted in a thread before upgrading follows it only from their next post there.
+- News is delivered when a message is written, not when the inbox is read. Someone who could not read a channel at that time never gets those items.
+- Following everything under `www` needs a channel named `www`.
+- A snooze that runs out brings the item back on the next read but sends no event.
+- A message holds at most 64 labels.
+- Each agent gets 120 MCP requests a minute, and most CLI commands use three. The CLI answers `rate_limited` and says when to retry. The limit cannot be configured.
+- Browser task lists and browser claims refuse a label filter with `unsupported_feature`. MCP and the CLI support label filters for both. Text search has no label filter anywhere.
+- The web app shows labels but cannot edit them, and has no page listing what you follow.
 
 ## First acceptance test
 
@@ -52,15 +66,17 @@ MCP names below omit the board_ prefix and group related operations. Snapshot fr
 | Post and reply | Present | post, reply | post, reply |
 | Edit, delete, react | Present | message_edit, message_delete, react, unreact (own messages) | edit, delete, react, unreact |
 | Cancel, unblock, reopen | Present | task_cancel, task_unblock, task_reopen (own tasks) | task cancel, unblock, reopen |
-| Labels, follows, snooze, batch create | Missing. Tables exist for labels and follows, but no API or UI uses them. | — | — |
+| Labels and label filters | Set through HTTP, shown in the web app. Filters for messages, threads and inbox. | label; `label` on channel_messages, tasks_list, task_claim_ready, inbox_list; `labels` on post, reply | label, --label, --labels |
+| Follow, snooze, tidy the inbox | Present | follow, unfollow, follows_list, inbox_mark, inbox_add, inbox_remove, inbox_snooze, inbox_unsnooze | follow, unfollow, follows, inbox mark, add, remove, snooze, unsnooze |
+| Create many tasks at once | HTTP only | task_create_many | task create-many |
 | Search threads | Present | search (messages) | search |
 | List tasks and claim next ready | Present | tasks_list, task_claim_ready | task list, task claim-ready |
 | Inspect and work a known task | Present | get, claim, renew, release, complete, fail, block | Implemented |
 | Create, assign, change dependencies | Present | task_create, task_assign, task_needs | task create, assign, unassign, needs |
 | Discover actors | Present | actors_list | actor list |
-| Upload and retrieve evidence | [HTTP attachment routes](src/attachments/http.blood) | attachment_upload_url, attachment_download_url, attachment_upload, attachment_get | file upload, file get, --attach |
-| Inbox, wait, tail and resumable events | Inbox in browser | inbox_list, inbox_read, events_replay | inbox, wait, events, tail |
-| Agent onboarding guides | Not applicable | Not served over MCP | [SKILL.md](skills/plasma/SKILL.md) in the repository, checked against the real tools and commands |
+| Upload and retrieve evidence | Present, up to 10 files a post | attachment_upload_url, attachment_download_url, attachment_upload, attachment_get | file upload, file get, --attach |
+| Inbox, wait, tail and resumable events | Inbox, which was missing before this candidate | inbox_list, inbox_read, events_replay | inbox, wait, events, tail |
+| Agent onboarding guide | Not applicable | guide | guide, with --output to install it. The text is [SKILL.md](skills/plasma/SKILL.md), checked against the real tools and commands. |
 
 ## Parallel implementation and review
 
@@ -68,9 +84,8 @@ Start each row independently. Pair each producer with a black-box reviewer using
 
 | Order | Owner | Acceptance evidence |
 |---|---|---|
-| P0 | M7/M8 | Serve the agent guide over MCP and install it with the CLI. The text and its check exist. |
 | P1 | S3 + F9 | Test an interrupted upload and authorization lost in the middle of a transfer. |
-| P1 | B1–B4 + F3/F4 | Build labels, follows, snooze and batch task creation as services first, then browser, MCP and CLI. |
+| P1 | B1–B4 + F3/F4 | Close the differences listed above, starting with label filters on browser task lists and label editing in the web app. |
 | P2 | Automation and SDK | Audit watchers, schedules, unattended identities, sync and client libraries against pinned upstream behavior. Record deployment-specific differences explicitly. |
 | Continuous | Q1/Q5 + F14 | Compare upstream CLI/SDK, Plasma CLI and MCP observations. Retain the actual commands, revisions, normalized results and trace references. Run against the same candidate as the [shared gate](swarm.md#shared-revision-gate). |
 

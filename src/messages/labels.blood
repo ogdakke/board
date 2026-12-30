@@ -1,0 +1,142 @@
+namespace board.messages
+
+// Triage state anyone who may write here can set, such as status=planned.
+// board.author.* speaks for the message's author and only they set it. Every
+// other board.* key belongs to the board. No label says who set it.
+@derive(std.Json,Eq)
+pub struct LabelView {pub key:str,pub value:str}
+pub struct LabelExpect {pub key:str,pub value:Option<str>}
+pub struct LabelWrite {pub set:Vec<LabelView>,pub unset:Vec<str>,pub expect:Vec<LabelExpect>}
+// What a post carries besides its text, linked and set in the post's own write.
+pub struct Extras {pub attachments:Vec<str>,pub labels:Vec<LabelView>}
+priv const MAX_LABELS:u64=64u64
+
+pub fn valid_label_key(key:str) -> bool {
+    let bs:[u8]=key
+    if bs.len==0u64 || bs.len>64u64 || key=="constructor" || key=="prototype" {return false}
+    let first=true
+    for b in bs {
+        let plain=(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)
+        if !plain && (first || (b!=95u8 && b!=46u8 && b!=45u8)) {return false}
+        first=false
+    }
+    true
+}
+// At most 256 UTF-16 units, with no control character to break a line.
+priv fn valid_label_value(value:str) -> bool {
+    let bs:[u8]=value
+    let units=0u64
+    let last=0u8
+    for b in bs {
+        if b<32u8 || b==127u8 || (last==194u8 && b>=128u8 && b<160u8) {return false}
+        if b<128u8 || b>=192u8 {units+=if b>=240u8 {2u64} else {1u64}}
+        last=b
+    }
+    units<=256u64
+}
+// key has the label, key=value has that value, key=a|b has either.
+pub fn label_filter(text:str) -> board.db.sqlite.LabelMatch fails {Error} {
+    let bs:[u8]=text
+    let at=0u64
+    while at<bs.len && bs[at]!=61u8 {at+=1u64}
+    let key=std.text.from_utf8_slice(bs[0u64..at]) ?? fail Error.InvalidRequest
+    if !valid_label_key(key) {fail Error.InvalidRequest}
+    let values:Vec<str>=[]
+    if at<bs.len {
+        let start=at+1u64
+        for i in start..bs.len+1u64 {
+            if i<bs.len && bs[i]!=124u8 {continue}
+            let value=std.text.from_utf8_slice(bs[start..i]) ?? fail Error.InvalidRequest
+            if !valid_label_value(value) || values.len()>=16u64 {fail Error.InvalidRequest}
+            values.push(value.clone())
+            start=i+1u64
+        }
+    }
+    board.db.sqlite.LabelMatch{key:key.clone(),values}
+}
+priv fn validate_labels(set:Vec<LabelView>) fails {Error} {
+    if set.len()>MAX_LABELS {fail Error.TooManyLabels}
+    let seen:Vec<str>=[]
+    for l in set {
+        if !valid_label_key(l.key) || !valid_label_value(l.value) {fail Error.InvalidRequest}
+        for old in seen {if old==l.key {fail Error.InvalidRequest}}
+        seen.push(l.key.clone())
+    }
+}
+priv fn label_kind(key:str) -> board.auth.policy.LabelKind fails {Error} {
+    if std.text.starts_with(key,"board.author.") {return board.auth.policy.LabelKind.AuthorOnly}
+    if std.text.starts_with(key,"board.") {fail Error.ReservedLabel}
+    board.auth.policy.LabelKind.Ordinary
+}
+// The task state is told by the task itself, which also knows an ended lease.
+priv fn label_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Vec<LabelView> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let out:Vec<LabelView>=[]
+    if m.deleted {return out}
+    for l in board.db.sqlite.labels(scope,m.message_id,500i64)? {
+        if l.key!="board.task" {out.push(LabelView{key:l.key.clone(),value:l.value.clone()})}
+    }
+    out
+}
+// Labels a new post starts with. message.created covers them.
+priv fn label_posted(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target,id:str,actor:str,set:Vec<LabelView>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    for l in set {
+        let own=t.clone()
+        own.object_id=.Some(id.clone());own.owner_actor_id=.Some(actor.clone());own.label_kind=.Some(label_kind(l.key)?)
+        let _=board.workspaces.consume(ctx,"label.write",own)?
+        let _=board.db.sqlite.set_label(scope,id,l.key,l.value)?
+    }
+}
+
+// All of the change or none. expect names what labels must be now, checked in
+// the same write, so two agents cannot both take owner. True when it changed.
+pub fn write_labels(who:board.events.delivery.Access,rid:str,ws:str,id:str,w:LabelWrite) -> bool needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if !valid_id(id) || (w.set.len()==0u64 && w.unset.len()==0u64) || w.unset.len()>MAX_LABELS || w.expect.len()>16u64 {fail Error.InvalidRequest}
+    validate_labels(w.set)?
+    let keys:Vec<str>=[]
+    for l in w.set {keys.push(l.key.clone())}
+    for k in w.unset {
+        if !valid_label_key(k) {fail Error.InvalidRequest}
+        for old in keys {if old==k {fail Error.InvalidRequest}}
+        keys.push(k.clone())
+    }
+    for e in w.expect {if !valid_label_key(e.key) {fail Error.InvalidRequest}}
+    let kinds:Vec<board.auth.policy.LabelKind>=[]
+    for k in keys {kinds.push(label_kind(k)?)}
+    own_workspace(who,ws)?
+    let event_id=board.auth.trust.new_token()?
+    board.db.sqlite.write_authorized(ws,reader_locks(who),|s:board.db.sqlite.Scope| -> bool {
+        let r=reader(s,who,rid)?
+        let m=visible_message(s,r,id)?
+        let t=own_target(s,r,m)?
+        let actor=""
+        for kind in kinds {
+            t.label_kind=.Some(kind)
+            actor=board.workspaces.consume(r.ctx,"label.write",t)?.actor_id.clone()
+        }
+        if m.deleted {fail Error.MessageDeleted}
+        let now=board.db.sqlite.labels(s,id,500i64)?
+        for e in w.expect {
+            let has:Option<str>=.None
+            for l in now {if l.key==e.key {has=.Some(l.value.clone())}}
+            if has!=e.value {fail Error.LabelConflict}
+        }
+        let .Proceed(plan)=board.events.log.begin_message(s,.LabelChanged,id,.None,actor)? else {fail Error.Corrupt}
+        let changed=false
+        for l in w.set {if board.db.sqlite.set_label(s,id,l.key,l.value)? {changed=true}}
+        for k in w.unset {if board.db.sqlite.unset_label(s,id,k)? {changed=true}}
+        if changed {
+            if board.db.sqlite.labels(s,id,500i64)?.len()>MAX_LABELS {fail Error.TooManyLabels}
+            if !board.db.sqlite.touch_message(s,id,m.version)? {fail Error.Corrupt}
+        }
+        let _=board.events.log.finish_message(s,plan,changed,if changed {event_id.clone()} else {""})?
+        changed
+    })?
+}
+pub fn label_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,w:LabelWrite) -> DelegatedChange needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let changed=write_labels(.Delegated(v.clone()),rid,board.auth.agents.verified_workspace(v),id,w)?
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedChange {
+        let r=reader(s,.Delegated(v.clone()),rid)?
+        let _=visible_message(s,r,id)?
+        delegated_change(s,id,changed)?
+    })?
+}

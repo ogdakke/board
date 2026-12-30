@@ -268,6 +268,82 @@ class H1(unittest.TestCase):
         self.error(tasks+"?label=x",501,"unsupported_feature")
         self.assertEqual(self.raw(tasks+"?state=all",auth=False)["status"],401)
 
+    def test_inbox_follow_and_snooze_routes(self):
+        self.req(self.route("/channels"),{"path":"general"});self.req(self.route("/channels"),{"path":"www/site"});posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.cookies.copy(),self.csrf;owner_id=self.req("/api/session")["actor"]["id"]
+        invite=json.loads(self.raw("/api/invitations/issue",{"workspaceId":self.ws,"email":"member@example.invalid","role":"member"})["body"])["token"]
+        self.cookies={};self.csrf=None;self.csrf=self.req("/api/session")["csrf"]
+        login=self.req("/auth/google/start",{"enrollment":"invite","token":invite,"workspaceId":self.ws})
+        self.raw("/auth/google/callback?"+urlencode({"state":parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0],"code":"member"}),origin=None)
+        me=self.req("/api/session");self.csrf=me["csrf"];member=self.cookies.copy(),self.csrf
+        def as_(who):self.cookies,self.csrf=who[0].copy(),who[1]
+        def threads(query=""):return [i["thread"] for i in self.req(inbox+query)["items"]]
+        self.assertEqual(self.req(inbox),{"items":[],"unread":0,"older":None})
+        # A subtree is named by its own channel.
+        self.error(inbox+"/follow",404,"channel_not_found",{"channel":"www/"})
+        as_(owner);self.req(self.route("/channels"),{"path":"www"});as_(member)
+        self.assertEqual(self.req(inbox+"/follow",{"channel":"www/"}),{"follow":{"channel":"www/"}})
+        self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["www/"])
+        self.assertEqual(len(self.req(inbox+"/follows?channel=www%2F")["follows"]),1);self.assertEqual(self.req(inbox+"/follows?channel=www%2Fsite")["follows"],[]);self.error(inbox+"/follows?channel=www&limit=1",400,"invalid_request")
+        for body in ({},{"channel":"a","thread":"b"}):self.error(inbox+"/follow",400,"invalid_request",body)
+        self.error(inbox+"/follow",404,"channel_not_found",{"channel":"absent"})
+        as_(owner)
+        self.req(posts,{"channel":"general","text":"unseen"})
+        root=self.req(posts,{"channel":"www/site","text":"release","labels":{"kind":"news"}})["message"]
+        self.assertEqual(root["labels"],{"kind":"news"});self.assertEqual(threads(),[])
+        reply=self.req(posts,{"re":root["id"],"text":"more"})["message"]
+        as_(member)
+        page=self.req(inbox);item=page["items"][0]
+        self.assertEqual((page["unread"],len(page["items"]),item["thread"],item["message"],item["unread"],item["unreadFrom"],item["snoozed"]),(1,1,root["id"],None,2,root["id"],None))
+        self.assertEqual((item["first"]["id"],item["last"]["id"],item["reasons"]),(root["id"],reply["id"],["channel"]))
+        self.assertEqual((threads("?label=kind%3Dnews"),threads("?label=kind%3Dbug")),([root["id"]],[]))
+        self.assertEqual(self.req(inbox+"/read",{"id":root["id"]})["item"]["unread"],0)
+        self.assertEqual((threads("?unread=true"),threads("?read=true")),([],[root["id"]]))
+        self.assertEqual(self.req(inbox+"/read",{"id":reply["id"],"unread":True})["item"]["unreadFrom"],reply["id"])
+        self.error(inbox+"/snooze",400,"invalid_request",{"id":root["id"],"until":"soon"});self.error(inbox+"/snooze",400,"invalid_request",{"id":root["id"]})
+        until=self.sql("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 day')")[0][0]
+        self.assertTrue(self.req(inbox+"/snooze",{"id":root["id"],"until":until})["item"]["snoozed"].startswith(until[:19]))
+        self.assertEqual((threads(),threads("?snoozed=true"),self.req(inbox)["unread"]),([],[root["id"]],0))
+        as_(owner);self.req(posts,{"re":root["id"],"text":"wakes it"});as_(member);self.assertEqual(threads(),[root["id"]])
+        self.error(inbox+"?unread=true&read=true",400,"invalid_request");self.error(inbox+"?before=bad",400,"invalid_cursor")
+        # Leaving a thread keeps it out although its channel is followed.
+        self.assertEqual(self.req(inbox+"/unfollow",{"thread":reply["id"]}),{"unfollowed":True})
+        self.assertEqual(self.req(inbox+"/remove",{"id":root["id"]}),{"removed":True});self.assertEqual(self.req(inbox+"/remove",{"id":root["id"]}),{"removed":False})
+        self.error(inbox+"/read",404,"not_in_inbox",{"id":root["id"]})
+        as_(owner);self.req(posts,{"re":root["id"],"text":"quiet"});as_(member);self.assertEqual(threads(),[])
+        self.assertEqual(self.req(inbox,{"id":reply["id"]})["item"]["message"],reply["id"])
+        self.assertEqual(self.req(inbox)["items"][0]["last"]["id"],reply["id"])
+        # Losing the channel hides what was already in the inbox and stops news.
+        ch=self.sql("SELECT channel_id FROM channels WHERE path='www/site'")[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE channel_id=?",(ch,));self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,ch,owner_id))
+        self.assertEqual((threads(),self.req(inbox)["unread"]),([],0));self.error(inbox,404,"message_not_found",{"id":root["id"]})
+        as_(owner);self.req(posts,{"channel":"www/site","text":"private now"})
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE actor_id=?",(me["actor"]["id"],))[0][0],2)
+        self.assertEqual(self.raw(inbox,auth=False)["status"],401);self.error(inbox+"/read",403,"forbidden",{"id":root["id"]},origin="https://attacker.invalid")
+
+    def test_label_and_batch_routes(self):
+        self.req(self.route("/channels"),{"path":"general"});posts=self.route("/messages");tasks=self.route("/tasks")
+        a=self.req(posts,{"channel":"general","text":"a","labels":{"status":"new"}})["message"]["id"];b=self.req(posts,{"channel":"general","text":"b"})["message"]["id"]
+        label=posts+"/"+a+"/labels"
+        self.assertEqual(self.req(label,{"set":{"status":"done"},"if":{"status":"new"}}),{"ok":True})
+        self.error(label,409,"label_conflict",{"set":{"status":"x"},"if":{"status":"new"}});self.error(label,400,"reserved_label",{"set":{"board.task":"x"}})
+        self.error(label,400,"invalid_request",{"set":{"status":1}});self.error(posts+"/absent/labels",404,"message_not_found",{"set":{"a":"b"}})
+        self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{"status":"done"})
+        self.assertEqual([m["id"] for m in self.req(posts+"?channel=general&label=status")["messages"]],[a])
+        self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status%3Ddone"))["threads"]],[a])
+        self.error(self.route("/threads?channel=general&label=status&text=a"),501,"unsupported_feature")
+        self.assertEqual(self.req(label,{"unset":["status"]}),{"ok":True});self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{})
+        body={"channel":"general","id":"plan","tasks":[{"text":"last","needs":[{"key":"one"},b]},{"key":"one","text":"first","labels":{"area":"ci"}}]}
+        self.error(tasks+"/batch",404,"not_found",body)
+        body["tasks"][0]["needs"]=[{"key":"one"}]
+        before=self.sql("SELECT count(*) FROM messages")
+        self.error(tasks+"/batch",400,"invalid_needs",{**body,"tasks":[{"text":"x","needs":[{"key":"nope"}]}]});self.error(tasks+"/batch",400,"batch_too_large",{**body,"tasks":[{"text":"x"}]*101})
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),before)
+        made=self.req(tasks+"/batch",body)["tasks"];self.assertEqual([t["task"]["state"] for t in made],["waiting","ready"])
+        self.assertEqual((made[0]["task"]["needs"],made[1]["labels"]),([made[1]["id"]],{"area":"ci","board.task":"ready"}))
+        self.assertEqual([t["id"] for t in self.req(tasks+"/batch",body)["tasks"]],[t["id"] for t in made])
+        self.error(tasks+"/batch",409,"duplicate_id",{**body,"tasks":[{"text":"other"}]})
+
     def test_strict_scope_and_cursor(self):
         ch=self.route("/channels");posts=self.route("/messages")
         self.error(ch,401,"unauthorized",auth=False)

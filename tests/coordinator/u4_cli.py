@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
 P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
-READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url'}
+READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url'}
 import socket
-CLIENT='f0-local-fixture'
+CLIENT='f0-local-fixture';PLANNER='f0-local-planner'
 VERSION='2026-07-28'
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -86,6 +86,8 @@ def main():
    op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(payload).encode(),capture_output=True,timeout=60)
    observe('actual operator provision',op.returncode==0,exit=op.returncode)
    actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
+   op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(dict(payload,clientId=PLANNER,displayName='Fixture planner')).encode(),capture_output=True,timeout=60)
+   require(op.returncode==0,'planner provision failed');planner=json.loads(op.stdout)['actorId']
    db=root/'data/board.sqlite3'
    if a.backend=='sqlite':require(db.is_file(),'actual SQLite DB missing')
    else:require(not db.exists(),'unexpected SQLite fallback')
@@ -151,9 +153,9 @@ def main():
      s,b,_=get(down,Range='bytes=1048570-1048600');observe('resumable range across the old limit',s==206 and b==body[1048570:1048601],status=s)
      refused('download ticket used to write',put(down,b'x'),401);refused('staged file of another agent',get(dict(down,credential=credential(read_token))),404);observe('valid file, wrong ticket refused',not wrong,unexpected=list(wrong))
      fresh=ticket();return lambda:(get(down)[0],put(fresh)[0],rows())
-    def issue(scopes,tag,replay=False):
+    def issue(scopes,tag,replay=False,client=CLIENT):
      verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
-     q={'response_type':'code','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':' '.join(scopes),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
+     q={'response_type':'code','client_id':client,'redirect_uri':REDIRECT,'scope':' '.join(scopes),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
      path='/oauth/authorize?'+urlencode(q)
      s,_,_=request('GET',path);observe(tag+' consent unauthenticated denial',s==401,status=s)
      s,raw,h=browser.call(path);pg=Page();pg.feed(raw.decode());hdr={k.lower():v for k,v in h}
@@ -161,7 +163,7 @@ def main():
      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':urlencode(q),'choice':'0','decision':'approve','csrf':browser.csrf},True)
      hdr={k.lower():v for k,v in h};loc=urlsplit(hdr.get('location',''));qback=parse_qs(loc.query)
      observe(tag+' actual consent POST',s==303 and loc.hostname=='127.0.0.1' and loc.path=='/callback' and qback.get('state')==[q['state']] and qback.get('iss')==[browser.origin] and 'code' in qback,status=s)
-     code=qback['code'][0];f={'grant_type':'authorization_code','client_id':CLIENT,'redirect_uri':REDIRECT,'code':code,'code_verifier':verifier,'resource':resource}
+     code=qback['code'][0];f={'grant_type':'authorization_code','client_id':client,'redirect_uri':REDIRECT,'code':code,'code_verifier':verifier,'resource':resource}
      s,b,_=form('/oauth/token',dict(f,code_verifier=secrets.token_urlsafe(48)));observe(tag+' wrong PKCE rejected',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
      s,b,h=form('/oauth/token',f);v=json.loads(b);token=v.get('access_token');hdr={k.lower():v for k,v in h}
      observe(tag+' PKCE token issued',s==200 and bool(token) and 'no-store' in hdr.get('cache-control','') and 'set-cookie' not in hdr,status=s)
@@ -274,6 +276,26 @@ def main():
     observe('resume after checkpoint',not batch['timedOut'] and 'task.assigned' in [x['kind'] for x in batch['events']])
     item=next(i for i in cli(oauth_file,'inbox','list')['items'] if i['root']==child['id'])
     observe('mark assigned notification read',cli(oauth_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
+    # A second agent, because the server allows each one 120 requests a minute.
+    require(browser.call('/api/grants/create','POST',dict(grant_input,actorId=planner))[0]==201,'planner grant missing')
+    plan_token=issue(grant_input['scopes'],'planner',client=PLANNER);private.append(plan_token);plan_file=credential(plan_token,'planner.credential')
+    # The rest of the inbox, from a person's own posts in a followed channel.
+    person=lambda text:browser.json_call(base+'/messages','POST',{'channel':'integration','text':text})['message']['id']
+    boxed=lambda *o:[i['root'] for i in cli(plan_file,'inbox','list',*o)['items']]
+    unseen=person('before following');observe('follow a channel once',[cli(plan_file,'follow','--channel','integration')['changed'] for _ in range(2)]==[True,False] and unseen not in boxed())
+    news=person('after following');observe('followed channel reaches the inbox',news in boxed('--state','unread') and 'integration' in [f['channel'] for f in cli(plan_file,'follows')['follows'] if f['kind']=='channel'])
+    observe('mark read and unread',cli(plan_file,'inbox','mark',news,'--state','read')['item']['unread_count']==0 and cli(plan_file,'inbox','mark',news,'--state','unread')['item']['unread_count']==1)
+    later=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+3600));cli(plan_file,'inbox','snooze',news,'--until',later);hidden=news not in boxed() and news in boxed('--state','snoozed')
+    observe('snooze and return',hidden and cli(plan_file,'inbox','unsnooze',news)['item']['snoozed_until_ms'] is None and news in boxed())
+    observe('remove and add back',cli(plan_file,'inbox','remove',news)['changed'] and news not in boxed() and cli(plan_file,'inbox','add',news)['item']['root']==news)
+    observe('unfollow stops news',cli(plan_file,'unfollow','--channel','integration')['changed'] and person('after leaving') not in boxed())
+    observe('label by value and filter',cli(plan_file,'label',news,'--set','{"status":"new"}','--if','{"status":null}')['changed'] and [m['id'] for m in cli(read_file,'channel','messages','--channel','integration','--label','status=new|old')['messages']]==[news] and browser.json_call(base+'/messages/'+news,'GET')['message']['labels']=={'status':'new'})
+    cli(plan_file,'label',news,'--set','{"status":"x"}','--if','{"status":"old"}',expect=1,error='label_conflict');cli(plan_file,'label',news,'--set','{"board.task":"x"}',expect=64,error='reserved_label')
+    planfile=protected/'plan.json';planfile.write_text(json.dumps([{'text':'ship','needs':[{'key':'b'}],'labels':{'plan':'one'}},{'key':'b','text':'build','labels':{'plan':'one'}}]));many=('task','create-many','--channel','integration','--file-tasks',str(planfile),'--id','u4-plan')
+    made=cli(plan_file,*many);ids=[t['id'] for t in made['tasks']];observe('batch tasks in order with replay',[t['state'] for t in made['tasks']]==['waiting','ready'] and cli(plan_file,*many)=={'tasks':made['tasks'],'replayed':True} and cli(plan_file,'task','show',ids[0])['task']['needs']==[ids[1]])
+    plan_proof=protected/'plan-proof';got=cli(plan_file,'task','claim-ready','--label','plan=one','--proof-file',str(plan_proof));private.append(json.loads(plan_proof.read_text())['token']);cli(plan_file,'task','complete',ids[1],'--proof-file',str(plan_proof))
+    observe('claim by label, finishing readies the next',got['task']['id']==ids[1] and cli(plan_file,'task','show',ids[0])['task']['state']=='ready')
+    observe('guide served whole',cli(read_file,'guide')['guide']==(a.repo/'skills/plasma/SKILL.md').read_text())
     note=cli(oauth_file,'post','--channel','integration','--text','drfat','--id','u4-note')['message_id']
     observe('edit own message',cli(oauth_file,'edit',note,'--revision','1','--text','draft')['revision']==2 and cli(read_file,'thread','show',note)['root']['text']=='draft')
     cli(oauth_file,'edit',note,'--revision','1','--text','stale',expect=1,error='revision_conflict');cli(oauth_file,'edit',mid,'--revision','1','--text','not mine',expect=77,error='forbidden')

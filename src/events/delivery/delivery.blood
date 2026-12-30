@@ -61,12 +61,12 @@ priv fn has(xs:Vec<str>,s:str)->bool {
     false
 }
 priv fn kinds()->Vec<str> {
-    ["message.created","message.updated","message.deleted","message.reaction.changed","inbox.changed",
+    ["message.created","message.updated","message.deleted","message.reaction.changed","message.label.changed","inbox.changed",
      "task.created","task.ready","task.claimed","task.renewed","task.released","task.completed","task.failed","task.canceled","task.dependencies.changed","task.expired","task.blocked","task.unblocked","task.reopened","task.assigned"]
 }
 priv fn descriptor(k:str)->Descriptor fails {Error} {
     match k {
-        "message.created"|"message.updated"|"message.deleted"|"message.reaction.changed" => Descriptor{kind:k.clone(),subject_type:"message",read_scope:"board:read"},
+        "message.created"|"message.updated"|"message.deleted"|"message.reaction.changed"|"message.label.changed" => Descriptor{kind:k.clone(),subject_type:"message",read_scope:"board:read"},
         "inbox.changed" => Descriptor{kind:k.clone(),subject_type:"inbox",read_scope:"inbox:read"},
         "task.created"|"task.ready"|"task.claimed"|"task.renewed"|"task.released"|"task.completed"|"task.failed"|"task.canceled"|"task.dependencies.changed"|"task.expired"|"task.blocked"|"task.unblocked"|"task.reopened"|"task.assigned" => Descriptor{kind:k.clone(),subject_type:"task",read_scope:"task:read"},
         _=>fail Error.Integrity,
@@ -182,7 +182,7 @@ priv fn payload(e:board.db.sqlite.StoredEvent,d:Descriptor)->std.json.Value fail
             "message.updated"|"message.deleted"=>{
                 if !exact(v,["rootId","version","revision"])||!positive(field(v,"revision")?) {fail Error.Integrity}
             },
-            "message.reaction.changed"=>{if !exact(v,["rootId","version"]) {fail Error.Integrity}},
+            "message.reaction.changed"|"message.label.changed"=>{if !exact(v,["rootId","version"]) {fail Error.Integrity}},
             _=>fail Error.Integrity,
         }
     } else if d.subject_type=="task" {

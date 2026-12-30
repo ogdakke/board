@@ -155,11 +155,11 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } 
         assert !board.db.sqlite.set_follow(scope,"a","channel","public",false)?
         assert board.db.sqlite.set_follow(scope,"a","channel","public",true)?
         assert board.db.sqlite.follows(scope,"a","","",10)?.len()==1u64
-        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox1",root_id:"task",reply_id:.None,reasons_json:"[]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
-        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox2",root_id:"private-msg",reply_id:.None,reasons_json:"[]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
-        let page=board.db.sqlite.inbox_page(scope,"a",["public"],board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox1",root_id:"task",reply_id:.None,reasons_json:"[\"thread\"]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem { actor_id:"a",item_id:"inbox2",root_id:"private-msg",reply_id:.None,reasons_json:"[\"thread\"]",unread_from:.None,unread_count:1,unread_task:.None,snoozed_until_ms:.None,at_ms:now,version:1 })?
+        let page=board.db.sqlite.inbox_rows(scope,.Human{user_id:"alice",actor_id:"a"},"a","all",.None,board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?
         assert page.len()==1u64 && page[0].item_id=="inbox1"
-        assert board.db.sqlite.inbox_page(scope,"b",["public"],board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?.len()==0u64
+        assert board.db.sqlite.inbox_rows(scope,.Human{user_id:"alice",actor_id:"a"},"b","all",.None,board.db.sqlite.TimelineKey { ms:9223372036854775807,id:"z" },1)?.len()==0u64
         assert board.db.sqlite.list_ready(scope,"a",["public"],10)?.len()==2u64
         assert board.db.sqlite.list_visible_channels(scope,["public"],"",10)?.len()==1u64
         let page_tasks=board.db.sqlite.list_tasks(scope,["public"],board.db.sqlite.TaskFilter { state:.Some("ready"),owner:.Some("alice"),actor:.None,assigned:.None },board.db.sqlite.TimelineKey { ms:0,id:"" },10)?

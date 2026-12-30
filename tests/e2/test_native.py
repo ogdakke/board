@@ -53,7 +53,7 @@ class NativeEvents(m4.NativeTools):
         h,ws,g,ch,other,t=self.setup_e2()
         t2=self.issue_scope(h,ws,g,["board:read","events:read"])
         cat=self.assert_ok(self.reqe(ws,t,action="e2_catalog"))["oauth"]
-        self.assertEqual(len(cat),19);self.assertNotIn("message.label.changed",[d["kind"] for d in cat])
+        self.assertEqual(len(cat),20);self.assertIn("message.label.changed",[d["kind"] for d in cat])
         cp=self.page(ws,t)
         self.assertEqual(cp["events"],[])
         hidden=self.post(h,ws,"hidden","must never be delivered")

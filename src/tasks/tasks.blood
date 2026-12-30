@@ -4,7 +4,7 @@ namespace board.tasks
 // every current principal and object is resolved again in the D1 transaction.
 // No TaskView includes raw lease proof, its digest or a credential.
 @derive(Copy,Eq,Show)
-pub enum Error { InvalidRequest, InvalidNeeds, NotFound, AlreadyTask, TaskClaimed, TaskWaiting, TaskBlocked, TaskFinished, TaskAssigned, ClaimLost, Corrupt }
+pub enum Error { InvalidRequest, InvalidNeeds, NotFound, AlreadyTask, TaskClaimed, TaskWaiting, TaskBlocked, TaskFinished, TaskAssigned, ClaimLost, BatchTooLarge, Corrupt }
 
 @derive(std.Json)
 pub struct ClaimView {
@@ -271,6 +271,19 @@ priv fn task_badge(scope:board.db.sqlite.Scope,id:str,recipient:str,actor:str,ba
     }
     let _=board.events.log.append_task_inbox(scope,recipient,id,version,actor,board.auth.trust.new_token()?)?
 }
+// A task that turns ready is news to whoever follows its thread or channel.
+priv fn tell_followers(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,told:str,actor:str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    let ch=board.db.sqlite.channel(scope,m.channel_id)? ?? fail Error.Corrupt
+    let after=""
+    while true {
+        let rows=board.db.sqlite.followers(scope,m.channel_id,ch.path,m.thread_id,after,200i64)?
+        for f in rows {
+            after=f.actor_id.clone()
+            if f.actor_id!=actor && f.actor_id!=told {task_badge(scope,m.message_id,f.actor_id,actor,.Some("ready"))?}
+        }
+        if rows.len()<200u64 {break}
+    }
+}
 priv fn emit(scope:board.db.sqlite.Scope,op:board.events.log.TaskOp,id:str,actor:str,touch:bool) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
     let m=message(scope,id)?
     let t=task(scope,id)?
@@ -282,6 +295,7 @@ priv fn emit(scope:board.db.sqlite.Scope,op:board.events.log.TaskOp,id:str,actor
     } else if op==.Ready || op==.Expired {
         let recipient=t.assigned_actor_id??t.by_actor_id
         if recipient!=actor {task_badge(scope,id,recipient,actor,.Some("ready"))?}
+        if op==.Ready {tell_followers(scope,m,recipient,actor)?}
     } else if op==.Completed || op==.Failed || op==.Canceled {
         let recipient=t.assigned_actor_id??t.by_actor_id
         task_badge(scope,id,recipient,actor,.None)?
@@ -347,7 +361,7 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
                 board.db.sqlite.put_search(scope,id,board.messages.literal_terms(resolved.text)?)?
                 let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
                 let _=board.events.log.finish_message(scope,plan,true,board.auth.trust.new_token()?)?
-                board.interactions.append_mention_events(scope,ch.actor.actor_id,changes,prepared)?
+                board.interactions.append_inbox_events(scope,ch.actor.actor_id,changes)?
             },
             .Existing(_)=>{
                 let m=message(scope,id)?
@@ -779,7 +793,7 @@ pub fn project(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:s
     .Some(view(scope,ctx,m.message_id)?)
 }
 
-pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,state:str,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,state:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 || (state!="all" && state!="open" && !open(state) && state!="completed" && state!="failed" && state!="canceled") {fail Error.InvalidRequest}
     board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> TaskPage {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
@@ -787,7 +801,7 @@ pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str
         require_task_scope(ctx,"task:read",false)?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
         let cursor=after ?? TaskCursor{ms:-1,id:""}
-        let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit+1i64)?
+        let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,want,board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit+1i64)?
         let tasks:Vec<TaskView>=[]
         let next:Option<TaskCursor>=.None
         let bytes=0u64
@@ -805,7 +819,7 @@ pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str
 
 // Never choose a second task before checking the live claimant's retry
 // token. Candidate selection and the lease CAS run under one workspace lock.
-pub fn claim_ready_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,lease_ms:i64,caller_token:Option<str>) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn claim_ready_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,want:Option<board.db.sqlite.LabelMatch>,lease_ms:i64,caller_token:Option<str>) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
     let token=caller_token ?? board.auth.trust.new_token()?
     let digest=board.auth.trust.token_digest(token)?
@@ -820,7 +834,7 @@ pub fn claim_ready_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Opt
             if state=="claimed" && caller_token.is_none() {continue}
             let start=board.db.sqlite.TimelineKey{ms:-1,id:""}
             loop {
-                let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,start,100i64)?
+                let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,if state=="ready" {want} else {.None},start,100i64)?
                 for row in rows {
                     let id=row.root_message_id
                     let t=task(s,id)?
@@ -869,7 +883,7 @@ pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,channel:str,t
     board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|scope:board.db.sqlite.Scope| -> CreateResult {
         let ctx=board.auth.agents.revalidate(scope,v,rid)?
         require_task_scope(ctx,"task:read",false)?
-        let post=board.messages.post_current(scope,ctx,.Channel(channel.clone()),text,.Some(idem.clone()),[])?
+        let post=board.messages.post_current(scope,ctx,.Channel(channel.clone()),text,.Some(idem.clone()),board.messages.Extras{attachments:[],labels:[]})?
         let id=post.message_id
         let m=message(scope,id)?
         let a=board.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?

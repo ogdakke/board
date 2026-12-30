@@ -69,7 +69,8 @@ class NativeMentions(fixture.NativeMessages):
         self.assertEqual(self.sql("SELECT message_id,actor_id FROM mentions"),[(first,member["actor"])])
         self.assertEqual(self.sql("SELECT actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,version FROM inbox"),
                          [(member["actor"],first,first,None,'["mention"]',first,1,1)])
-        self.assertEqual(self.sql("SELECT actor_id,target_type,excluded FROM follows"),[(member["actor"],"thread",0)])
+        # The author follows the thread too, without hearing of their own post.
+        self.assertEqual(set(self.sql("SELECT actor_id,target_type,excluded FROM follows")),{(member["actor"],"thread",0),(owner["actor"],"thread",0)})
         rows=self.sql("SELECT kind,subject_type,subject_id,actor_id,policy_ref,data_json FROM events ORDER BY seq")
         self.assertEqual([r[0] for r in rows],["message.created","inbox.changed"])
         self.assertEqual(rows[1],("inbox.changed","inbox",first,owner["actor"],member["actor"],'{"version":1}'))
@@ -115,6 +116,26 @@ class NativeMentions(fixture.NativeMessages):
         self.assert_error(self.post(owner,ws,text=" @unknown"*129),"TOO_MANY_MENTIONS")
         self.assertEqual(self.event_count(),before+1)
 
+    def test_followers_hear_once_and_only_what_they_may_read(self):
+        owner,member,ws,ch,_=self.board()
+        reasons=lambda who:[json.loads(r[0]) for r in self.sql("SELECT reasons_json FROM inbox WHERE actor_id=? ORDER BY at_ms",(who["actor"],))]
+        root=self.assert_ok(self.post(owner,ws,text="root"))["message_id"]
+        self.assertEqual(reasons(member),[])
+        self.assert_ok(self.req("reply",member,ws,id=root,text="I am in"))
+        self.assertEqual(reasons(owner),[["thread"]])
+        # A mention of someone who also follows is one item change with both reasons kept.
+        before=self.event_count();self.assert_ok(self.req("reply",owner,ws,id=root,text="thanks @bob"))
+        self.assertEqual(reasons(member),[["mention","thread"]]);self.assertEqual(self.event_count(),before+3)
+        self.assert_ok(self.req("reply",owner,ws,id=root,text="and more"))
+        self.assertEqual(self.sql("SELECT unread_count FROM inbox WHERE actor_id=?",(member["actor"],)),[(2,)])
+        # Without access nothing new arrives; without membership neither.
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(ws,ch));self.sql("INSERT INTO channel_access VALUES(?,?,?)",(ws,ch,owner["actor"]))
+        self.assert_ok(self.req("reply",owner,ws,id=root,text="hidden"))
+        self.assertEqual(self.sql("SELECT unread_count FROM inbox WHERE actor_id=?",(member["actor"],)),[(2,)])
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(ws,ch,member["actor"]));self.sql("UPDATE memberships SET active=0 WHERE user_id=?",(member["user"],))
+        self.assert_ok(self.req("reply",owner,ws,id=root,text="gone"))
+        self.assertEqual(self.sql("SELECT unread_count FROM inbox WHERE actor_id=?",(member["actor"],)),[(2,)])
+
     def test_inbox_event_failure_rolls_back_whole_post(self):
         owner,member,ws,ch,_=self.board()
         self.sql("CREATE TRIGGER mention_abort BEFORE INSERT ON events WHEN NEW.kind='inbox.changed' BEGIN SELECT RAISE(ABORT,'fixture'); END")
@@ -142,6 +163,7 @@ if __name__=="__main__":
         "test_exact_channel_actor_autocomplete",
         "test_settle_mentions_inbox_and_retry",
         "test_ambiguity_hidden_and_no_code_notifications",
+        "test_followers_hear_once_and_only_what_they_may_read",
         "test_inbox_event_failure_rolls_back_whole_post",
     ))
     result=unittest.TextTestRunner(verbosity=2).run(suite)

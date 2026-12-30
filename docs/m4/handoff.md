@@ -86,8 +86,23 @@ server.request_timeout_seconds, 30 by default. That needs about 7 Mbit/s for
 25 MiB. Raise it for slower links, and allow the same size and time in any
 reverse proxy.
 
-Not implemented: labels, follows, snooze, batch create, streams, MCP resources
-and MCP-served skills.
+- inbox mark, add, remove, snooze, unsnooze, follow, unfollow and follows_list,
+  all under inbox:write or inbox:read. They reach only the agent's own inbox.
+  A removed item stays stored without reasons, so its version keeps rising.
+- label, under interaction:write, on any message the agent may see. Set, unset
+  and the `if` check happen in one transaction. Keys under board. are refused
+  except board.author.*, which only the message's author sets.
+- label filters (`key`, `key=value`, `key=a|b`) on channel messages, tasks,
+  claim-ready and the inbox. A cursor is bound to the filter that made it.
+- task_create_many, up to 100 tasks in one transaction. A task can wait for
+  another in the same call by its key. Events are written after every task is
+  stored, and the idempotency key covers the whole call.
+- guide, the text of skills/plasma/SKILL.md. Blood cannot embed a file, so
+  `node skills/build.mjs` writes it to src/mcp/guide/guide.blood. A test fails
+  when the two differ.
+
+Not implemented: streams and MCP resources. The guide is a tool, not an MCP
+skill or resource, because more hosts can call tools.
 
 ## Native proof
 

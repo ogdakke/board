@@ -54,13 +54,53 @@ pub fn inbox_item(scope:Scope,actor:str,id:str) -> Option<InboxItem> needs { sql
     one<InboxItem>(scope,sql"SELECT actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version FROM inbox WHERE workspace_id=$ws AND actor_id=$actor AND item_id=$id")?
 }
 
-pub fn inbox_page(scope:Scope,actor:str,allowed_channels:Vec<str>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs { sql.Db } fails { sql.Error,Error } {
+// Has the label at all, or one of these values for it.
+pub struct LabelMatch {pub key:str,pub values:Vec<str>}
+priv fn labeled(scope:Scope,message:sql.Query,want:Option<LabelMatch>) -> sql.Query {
+    let .Some(w)=want else {return sql"1=1"}
+    let ws=scope.workspace_id
+    if w.values.len()==0u64 {return sql"EXISTS (SELECT 1 FROM labels l WHERE l.workspace_id=$ws AND l.message_id=$message AND l.key=${w.key})"}
+    sql"EXISTS (SELECT 1 FROM labels l WHERE l.workspace_id=$ws AND l.message_id=$message AND l.key=${w.key} AND l.value IN ${sql.list(w.values)})"
+}
+
+// Whose channel access bounds a projection. A person's own membership and
+// ACL, or one live grant. The caller has revalidated either in this Scope.
+pub enum Viewer {Human{user_id:str,actor_id:str},Grant(str)}
+priv fn viewer_channels(scope:Scope,who:Viewer) -> sql.Query needs {sql.Db} {
+    let ws=scope.workspace_id
+    match who {
+        .Human{user_id,actor_id}=>sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$actor_id AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=va.actor_id WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)",
+        .Grant(grant)=>grant_channels(scope,grant,""),
+    }
+}
+
+// A removed item keeps its row with no reasons, so its version still rises
+// when something new brings it back. No reader is shown one.
+pub fn inbox_removed(item:InboxItem) -> bool {item.reasons_json=="[]"}
+
+// state is all, unread, read or snoozed. Only snoozed shows a live snooze.
+// An ended snooze puts its item back at the time it ended.
+pub fn inbox_rows(scope:Scope,who:Viewer,actor:str,state:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
-    if allowed_channels.len()==0u64 { return [] }
-    if allowed_channels.len()>500u64 { fail Error.InvalidInput }
+    if state!="all" && state!="unread" && state!="read" && state!="snoozed" {fail Error.InvalidInput}
     let ws=scope.workspace_id
     let now=scope.now_ms
-    select<InboxItem>(scope,sql"SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.at_ms,i.version FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND m.channel_id IN ${sql.list(allowed_channels)} AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now) AND (i.at_ms<${before.ms} OR (i.at_ms=${before.ms} AND i.item_id<${before.id})) ORDER BY i.at_ms DESC,i.item_id DESC LIMIT $limit")?
+    select<InboxItem>(scope,sql"SELECT q.actor_id,q.item_id,q.root_id,q.reply_id,q.reasons_json,q.unread_from,q.unread_count,q.unread_task,q.snoozed_until_ms,q.at_ms,q.version FROM (SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.version,CASE WHEN i.snoozed_until_ms<=$now AND i.snoozed_until_ms>i.at_ms THEN i.snoozed_until_ms ELSE i.at_ms END AS at_ms FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id CROSS JOIN (SELECT CAST($state AS TEXT) AS st) f WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(scope,who)}) AND ((f.st='snoozed' AND i.snoozed_until_ms>$now) OR (f.st<>'snoozed' AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now))) AND (f.st='all' OR f.st='snoozed' OR (f.st='unread' AND (i.unread_count>0 OR i.unread_task IS NOT NULL)) OR (f.st='read' AND i.unread_count=0 AND i.unread_task IS NULL)) AND ${labeled(scope,sql"i.root_id",want)}) q WHERE q.at_ms<${before.ms} OR (q.at_ms=${before.ms} AND q.item_id<${before.id}) ORDER BY q.at_ms DESC,q.item_id DESC LIMIT $limit")?
+}
+
+pub fn inbox_unread(scope:Scope,who:Viewer,actor:str) -> i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND (i.unread_count>0 OR i.unread_task IS NOT NULL) AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now) AND m.channel_id IN (${viewer_channels(scope,who)})")?
+}
+
+// What others wrote in one thread from an exact place on, both ends stable.
+@derive(sql.Row)
+pub struct ThreadUnread {pub message_id:str,pub total:i64}
+pub fn thread_unread(scope:Scope,thread_id:str,reader:str,from:TimelineKey,inclusive:bool) -> Option<ThreadUnread> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let edge=if inclusive {1i64} else {0i64}
+    one<ThreadUnread>(scope,sql"SELECT message_id,COUNT(*) OVER() AS total FROM messages WHERE workspace_id=$ws AND thread_id=$thread_id AND actor_id<>$reader AND deleted=${db_bool(false)} AND (created_ms>${from.ms} OR (created_ms=${from.ms} AND (message_id>${from.id} OR ($edge=1 AND message_id=${from.id})))) ORDER BY created_ms,message_id LIMIT 1")?
 }
 
 pub fn insert_inbox(scope:Scope,item:InboxItem) needs { sql.Db } fails { sql.Error,Error } {
@@ -92,6 +132,11 @@ pub fn follows(scope:Scope,actor:str,after_type:str,after_id:str,limit:i64) -> V
     select<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND (target_type>$after_type OR (target_type=$after_type AND target_id>$after_id)) ORDER BY target_type,target_id LIMIT $limit")?
 }
 
+pub fn follow(scope:Scope,actor:str,target_type:str,target_id:str) -> Option<Follow> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?
+}
+
 pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:bool) -> bool needs { sql.Db } fails { sql.Error,Error } {
     // Use fixed scoped targets, never arbitrary cross-workspace references.
     if target_type=="channel" || target_type=="subtree" {
@@ -103,6 +148,26 @@ pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:b
     let ws=scope.workspace_id
     let now=scope.now_ms
     execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms WHERE follows.excluded<>excluded.excluded")?==1
+}
+
+// Who one new message reaches by a follow, and which follow it was. A reader
+// who left the thread is out, whatever channel they follow covers it. Driven
+// from the workspace's people and granted agents, so each lookup is a key read.
+@derive(sql.Row)
+pub struct Follower {pub actor_id:str,pub by_thread:i64,pub by_channel:i64}
+pub fn followers(scope:Scope,channel_id:str,path:str,thread_id:str,after:str,limit:i64) -> Vec<Follower> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<Follower>(scope,sql"SELECT q.actor_id,q.by_thread,q.by_channel FROM (SELECT p.actor_id,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(false)}) AS BIGINT) AS by_thread,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='channel' AND f.target_id=$channel_id AND f.excluded=${db_bool(false)})+(SELECT count(*) FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=f.target_id CROSS JOIN (SELECT CAST($path AS TEXT) AS path) here WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='subtree' AND f.excluded=${db_bool(false)} AND (here.path=c.path OR substr(here.path,1,length(c.path)+1)=c.path||'/')) AS BIGINT) AS by_channel,(SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(true)}) AS gone FROM (SELECT a.actor_id FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} UNION SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL) p WHERE p.actor_id>$after) q WHERE q.gone=0 AND (q.by_thread>0 OR q.by_channel>0) ORDER BY q.actor_id LIMIT $limit")?
+}
+
+// An actor's own follows, last followed first. A thread they left is not one.
+@derive(sql.Row)
+pub struct FollowRow {pub key:str,pub kind:str,pub path:str,pub root_id:str,pub followed_ms:i64}
+pub fn follow_page(scope:Scope,who:Viewer,actor:str,before:TimelineKey,limit:i64) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<FollowRow>(scope,sql"SELECT q.key,q.kind,q.path,q.root_id,q.followed_ms FROM (SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,COALESCE(m.message_id,'') AS root_id,f.followed_ms FROM follows f LEFT JOIN messages m ON m.workspace_id=f.workspace_id AND f.target_type='thread' AND m.thread_id=f.target_id AND m.root_id IS NULL JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=COALESCE(m.channel_id,f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND (m.message_id IS NULL OR m.deleted=${db_bool(false)}) AND c.channel_id IN (${viewer_channels(scope,who)})) q WHERE q.followed_ms<${before.ms} OR (q.followed_ms=${before.ms} AND q.key<${before.id}) ORDER BY q.followed_ms DESC,q.key DESC LIMIT $limit")?
 }
 
 pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> bool needs { sql.Db } fails { sql.Error } {

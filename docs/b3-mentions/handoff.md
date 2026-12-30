@@ -78,6 +78,11 @@ B2 creator/edit author is A2/A3 verified. In D1 writer:
 - Exact self mention may persist relation but doesn't produce inbox event.
   Read-only actor-list calls do not create mention state.
 
+Update: follows, snooze and inbox management now exist. A new message reaches
+everyone who follows its thread or channel, in the same transaction as the
+post. See `src/messages/inbox.blood` and docs/h1/inbox.md. The paragraph below
+describes the first version.
+
 C8 recipient-only producer is local and **not exposed in a catalog/event
 feed** until E2 implements exact recipient AND current channel visibility and
 proves replay/live isolation. Full inbox read/mark/snooze/follow management and

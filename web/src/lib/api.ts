@@ -14,10 +14,12 @@ export type Channels = {channels:{path:string;id?:string;name?:string}[];next?:s
 export type Threads = {threads:Summary[];cursor?:string;older?:string|null;scanned?:number}
 export type Thread = {message:Message;replies:Message[];cursor?:string}
 export type Tasks = {tasks:Summary[];cursor?:string}
-export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];at?:string}[];unread:number;older?:string|null}
+export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];snoozed?:string|null;at?:string}[];unread:number;older?:string|null}
+export type InboxState = "all"|"unread"|"snoozed"
+export type FollowTarget = {channel:string}|{thread:string}
 export type ClaimProof = {epoch:number;token:string;until:string}
 export class ApiError extends Error {
-  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"unknownCommit", public code?:string) { super(kind) }
+  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string) { super(kind) }
 }
 const states = new Set<TaskState>(["waiting","ready","claimed","blocked","completed","failed","canceled"])
 const obj = (x:unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x)
@@ -49,6 +51,11 @@ function parseSession(x:unknown):Session {
   if (new Set(workspaces.map(w=>w.id)).size !== workspaces.length || new Set(workspaces.map(w=>w.apiBase)).size !== workspaces.length) return bad()
   return {state:"signedIn",actor,workspaces,csrf:x.csrf as string|undefined,signOutUrl:x.signOutUrl===undefined?undefined:localPath(x.signOutUrl)}
 }
+async function refused(r:Response,otherwise:"unknownCommit"|"unavailable"):Promise<ApiError> {
+  let code:string|undefined
+  try {const x:unknown=await r.json(); if(obj(x)&&obj(x.error)&&str(x.error.code)&&/^[a-z_]{1,60}$/.test(x.error.code)) code=x.error.code}catch{}
+  return new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===413?"tooLarge":r.status===501?"unsupported":otherwise,code)
+}
 async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:string):Promise<unknown> {
   const post=body!==undefined
   if (post && !csrf) throw new ApiError("unsupported")
@@ -58,11 +65,7 @@ async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:str
   try { r=await fetch(localPath(path),{method:post?"POST":"GET", credentials:"same-origin",cache:"no-store",redirect:"error",signal,headers,body:post?JSON.stringify(body):undefined}) }
   catch(e) { if(signal.aborted) throw e; throw new ApiError(post?"unknownCommit":"unavailable") }
   // Response errors never surface arbitrary upstream text.
-  if(!r.ok) {
-    let code:string|undefined
-    try {const x:unknown=await r.json(); if(obj(x)&&obj(x.error)&&str(x.error.code)&&/^[a-z_]{1,60}$/.test(x.error.code)) code=x.error.code}catch{}
-    throw new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===501?"unsupported":post?"unknownCommit":"unavailable",code)
-  }
+  if(!r.ok) throw await refused(r,post?"unknownCommit":"unavailable")
   if(r.status===204) return null
   if(!r.headers.get("content-type")?.includes("application/json")) throw new ApiError(post?"unknownCommit":"unavailable")
   try{return await r.json()}catch{throw new ApiError(post?"unknownCommit":"unavailable")}
@@ -146,7 +149,7 @@ export class BoardApi {
   async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({...opts,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
   async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined}}
   async tasks(signal:AbortSignal,state:string,after?:string):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state,after,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
-  async inbox(signal:AbortSignal,before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  async inbox(signal:AbortSignal,state:InboxState="all",before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
   async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
     const r=await this.call("actors","/actors"+query({channel,prefix,id,limit:20}),signal)
     if(!obj(r)||!Array.isArray(r.actors))return bad()
@@ -163,7 +166,22 @@ export class BoardApi {
   post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[]}){return this.call("post","/messages",signal,body)}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
-  markInbox(signal:AbortSignal,id:string){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread:false})}
+  markInbox(signal:AbortSignal,id:string,unread=false){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread})}
+  snoozeInbox(signal:AbortSignal,id:string,until:string|null){return this.call("snoozeInboxItem","/me/inbox/snooze",signal,{id,until})}
+  removeInbox(signal:AbortSignal,id:string){return this.call("removeInboxItem","/me/inbox/remove",signal,{id})}
+  async following(signal:AbortSignal,what:FollowTarget):Promise<boolean>{return list(await this.call("follows","/me/inbox/follows"+query(what),signal),"follows",x=>obj(x)?x:bad()).list.length>0}
+  follow(signal:AbortSignal,what:FollowTarget,on:boolean){const op=on?"follow":"unfollow";return this.call(op,"/me/inbox/"+op,signal,what)}
+  /** Sends one file's bytes. Until a post links it, it is private and expires, so a failed upload is safe to repeat. */
+  async upload(signal:AbortSignal,channel:string,file:File):Promise<Attachment>{
+    if(!this.canWrite("uploadAttachment"))throw new ApiError("unsupported")
+    let r:Response
+    try{r=await fetch(localPath(this.workspace.apiBase+"/attachments"),{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal,body:file,headers:{Accept:"application/json","Content-Type":file.type||"application/octet-stream","X-Board-CSRF":this.csrf!,"X-Board-Channel":encodeURIComponent(channel),"X-Board-Filename":encodeURIComponent(file.name)}})}
+    catch(e){if(signal.aborted)throw e;throw new ApiError("unavailable")}
+    if(!r.ok)throw await refused(r,"unavailable")
+    let x:unknown;try{x=await r.json()}catch{return bad()}
+    if(!obj(x)||!nonempty(x.id)||!str(x.name)||!str(x.type)||x.size!==file.size)return bad()
+    return x as Attachment
+  }
   async claim(signal:AbortSignal,id:string):Promise<ClaimProof>{const r=await this.call("claimTask","/tasks/"+idPath(id)+"/claim",signal,{});if(!obj(r)||!obj(r.claim)||!integer(r.claim.epoch)||!nonempty(r.claim.token)||!str(r.claim.until)||!Number.isFinite(Date.parse(r.claim.until)))throw new ApiError("unknownCommit");return r.claim as ClaimProof}
   async renew(signal:AbortSignal,id:string,proof:ClaimProof,actor:string):Promise<ClaimProof>{
     const r=await this.taskAction(signal,id,"renewTask",proof)
@@ -187,6 +205,7 @@ export function explain(error:unknown):string {
     case "denied":return "You do not have permission for this operation."
     case "missing":return "Not found or no longer available."
     case "conflict":return "This item changed. Refresh and review it before trying again."
+    case "tooLarge":return "This is larger than the connected Plasma allows."
     case "invalid":return "The server rejected the input. Check your entry."
     case "unknownCommit":return "The result is uncertain. Refresh and inspect the current state before sending again."
     default:return "Plasma could not respond. Check the connection and try again."

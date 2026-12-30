@@ -10,10 +10,7 @@ pub struct MentionToken {
     pub value:str,
 }
 
-pub struct PreparedMentions {
-    pub tokens:Vec<MentionToken>,
-    pub event_ids:Vec<str>,
-}
+pub struct PreparedMentions {pub tokens:Vec<MentionToken>}
 
 pub struct ResolvedMentions {
     pub text:str,
@@ -119,14 +116,8 @@ pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {MentionError} {
     tokens
 }
 
-// Prepare bounded random event IDs before entering the SQL callback. IDs are
-// consumed only for new authorized recipients after transaction state changes.
-pub fn prepare_mentions(text:str) -> PreparedMentions needs {board.auth.trust.Native} fails {MentionError,board.auth.trust.Error} {
-    let tokens=mention_tokens(text)?
-    let event_ids:Vec<str>=[]
-    let count=if tokens.len()>50u64 {50u64} else {tokens.len()}
-    for i in 0u64..count {event_ids.push(board.auth.trust.new_token()?)}
-    PreparedMentions{tokens:tokens,event_ids:event_ids}
+pub fn prepare_mentions(text:str) -> PreparedMentions fails {MentionError} {
+    PreparedMentions{tokens:mention_tokens(text)?}
 }
 
 priv fn has_actor(ids:Vec<str>,id:str) -> bool {
@@ -181,26 +172,21 @@ pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepar
     ResolvedMentions{text:result,recipients:recipients,unresolved}
 }
 
-// New mention in a thread: add historical mention reason, clear snooze,
-// increment unread for this newly mentioned message and resume follow.
-// One inbox item per recipient+root. Existing read/unread state preserved
-// except new notification. Removed textual mentions do not retract past
-// delivered notifications; relation is still removed to avoid search leaks.
-priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:str) -> InboxChange needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
+// One message reaches one reader's item for its thread: count it unread, add
+// why it arrived and end a snooze. One item per recipient and root. Removing
+// a mention from the text later does not take back what was delivered.
+priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:str,why:Vec<str>) -> InboxChange needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
     let root=(m.root_id??m.message_id).clone()
     let now=board.db.sqlite.clock_ms(scope)
     let at=if m.created_ms>now {m.created_ms} else {now}
-    let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false)?
     let version=1i64
     if board.db.sqlite.inbox_item(scope,recipient,root)? is .Some(item) {
         if item.root_id!=root || item.reply_id is .Some(_) || item.unread_count<0 || item.unread_count==9223372036854775807 || item.version>=9223372036854775807 {fail MentionError.Corrupt}
         let reasons=try {std.json.decode<Vec<str>>(item.reasons_json)?} catch {_=>fail MentionError.Corrupt}
-        let has=false
         for reason in reasons {
-            if reason=="mention" {has=true}
-            else if reason!="task" && reason!="channel" && reason!="thread" && reason!="added" {fail MentionError.Corrupt}
+            if reason!="mention" && reason!="task" && reason!="channel" && reason!="thread" && reason!="added" {fail MentionError.Corrupt}
         }
-        if !has {reasons.push("mention")}
+        for reason in why {if !has_actor(reasons,reason) {reasons.push(reason.clone())}}
         if item.unread_count==0 {item.unread_from=.Some(m.message_id.clone())}
         else if item.unread_from is .None {fail MentionError.Corrupt}
         item.unread_count+=1
@@ -212,11 +198,24 @@ priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:s
     } else {
         board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem {
             actor_id:recipient.clone(),item_id:root.clone(),root_id:root.clone(),reply_id:.None,
-            reasons_json:"[\"mention\"]",unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
+            reasons_json:std.json.encode(why),unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
             snoozed_until_ms:.None,at_ms:at,version:1,
         })?
     }
     InboxChange{recipient:recipient.clone(),item_id:root,version:version}
+}
+
+// Writing in a thread follows it and reads the writer's own item for it.
+priv fn author_posted(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Option<InboxChange> needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
+    let _=board.db.sqlite.set_follow(scope,m.actor_id,"thread",m.thread_id,false)?
+    let root=(m.root_id??m.message_id).clone()
+    let .Some(item)=board.db.sqlite.inbox_item(scope,m.actor_id,root)? else {return .None}
+    if item.unread_count==0 && item.unread_task.is_none() {return .None}
+    // An item its reader can no longer be shown stays as it is.
+    if !board.auth.agents.inbox_recipient(scope,m.channel_id,m.actor_id)? {return .None}
+    item.unread_count=0;item.unread_from=.None;item.unread_task=.None
+    if !board.db.sqlite.update_inbox(scope,item)? {fail MentionError.Corrupt}
+    .Some(InboxChange{recipient:m.actor_id.clone(),item_id:root,version:item.version+1})
 }
 
 // Called after the actual message insert/update, before finish_message. A3
@@ -224,12 +223,11 @@ priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:s
 // Return the newly changed recipient inboxes for event emission after message
 // event, within the same SQL transaction. No arbitrary recipient parameter.
 pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,id:str,resolved:ResolvedMentions) -> Vec<InboxChange> needs {sql.Db} fails {MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let changes:Vec<InboxChange>=[]
     let .Some(m)=board.db.sqlite.message(scope,id)? else {fail MentionError.Corrupt}
     if m.deleted {fail MentionError.Corrupt}
     let old=board.db.sqlite.mentions_for_message(scope,id,51i64)?
     if old.len()>50u64 {fail MentionError.Corrupt}
-    if old.len()==0u64 && resolved.recipients.len()==0u64 {return changes}
+    if old.len()==0u64 && resolved.recipients.len()==0u64 {return apply_resolved(scope,m,resolved,m.actor_id)?}
     let ctx=board.workspaces.browser_context(scope,p,request_id)?
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail MentionError.Corrupt}
     let t=board.workspaces.channel_target(scope,ctx,ch)?
@@ -238,9 +236,13 @@ pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     let a=board.workspaces.consume(ctx,"mention.write",t)?
     apply_resolved(scope,m,resolved,a.actor_id)?
 }
+// Everyone a written message reaches. A new one also reaches those who follow
+// its thread or channel, except its author. An edit reaches only people it
+// newly mentions. Each recipient must still be able to read the channel.
 pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,resolved:ResolvedMentions,actor:str)->Vec<InboxChange> needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
     let changes:Vec<InboxChange>=[]
     let id=m.message_id
+    let posted=m.revision==1i64
     let old=board.db.sqlite.mentions_for_message(scope,id,51i64)?
     if old.len()>50u64 {fail MentionError.Corrupt}
     for item in old {
@@ -248,23 +250,45 @@ pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,reso
             if !board.db.sqlite.remove_mention(scope,id,item.actor_id)? {fail MentionError.Corrupt}
         }
     }
-    if resolved.recipients.len()>0u64 {board.db.sqlite.require_global_identity_stability(scope)?}
+    if posted || resolved.recipients.len()>0u64 {board.db.sqlite.require_global_identity_stability(scope)?}
+    // Work out followers first: a mention below starts a follow of its own.
+    let path=if posted {(board.db.sqlite.channel(scope,m.channel_id)? ?? fail MentionError.Corrupt).path.clone()} else {""}
+    let mentioned:Vec<str>=[]
     for recipient in resolved.recipients {
         // Recheck exact recipient visibility under the same authoritative
         // writer lock (no caller-fabricated target or cross-tenant relation).
         if !board.auth.agents.inbox_recipient(scope,m.channel_id,recipient)? {fail MentionError.Corrupt}
-        if board.db.sqlite.add_mention(scope,id,recipient)? {
-            if recipient!=actor {changes.push(notify(scope,m,recipient)?)}
-        }
+        if board.db.sqlite.add_mention(scope,id,recipient)? && recipient!=actor {mentioned.push(recipient.clone())}
     }
+    let following:Vec<str>=[]
+    let after=""
+    while posted {
+        let rows=board.db.sqlite.followers(scope,m.channel_id,path,m.thread_id,after,200i64)?
+        for f in rows {
+            after=f.actor_id.clone()
+            if f.actor_id==actor {continue}
+            let named=has_actor(mentioned,f.actor_id)
+            // Someone who lost access keeps the follow but is told nothing.
+            if !named && !board.auth.agents.inbox_recipient(scope,m.channel_id,f.actor_id)? {continue}
+            let why:Vec<str>=if named {["mention"]} else {[]}
+            if f.by_thread>0 {why.push("thread")}
+            if f.by_channel>0 {why.push("channel")}
+            if named {following.push(f.actor_id.clone())}
+            changes.push(notify(scope,m,f.actor_id,why)?)
+        }
+        if rows.len()<200u64 {break}
+    }
+    for recipient in mentioned {
+        if !has_actor(following,recipient) {changes.push(notify(scope,m,recipient,["mention"])?)}
+        let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false)?
+    }
+    if posted {if author_posted(scope,m)? is .Some(own) {changes.push(own.clone())}}
     changes
 }
 
-pub fn append_mention_events(scope:board.db.sqlite.Scope,author_actor:str,changes:Vec<InboxChange>,prepared:PreparedMentions) needs {sql.Db} fails {MentionError,board.db.sqlite.Error,board.events.log.Error,sql.Error} {
-    if changes.len()>prepared.event_ids.len() {fail MentionError.Corrupt}
-    let i=0u64
+// After the message's own event, in the same transaction.
+pub fn append_inbox_events(scope:board.db.sqlite.Scope,author_actor:str,changes:Vec<InboxChange>) needs {sql.Db,board.auth.trust.Native} fails {board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     for c in changes {
-        let _=board.events.log.append_inbox_change(scope,c.recipient,c.item_id,c.version,author_actor,prepared.event_ids[i])?
-        i+=1u64
+        let _=board.events.log.append_inbox_change(scope,c.recipient,c.item_id,c.version,author_actor,board.auth.trust.new_token()?)?
     }
 }

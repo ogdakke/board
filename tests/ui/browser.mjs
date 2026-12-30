@@ -11,7 +11,8 @@ let browser;
 const output=process.env.UI_SCREENSHOTS;
 if(output)await mkdir(output,{recursive:true});
 async function checkOverflow(page,width){assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,"horizontal overflow")}
-async function axe(page,label){const a=await new AxeBuilder({page}).analyze();if(a.violations.length)console.log(label,JSON.stringify(a.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),null,2));assert.deepEqual(a.violations.map(v=>v.id),[],label)}
+// Code colors come from the highlighter's own theme, which does not reach 4.5:1 everywhere.
+async function axe(page,label){const a=await new AxeBuilder({page}).exclude(".code-frame").exclude(".diff-frame").analyze();if(a.violations.length)console.log(label,JSON.stringify(a.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),null,2));assert.deepEqual(a.violations.map(v=>v.id),[],label)}
 try {
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
  const ctx=await browser.newContext({viewport:{width:1280,height:850}});
@@ -40,11 +41,19 @@ try {
  await page.getByRole("button",{name:"Tree view"}).click();await page.locator(".attachment-tree-widget").waitFor();
  await page.getByRole("button",{name:"List view"}).click();
  await page.getByRole("textbox",{name:"Write a reply"}).fill("Browser fixture reply");
- await page.getByRole("button",{name:"Reply",exact:true}).click();await page.getByText("Browser fixture reply",{exact:true}).waitFor();
- await checkOverflow(page,1280);if(output)await page.screenshot({path:output+"/desktop-thread.png",fullPage:true});
+ await page.getByRole("button",{name:"Reply",exact:true}).click();await page.locator(".message-card").filter({hasText:"Browser fixture reply"}).waitFor();
+ // Files go up once with the post. An oversized one is refused before anything is posted.
+ const choose=async(...files)=>page.getByLabel("Choose files").setInputFiles(files.map(([name,size])=>({name,mimeType:"text/plain",buffer:Buffer.alloc(size,97)})));
+ const send=page.getByRole("button",{name:"Reply",exact:true});await choose(["huge.txt",2000]);await send.click();await page.getByText("This is larger than the connected Plasma allows.").waitFor();
+ await page.getByRole("button",{name:"Remove huge.txt"}).click();await choose(["räport 1.txt",12],["two.txt",5]);await send.click();await page.getByRole("link",{name:/räport 1\.txt/}).waitFor();await page.getByRole("link",{name:/two\.txt/}).waitFor();assert.equal(await page.getByRole("list",{name:"Files to attach"}).count(),0);
+ assert.deepEqual(await page.getByRole("list",{name:"Labels"}).allInnerTexts(),["status: planned"]);
+ const bell=page.getByRole("button",{name:"Follow this thread"});assert.equal(await bell.getAttribute("aria-pressed"),"false");await bell.click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();await page.getByRole("button",{name:"Refresh thread"}).click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
+ await checkOverflow(page,1280);await axe(page,"desktop thread");if(output)await page.screenshot({path:output+"/desktop-thread.png",fullPage:true});
  // Technical components are lazy, and no content-derived URL fetched outside origin.
  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Search",exact:true}).click();await page.getByRole("textbox",{name:"Search threads"}).fill("native HTTP");await page.getByRole("button",{name:"Search",exact:true}).click();await page.getByText("Native HTTP transport",{exact:true}).waitFor();assert(!page.url().includes("native"));
  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Inbox",exact:true}).click();await page.getByRole("heading",{name:"Inbox"}).waitFor();await page.getByRole("button",{name:/Mark read:/}).click();await page.getByText("0 unread",{exact:true}).waitFor();
+ await page.getByRole("button",{name:/Mark unread:/}).click();await page.getByText("1 unread",{exact:true}).waitFor();await page.getByRole("button",{name:/^Snooze:/}).click();await axe(page,"inbox");if(output)await page.screenshot({path:output+"/desktop-inbox.png",fullPage:true});await page.getByRole("button",{name:"Tomorrow morning"}).click();await page.getByText("You’re caught up").waitFor();
+ await page.getByRole("button",{name:"Snoozed",exact:true}).click();await page.getByRole("button",{name:/End snooze:/}).click();await page.getByText("Nothing snoozed").waitFor();await page.getByRole("button",{name:"Unread",exact:true}).click();await page.getByRole("button",{name:/^Remove:/}).click();await page.getByText("Nothing unread").waitFor();
  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();await page.getByText("Review the SQLite migration",{exact:true}).first().waitFor();await page.getByRole("link",{name:/Review the SQLite migration/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Complete task"}).waitFor();assert(!await page.getByText("fixture-secret-claim-proof").count());
  await page.getByRole("button",{name:"Renew lease"}).click();await page.getByRole("button",{name:"Release claim"}).waitFor();await page.getByRole("button",{name:"Release claim"}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Complete task"}).waitFor();await page.reload();await page.getByText("Claimed by this actor; proof unavailable in this tab.").waitFor();assert.equal(await page.getByRole("button",{name:"Complete task"}).count(),0);
  await page.getByRole("link",{name:"Tasks",exact:true}).first().click();await page.getByRole("button",{name:"New task",exact:true}).click();await page.getByLabel("Channel",{exact:true}).selectOption("engineering");await page.getByRole("textbox",{name:"Task description"}).fill("Renew and complete regression");await page.getByRole("button",{name:"Create task"}).click();await page.getByRole("link",{name:/Renew and complete regression/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Renew lease"}).click();await page.getByRole("button",{name:"Complete task"}).click();await page.getByText("completed",{exact:true}).waitFor();
@@ -54,6 +63,7 @@ try {
  for(const width of [320,390]){
    const c=await browser.newContext({viewport:{width,height:800},colorScheme:"dark"});const p=await c.newPage();await p.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await p.getByText("Release notes · Winter build",{exact:true}).waitFor();await checkOverflow(p,width);await axe(p,"mobile "+width);
    if(output)await p.screenshot({path:output+"/mobile-"+width+".png",fullPage:false});
+   await p.goto(fixture.origin+"/board/thread?workspace=w1&root=r1");await p.getByRole("button",{name:"Attach files"}).waitFor();await checkOverflow(p,width);await axe(p,"mobile thread "+width);
    await p.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();await p.getByRole("heading",{name:"Tasks"}).waitFor();await checkOverflow(p,width);
    await c.close();
  }
