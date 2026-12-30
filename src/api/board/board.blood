@@ -106,13 +106,13 @@ priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
     if n<1i64 || n>9007199254740991i64 {fail Error.InvalidRequest}
     .Some(n)
 }
-priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,str)> fails {Error} {
+priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,repeat:Vec<str>=[]) -> Vec<(str,str)> fails {Error} {
     if req.query().len()>16384u64 {fail Error.InvalidRequest}
     let raw=std.text.from_utf8_slice(req.query()) ?? fail Error.InvalidRequest
     let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
     let seen:Vec<str>=Vec.new()
     for (k,v) in pairs {
-        if contains(seen,k) || v.len()>5500u64 {fail Error.InvalidRequest}
+        if (contains(seen,k)&&!contains(repeat,k)) || v.len()>5500u64 {fail Error.InvalidRequest}
         if contains(deferred,k) {fail Error.Unsupported}
         if !contains(allowed,k) {fail Error.InvalidRequest}
         seen.push(k.clone())
@@ -122,6 +122,11 @@ priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,s
 priv fn q(pairs:Vec<(str,str)>,key:str) -> Option<str> {
     for (k,v) in pairs {if k==key {return .Some(v.clone())}}
     .None
+}
+priv fn q_values(pairs:Vec<(str,str)>,key:str)->Vec<str> {
+    let out:Vec<str>=[]
+    for (k,v) in pairs {if k==key {out.push(v.clone())}}
+    out
 }
 priv fn page_limit(pairs:Vec<(str,str)>,fallback:i64) -> i64 fails {Error} {
     let .Some(v)=q(pairs,"limit") else {return fallback}
@@ -178,6 +183,15 @@ priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {boar
     let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
     if values.len()!=2u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
     .Some(values[1u64].clone())
+}
+// A thread may be read after any of its exact message IDs. The domain
+// validates the anchor's thread/channel in the same authorized snapshot.
+// A sealed page cursor is longer than a domain ID (64-hex binding plus
+// authenticated envelope); never treat a malformed sealed cursor as an ID.
+priv fn decode_thread_after(c:Config,b:str,key:Option<str>)->Option<str> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    if valid_key(k,128u64) {return .Some(k.clone())}
+    decode_cursor(c,b,key)?
 }
 @derive(std.Json)
 priv struct SignedThreadCursor {binding:str,ms:i64,id:str}
@@ -395,7 +409,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let id=path_arg(req,1u64,128u64)?
             let qs=query(req,["limit","after"],[])?
             let b=binding(p,ws,"message",id)?
-            let data=board.messages.read_thread(p,rid,ws,id,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let data=board.messages.read_thread(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.end_object()
@@ -423,16 +437,21 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_message(m)?
         },
         LIST_THREADS=>{
-            let qs=query(req,["channel","label","limit","before","text"],["by","mentions","from","re","after"])?
+            let qs=query(req,["channel","label","limit","before","text"],["by","mentions","from","re","after"],["label"])?
             let path=q(qs,"channel")
             let text=q(qs,"text")
-            let label=q(qs,"label") ?? ""
-            // Search has its own index; a label filter does not reach it yet.
-            if text.is_some() && label!="" {fail Error.Unsupported}
-            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {let filters:Vec<str>=[(path ?? fail Error.Unsupported).clone(),label.clone()];binding(p,ws,"threads",std.json.encode(filters))?}
+            let labels=q_values(qs,"label")
+            // Text search is a separate lane. Its eventual predicate must
+            // use the same per-message AND, not independently matched threads.
+            if text.is_some() && labels.len()>0u64 {fail Error.Unsupported}
+            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {
+                let filters:Vec<str>=[(path ?? fail Error.Unsupported).clone()]
+                if labels.len()==0u64 {filters.push("")} else {for l in labels {filters.push(l.clone())}}
+                binding(p,ws,"threads",std.json.encode(filters))?
+            }
             let cursor=before_cursor(c,b,q(qs,"before"))?
             let limit=page_limit(qs,50i64)?
-            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.Unsupported,wanted_label(qs)?,cursor,limit)?}
+            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.Unsupported,wanted_labels(qs)?,cursor,limit)?}
             w.begin_object();w.key("threads");w.begin_array()
             for t in data.threads {
                 w.begin_object();w.key("message");message(mut w,t.message)?;w.field_i64("replies",t.replies);w.key("last");message(mut w,t.last)?;w.end_object()

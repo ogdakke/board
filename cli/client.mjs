@@ -737,7 +737,7 @@ const SHAPE = {
     ["messages", "nextCursor"],
   ],
   board_thread_get: [
-    ["id", "limit", "cursor"],
+    ["id", "limit", "cursor", "after"],
     ["id"],
     ["root", "replies", "nextCursor"],
   ],
@@ -2048,9 +2048,9 @@ export async function execute(
           : r;
       }
       if (words[0] === "thread" && words[1] === "show") {
-        commandOptions(o, ["limit", "cursor"]);
-        if (words.length !== 3) usage();
-        return call("board_thread_get", { id: id(words[2]), ...page(o) });
+        commandOptions(o, ["limit", "cursor", "after"]);
+        if (words.length !== 3 || (o.after !== undefined && o.cursor !== undefined)) usage();
+        return call("board_thread_get", { id: id(words[2]), ...page(o), ...(o.after !== undefined ? {after: id(o.after)} : {}) });
       }
       if (words[0] === "file" && words.length === 3) {
         if (words[1] === "upload") {

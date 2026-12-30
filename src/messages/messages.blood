@@ -514,9 +514,9 @@ pub struct ThreadSummaryPage {
 }
 
 pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    list_labeled_threads(p,request_id,ws,path,.None,before,limit)?
+    list_labeled_threads(p,request_id,ws,path,[],before,limit)?
 }
-pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,wants:Vec<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
         let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
@@ -527,7 +527,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             },
             .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
         }
-        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,key,limit)?
+        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,key,limit)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
@@ -549,7 +549,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
         // read snapshot. The single-row lookahead respects D1's 500 limit.
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
+            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?

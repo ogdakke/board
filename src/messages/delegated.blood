@@ -257,7 +257,9 @@ pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:
         let root=root_of(scope,m)?
         let _=delegated_allow(scope,ctx,root,"thread.read")?
         let k=if after is .Some(a) {
-            let cursor=find_message(scope,a)?
+            // Raw anchors are never existence probes for another thread or
+            // channel. Missing and foreign IDs share the same redaction.
+            let .Some(cursor)=board.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
             if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
             let _=delegated_allow(scope,ctx,cursor,"message.read")?
             board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()}
