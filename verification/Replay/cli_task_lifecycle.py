@@ -7,7 +7,7 @@ SQL CAS/event time; no deadline boundary/race/unknown commit claim.
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
 from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
-from mcp_message_roundtrip import (AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
+from mcp_message_roundtrip import (require_current_dcr,AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
 from task_lifecycle import check_source_pins,EVENT_MAP
 P=pathlib.Path
 CASES={f'f14.{b}.cli.task-lifecycle':b for b in ('sqlite','postgres')}
@@ -21,7 +21,7 @@ def load(path,db,scenario):
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and re.fullmatch('f14-'+db+'-cli-'+scenario+'-[a-f0-9]{32}',h['runId']),'backend/scenario/header mismatch')
  marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite';root=P(__file__).resolve().parents[2]
- base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+' v2 per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
+ base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[2]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
  release_suffix=r'; CLI bundle mode=release; CLI package SHA256='+sha(root/'cli/package.json')+r'; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
  require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI/helper/lock/runtime marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
@@ -84,6 +84,7 @@ def build(path,case):
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth','owner-preseed'],'initial independent task readback missing')
  prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch')
  state=readback(prev,db,epoch,channel,authority=authority);require(state['status']=='ready' and state['epoch']==0 and state['claim'] is None and len(prev['eventLog'])==2 and prev['eventLog'][-1]['occurredMs']==prev['lastWall'],'owner preseed ready state missing')
+ require_current_dcr(prev,db,auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))
  initial_state=state;done=['oauth','owner-preseed','snapshot-initial'];steps=[];idx=3;first=None;second=None;caller={'principal':1,'actor':22,'authEpoch':epoch};pre=None
  for n,op in enumerate(OPS,1):
   if n==9:

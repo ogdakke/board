@@ -75,7 +75,7 @@ def main():
  sys.path.insert(0,str(repo/'tests/perf'));import bench
  verify_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  runid=f'f14-{a.backend}-cli-{a.scenario}-{uuid.uuid4().hex}'
- tc='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; cli '+a.scenario+' v2 per-operation independent DB readback; helper SHA256='+helper_pin+'; CLI lock SHA256='+lock_pin+'; Node '+node_version
+ tc='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; cli '+a.scenario+' v3 per-operation independent DB readback; helper SHA256='+helper_pin+'; CLI lock SHA256='+lock_pin+'; Node '+node_version
  if release:tc+=marker(bundle)+rc.runtime_marker()
  header={'version':1,'runId':runid,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verify_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':tc}
  with database as (db_env,reader,secrets_db), tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-data-') as td,tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-provider-') as pd:
@@ -119,6 +119,6 @@ def main():
    case={'id':case_id,'scenario':scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':'cli','layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related,'traceRunId':runid,'traceToolchain':tc,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(br.rows),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
    manifest=rc.finish([case]);(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   else:
-   (out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(br.rows),'backend':a.backend,'scope':'actual native U4 CLI delegated keyed post/retry/conflict/keyed direct reply/read/restart; no edit tool'},indent=2)+'\n')
+   (out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(br.rows),'backend':a.backend,'scope':'actual native U4 CLI delegated keyed post/retry/conflict/keyed direct reply/read/restart; no edit operation'},indent=2)+'\n')
  print(f'Actual native CLI {a.scenario} {a.backend}: {len(br.rows)} raw records; '+('release-format capture' if release else 'local diagnostic'))
 if __name__=='__main__':main()

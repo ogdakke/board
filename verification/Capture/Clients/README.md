@@ -109,3 +109,21 @@ The independent authored boundary controls run with:
 `python3 verification/tests/f14-message/projection_variant.py`.
 They use only synthetic SQL rows and pure snapshot validators; no service,
 restart, capture or Lean oracle execution.
+
+Current delegated F14 schema-v8 readback uses the actual immutable V5
+per-consent path rule and effective channel projection, and independently
+checks the unchanged V6 default board governance for this isolated selected
+fixture. The removed pre-v5 delegation columns are not consulted. The
+current message selection has scopes `board:read message:write`; its exact
+tool catalog includes 16 HTTP descriptors and 12 stdio descriptors (stdio
+excludes the unavailable attachment and typing ports). These counts do not
+imply all tools were exercised. The selected history still only posts,
+replies and reads; actual empty reaction, attachment, label and structured
+block projections are observed and checked, including the absence of a
+reaction continuation. The v3 trace requires DCR bootstrap and the exact
+current catalog and empty decorations. The historical v2 trace format and
+six-tool selected catalog remain replayable only with the pre-v8 marker.
+The discovered pure `tests/fresh/test_f14_delegated_shape.py` controls compare
+authored historical and current witnesses and reject stale/altered
+markers, catalogs, bootstrap and decorations; they do not execute a
+native capture or Lean oracle.

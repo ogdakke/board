@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit,parse_qs,urlencode
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
 from capture_projection import read_literal_projection
+from capture_delegated import selected_grant
 P=pathlib.Path;sys.dont_write_bytecode=True
 REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','task:read','task:work'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class Page(HTMLParser):
@@ -34,8 +35,7 @@ class CliTaskRecorder(CliRecorder):
    global_wall=db.execute('SELECT last_wall_ms FROM auth_clock WHERE singleton=1').fetchone()[0];checked=max(clock,global_wall,wall)
    owner=db.execute('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,self.owner)).fetchall();assert owner==[('owner',1)]
    actor=db.execute('SELECT kind,active,user_id FROM actors WHERE actor_id=?',(self.agent,)).fetchall();assert actor==[('agent',1,None)]
-   grants=q('SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=?');assert len(grants)==1;gid,aid,uid,service,scopes,restricted,grant_exp,revoked=grants[0];assert (gid,aid,uid,service,restricted,revoked)==(self.grant,self.agent,self.owner,None,1,None) and sorted(strict(scopes))==sorted(SCOPES)
-   assert db.execute("SELECT channel_id FROM delegation_channels WHERE workspace_id=? AND grant_id=?",(ws,self.grant)).fetchall()==[(self.channel,)]
+   grant_exp=selected_grant(db,ws,self.grant,self.agent,self.owner,self.channel,CHANNEL,SCOPES,9,strict)
    digest=hashlib.sha256(b'board-mcp:access\0'+self.token.encode()).hexdigest()
    credentials=db.execute('SELECT c.credential_id,c.actor_id,c.kind,c.audience,c.scopes_json,c.expires_ms,c.revoked_ms,c.workspace_id,c.grant_id,a.client_id,a.issuer FROM credentials c JOIN mcp_oauth_access a ON c.credential_id=a.credential_id WHERE c.digest_or_issuer_ref=?',(digest,)).fetchall();assert len(credentials)==1;cred,aid,kind,aud,scopes,cred_exp,revoked,cws,cgid,client,issuer=credentials[0];assert (aid,kind,aud,revoked,cws,cgid,client,issuer)==(self.agent,'board-access',self.origin+'/mcp',None,ws,self.grant,self.oauth_client,self.origin) and sorted(strict(scopes))==sorted(SCOPES)
    assert checked<cred_exp<=grant_exp;assert self.cred is None or self.cred==cred;self.cred=cred
@@ -114,7 +114,7 @@ def main():
  sys.path.insert(0,str(repo/'tests/perf'));import bench
  verify_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  runid=f'f14-{a.backend}-cli-task-lifecycle-{uuid.uuid4().hex}'
- tc='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; cli '+'task-lifecycle'+' v2 per-operation independent DB readback; helper SHA256='+helper_pin+'; CLI lock SHA256='+lock_pin+'; Node '+node_version
+ tc='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; cli '+'task-lifecycle'+' v3 per-operation independent DB readback; helper SHA256='+helper_pin+'; CLI lock SHA256='+lock_pin+'; Node '+node_version
  if release:tc+=marker(bundle)+rc.runtime_marker()
  header={'version':1,'runId':runid,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verify_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':tc}
  with database as (db_env,reader,secrets_db), tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-data-') as td,tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-provider-') as pd:

@@ -65,6 +65,7 @@ cmp "$work/f9/corpus-sha256.txt" evidence/f9/corpus-sha256.txt
 cmp "$work/f9/verdicts.json" evidence/f9/verdicts.json
 bash tests/f7/check.sh
 bash tests/f8/check.sh
+python3 tests/f14-message/projection_variant.py
 python3 tests/f14-message/challenge.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/postgres.py --oracle .lake/build/bin/message-replay
 python3 tests/f14-message/restart.py --oracle .lake/build/bin/message-replay

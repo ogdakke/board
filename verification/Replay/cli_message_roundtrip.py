@@ -5,8 +5,8 @@ uses actual --after root guard and independent opaque-parent fingerprint proof.
 """
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,run_oracle)
-from mcp_message_roundtrip import (snapshot,wire,CHANNEL,ROOT_TEXT,REPLY_TEXT,CONFLICT,BOOT,DCR_BOOT,AUTH,DCR_AUTH)
+from message_roundtrip import (current_projection,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,run_oracle)
+from mcp_message_roundtrip import (require_current_dcr,snapshot,wire,CHANNEL,ROOT_TEXT,REPLY_TEXT,CONFLICT,BOOT,DCR_BOOT,AUTH,DCR_AUTH)
 P=pathlib.Path
 CASES={f'f14.{b}.cli.{s}':(b,s) for b in ('sqlite','postgres') for s in ('message-roundtrip','restart-readback')}
 OPS=['post','retry','conflict','reply','read','read']
@@ -16,7 +16,7 @@ def load(path,db,scenario):
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and re.fullmatch('f14-'+db+'-cli-'+scenario+'-[a-f0-9]{32}',h['runId']),'backend/scenario/header mismatch')
  marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite';root=P(__file__).resolve().parents[2]
- base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+' v2 per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
+ base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[1]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
  release_suffix=r'; CLI bundle mode=release; CLI package SHA256='+sha(root/'cli/package.json')+r'; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
  require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI/helper/lock/runtime marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
@@ -36,6 +36,7 @@ def build(path,case):
  authority=DCR_AUTH if same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True)) else AUTH
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth'],'authenticated empty readback missing')
  prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};reply_fingerprints={};empty=snapshot(prev,db,epoch,channel,keys,authority=authority);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['oauth','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
+ require_current_dcr(prev,db,auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))
  for n,op in enumerate(RESTART_OPS if scenario=='restart-readback' else OPS,1):
   if n==(4 if scenario=='restart-readback' else 6):
    before,barrier=r[idx:idx+2];idx+=2
