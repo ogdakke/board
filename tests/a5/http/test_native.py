@@ -291,6 +291,35 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.json_response(self.post_json(target,{})),{"revoked":False})
         recovered=self.json_response(self.post_json(path,{"principals":[{"kind":"all-users"}],"can":{"*":"all"}}))
         self.assertEqual(recovered["grant"]["can"],{"*":"all"})
+    def test_http_task_list_subtree_repeated_labels_needs_and_latest(self):
+        base="/workspaces/"+self.ws
+        self.json_response(self.post_json(base+"/channels",{"path":"general/sub"}))
+        self.json_response(self.post_json(base+"/channels",{"path":"general-other"}))
+        def create(name,channel="general",needs=None):
+            data={"channel":channel,"text":name}
+            if needs is not None:data["needs"]=needs
+            return self.json_response(self.post_json(base+"/tasks",data))["task"]["id"]
+        root=create("HTTP prerequisite")
+        here=create("HTTP here",needs=[root])
+        there=create("HTTP there","general/sub",needs=[root])
+        neighbor=create("HTTP neighbor","general-other",needs=[root])
+        for mid in (here,there,neighbor):
+            self.json_response(self.post_json(base+"/messages/"+mid+"/labels",{"set":{"activity":"yes","lane":"ci"}}))
+        # Two of the same upstream repeated label query fields; no duplicate
+        # acceptance on any other query parameter.
+        filters=[("channel","general/"),("needs",root),("label","activity=yes"),("label","lane=ci")]
+        def listing(extra=()):
+            return self.json_response(self.get(base+"/tasks?"+urlencode(filters+list(extra)),origin=ORIGIN))
+        self.assertEqual([x["message"]["id"] for x in listing()["tasks"]],[here,there])
+        self.assertEqual([x["message"]["id"] for x in self.json_response(self.get(base+"/tasks?"+urlencode([("channel","general"),("needs",root)]),origin=ORIGIN))["tasks"]],[here])
+        page=listing([("limit","1")]);self.assertTrue(page["cursor"])
+        self.assertEqual([x["message"]["id"] for x in listing([("after",page["cursor"]),("limit","1")])["tasks"]],[there])
+        # The older task becomes the last active through its live reply.
+        self.json_response(self.post_json(base+"/messages",{"re":here,"text":"now active last"}))
+        last=listing([("latest","true"),("limit","1")])
+        self.assertEqual([x["message"]["id"] for x in last["tasks"]],[here]);self.assertIsNone(last["cursor"])
+        self.assertEqual(self.get(base+"/tasks?"+urlencode(filters+[("latest","true"),("after",page["cursor"])]),origin=ORIGIN)["status"],400)
+        self.assertEqual(self.get(base+"/tasks?state=open&state=all",origin=ORIGIN)["status"],400)
     def test_human_channel_list_filters_governance_before_limit_and_keeps_private_acl(self):
         path="/workspaces/"+self.ws
         for c in ["a-hidden","z-kept","z-private"]:
