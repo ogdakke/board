@@ -62,6 +62,9 @@ pub struct Page {
     // Internal message-ID key. H1 must bind/seal to workspace, actor and
     // requested channel/thread; never use this as a user-supplied DB key.
     pub next_after:Option<str>,
+    // Backward cursor: messages older than the oldest one on this page exist.
+    // None when this page reaches the start of the timeline.
+    pub older:Option<ThreadCursor>,
     pub event_head:i64,
 }
 
@@ -405,28 +408,50 @@ priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str
         messages.push(v)
         next=.Some(m.message_id.clone())
     }
-    Page{messages:messages,next_after:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+    Page{messages:messages,next_after:next,older:.None,event_head:board.db.sqlite.head(scope)?.last_seq}
 }
 
 pub fn list_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,after:Option<str>,limit:i64) -> Page needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     list_channel_labeled(p,request_id,ws,path,.None,after,limit)?
 }
 pub fn list_channel_labeled(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<str>,limit:i64) -> Page needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    list_channel_page(p,request_id,ws,path,want,after,.None,limit)?
+}
+// Newest window (neither cursor), forward from `after`, or backward from
+// `before`. `after` and `before` are mutually exclusive. `older` says whether
+// anything precedes the oldest message returned.
+pub fn list_channel_page(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<str>,before:Option<ThreadCursor>,limit:i64) -> Page needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
+    if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Page {
         let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
         let rows=if after is .Some(id) {
             let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.InvalidAfter}
             if m.channel_id!=auth.channel.channel_id {fail Error.InvalidAfter}
             board.db.sqlite.list_channel_messages(scope,auth.channel.channel_id,want,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},limit)?
+        } else if before is .Some(k) {
+            if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
+            board.db.sqlite.list_channel_messages_before(scope,auth.channel.channel_id,want,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit)?
         } else {board.db.sqlite.latest_channel_messages(scope,auth.channel.channel_id,want,limit)?}
         for m in rows {let _=authorize_message(scope,p,request_id,m,"message.read")?}
-        page(scope,p,request_id,rows,reaction_budget())?
+        let oldest:Option<board.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(board.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
+        let out=page(scope,p,request_id,rows,reaction_budget())?
+        if oldest is .Some(key) {
+            if board.db.sqlite.list_channel_messages_before(scope,auth.channel.channel_id,want,key,1i64)?.len()>0u64 {out.older=.Some(ThreadCursor{ms:key.ms,id:key.id.clone()})}
+        }
+        out
     })?
 }
 
 pub fn read_thread(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,after:Option<str>,limit:i64) -> ThreadPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    read_thread_page(p,request_id,ws,id,after,.None,limit)?
+}
+// Newest replies (neither cursor), forward from `after`, or backward from
+// `before`. `after` and `before` are mutually exclusive. `page.older` says
+// whether replies precede the oldest one returned.
+pub fn read_thread_page(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,after:Option<str>,before:Option<ThreadCursor>,limit:i64) -> ThreadPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
+    if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadPage {
         let m=find_message(scope,id)?
         let _=authorize_message(scope,p,request_id,m,"thread.read")?
@@ -436,11 +461,19 @@ pub fn read_thread(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,
             let .Some(cursor)=board.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
             if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
             board.db.sqlite.list_thread_replies(scope,root.message_id,board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()},limit)?
+        } else if before is .Some(k) {
+            if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
+            board.db.sqlite.list_thread_replies_before(scope,root.message_id,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit)?
         } else {board.db.sqlite.latest_thread_replies(scope,root.message_id,limit)?}
         for row in rows {let _=authorize_message(scope,p,request_id,row,"message.read")?}
+        let oldest:Option<board.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(board.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
         let v=view(scope,p,request_id,root,reaction_budget())?
         let remaining=reaction_budget()-used_reaction_budget(v)
-        ThreadPage{root:v,page:page(scope,p,request_id,rows,remaining)?}
+        let out=page(scope,p,request_id,rows,remaining)?
+        if oldest is .Some(key) {
+            if board.db.sqlite.list_thread_replies_before(scope,root.message_id,key,1i64)?.len()>0u64 {out.older=.Some(ThreadCursor{ms:key.ms,id:key.id.clone()})}
+        }
+        ThreadPage{root:v,page:out}
     })?
 }
 

@@ -417,14 +417,16 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_channel(board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
         },
         LIST_MESSAGES=>{
-            let qs=query(req,["channel","label","limit","after"],["text","by","mentions","from","re"])?
+            let qs=query(req,["channel","label","limit","after","before"],["text","by","mentions","from","re"])?
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
+            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
             let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
-            let page=board.messages.list_channel_labeled(p,rid,ws,path,wanted_label(qs)?,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let bb=binding(p,ws,"channelMessagesBefore",std.json.encode(filters))?
+            let page=board.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,decode_cursor(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
-            w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.end_object()
+            w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()
             reply(200u16,w.finish())
         },
         CREATE_MESSAGE=>{
@@ -439,12 +441,14 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
-            let qs=query(req,["limit","after"],[])?
+            let qs=query(req,["limit","after","before"],[])?
+            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let b=binding(p,ws,"message",id)?
-            let data=board.messages.read_thread(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let bb=binding(p,ws,"messageBefore",id)?
+            let data=board.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
-            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.end_object()
+            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?);w.end_object()
             reply(200u16,w.finish())
         },
         EDIT_MESSAGE=>{
