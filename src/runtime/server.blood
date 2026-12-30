@@ -388,10 +388,16 @@ priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<Blob
     let auth_ok=config.local.is_some() || ((try board.auth.google.readiness(config.installation,config.google)).ok() ?? false)
     auth_ok && match db {.Pg {config:_,flag}=>flag.get()==1u64,_=>true}
 }
-priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
+priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.storage.local.Native,board.db.postgres.Native} {
+    // Printed once when a dependency check starts failing, so the owner sees which
+    // check it was, not only that the board stopped.
+    let failing=false
     while c.snapshot().phase==.Starting || c.snapshot().phase==.Serving {
         let seen=std.sync.Shared.try_with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(config,db,.Some(blob_access(owner)))})
-        c.report(seen ?? check_dependencies(config,db,.None))
+        let ok=seen ?? check_dependencies(config,db,.None)
+        if !ok && !failing {let _=(try std.sys.Stdio.write_err_bytes("serve: DEPENDENCY_CHECK_FAILED\n")).ok()}
+        failing=!ok
+        c.report(ok)
         let ticks=0u64
         while ticks<100u64 && (c.snapshot().phase==.Starting || c.snapshot().phase==.Serving) {
             if db is .Pg {config:_,flag} {if flag.get()!=1u64 {c.report(false)}}
@@ -415,15 +421,18 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
         scope {
             let checker=fork {monitor(c,config.admin,db,store)}
             let t_pool=fork {pool.run()}
-            let result:Option<bool>=try {
+            let listening:bool=try {
                 provide {board.runtime.http.Gate(c,handle,timeout),http.WorkerLane.FromPool(pool),http.Ticker.None} {server.run()?}
                 true
+            } catch {
+                _=>{let _=(try std.sys.Stdio.write_err_bytes("serve: LISTENER_FAILED\n")).ok();false},
             }
             let _=c.begin_drain()
             pool.close()
             t_pool.join_ok()
             checker.join_ok()
-            (result ?? false) && pool.in_flight()==0u64
+            if pool.in_flight()!=0u64 {let _=(try std.sys.Stdio.write_err_bytes("serve: REQUESTS_STILL_RUNNING\n")).ok()}
+            listening && pool.in_flight()==0u64
         }
     }
 }
@@ -543,7 +552,9 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
         sql.Error.Busy=>{std.sys.Stdio.write_err_bytes("serve: DATABASE_BUSY\n")?;return 75u8},
         _=>{std.sys.Stdio.write_err_bytes("serve: STARTUP_FAILED\n")?;return 70u8},
     }
-    if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STARTUP_OR_RUNTIME_UNAVAILABLE\n")?}
+    // Every startup failure printed its own code above, so a nonzero code here
+    // means the board was running and then stopped unclean; the lines before it say why.
+    if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STOPPED_UNCLEAN\n")?}
     code
 }
 pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
