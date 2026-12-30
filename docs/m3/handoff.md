@@ -63,7 +63,7 @@ not a same-revision release proof, nor a live formal F14 replay.
 Example invocation (all paths are local **disposable** inputs):
 ```sh
 python3 tests/m3/check.py --binary /path/to/board \
-  --revision "$(git rev-parse HEAD)" --sdk-root integrations/executor \
+  --revision "$(git rev-parse HEAD)" --sdk-root cli \
   --fixture-venv /path/to/fixture-venv --pg-native /path/to/pg18-native \
   --scratch /path/to/disposable-test-dir --backend both
 ```

@@ -105,7 +105,7 @@ def main():
  for k in ('binary','fixture_venv','sdk_root','scratch','pg_native'):
   if getattr(a,k):setattr(a,k,getattr(a,k).resolve())
  assert not a.scratch.is_relative_to(REPO);a.scratch.mkdir(parents=True,exist_ok=True)
- assert all((a.sdk_root/f).read_bytes()==(REPO/'integrations/executor'/f).read_bytes() for f in ('package.json','package-lock.json'))
+ assert all((a.sdk_root/f).read_bytes()==(REPO/'cli'/f).read_bytes() for f in ('package.json','package-lock.json'))
  for backend in ('sqlite','postgres') if a.backend=='both' else (a.backend,):
   if backend=='postgres':assert a.pg_native
   check(a,backend)

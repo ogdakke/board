@@ -2,7 +2,7 @@
 
 The original reviewed C4 logical contract and the C3 historical proof inputs
 remain immutable. OAuth refresh is the additive authorization contract in
-integrations/executor/C3-REFRESH-V2.md. It introduces native D3 schema v3,
+docs/c3/oauth-refresh-v2.md. It introduces native D3 schema v3,
 not a new interpretation of old v1/v2 history, rows, or proofs.
 
 The canonical v3 statement vectors are in src/db/migrate/migrate.blood and

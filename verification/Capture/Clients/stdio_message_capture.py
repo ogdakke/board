@@ -111,7 +111,7 @@ def main():
  assert re.fullmatch('[a-f0-9]{40}',a.revision) and subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision and not subprocess.check_output(['git','-C',str(repo),'status','--porcelain','--untracked-files=no'],text=True).strip()
  # SDK pin belongs to verification S; older diagnostic product sources need not
  # contain the later SDK integration. No package substitutions or dynamic latest.
- vr=P(__file__).resolve().parents[3];assert all(sha(sdk/f)==sha(vr/'integrations/executor'/f) for f in ('package.json','package-lock.json'))
+ vr=P(__file__).resolve().parents[3];assert all(sha(sdk/f)==sha(vr/'cli'/f) for f in ('package.json','package-lock.json'))
  release=a.build_dir is not None
  if release:
   assert not a.binary and not a.binary_sha256

@@ -505,8 +505,8 @@
           "verification/Capture/Clients/mcp_message_capture.py",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -518,9 +518,7 @@
           "verification/Capture/Clients/release_build.py",
           "src/cli/cli.blood",
           "cli/client.mjs",
-          "cli/install.sh",
-          "cli/package.json",
-          "cli/package-lock.json"
+          "cli/install.sh"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -598,8 +596,8 @@
           "verification/Capture/Clients/mcp_message_capture.py",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -611,9 +609,7 @@
           "verification/Capture/Clients/release_build.py",
           "src/cli/cli.blood",
           "cli/client.mjs",
-          "cli/install.sh",
-          "cli/package.json",
-          "cli/package-lock.json"
+          "cli/install.sh"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -640,8 +636,8 @@
           "verification/Capture/Clients/mcp_message_sdk.mjs",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -698,8 +694,8 @@
           "verification/Capture/Clients/stdio_message_sdk.mjs",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -964,8 +960,8 @@
           "verification/Capture/Clients/mcp_message_capture.py",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -977,9 +973,7 @@
           "verification/Capture/Clients/release_build.py",
           "src/cli/cli.blood",
           "cli/client.mjs",
-          "cli/install.sh",
-          "cli/package.json",
-          "cli/package-lock.json"
+          "cli/install.sh"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -1057,8 +1051,8 @@
           "verification/Capture/Clients/mcp_message_capture.py",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -1070,9 +1064,7 @@
           "verification/Capture/Clients/release_build.py",
           "src/cli/cli.blood",
           "cli/client.mjs",
-          "cli/install.sh",
-          "cli/package.json",
-          "cli/package-lock.json"
+          "cli/install.sh"
         ],
         "oracleArtifact": "browser-message-replay"
       }
@@ -1099,8 +1091,8 @@
           "verification/Capture/Clients/mcp_message_sdk.mjs",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",
@@ -1157,8 +1149,8 @@
           "verification/Capture/Clients/stdio_message_sdk.mjs",
           "verification/Capture/Clients/capture.py",
           "verification/Capture/Clients/postgres_readback.py",
-          "integrations/executor/package.json",
-          "integrations/executor/package-lock.json",
+          "cli/package.json",
+          "cli/package-lock.json",
           "tests/d2/fixture.py",
           "src/messages/delegated.blood",
           "src/mcp/tools/tools.blood",

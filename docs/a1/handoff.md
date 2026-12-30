@@ -23,7 +23,7 @@ Status: actual provider identity verification implemented, Blood subprocess adap
 C7 canonical public URL is configured, not derived from Host or Forwarded. Callback is exactly `${server.public_url}/auth/google/callback`.
 
 - Daniel-confirmed production origin example: `https://board.danielwargh.com`, redirect `https://board.danielwargh.com/auth/google/callback`.
-- Literal loopback development example: `http://127.0.0.1:8080`, redirect `http://127.0.0.1:8080/auth/google/callback` only with C7 explicit loopback development and loopback bind. Separate dev/prod Google OAuth clients/projects, both with exact registered redirects; no wildcard HTTPS redirects, no public HTTP. Board requires `openid email profile` and requests `access_type=online`; these credentials are separate from Executor's cloud-platform OAuth identity/client. Never repurpose Executor credentials and do not request cloud-platform for Board login.
+- Literal loopback development example: `http://127.0.0.1:8080`, redirect `http://127.0.0.1:8080/auth/google/callback` only with C7 explicit loopback development and loopback bind. Separate dev/prod Google OAuth clients/projects, both with exact registered redirects; no wildcard HTTPS redirects, no public HTTP. Board requires `openid email profile` and requests `access_type=online`; use a dedicated OAuth identity client for Board login; do not reuse administrative cloud credentials or request cloud-platform.
 
 ## Upstream verification and trust boundary
 

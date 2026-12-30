@@ -843,7 +843,6 @@ jobs:
           cache: npm
           cache-dependency-path: |
             source/web/package-lock.json
-            source/integrations/executor/package-lock.json
             source/cli/package-lock.json
           package-manager-cache: false
       - name: Install exact synthetic fixture, browser and SDK dependencies
@@ -857,7 +856,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/f14-auth"
           "$RUNNER_TEMP/f14-auth/bin/pip" install -r src/auth/google/requirements.txt 'psycopg[binary]==3.2.13'
           (cd web; npm ci --ignore-scripts --no-audit --no-fund; node node_modules/playwright/cli.js install --with-deps chromium)
-          cp integrations/executor/package.json integrations/executor/package-lock.json "$RUNNER_TEMP/f14-sdk/"
+          cp cli/package.json cli/package-lock.json "$RUNNER_TEMP/f14-sdk/"
           (cd "$RUNNER_TEMP/f14-sdk"; npm ci --ignore-scripts --no-audit --no-fund)
           # Install actual reviewed native CLI helper from exact source lock.
           # The expected Node binary hash is independently derived from the exact

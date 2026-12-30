@@ -12,8 +12,7 @@ Google Auth Platform:
 - Local development: dedicated client in a separate development project,
   exact redirect `http://127.0.0.1:8080/auth/google/callback`. Use a literal
   loopback bind only and keep invitations/revocation enabled locally too.
-- Scope only `openid email profile`; never reuse the Executor Cloud admin
-  OAuth client or request `cloud-platform`. Use distinct secrets and session
+- Scope only `openid email profile`; never reuse an administrative cloud OAuth client or request `cloud-platform`. Use distinct secrets and session
   keys per instance. Google sign-in proves identity, not permission to join.
 - Set `BOARD_PUBLIC_URL` to the canonical origin (no trailing slash), and
   `BOARD_GOOGLE_CLIENT_ID` and `BOARD_GOOGLE_CLIENT_SECRET_FILE` using private
