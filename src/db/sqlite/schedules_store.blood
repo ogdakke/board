@@ -1,0 +1,81 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct ScheduledPost {
+    pub schedule_id:str,pub channel_id:str,pub root_id:Option<str>,
+    pub creator_actor_id:str,pub creator_credential_id:str,pub creator_user_id:Option<str>,pub creator_kind:str,
+    pub grant_id:Option<str>,pub client_id:Option<str>,pub captured_scopes_json:str,
+    pub blind:bool,pub text:str,pub labels_json:str,pub no_sync:bool,pub created_ms:i64,
+    pub first_ms:i64,pub every_ms:Option<i64>,pub until_ms:Option<i64>,pub times:Option<i64>,pub sent:i64,
+    pub next_ms:Option<i64>,pub last_message_id:Option<str>,pub canceled_reason:Option<str>,pub canceled_by_actor_id:Option<str>,
+}
+priv fn schedule_fields()->sql.Query {sql"p.schedule_id,p.channel_id,p.root_id,p.creator_actor_id,p.creator_credential_id,p.creator_user_id,p.creator_kind,p.grant_id,p.client_id,p.captured_scopes_json,p.blind,p.text,p.labels_json,p.no_sync,p.created_ms,p.first_ms,p.every_ms,p.until_ms,p.times,p.sent,p.next_ms,p.last_message_id,p.canceled_reason,p.canceled_by_actor_id"}
+pub fn scheduled_post(s:Scope,id:str)->Option<ScheduledPost> needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    one<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p WHERE p.workspace_id=$ws AND p.schedule_id=$id")?
+}
+pub fn scheduled_state(p:ScheduledPost)->board.schedules.State {
+    board.schedules.State{timing:board.schedules.Timing{first:p.first_ms,every:p.every_ms,until:p.until_ms,times:p.times},sent:p.sent,next:p.next_ms,last:p.last_message_id.clone(),canceled:p.canceled_reason.clone()}
+}
+pub fn schedule_binding_live(s:Scope,p:ScheduledPost)->bool needs {sql.Db} fails {sql.Error,Error} {
+    work_binding_live(s,p.creator_actor_id,p.creator_kind,p.creator_user_id,p.grant_id,p.client_id,p.captured_scopes_json,"message:write")?
+}
+// The domain has normalized re to the root and consumed the actual
+// message.create/reply and label permits, freezing the rendered text and
+// mentions under verified scope. The port verifies the captured identity
+// and sets its own clock/initial sequence; no request can set creator data.
+pub fn insert_scheduled_post(s:Scope,b:DurableWorkBinding,id:str,channel_id:str,root_id:Option<str>,blind:bool,text:str,labels_json:str,no_sync:bool,timing:board.schedules.Timing)->ScheduledPost needs {sql.Db} fails {Error,sql.Error} {
+    validate_work_capture(s,b,"message:write")?
+    if id==""||id.len()>128u64||text==""||text.len()>40000u64||labels_json.len()>32768u64 {fail Error.InvalidInput}
+    if root_id is .Some(root) {
+        let .Some(m)=message(s,root)? else {fail Error.InvalidInput}
+        if m.root_id.is_some()||m.channel_id!=channel_id||m.deleted {fail Error.InvalidInput}
+    }
+    let ws=workspace(s);let now=clock_ms(s)
+    require_one(execute(s,sql"INSERT INTO scheduled_posts(workspace_id,schedule_id,channel_id,root_id,creator_actor_id,creator_credential_id,creator_user_id,creator_kind,grant_id,client_id,captured_scopes_json,blind,text,labels_json,no_sync,created_ms,first_ms,every_ms,until_ms,times,next_ms) VALUES($ws,$id,$channel_id,$root_id,${b.actor_id},${b.credential_id},${b.user_id},${b.kind},${b.grant_id},${b.client_id},${b.scopes_json},${db_bool(blind)},$text,$labels_json,${db_bool(no_sync)},$now,${timing.first},${timing.every},${timing.until},${timing.times},${timing.first})")?)?
+    scheduled_post(s,id)? ?? fail Error.Corrupt
+}
+// These are only candidate IDs for the due worker. The worker must acquire
+// the real authorized durable operation transaction before any post.
+@derive(sql.Row)
+pub struct DueSchedule {pub schedule_id:str,pub sent:i64,pub at:i64}
+pub fn due_schedules(s:Scope,limit:i64)->Vec<DueSchedule> needs {sql.Db} fails {sql.Error,Error} {
+    if limit<1i64||limit>50i64 {fail Error.InvalidInput}
+    let ws=workspace(s);let now=clock_ms(s)
+    select<DueSchedule>(s,sql"SELECT schedule_id,sent,next_ms AS at FROM scheduled_posts WHERE workspace_id=$ws AND next_ms IS NOT NULL AND next_ms<=$now ORDER BY next_ms,schedule_id LIMIT $limit")?
+}
+// List human candidate rows using the same read authorization set as the
+// rest of the board; blind own schedules additionally need current post
+// authority, which the domain consumes per returned row. No unseen
+// reader's rows enter a blind-only result.
+pub fn human_scheduled_posts(s:Scope,user_id:str,actor_id:str,channel_id:str,root_id:str,include_all:bool,limit:i64)->Vec<ScheduledPost> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=workspace(s)
+    select<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p JOIN channels c ON c.workspace_id=p.workspace_id AND c.channel_id=p.channel_id LEFT JOIN channel_access a ON a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id WHERE p.workspace_id=$ws AND (p.next_ms IS NOT NULL OR ${db_bool(include_all)}=${db_bool(true)}) AND ($channel_id='' OR p.channel_id=$channel_id) AND ($root_id='' OR p.root_id=$root_id) AND (c.visibility='workspace' OR a.actor_id IS NOT NULL) AND (p.channel_id IN (${board_human_read_channels(s,user_id)}) OR (p.creator_actor_id=$actor_id AND p.blind=${db_bool(true)} AND p.channel_id IN (${board_channels_for(s,"user",user_id,2i64)}))) ORDER BY p.created_ms,p.schedule_id LIMIT $limit")?
+}
+// Actual caller authorization precedes these CAS operations. Preserve a
+// canceled or already fired schedule during races; no retry overwrites
+// the newer state. A worker can record only the message posted in THIS
+// transaction by the original creator with its original stable target.
+pub fn update_scheduled_cadence(s:Scope,old:ScheduledPost,state:board.schedules.State)->bool needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||old.next_ms.is_none()||state.next.is_none()||state.sent!=old.sent||state.last!=old.last_message_id||state.canceled.is_some()||state.timing.first!=old.first_ms||state.timing.until!=old.until_ms||state.timing.times!=old.times||state.timing.every.is_none() {fail Error.InvalidInput}
+    let ws=workspace(s);let id=old.schedule_id;let sent=old.sent;let previous=old.next_ms;let every=old.every_ms
+    execute(s,sql"UPDATE scheduled_posts SET every_ms=${state.timing.every},next_ms=${state.next} WHERE workspace_id=$ws AND schedule_id=$id AND sent=$sent AND next_ms ${null_eq()} $previous AND every_ms ${null_eq()} $every AND canceled_reason IS NULL")?==1i64
+}
+pub fn cancel_scheduled_post(s:Scope,old:ScheduledPost,by:str,reason:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||!work_has(["canceled","thread_deleted","dropped","revoked"],reason)||by=="" {fail Error.InvalidInput}
+    if old.next_ms.is_none() {return false}
+    let ws=workspace(s);let id=old.schedule_id;let sent=old.sent;let previous=old.next_ms
+    execute(s,sql"UPDATE scheduled_posts SET next_ms=NULL,canceled_reason=$reason,canceled_by_actor_id=$by WHERE workspace_id=$ws AND schedule_id=$id AND sent=$sent AND next_ms ${null_eq()} $previous AND canceled_reason IS NULL")?==1i64
+}
+pub fn record_scheduled_send(s:Scope,old:ScheduledPost,tick:board.schedules.Tick,message_id:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||tick.id!=old.schedule_id||old.next_ms!=.Some(tick.at)||old.sent!=tick.n||!schedule_binding_live(s,old)? {fail Error.InvalidInput}
+    let .Some(m)=message(s,message_id)? else {fail Error.InvalidInput}
+    if m.channel_id!=old.channel_id||m.actor_id!=old.creator_actor_id||m.credential_id!=old.creator_credential_id||m.grant_id!=old.grant_id||m.root_id!=old.root_id||m.text!=old.text||m.deleted||m.created_ms!=clock_ms(s) {fail Error.InvalidInput}
+    let state=try {board.schedules.fired(scheduled_state(old),tick,message_id,clock_ms(s))?} catch {_=>fail Error.InvalidInput}
+    let ws=workspace(s);let id=old.schedule_id;let sent=old.sent;let previous=old.next_ms;let channel=old.channel_id
+    // Caller rolls back its entire message transaction on any failure.
+    require_one(execute(s,sql"INSERT INTO scheduled_messages(workspace_id,schedule_id,channel_id,ordinal,message_id) VALUES($ws,$id,$channel,$sent,$message_id)")?)?
+    require_one(execute(s,sql"UPDATE scheduled_posts SET sent=${state.sent},last_message_id=$message_id,next_ms=${state.next} WHERE workspace_id=$ws AND schedule_id=$id AND sent=$sent AND next_ms ${null_eq()} $previous AND canceled_reason IS NULL")?)?
+    true
+}

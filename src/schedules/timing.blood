@@ -1,0 +1,149 @@
+namespace board.schedules
+
+// Milliseconds throughout. The upstream scheduling contract uses integer
+// millisecond instants and exactly 366 days for the one-year horizon.
+pub const MIN_EVERY_MS:i64=60000i64
+pub const MAX_AHEAD_MS:i64=31622400000i64
+priv const MAX_INSTANT:i64=9223372036854i64
+@derive(Copy,Eq,Show)
+pub enum Error {InvalidTiming,InvalidTarget,EmptyMessage,Ended,NotRepeating,NoFiles}
+@derive(Eq,std.Json)
+pub struct TimingInput {
+    pub delay:Option<str>=.None,pub at:Option<str>=.None,pub every:Option<str>=.None,
+    pub until:Option<str>=.None,pub for_duration:Option<str>=.None,pub times:Option<i64>=.None,
+}
+@derive(Eq,std.Json)
+pub struct Timing {
+    pub first:i64,pub every:Option<i64>,pub until:Option<i64>,pub times:Option<i64>,
+}
+@derive(Eq,std.Json)
+pub struct State {
+    pub timing:Timing,pub sent:i64=0i64,pub next:Option<i64>,pub last:Option<str>=.None,
+    pub canceled:Option<str>=.None,
+}
+@derive(Eq,std.Json)
+pub struct Tick {pub id:str,pub n:i64,pub at:i64}
+@derive(Eq,std.Json)
+pub enum Due {Stale,Early,ThreadDeleted,Revoked,Send(Tick)}
+@derive(Eq,std.Json)
+pub enum Target {Channel(str),Thread(str)}
+// Metadata remains separate from timing; storage normalizes Thread to the
+// stable root message and Channel to stable ID when authorized. No URL field.
+@derive(Eq,std.Json)
+pub struct Draft {pub target:Target,pub timing:Timing,pub text:str,pub labels:Vec<board.schedules.Label>,pub no_sync:bool}
+@derive(Eq,std.Json)
+pub struct Label {pub key:str,pub value:str}
+
+// Strict decimal + s/m/h/d. Parse bounded integer arithmetic rather than
+// float rounding. Fractional milliseconds cannot enter the durable log.
+pub fn duration(raw:str)->i64 fails {Error} {
+    let bs:[u8]=raw
+    if bs.len<2u64||bs.len>256u64 {fail Error.InvalidTiming}
+    let unit:i64=match bs[bs.len-1u64] {115u8=>1000i64,109u8=>60000i64,104u8=>3600000i64,100u8=>86400000i64,_=>fail Error.InvalidTiming}
+    let i=0u64
+    let whole=0i64
+    let cap=MAX_AHEAD_MS/unit
+    while i<bs.len-1u64&&bs[i]>=48u8&&bs[i]<=57u8 {
+        let digit=(bs[i]-48u8).to_i64()
+        if whole>cap/10i64||(whole==cap/10i64&&digit>cap%10i64) {fail Error.InvalidTiming}
+        whole=whole*10i64+digit;i+=1u64
+    }
+    if i==0u64 {fail Error.InvalidTiming}
+    let frac=0i64
+    if i<bs.len-1u64 {
+        if bs[i]!=46u8 {fail Error.InvalidTiming};i+=1u64
+        if i==bs.len-1u64 {fail Error.InvalidTiming}
+        let end=bs.len-1u64
+        while end>i {
+            end-=1u64
+            if bs[end]<48u8||bs[end]>57u8 {fail Error.InvalidTiming}
+            let shifted=unit*(bs[end]-48u8).to_i64()+frac
+            if shifted%10i64!=0i64 {fail Error.InvalidTiming}
+            frac=shifted/10i64
+        }
+    }
+    let ms=whole*unit+frac
+    if ms>MAX_AHEAD_MS {fail Error.InvalidTiming}
+    ms
+}
+priv fn instant(raw:str)->i64 fails {Error} {
+    let at=try {std.time.parse_rfc3339(raw)?} catch {_=>fail Error.InvalidTiming}
+    let ms=at.ns/1000000i64
+    if ms<0i64||ms>MAX_INSTANT {fail Error.InvalidTiming}
+    ms
+}
+priv fn clock(now:i64) fails {Error} {if now<60000i64||now>MAX_INSTANT-MAX_AHEAD_MS {fail Error.InvalidTiming}}
+priv fn cadence(raw:str)->i64 fails {Error} {let n=duration(raw)?;if n<MIN_EVERY_MS {fail Error.InvalidTiming};n}
+pub fn validate(input:TimingInput,now:i64)->Timing fails {Error} {
+    clock(now)?
+    if input.delay.is_some()&&input.at.is_some() {fail Error.InvalidTiming}
+    let every:Option<i64>=if input.every is .Some(raw) {.Some(cadence(raw)?)} else {.None}
+    let stops=(if input.until.is_some() {1i64} else {0i64})+(if input.for_duration.is_some() {1i64} else {0i64})+(if input.times.is_some() {1i64} else {0i64})
+    if stops>1i64||(stops>0i64&&every.is_none()) {fail Error.InvalidTiming}
+    if input.times is .Some(n) {if n<1i64||n>9007199254740991i64 {fail Error.InvalidTiming}}
+    let first=if input.at is .Some(raw) {instant(raw)?} else if input.delay is .Some(raw) {now+duration(raw)?} else {now+(every??fail Error.InvalidTiming)}
+    if first<now-60000i64||first>now+MAX_AHEAD_MS {fail Error.InvalidTiming}
+    let until:Option<i64>=if input.until is .Some(raw) {.Some(instant(raw)?)} else if input.for_duration is .Some(raw) {.Some(first+duration(raw)?)} else {.None}
+    if until is .Some(stop) {if stop<first||stop>now+MAX_AHEAD_MS {fail Error.InvalidTiming}}
+    Timing{first:first,every:every,until:until,times:input.times}
+}
+// One target, exactly. Scheduled attachments are not supported by hosted
+// upstream; do not silently consume a staged file during a delayed send.
+pub fn draft(input:TimingInput,now:i64,channel:Option<str>,re:Option<str>,text:str,labels:Vec<Label>,no_sync:bool,attachments:Vec<str>)->Draft fails {Error} {
+    if attachments.len()>0u64 {fail Error.NoFiles}
+    if std.text.trim(text)=="" {fail Error.EmptyMessage}
+    let target:Target=match (channel,re) {
+        (.Some(c),.None)=>{if c=="" {fail Error.InvalidTarget};.Channel(c.clone())},
+        (.None,.Some(id))=>{if id==""||id.len>128u64 {fail Error.InvalidTarget};.Thread(id.clone())},
+        _=>fail Error.InvalidTarget,
+    }
+    Draft{target:target,timing:validate(input,now)?,text:text.clone(),labels:labels.clone(),no_sync:no_sync}
+}
+pub fn start(timing:Timing)->State {State{timing:timing.clone(),next:.Some(timing.first)}}
+pub fn state_name(s:State)->str {if s.canceled.is_some() {"canceled"} else if s.next.is_none() {"done"} else {"pending"}}
+pub fn cancel(s:State,reason:str)->State {
+    let out=s.clone()
+    if out.next.is_some() {out.next=.None;out.canceled=.Some(reason.clone())}
+    out
+}
+// Change in place; same cadence keeps the precise existing deadline.
+pub fn update(s:State,raw_every:str,now:i64)->State fails {Error} {
+    clock(now)?
+    if s.next.is_none() {fail Error.Ended}
+    let .Some(old)=s.timing.every else {fail Error.NotRepeating}
+    let every=cadence(raw_every)?
+    if old==every {return s.clone()}
+    let next=now+every
+    if s.timing.until is .Some(stop) {if next>stop {fail Error.InvalidTiming}}
+    let out=s.clone();out.timing.every=.Some(every);out.next=.Some(next);out
+}
+// A restart or a late tick sends once, not every missed interval. An
+// interval may end exactly at until; times counts posted messages, not slots.
+pub fn next_send(timing:Timing,n:i64,at:i64,now:i64)->Option<i64> fails {Error} {
+    clock(now)?
+    if n<0i64||n>=9007199254740991i64||at<0i64||at>MAX_INSTANT {fail Error.InvalidTiming}
+    let .Some(every)=timing.every else {return .None}
+    if every<MIN_EVERY_MS||every>MAX_AHEAD_MS {fail Error.InvalidTiming}
+    if timing.times is .Some(times) {if n+1i64>=times {return .None}}
+    let intervals=if now<at {1i64} else {(now-at)/every+1i64}
+    let next=at+every*intervals
+    if next>MAX_INSTANT {fail Error.InvalidTiming}
+    if timing.until is .Some(stop) {if next>stop {return .None}}
+    .Some(next)
+}
+// A worker supplies the expected ID/send ordinal/deadline. Current channel
+// and reply-root permission is independently recomputed in its write tx;
+// no stored bearer token is replayed. A 1s early tolerance mirrors upstream.
+pub fn due(s:State,tick:Tick,now:i64,root_exists:bool,authorized:bool)->Due fails {Error} {
+    clock(now)?
+    if s.next!=.Some(tick.at)||s.sent!=tick.n||s.canceled.is_some() {return .Stale}
+    if now<tick.at-1000i64 {return .Early}
+    if !root_exists {return .ThreadDeleted}
+    if !authorized {return .Revoked}
+    .Send(tick.clone())
+}
+pub fn fired(s:State,tick:Tick,message:str,now:i64)->State fails {Error} {
+    clock(now)?
+    if s.next!=.Some(tick.at)||s.sent!=tick.n||s.canceled.is_some()||message==""||now<tick.at-1000i64 {fail Error.InvalidTiming}
+    let out=s.clone();out.sent+=1i64;out.last=.Some(message.clone());out.next=next_send(s.timing,tick.n,tick.at,now)?;out
+}

@@ -37,7 +37,7 @@ priv layer Initial:http.App {
     fn handle(mut req:http.Request)->http.Response {http.Response.status(404u16)}
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
-    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
+    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false),board.db.sqlite.watch_schedule_migration()] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
 }
 priv fn request(input:Input,conf:board.api.admin.Config,access:board.attachments.BlobAccess)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,http.App} {
     provide {Probe(board.api.board.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()},access)} {

@@ -1,0 +1,78 @@
+namespace board.db.sqlite
+
+// These are trusted server-side identity references supplied only after an
+// authenticated request has consumed its real operation permit. No HTTP
+// parser constructs this from arbitrary IDs. Future work uses the captured
+// upper scope list, never a new bearer or a stale session as authority.
+pub struct DurableWorkBinding {
+    pub actor_id:str,pub credential_id:str,pub kind:str,pub user_id:Option<str>,
+    pub grant_id:Option<str>,pub client_id:Option<str>,pub scopes_json:str,
+}
+fn work_scopes(raw:str)->Vec<str> fails {Error} {
+    if raw.len()>4096u64 {fail Error.InvalidInput}
+    let s=try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail Error.InvalidInput}
+    if s.len()==0u64||s.len()>32u64 {fail Error.InvalidInput}
+    let seen:Vec<str>=[]
+    for key in s {if key==""||key.len()>128u64 {fail Error.InvalidInput};for prev in seen {if prev==key {fail Error.InvalidInput}};seen.push(key.clone())}
+    s
+}
+fn work_has(xs:Vec<str>,key:str)->bool {for x in xs {if x==key {return true}};false}
+fn work_subset(xs:Vec<str>,ys:Vec<str>)->bool {for x in xs {if !work_has(ys,x) {return false}};true}
+
+// Check durable membership, actor, exact grant and DCR client binding. This
+// is a necessary liveness check, not channel authorization. The domain
+// must evaluate present Board rules, private channel ACLs and original can.
+pub fn work_binding_live(s:Scope,actor_id:str,kind:str,user_id:Option<str>,grant_id:Option<str>,client_id:Option<str>,scopes_json:str,required:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    let ws=workspace(s)
+    let held=work_scopes(scopes_json)?
+    if !work_has(held,required) {return false}
+    let .Some(actor)=auth_actor(s,actor_id)? else {return false}
+    if !actor.active||actor.kind!=kind {return false}
+    if kind=="human" {
+        if actor.user_id!=user_id||grant_id.is_some()||client_id.is_some() {return false}
+        let .Some(uid)=user_id else {return false}
+        let .Some(m)=membership(s,uid)? else {return false}
+        return m.active&&auth_user_active(s,uid)?&&(required!="message:write"||m.role!="viewer")
+    }
+    let .Some(gid)=grant_id else {return false}
+    let .Some(g)=auth_grant(s,gid)? else {return false}
+    if g.actor_id!=actor_id||g.revoked_ms.is_some()||g.expires_ms<=clock_ms(s)||!work_subset(held,work_scopes(g.scopes_json)?) {return false}
+    let (_,matching)=delegated_actor_binding(s,actor_id,g.owner_user_id,g.service_actor_id)?
+    if !matching {return false}
+    if kind=="agent" {
+        if g.owner_user_id!=user_id||g.service_actor_id.is_some() {return false}
+        let .Some(uid)=user_id else {return false}
+        let .Some(m)=membership(s,uid)? else {return false}
+        if !m.active||!auth_user_active(s,uid)?||(required=="message:write"&&m.role=="viewer") {return false}
+        let .Some(h)=delegated_human_actor(s,uid)? else {return false}
+        if !h.active {return false}
+    } else if kind=="service" {
+        if client_id.is_some()||user_id.is_some()||g.service_actor_id!=.Some(actor_id.clone())||g.owner_user_id.is_some() {return false}
+        let .Some(svc)=service_identity(s,actor_id)? else {return false}
+        if !svc.active||(required=="message:write"&&svc.role=="viewer") {return false}
+    } else {return false}
+    if client_id is .Some(client) {
+        if !client.starts_with("dcr1-")||client.len()<=128u64||client.len()>2048u64 {return false}
+        if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_clients c WHERE c.client_id=$client AND c.actor_id=$actor_id AND c.active=${db_bool(true)}")?!=1i64 {return false}
+    }
+    true
+}
+
+pub fn validate_work_capture(s:Scope,b:DurableWorkBinding,required:str) needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable {fail sql.Error.Usage}
+    if !work_binding_live(s,b.actor_id,b.kind,b.user_id,b.grant_id,b.client_id,b.scopes_json,required)? {fail Error.InvalidInput}
+    let .Some(cred)=auth_credential(s,b.credential_id,b.actor_id)? else {fail Error.InvalidInput}
+    if cred.revoked_ms.is_some()||cred.expires_ms<=clock_ms(s)||cred.grant_id!=b.grant_id||!work_subset(work_scopes(b.scopes_json)?,work_scopes(cred.scopes_json)?) {fail Error.InvalidInput}
+    if b.kind=="human" {if cred.kind!="browser-session"&&cred.kind!="local-cli" {fail Error.InvalidInput}}
+    if b.client_id is .Some(client) {
+        if cred.kind!="board-access" {fail Error.InvalidInput}
+        let id=b.credential_id
+        let first=scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_access WHERE credential_id=$id AND client_id=$client")?
+        let refresh=scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_refresh_access r JOIN mcp_oauth_codes c ON c.digest=r.code_digest WHERE r.credential_id=$id AND c.client_id=$client")?
+        if first+refresh!=1i64 {fail Error.InvalidInput}
+    } else if b.kind=="agent" && cred.kind=="board-access" {
+        // Native local CLI agents can have a durable grant without a DCR
+        // client. An OAuth-issued credential must retain the exact client.
+        fail Error.InvalidInput
+    }
+}

@@ -224,6 +224,61 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let row=board.workspaces.create_channel(p,id,need(input.workspace)?,id,need(input.path)?)?
             let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
         },
+        "watch_schedule_init"|"watch_schedule_queue"=>{
+            // Disposable repository probe only. No watcher producer, event
+            // worker, restart harness, scheduler tick or delayed send runs.
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->Output {
+                let rid="watch-storage-fixture"
+                let ctx=board.workspaces.browser_context(s,p,rid)?
+                let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                let ch=board.workspaces.authorize_channel(s,p,rid,"general","channel.read")?.channel
+                let _=board.workspaces.authorize_channel(s,p,rid,"general","message.create")?
+                let binding=board.db.sqlite.DurableWorkBinding{actor_id:p.actor_id.clone(),credential_id:p.credential_id.clone(),kind:"human",user_id:.Some(p.user_id.clone()),grant_id:.None,client_id:.None,scopes_json:"[\"board:read\",\"message:write\"]"}
+                if input.action=="watch_schedule_init" {
+                    let specs:Vec<board.watchers.Spec>=[board.watchers.Spec{id:"Lane",tail:"general"},board.watchers.Spec{id:"Other",tail:"general"}]
+                    let canonical=try {board.watchers.canonical_registration(specs)?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+                    let hash=board.auth.trust.sha256(canonical)?
+                    let compiled=try {board.watchers.compile_tail("general")?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+                    let stored:Vec<board.db.sqlite.StoredWatchSpec>=[board.db.sqlite.StoredWatchSpec{watcher_id:"Lane",tail:"general",compiled_json:std.json.encode(compiled)},board.db.sqlite.StoredWatchSpec{watcher_id:"Other",tail:"general",compiled_json:std.json.encode(compiled)}]
+                    let reg=board.db.sqlite.replace_watch_registration(s,binding,hash,stored)?
+                    let repeated=board.db.sqlite.replace_watch_registration(s,binding,hash,stored)?
+                    if repeated.activated_seq!=reg.activated_seq||repeated.updated_ms!=reg.updated_ms||board.db.sqlite.watch_specs(s,p.actor_id)?.len()!=2u64 {fail board.db.sqlite.Error.Corrupt}
+                    let timing=try {board.schedules.validate(board.schedules.TimingInput{delay:.Some("0s"),every:.Some("1m")},board.db.sqlite.clock_ms(s))?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+                    let post=board.db.sqlite.insert_scheduled_post(s,binding,"schedule-fixture",ch.channel_id,.None,false,"Scheduled fixture","{}",true,timing)?
+                    if post.sent!=0i64||!post.no_sync||board.db.sqlite.due_schedules(s,10i64)?.len()!=1u64||board.db.sqlite.human_scheduled_posts(s,p.user_id,p.actor_id,"","",false,10i64)?.len()!=1u64 {fail board.db.sqlite.Error.Corrupt}
+                    let updated=try {board.schedules.update(board.db.sqlite.scheduled_state(post),"2m",board.db.sqlite.clock_ms(s))?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+                    if !board.db.sqlite.update_scheduled_cadence(s,post,updated)? {fail board.db.sqlite.Error.Corrupt}
+                    let .Some(new)=board.db.sqlite.scheduled_post(s,"schedule-fixture")? else {fail board.db.sqlite.Error.Corrupt}
+                    if new.every_ms!=.Some(120000i64)||!board.db.sqlite.cancel_scheduled_post(s,new,p.actor_id,"canceled")? {fail board.db.sqlite.Error.Corrupt}
+                    if board.db.sqlite.human_scheduled_posts(s,p.user_id,p.actor_id,"","",false,10i64)?.len()!=0u64||board.db.sqlite.human_scheduled_posts(s,p.user_id,p.actor_id,"","",true,10i64)?.len()!=1u64 {fail board.db.sqlite.Error.Corrupt}
+                } else {
+                    let first=need(input.channel)?;let second=need(input.path)?
+                    let .Some(reg)=board.db.sqlite.watch_registration(s,p.actor_id)? else {fail board.db.sqlite.Error.Corrupt}
+                    let events=board.db.sqlite.scan_events(s,reg.activated_seq,100i64)?
+                    let e1:Option<board.db.sqlite.StoredEvent>=.None;let e2:Option<board.db.sqlite.StoredEvent>=.None
+                    for e in events.events {if e.subject_id==first&&e.subject_type=="message" {e1=.Some(e.clone())};if e.subject_id==second&&e.subject_type=="message" {e2=.Some(e.clone())}}
+                    let .Some(a)=e1 else {fail board.db.sqlite.Error.Corrupt};let .Some(b)=e2 else {fail board.db.sqlite.Error.Corrupt}
+                    // Synthetic bodies are deliberately not asserted as real
+                    // producer snapshots; this tests only the queue storage.
+                    if !board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Lane",reg.registration_hash,"m1",a.event_id,a.seq,first,"{}")?||!board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Lane",reg.registration_hash,"m2",b.event_id,b.seq,second,"{}")?||!board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Other",reg.registration_hash,"m3",a.event_id,a.seq,first,"{}")? {fail board.db.sqlite.Error.Corrupt}
+                    if board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Lane",reg.registration_hash,"duplicate",a.event_id,a.seq,first,"{}")? {fail board.db.sqlite.Error.Corrupt}
+                    let free=board.db.sqlite.free_watch_heads(s,p.actor_id,50i64)?
+                    if free.len()!=2u64||free[0].match_id!="m1"||free[1].match_id!="m3" {fail board.db.sqlite.Error.Corrupt}
+                    let leased=try {board.watchers.pull_head(board.db.sqlite.watch_pending(free[0])?,board.db.sqlite.clock_ms(s),board.auth.trust.token_digest(board.auth.trust.new_token()?)?,true,true)?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+                    let .Leased(state)=leased else {fail board.db.sqlite.Error.Corrupt}
+                    if !board.db.sqlite.update_watch_match(s,free[0],.Some(state),.None)? {fail board.db.sqlite.Error.Corrupt}
+                    let now_free=board.db.sqlite.free_watch_heads(s,p.actor_id,50i64)?
+                    if now_free.len()!=1u64||now_free[0].match_id!="m3" {fail board.db.sqlite.Error.Corrupt}
+                    let .Some(live)=board.db.sqlite.watch_match(s,p.actor_id,"m1")? else {fail board.db.sqlite.Error.Corrupt}
+                    if !board.db.sqlite.update_watch_match(s,live,.None,.Some("acked"))?||board.db.sqlite.update_watch_match(s,live,.None,.Some("acked"))? {fail board.db.sqlite.Error.Corrupt}
+                    let next=board.db.sqlite.free_watch_heads(s,p.actor_id,50i64)?
+                    if next.len()!=2u64||board.db.sqlite.watch_match(s,p.actor_id,"m1")?.is_some()||board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Lane",reg.registration_hash,"duplicate-again",a.event_id,a.seq,first,"{}")? {fail board.db.sqlite.Error.Corrupt}
+                }
+                let o=empty();o.changed=true;o
+            })?
+        },
         "rename_channel" => {
             let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let row=board.workspaces.rename_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?,need(input.new_path)?)?

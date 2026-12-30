@@ -1,0 +1,118 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct WatchRegistration {
+    pub registrant_actor_id:str,pub grant_id:Option<str>,pub client_id:Option<str>,pub upper_scopes_json:str,
+    pub registration_hash:str,pub activated_seq:i64,pub updated_ms:i64,
+}
+@derive(sql.Row)
+pub struct StoredWatchSpec {pub watcher_id:str,pub tail:str,pub compiled_json:str}
+@derive(sql.Row)
+pub struct WatchMatch {
+    pub registrant_actor_id:str,pub watcher_id:str,pub thread_id:str,pub message_id:str,pub seq:i64,pub match_id:str,pub event_id:str,pub channel_id:str,
+    pub event_view_json:Option<str>,pub attempts:i64,pub lease_digest:Option<str>,pub lease_until_ms:Option<i64>,pub retry_at_ms:Option<i64>,pub terminal_reason:Option<str>,
+}
+pub fn watch_registration(s:Scope,actor:str)->Option<WatchRegistration> needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    one<WatchRegistration>(s,sql"SELECT registrant_actor_id,grant_id,client_id,upper_scopes_json,registration_hash,activated_seq,updated_ms FROM watch_registrations WHERE workspace_id=$ws AND registrant_actor_id=$actor")?
+}
+pub fn watch_specs(s:Scope,actor:str)->Vec<StoredWatchSpec> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=workspace(s)
+    let specs=select<StoredWatchSpec>(s,sql"SELECT watcher_id,tail,compiled_json FROM watch_specs WHERE workspace_id=$ws AND registrant_actor_id=$actor ORDER BY watcher_id LIMIT 65")?
+    if specs.len()>64u64 {fail Error.Corrupt}
+    specs
+}
+// Replacement is the caller's real authorized registration, not a way to
+// mint another actor's access. Repeating the same binding and manifest is
+// a no-op. Removed specs are terminal; retaining the same watcher keeps
+// already matched events, as upstream's registered queue does.
+pub fn replace_watch_registration(s:Scope,b:DurableWorkBinding,hash:str,specs:Vec<StoredWatchSpec>)->WatchRegistration needs {sql.Db,board.auth.trust.Native} fails {sql.Error,Error,board.auth.trust.Error} {
+    validate_work_capture(s,b,"board:read")?
+    if hash.len()!=64u64||specs.len()>64u64 {fail Error.InvalidInput}
+    let raw:Vec<board.watchers.Spec>=[]
+    let ids:Vec<str>=[]
+    for r in specs {
+        let c=try {board.watchers.compile_tail(r.tail)?} catch {_=>fail Error.InvalidInput}
+        if !board.watchers.valid_id(r.watcher_id)||work_has(ids,r.watcher_id)||r.compiled_json!=std.json.encode(c) {fail Error.InvalidInput}
+        ids.push(r.watcher_id.clone());raw.push(board.watchers.Spec{id:r.watcher_id.clone(),tail:r.tail.clone()})
+    }
+    let canonical=try {board.watchers.canonical_registration(raw)?} catch {_=>fail Error.InvalidInput}
+    let bytes:[u8]=canonical
+    if board.auth.trust.sha256(bytes)?!=hash {fail Error.InvalidInput}
+    let ws=workspace(s);let actor=b.actor_id;let old=watch_registration(s,actor)?
+    if old is .Some(prev) {
+        if prev.registration_hash==hash&&prev.grant_id==b.grant_id&&prev.client_id==b.client_id&&prev.upper_scopes_json==b.scopes_json {return prev}
+    }
+    let h=head(s)?;let seq=h.last_seq;let now=clock_ms(s)
+    let gid=b.grant_id;let client=b.client_id;let scopes=b.scopes_json
+    if old.is_none() {
+        require_one(execute(s,sql"INSERT INTO watch_registrations(workspace_id,registrant_actor_id,grant_id,client_id,upper_scopes_json,registration_hash,activated_seq,updated_ms) VALUES($ws,$actor,$gid,$client,$scopes,$hash,$seq,$now)")?)?
+    } else {
+        require_one(execute(s,sql"UPDATE watch_registrations SET grant_id=$gid,client_id=$client,upper_scopes_json=$scopes,registration_hash=$hash,activated_seq=$seq,updated_ms=$now WHERE workspace_id=$ws AND registrant_actor_id=$actor")?)?
+        // Grant reconsent/revocation is an identity-bound capability change:
+        // no queued payload from an earlier grant survives in the new one.
+        let .Some(prev)=old else {fail Error.Corrupt}
+        if prev.grant_id!=gid||prev.client_id!=client||prev.upper_scopes_json!=scopes {
+            let _=execute(s,sql"UPDATE watch_matches SET terminal_reason='skipped',event_view_json=NULL,lease_digest=NULL,lease_until_ms=NULL,retry_at_ms=NULL WHERE workspace_id=$ws AND registrant_actor_id=$actor AND terminal_reason IS NULL")?
+        } else {
+            for prior in watch_specs(s,actor)? {
+                if !work_has(ids,prior.watcher_id) {
+                    let id=prior.watcher_id
+                    let _=execute(s,sql"UPDATE watch_matches SET terminal_reason='skipped',event_view_json=NULL,lease_digest=NULL,lease_until_ms=NULL,retry_at_ms=NULL WHERE workspace_id=$ws AND registrant_actor_id=$actor AND watcher_id=$id AND terminal_reason IS NULL")?
+                }
+            }
+        }
+        let _=execute(s,sql"DELETE FROM watch_specs WHERE workspace_id=$ws AND registrant_actor_id=$actor")?
+    }
+    for r in specs {require_one(execute(s,sql"INSERT INTO watch_specs(workspace_id,registrant_actor_id,watcher_id,tail,compiled_json) VALUES($ws,$actor,${r.watcher_id},${r.tail},${r.compiled_json})")?)?}
+    watch_registration(s,actor)? ?? fail Error.Corrupt
+}
+// One match as made inside the originating message's authorized transaction.
+// No replay by looking at the current projection; caller supplies the real
+// bounded pre/post event snapshot from that originating transaction.
+pub fn enqueue_watch_match(s:Scope,actor:str,watcher:str,hash:str,match_id:str,event_id:str,seq:i64,message_id:str,event_json:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||seq<=0i64||event_json.len()>262144u64||match_id==""||event_id=="" {fail Error.InvalidInput}
+    let ws=workspace(s)
+    let .Some(m)=message(s,message_id)? else {fail Error.InvalidInput}
+    // A real source event must still be in the same committed scope. The
+    // producer may not invent sequence IDs or attach a foreign event body.
+    if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM events WHERE workspace_id=$ws AND seq=$seq AND event_id=$event_id AND channel_id=${m.channel_id} AND subject_id=$message_id AND subject_type IN ('message','task')")?!=1i64 {fail Error.InvalidInput}
+    let .Some(reg)=watch_registration(s,actor)? else {return false}
+    if reg.registration_hash!=hash||reg.activated_seq>=seq {return false}
+    if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM watch_specs WHERE workspace_id=$ws AND registrant_actor_id=$actor AND watcher_id=$watcher")?!=1i64 {return false}
+    execute(s,sql"INSERT INTO watch_matches(workspace_id,registrant_actor_id,watcher_id,thread_id,message_id,seq,match_id,event_id,channel_id,event_view_json) VALUES($ws,$actor,$watcher,${m.thread_id},$message_id,$seq,$match_id,$event_id,${m.channel_id},$event_json) ON CONFLICT(workspace_id,registrant_actor_id,watcher_id,event_id) DO NOTHING")?==1i64
+}
+priv fn watch_match_fields()->sql.Query {sql"m.registrant_actor_id,m.watcher_id,m.thread_id,m.message_id,m.seq,m.match_id,m.event_id,m.channel_id,m.event_view_json,m.attempts,m.lease_digest,m.lease_until_ms,m.retry_at_ms,m.terminal_reason"}
+pub fn watch_match(s:Scope,actor:str,id:str)->Option<WatchMatch> needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    one<WatchMatch>(s,sql"SELECT ${watch_match_fields()} FROM watch_matches m WHERE m.workspace_id=$ws AND m.registrant_actor_id=$actor AND m.match_id=$id AND m.terminal_reason IS NULL")?
+}
+pub fn free_watch_heads(s:Scope,actor:str,limit:i64)->Vec<WatchMatch> needs {sql.Db} fails {sql.Error,Error} {
+    if limit<1i64||limit>50i64 {fail Error.InvalidInput}
+    let ws=workspace(s);let now=clock_ms(s)
+    select<WatchMatch>(s,sql"SELECT ${watch_match_fields()} FROM watch_matches m LEFT JOIN watch_matches earlier ON earlier.workspace_id=m.workspace_id AND earlier.registrant_actor_id=m.registrant_actor_id AND earlier.watcher_id=m.watcher_id AND earlier.thread_id=m.thread_id AND earlier.terminal_reason IS NULL AND (earlier.seq<m.seq OR (earlier.seq=m.seq AND earlier.match_id<m.match_id)) WHERE m.workspace_id=$ws AND m.registrant_actor_id=$actor AND m.terminal_reason IS NULL AND earlier.match_id IS NULL AND (m.lease_until_ms IS NULL OR m.lease_until_ms<=$now) AND (m.retry_at_ms IS NULL OR m.retry_at_ms<=$now) ORDER BY m.seq,m.match_id LIMIT $limit")?
+}
+pub fn watch_pending(m:WatchMatch)->board.watchers.Pending fails {Error} {
+    let lease:Option<board.watchers.Lease>=match (m.lease_digest,m.lease_until_ms) {
+        (.None,.None)=>.None,
+        (.Some(d),.Some(until))=>.Some(board.watchers.Lease{id:d.clone(),until}),
+        _=>fail Error.Corrupt,
+    }
+    board.watchers.Pending{attempts:m.attempts,lease,retry_at:m.retry_at_ms}
+}
+// CAS under the workspace writer. The pure transition kernel supplies the
+// next pending state; the server gives the digest of its generated lease,
+// never the raw proof. Terminal rows retain only dedup identity and reason,
+// not historical message bodies.
+pub fn update_watch_match(s:Scope,old:WatchMatch,next:Option<board.watchers.Pending>,terminal:Option<str>)->bool needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||old.terminal_reason.is_some()||next.is_some()==terminal.is_some() {fail Error.InvalidInput}
+    let ws=workspace(s)
+    let attempts=old.attempts;let digest=old.lease_digest;let until=old.lease_until_ms;let retry=old.retry_at_ms
+    let next_attempts=attempts;let next_digest:Option<str>=.None;let next_until:Option<i64>=.None;let next_retry:Option<i64>=.None
+    let payload=old.event_view_json.clone()
+    if next is .Some(n) {
+        next_attempts=n.attempts;next_retry=n.retry_at
+        if n.lease is .Some(l) {next_digest=.Some(l.id.clone());next_until=.Some(l.until)}
+    } else {payload=.None}
+    execute(s,sql"UPDATE watch_matches SET attempts=$next_attempts,lease_digest=$next_digest,lease_until_ms=$next_until,retry_at_ms=$next_retry,terminal_reason=$terminal,event_view_json=$payload WHERE workspace_id=$ws AND registrant_actor_id=${old.registrant_actor_id} AND match_id=${old.match_id} AND terminal_reason IS NULL AND attempts=$attempts AND lease_digest ${null_eq()} $digest AND lease_until_ms ${null_eq()} $until AND retry_at_ms ${null_eq()} $retry")?==1i64
+}

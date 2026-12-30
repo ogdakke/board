@@ -304,6 +304,17 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/grants/"+new["id"]+"/revoke",{}))
         after=self.json_response(self.get(path+"/channels?limit=10",origin=ORIGIN))
         self.assertEqual([x["path"] for x in after["channels"]],["a-hidden","general","z-kept"])
+    def test_watch_schedule_storage_repository_only(self):
+        # Actual browser authority and existing message routes, no watch
+        # producer, worker execution, subscription or scheduler firing.
+        self.assertTrue(self.ok(self.admin("watch_schedule_init"))["changed"])
+        path="/workspaces/"+self.ws+"/messages"
+        first=self.json_response(self.post_json(path,{"channel":"general","text":"first fixture message"}))["message"]["id"]
+        second=self.json_response(self.post_json(path,{"re":first,"text":"second fixture message"}))["message"]["id"]
+        self.assertTrue(self.ok(self.admin("watch_schedule_queue",channel=first,path=second))["changed"])
+        self.assertEqual(self.sql("SELECT sent,canceled_reason FROM scheduled_posts"),[(0,"canceled")])
+        self.assertEqual(self.sql("SELECT terminal_reason,event_view_json,lease_digest FROM watch_matches WHERE match_id='m1'"),[("acked",None,None)])
+        self.assertEqual(self.sql("SELECT count(*) FROM watch_matches"),[(3,)])
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

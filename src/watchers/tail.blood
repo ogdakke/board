@@ -1,0 +1,245 @@
+namespace board.watchers
+
+// Pure tail compiler: pinned @vercel/board b4e1cbd5, api/tail.ts.
+// A registration is data, never an executable command or a callback URL.
+@derive(Copy,Eq,Show)
+pub enum Error { BadWatcher, TooManyWatchers, Narrowed, Forbidden, NoWakeByPath, NoWakeByUrl, NoSync, InvalidLease, InvalidClock }
+@derive(Eq,std.Json)
+pub struct Label {pub key:str,pub value:str}
+@derive(Eq,std.Json)
+pub struct LabelFilter {pub key:str,pub values:Option<Vec<str>>}
+@derive(Eq,std.Json)
+pub struct Tail {
+    pub channel:Option<str>=.None,
+    pub re:Option<str>=.None,
+    pub by:Option<str>=.None,
+    pub mentions:Option<str>=.None,
+    pub source:Option<str>=.None,
+    pub text:Option<str>=.None,
+    pub labels:Vec<LabelFilter>=[],
+    pub all:bool=false,
+}
+@derive(std.Json)
+pub struct Spec {pub id:str,pub tail:str}
+@derive(std.Json)
+pub struct Compiled {pub id:str,pub tail:Tail}
+
+priv fn units(s:str)->u64 {
+    let n=0u64
+    for c in std.text.chars(s) {n+=if c>65535u32 {2u64} else {1u64}}
+    n
+}
+priv fn slice(s:str,from:u64,to:u64)->str fails {Error} {
+    let bs:[u8]=s
+    try {std.text.from_utf8_slice(bs[from..to])?} catch {_=>fail Error.BadWatcher}
+}
+priv fn blank(c:u32)->bool {
+    // JS RegExp \s, including BOM and without the non-JS U+0085.
+    c==9u32||c==10u32||c==11u32||c==12u32||c==13u32||c==32u32||c==160u32||c==5760u32||(c>=8192u32&&c<=8202u32)||c==8232u32||c==8233u32||c==8239u32||c==8287u32||c==12288u32||c==65279u32
+}
+priv fn words(s:str)->Vec<str> fails {Error} {
+    if units(s)>1000u64 {fail Error.BadWatcher}
+    let out:Vec<str>=[]
+    let word=""
+    let open=false
+    let quote=0u32
+    let i=0u64
+    while i<s.len {
+        let d=std.text.decode_char(s,i)
+        let c=d.c
+        i+=d.len
+        if quote!=0u32 {
+            if c==quote {quote=0u32}
+            else if c==92u32 && quote==34u32 && i<s.len {
+                let next=std.text.decode_char(s,i);std.text.push_char(mut word,next.c);i+=next.len
+            } else {std.text.push_char(mut word,c)}
+        } else if blank(c) {
+            if open {out.push(word.clone());word="";open=false}
+        } else if c==34u32 || c==39u32 {quote=if c==34u32 {34u32} else {39u32};open=true}
+        else if c==92u32 && i<s.len {
+            let next=std.text.decode_char(s,i);std.text.push_char(mut word,next.c);i+=next.len;open=true
+        } else {std.text.push_char(mut word,c);open=true}
+    }
+    if quote!=0u32 {fail Error.BadWatcher}
+    if open {out.push(word.clone())}
+    out
+}
+priv fn label(s:str)->LabelFilter fails {Error} {
+    let parts=std.text.splitn(s,"=",2u64)
+    let key=parts[0u64]
+    let bs:[u8]=key
+    if bs.len==0u64 {fail Error.BadWatcher}
+    for i in 0u64..bs.len {
+        let b=bs[i]
+        if !((b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||(i>0u64&&(b==46u8||b==95u8||b==45u8))) {fail Error.BadWatcher}
+    }
+    let vals:Option<Vec<str>>=if parts.len()==2u64 {.Some(std.text.split(parts[1u64],"|"))} else {.None}
+    LabelFilter{key:key.clone(),values:vals}
+}
+priv fn strip_leading(s:str,prefix:str)->str fails {Error} {
+    if s.starts_with(prefix) {slice(s,prefix.len,s.len)?} else {s.clone()}
+}
+priv fn some(s:str)->Option<str> {if s=="" {.None} else {.Some(s.clone())}}
+
+pub fn compile_tail(expression:str)->Tail fails {Error} {
+    let args=words(expression)?
+    let f=Tail{}
+    let positionals:Vec<str>=[]
+    let i=0u64
+    let flags=true
+    while i<args.len() {
+        let a=args[i].clone();i+=1u64
+        if flags && a=="--" {flags=false;continue}
+        if !flags || !a.starts_with("-") || a=="-" {positionals.push(a.clone());continue}
+        if !a.starts_with("--") {fail Error.BadWatcher}
+        let parts=std.text.splitn(a,"=",2u64)
+        let name=parts[0u64]
+        let attached=parts.len()==2u64
+        if name=="--all" {
+            if attached {fail Error.BadWatcher};f.all=true;continue
+        }
+        if name!="--re"&&name!="--by"&&name!="--mentions"&&name!="--label"&&name!="--source"&&name!="--text" {fail Error.BadWatcher}
+        let value=""
+        if attached {value=parts[1u64].clone()}
+        else if name=="--mentions" {
+            // Bare --mentions is the literal "me"; the final parsed filter
+            // is rejected if it remains me. As with other repeated string
+            // flags, a later explicit mention can replace it.
+            value="me"
+            if i<args.len() {
+                let next=args[i]
+                if !next.starts_with("-") && (std.text.contains(next,"@")||next=="me") {value=next.clone();i+=1u64}
+            }
+        } else {
+            if i>=args.len() {fail Error.BadWatcher}
+            let next=args[i]
+            if next.len>1u64 && next.starts_with("-") {fail Error.BadWatcher}
+            value=next.clone();i+=1u64
+        }
+        match name {
+            "--re"=>{let ref=strip_leading(value,"#")?;if value!=""&&(ref==""||units(ref)>128u64) {fail Error.BadWatcher};f.re=some(ref)},
+            "--by"=>{f.by=if value=="" {.None} else {.Some(strip_leading(value,"@")?)}},
+            "--mentions"=>{f.mentions=if value=="" {.None} else {.Some(strip_leading(value,"@")?)}},
+            "--source"=>{if units(value)>165u64 {fail Error.BadWatcher};f.source=some(value)},
+            "--text"=>{if units(value)>200u64 {fail Error.BadWatcher};f.text=some(value)},
+            "--label"=>{f.labels.push(label(value)?)},
+            _=>fail Error.BadWatcher,
+        }
+    }
+    if f.mentions==.Some("me") {fail Error.BadWatcher}
+    if positionals.len()>1u64 {fail Error.BadWatcher}
+    if positionals.len()==1u64 {f.channel=some(positionals[0u64])}
+    f
+}
+
+// Remote watcher IDs are profile names (not the different local-config ID
+// grammar). Case is preserved on the wire, actors use the lowercased profile.
+pub fn valid_id(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64||bs.len>32u64||!std.text.is_ascii_alpha(bs[0u64]) {return false}
+    for b in bs {if !std.text.is_ascii_alnum(b)&&b!=45u8 {return false}}
+    true
+}
+pub fn owner_access(narrowed:bool) fails {Error} {if narrowed {fail Error.Narrowed}}
+pub fn compile_registration(specs:Vec<Spec>,path:Option<str>,url:Option<str>,has_sync:bool,narrowed:bool,read_any:bool)->Vec<Compiled> fails {Error} {
+    if path.is_some() {fail Error.NoWakeByPath}
+    if url.is_some() {fail Error.NoWakeByUrl}
+    owner_access(narrowed)?
+    if !read_any {fail Error.Forbidden}
+    // No sync transport is provided by this self-hosted lane.
+    if has_sync {fail Error.NoSync}
+    if specs.len()>64u64 {fail Error.TooManyWatchers}
+    let result:Vec<Compiled>=[]
+    for spec in specs.view_of() {
+        if !valid_id(spec.id) {fail Error.BadWatcher}
+        for previous in result.view_of() {if previous.id==spec.id {fail Error.BadWatcher}}
+        result.push(Compiled{id:spec.id.clone(),tail:compile_tail(spec.tail)?})
+    }
+    result
+}
+
+// RFC-compatible registration hash input as upstream watchers-hash.ts emits.
+// IDs are ASCII, so byte sorting gives its UTF-16 order. The server hashes
+// this canonical string when storing an already validated registration.
+pub fn canonical_registration(specs:Vec<Spec>)->str fails {Error} {
+    let _=compile_registration(specs,.None,.None,false,false,true)?
+    let ids:Vec<str>=[]
+    for spec in specs.view_of() {ids.push(spec.id.clone())}
+    ids.sort()
+    let pairs:Vec<Vec<str>>=[]
+    for id in ids.view_of() {
+        for spec in specs.view_of() {if spec.id==id {pairs.push([id.clone(),spec.tail.clone()]);break}}
+    }
+    std.json.encode(pairs)
+}
+
+// The authorized repository supplies stable identity bindings and mention
+// terms (parsed from message prose, not arbitrary event JSON), in the same
+// snapshot as the before/after projection. Unknown actors bind to no IDs.
+@derive(std.Json)
+pub struct Bindings {
+    pub by_actors:Vec<str>=[],pub by_principals:Vec<str>=[],pub by_under:Vec<str>=[],
+    pub mentions:Vec<str>=[],pub mentions_under:Vec<str>=[],
+}
+@derive(std.Json)
+pub struct Snapshot {
+    pub id:str,pub re:Option<str>,pub channel:str,pub actor:str,pub principal:str,
+    pub source:Option<str>=.None,pub text:str,pub labels:Vec<Label>=[],pub root_labels:Vec<Label>=[],
+    pub mention_terms:Vec<str>=[],pub readable:bool,
+}
+@derive(std.Json)
+pub struct Event {
+    pub kind:str,pub actor:str,pub scheduled:bool=false,
+    pub before:Option<Snapshot>,pub after:Option<Snapshot>,
+}
+priv fn has(xs:Vec<str>,s:str)->bool {for x in xs.view_of() {if x==s {return true}};false}
+priv fn leads(prefix:str,id:str)->bool {
+    if !id.starts_with(prefix) {return false}
+    prefix.ends_with("+")||!(try {slice(id,prefix.len,id.len)?} catch {_=>":"}).contains(":")
+}
+priv fn covered(xs:Vec<str>,s:str)->bool {for x in xs.view_of() {if leads(x,s) {return true}};false}
+priv fn has_label(labels:Vec<Label>,criterion:LabelFilter)->bool {
+    for l in labels.view_of() {if l.key==criterion.key && (criterion.values.is_none()||has(criterion.values??[],l.value)) {return true}}
+    false
+}
+priv fn matches_snapshot(f:Tail,b:Bindings,s:Snapshot)->bool {
+    if !s.readable {return false}
+    if f.channel is .Some(ch) {
+        if ch.ends_with("/") {if std.text.concat(s.channel,"/")!=ch&&!s.channel.starts_with(ch) {return false}}
+        else if ch!=s.channel {return false}
+    }
+    if f.re is .Some(re) {if re!=s.id&&s.re!=.Some(re.clone()) {return false}}
+    if f.by.is_some()&&!has(b.by_actors,s.actor)&&!has(b.by_principals,s.principal)&&!covered(b.by_under,s.actor) {return false}
+    if f.mentions.is_some() {
+        let found=false
+        for m in s.mention_terms.view_of() {if has(b.mentions,m)||covered(b.mentions_under,m) {found=true;break}}
+        if !found {return false}
+    }
+    if f.source is .Some(source) {if source!=(s.source??"board") {return false}}
+    if f.text is .Some(text) {if !std.text.lower(s.text).contains(std.text.lower(text)) {return false}}
+    for criterion in f.labels.view_of() {if !has_label(s.labels,criterion)&&!has_label(s.root_labels,criterion) {return false}}
+    true
+}
+// Names on the actual native log are included beside their corresponding
+// upstream names. Unknown event kinds never accidentally become wake-ups.
+priv fn watched(kind:str)->bool {
+    match kind {
+      "message.posted"|"message.created"|"message.edited"|"message.updated"|"message.deleted"|
+      "reaction.added"|"reaction.removed"|"message.reaction.changed"|"labels.changed"|"message.label.changed"|
+      "message.sync_failed"|"message.synced"|"message.files_synced"|
+      "task.created"|"task.assigned"|"task.needs_changed"|"task.dependencies.changed"|"task.ready"|"task.claimed"|
+      "task.renewed"|"task.released"|"task.expired"|"task.completed"|"task.failed"|"task.blocked"|"task.unblocked"|"task.canceled"|"task.reopened"=>true,
+      _=>false,
+    }
+}
+// In particular a label removal, text edit or deletion may LEAVE the view.
+// Never deliver events after the current read permission is lost, even when
+// the old snapshot matched. Only a scheduled post bypasses self suppression.
+pub fn matches(f:Tail,b:Bindings,watcher_actor:str,event:Event,current_readable:bool)->bool {
+    if !current_readable||!watched(event.kind) {return false}
+    if event.actor==watcher_actor && !(event.scheduled&&(event.kind=="message.posted"||event.kind=="message.created")) {return false}
+    if !f.all&&(event.kind=="message.synced"||event.kind=="message.files_synced"||event.kind=="task.renewed") {return false}
+    if event.before is .Some(s) {if matches_snapshot(f,b,s) {return true}}
+    if event.after is .Some(s) {if matches_snapshot(f,b,s) {return true}}
+    false
+}

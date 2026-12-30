@@ -1,0 +1,120 @@
+namespace board.watchers
+
+priv fn bad(expression:str)->bool {(try {compile_tail(expression)?}).is_err()}
+
+test "remote watcher grammar and registration limits" {
+    assert valid_id("Triage-2")&&!valid_id("2triage")&&!valid_id("triage_2")&&!valid_id("a12345678901234567890123456789012")
+    let input:Vec<Spec>=[Spec{id:"Triage",tail:"support/ --label status=ready|blocked"}]
+    let out=compile_registration(input,.None,.None,false,false,true)?
+    assert out.len()==1u64&&out[0u64].id=="Triage"
+    assert compile_registration([],.None,.None,false,false,true)?.len()==0u64
+    assert (try {compile_registration(input,.Some("/conformance"),.None,false,false,true)?}).err()==.Some(Error.NoWakeByPath)
+    assert (try {compile_registration(input,.None,.Some("https://example.test"),false,false,true)?}).err()==.Some(Error.NoWakeByUrl)
+    assert (try {compile_registration(input,.None,.None,false,true,true)?}).err()==.Some(Error.Narrowed)
+    assert (try {owner_access(true)?}).err()==.Some(Error.Narrowed)
+    assert (try {compile_registration(input,.None,.None,true,false,true)?}).err()==.Some(Error.NoSync)
+    assert (try {compile_registration(input,.None,.None,false,false,false)?}).err()==.Some(Error.Forbidden)
+    let many:Vec<Spec>=[]
+    for i in 0u64..65u64 {many.push(Spec{id:"w${i}",tail:""})}
+    assert (try {compile_registration(many,.None,.None,false,false,true)?}).err()==.Some(Error.TooManyWatchers)
+}
+test "canonical registration hash input is independent of request key order" {
+    let first:Vec<Spec>=[Spec{id:"z",tail:"dev --text ‘test’"},Spec{id:"A",tail:"--all"}]
+    let second:Vec<Spec>=[Spec{id:"A",tail:"--all"},Spec{id:"z",tail:"dev --text ‘test’"}]
+    assert canonical_registration(first)?==canonical_registration(second)?
+    assert canonical_registration(first)?=="[[\"A\",\"--all\"],[\"z\",\"dev --text ‘test’\"]]"
+    assert canonical_registration([])?=="[]"
+}
+test "tail parser matches upstream quotes escapes flags and positions" {
+    let t=compile_tail("support/ --re #812 --by @ada/claude/ --mentions=@Ada --label 'state=ready|blocked' --label pr --source board --text \"a b\\\" c\" --all")?
+    assert t.channel==.Some("support/")&&t.re==.Some("812")&&t.by==.Some("ada/claude/")&&t.mentions==.Some("Ada")
+    assert t.source==.Some("board")&&t.text==.Some("a b\" c")&&t.all
+    assert t.labels.len()==2u64&&t.labels[0u64].key=="state"&&t.labels[0u64].values==.Some(["ready","blocked"])&&t.labels[1u64].values.is_none()
+    assert compile_tail("--mentions=slack:user:U0456")?.mentions==.Some("slack:user:U0456")
+    assert compile_tail("--mentions @ada")?.mentions==.Some("ada")
+    assert compile_tail("--mentions --mentions=@ada")?.mentions==.Some("ada")
+    assert compile_tail("--by @ --mentions=@")?.by==.Some("")
+    assert compile_tail("--by @ --mentions=@")?.mentions==.Some("")
+    assert compile_tail("--text=a --text=b")?.text==.Some("b")
+    assert compile_tail("--text 'A \\ B' -- a")?.channel==.Some("a")
+    assert compile_tail(" --text A\\ B")?.text==.Some("A B")
+    assert compile_tail("--all")?.all
+    assert compile_tail("")?.channel.is_none()
+    assert compile_tail("support --all")?.all
+}
+test "tail parser rejects unsupported positioning and anonymous mentions" {
+    assert bad("--after 5")&&bad("--limit 3")&&bad("--last 2")&&bad("--since 3")&&bad("-n 5")
+    assert bad("a b")&&bad("--all=false")&&bad("--text")&&bad("--text --all")&&bad("--re #")
+    assert bad("--mentions")&&bad("--mentions support")&&bad("--mentions me")&&bad("--mentions=@me")&&bad("--label BAD")&&bad("--label =a")&&bad("--text 'unclosed")
+}
+priv fn example()->Snapshot {Snapshot{id:"reply",re:.Some("root"),channel:"dev/triage",actor:"project+ada/claude/s1",principal:"project",text:"ÖVERVIEW @ada",labels:[],root_labels:[Label{key:"state",value:"done"}],mention_terms:["ada"],readable:true}}
+priv fn evt(kind:str,before:Option<Snapshot>,after:Option<Snapshot>,actor:str,scheduled:bool)->Event {Event{kind:kind.clone(),before:before.clone(),after:after.clone(),actor:actor.clone(),scheduled:scheduled}}
+test "watch enters and leaves a view and inherits each root label" {
+    let criterion=compile_tail("dev/ --re root --label state=done|ready --by ada/claude/ --mentions @ada --source board --text över")?
+    let bound=Bindings{by_under:["project+ada/claude/"],mentions:["ada"]}
+    let done=example();let not_done=done.clone();not_done.root_labels=[]
+    let event=evt("labels.changed",.Some(not_done.clone()),.Some(done.clone()),"someone",false)
+    assert matches(criterion,bound,"watcher",event,true)
+    assert matches(criterion,bound,"watcher",evt("labels.changed",.Some(done.clone()),.Some(not_done.clone()),"someone",false),true)
+    assert matches(criterion,bound,"watcher",evt("message.deleted",.Some(done.clone()),.None,"someone",false),true)
+    assert !matches(criterion,bound,"watcher",event,false)
+    let bad=done.clone();bad.readable=false
+    assert !matches(criterion,bound,"watcher",evt("message.posted",.None,.Some(bad.clone()),"someone",false),true)
+    let sibling=done.clone();sibling.channel="developer/triage"
+    assert !matches(criterion,bound,"watcher",evt("message.posted",.None,.Some(sibling.clone()),"someone",false),true)
+    let root=done.clone();root.channel="dev"
+    assert matches(criterion,bound,"watcher",evt("message.posted",.None,.Some(root.clone()),"someone",false),true)
+    assert !matches(criterion,Bindings{},"watcher",event,true)
+    let two=compile_tail("--label state=done --label tag=here")?
+    let split=done.clone();split.labels=[Label{key:"tag",value:"here"}]
+    assert matches(two,Bindings{},"watcher",evt("message.posted",.None,.Some(split.clone()),"someone",false),true)
+    assert !matches(two,Bindings{},"watcher",evt("message.posted",.None,.Some(done.clone()),"someone",false),true)
+}
+test "receipt and self suppression includes own scheduled posts only" {
+    let s=example();let naked=compile_tail("")?;let all=compile_tail("--all")?
+    assert !matches(naked,Bindings{},"watcher",evt("message.posted",.None,.Some(s.clone()),"watcher",false),true)
+    assert matches(naked,Bindings{},"watcher",evt("message.posted",.None,.Some(s.clone()),"watcher",true),true)
+    assert !matches(naked,Bindings{},"watcher",evt("reaction.added",.Some(s.clone()),.Some(s.clone()),"watcher",true),true)
+    for kind in ["message.synced","message.files_synced","task.renewed"] {
+        let event=evt(kind,.Some(s.clone()),.Some(s.clone()),"other",false)
+        assert !matches(naked,Bindings{},"watcher",event,true)&&matches(all,Bindings{},"watcher",event,true)
+    }
+    assert !matches(all,Bindings{},"watcher",evt("thread.synced",.Some(s.clone()),.Some(s.clone()),"other",false),true)
+    assert !matches(all,Bindings{},"watcher",evt("inbox.changed",.Some(s.clone()),.Some(s.clone()),"other",false),true)
+    assert !matches(all,Bindings{},"watcher",evt("message.posted",.None,.None,"other",false),true)
+    assert matches(naked,Bindings{},"watcher",evt("task.ready",.None,.Some(s.clone()),"other",false),true)
+}
+test "watcher queue leases exact boundaries and ack cannot move a replacement" {
+    let .Leased(p)=pull_head(Pending{},1000i64,"first",true,true)? else {assert false;return}
+    assert p.attempts==0i64&&p.lease==.Some(Lease{id:"first",until:301000i64})
+    assert pull_head(p,300999i64,"other",true,true)?==.Wait
+    // Late ack before replacement is accepted; after replacement it is stale.
+    assert ack(.Some(p.clone()),301000i64,"first",.None,false)?==.Done
+    assert (try {pull_head(p,301000i64,"first",true,true)?}).err()==.Some(Error.InvalidLease)
+    let .Leased(next)=pull_head(p,301000i64,"replacement",true,true)? else {assert false;return}
+    assert next.attempts==1i64&&ack(.Some(next.clone()),301001i64,"first",.None,false)?==.Stale
+    assert ack(.Some(next.clone()),301002i64,"replacement",.None,false)?==.Done
+    assert ack(.None,301003i64,"replacement",.None,false)?==.Gone
+    assert pull_head(Pending{},1000i64,"candidate",false,true)?==.Skipped
+    assert pull_head(Pending{},1000i64,"candidate",true,false)?==.Skipped
+}
+test "watcher errors back off five attempts and skip wins" {
+    let p=Pending{}
+    let now=1000i64
+    for n in 0i64..5i64 {
+        let .Leased(leased)=pull_head(p,now,"lease-${n}",true,true)? else {assert false;return}
+        assert leased.attempts==n
+        let result=ack(.Some(leased.clone()),now,"lease-${n}",.Some("synthetic failure"),false)?
+        if n==4i64 {assert result==.Failed}
+        else {
+            let .Retry(retry)=result else {assert false;return}
+            assert retry.attempts==n+1i64&&retry.retry_at==.Some(now+retry_delay(n+1i64))
+            assert pull_head(retry,now+retry_delay(n+1i64)-1i64,"early",true,true)?==.Wait
+            now+=retry_delay(n+1i64);p=retry
+        }
+        assert ack(.Some(leased.clone()),now,"lease-${n}",.Some("skip"),true)?==.Done
+    }
+    let exhausted=Pending{attempts:4i64,lease:.Some(Lease{id:"old",until:1000i64})}
+    assert pull_head(exhausted,1000i64,"new",true,true)?==.Failed
+    assert retry_delay(10i64)==30000i64
+}

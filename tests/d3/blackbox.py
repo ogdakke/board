@@ -10,6 +10,7 @@ from can_fixture import before_v5, after_v5
 from board_grant_fixture import before_v6, after_v6
 from schema_fixture import after_v7, persisted_v7
 from search_fixture import before_v8,repaired_v7,after_v8
+from watch_schedule_fixture import after_v9
 
 binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 root.mkdir(mode=0o700)
@@ -205,31 +206,42 @@ with connect(v2) as db:
     after_v7(db,sqlite3.IntegrityError)
     before_v8(db,False)
 old_history=history(v2)
-run("production",v2)
+run("v8",v2)
 assert history(v2)==old_history
 run("v7-check",v2,"ok 7 0")
 with connect(v2) as db:repaired_v7(db,False)
-run("production-check",v2)
-run("production",v2,"ok 8 1")
+run("v8-check",v2)
+run("v8",v2,"ok 8 1")
 run("v7-check",v2)
-run("production-check",v2,"ok 8 0")
+run("v8-check",v2,"ok 8 0")
 assert history(v2)[-1]==(8,"sqlite","cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de")
 with connect(v2) as db:after_v8(db,False)
 old_history=history(v2)
-run("production",v2,"ok 8 0")
+run("v8",v2,"ok 8 0")
 assert history(v2)==old_history
 with connect(v2) as db:
     persisted_v7(db)
     after_v8(db,False)
     assert db.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
-    db.execute("DROP INDEX board_principal_matching")
+old_history=history(v2)
+run("production-check",v2)
+run("production",v2,"ok 9 1")
+assert history(v2)==old_history+[(9,"sqlite","22a335dadd022b83db0ad030dd6f8e1161eaaad0951c75aa993a083ecaa6a32b")]
+run("v8-check",v2)
+run("production-check",v2,"ok 9 0")
+with connect(v2) as db:
+    after_v8(db,False)
+    for table in ("watch_registrations","watch_specs","watch_matches","scheduled_posts","scheduled_messages"):
+        assert db.execute("SELECT COUNT(*) FROM "+table).fetchone()==(0,)
+    after_v9(db,sqlite3.IntegrityError,False)
+    db.execute("DROP INDEX watch_pending_lane")
 run("production-check",v2)
 run("production",v2)
-print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
 fresh6=root/"fresh-v6.sqlite"
 run("production-check",fresh6)
-run("production",fresh6,"ok 8 8")
-run("production-check",fresh6,"ok 8 0")
+run("production",fresh6,"ok 9 9")
+run("production-check",fresh6,"ok 9 0")
 with connect(fresh6) as db:
     assert db.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)

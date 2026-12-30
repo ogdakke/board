@@ -24,6 +24,7 @@ from can_fixture import before_v5, after_v5
 from board_grant_fixture import before_v6, after_v6
 from schema_fixture import after_v7, persisted_v7
 from search_fixture import before_v8,repaired_v7,after_v8
+from watch_schedule_fixture import after_v9
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -260,31 +261,42 @@ def suite(binary, cfg):
         after_v7(c,psycopg.IntegrityError)
         before_v8(c,True)
     before=history(real)
-    invoke(real,"production")
+    invoke(real,"v8")
     assert history(real)==before
     invoke(real,"v7-check","ok 7 0")
     with connect(real) as c:repaired_v7(c,True)
-    invoke(real,"production-check")
-    invoke(real,"production","ok 8 1")
+    invoke(real,"v8-check")
+    invoke(real,"v8","ok 8 1")
     invoke(real,"v7-check")
-    invoke(real,"production-check","ok 8 0")
+    invoke(real,"v8-check","ok 8 0")
     assert history(real)[-1]==(8,"postgres","448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208")
     with connect(real) as c:after_v8(c,True)
     before=history(real)
-    invoke(real,"production","ok 8 0")
+    invoke(real,"v8","ok 8 0")
     assert history(real)==before
     with connect(real) as c:
         persisted_v7(c)
         after_v8(c,True)
         assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
-        c.execute("DROP INDEX board_principal_matching")
+    before=history(real)
+    invoke(real,"production-check")
+    invoke(real,"production","ok 9 1")
+    assert history(real)==before+[(9,"postgres","f1afe8fbb7be26fd75587054c9d7482efd6a3439ce886a3a029a0aa75b7a1925")]
+    invoke(real,"v8-check")
+    invoke(real,"production-check","ok 9 0")
+    with connect(real) as c:
+        after_v8(c,True)
+        for table in ("watch_registrations","watch_specs","watch_matches","scheduled_posts","scheduled_messages"):
+            assert c.execute("SELECT COUNT(*) FROM "+table).fetchone()==(0,)
+        after_v9(c,psycopg.IntegrityError,True)
+        c.execute("DROP INDEX watch_pending_lane")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
     fresh="d3fresh6";create_db(fresh)
     invoke(fresh,"production-check")
-    invoke(fresh,"production","ok 8 8")
-    invoke(fresh,"production-check","ok 8 0")
+    invoke(fresh,"production","ok 9 9")
+    invoke(fresh,"production-check","ok 9 0")
     with connect(fresh) as c:
         assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 
