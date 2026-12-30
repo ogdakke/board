@@ -63,6 +63,36 @@ The browser `/threads` returns `cursor` on all reads, omitting
 and `cursor` resumes with `after`. CLI: `search --text "error" --after
 MESSAGE_OR_CURSOR`. No new persistence or event transport was added.
 
+## Native v8 and forward verification
+
+- Pinned Blood source check and actual native test binaries compiled.
+- Unicode 17 ECMAScript lowercase: 24,096 differential cases, zero
+  discrepancies. Native SQLite D1 and PostgreSQL18.7 TLS/SCRAM D2
+  repository suites passed, including legacy-data literal backfill.
+- Actual native D3 migrations on both engines preserved v1–v7 history,
+  verified v8 catalog fingerprints, transformed 103 legacy documents
+  across two batches, rejected a deliberately mismatched channel with
+  atomic rollback and then completed after repair. Clean install,
+  check/reopen, prior-version rejection and tamper gates passed.
+- Actual signed native browser route tests: SQLite 3/3, PostgreSQL 3/3.
+  Covered 503-channel authorization/revocation, literal Unicode and
+  wildcard characters, same-message repeated labels, actor/mention
+  selectors, edit/delete, hidden and missing-parent subtree boundaries,
+  backward matching order and forward activity with actual cursors,
+  stale retained-event cutoff and same-clock sequence ordering.
+- Actual signed TCP MCP tests: SQLite 2/2, PostgreSQL 2/2; literal and
+  forward paths, caller alias descendants, unresolved raw mentions,
+  exact authorization, duplicate-thread exclusion, and credential/
+  filter-bound cursors. CLI pinned SDK suite 17/17 and guide checks
+  6/6 passed.
+
+These are deliberately labeled native focused regression results, not
+an assertion that the entire pinned upstream conformance harness was
+run. Profile-parent ownership, non-caller alias resolution and external
+source synchronization remain independent compatibility work. Exact
+source normalization and migration fingerprints are portable across
+the tested database engines.
+
 ## Historical v1–v7 evidence (not a current-feature claim)
 
 Browser H1 existing GET /workspaces/{workspace}/threads?text=...&channel?&limit?&before?; no separate raw search endpoint. Response keeps C2 thread summaries {message,replies,last}, older cursor only when another authorized result exists. Root advertises searchThreads only after native route test and actual listener integration. Without text, prior exact-channel listing unchanged. Other filters (by/mentions/label/from/re) and forward traversal remain explicit unsupported (501), not broad or partial results. The C2 literal term encoder is the existing B2 index producer; ASCII case-fold, non-ASCII UTF8 bytes preserved exactly, 32 tokens, lexeme <=1023 encoded bytes cross-driver, no raw FTS syntax. Search text 1–4096 bytes; empty/punctuation-only invalid.
