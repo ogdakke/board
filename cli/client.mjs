@@ -1854,6 +1854,7 @@ export async function execute(
   const { o, words } = parse(argv);
   const command = words.join(" ");
   if (!words.length) usage();
+  if (words[0] === "thread" && words[1] === "show" && o.after !== undefined && o.cursor !== undefined) usage();
   if (words[0] === "file" && !["upload", "get"].includes(words[1])) unsupported();
   if (!o["credential-file"]) config();
   if (command === "login") return login(o, fetcher, notify);
@@ -2049,7 +2050,7 @@ export async function execute(
       }
       if (words[0] === "thread" && words[1] === "show") {
         commandOptions(o, ["limit", "cursor", "after"]);
-        if (words.length !== 3 || (o.after !== undefined && o.cursor !== undefined)) usage();
+        if (words.length !== 3) usage();
         return call("board_thread_get", { id: id(words[2]), ...page(o), ...(o.after !== undefined ? {after: id(o.after)} : {}) });
       }
       if (words[0] === "file" && words.length === 3) {
