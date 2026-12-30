@@ -43,6 +43,8 @@ priv struct Input {
     credential_id:Option<str>,
     channel:Option<str>,
     transport:Option<str>,
+    schedule_query:Option<board.messages.ScheduleQuery>,
+    watch_specs:Option<Vec<board.watchers.Spec>>,narrowed:Option<bool>,wake_path:Option<str>,wake_url:Option<str>,has_sync:Option<bool>,ack_error:Option<str>,skip:Option<bool>,
 }
 
 @derive(std.Json)
@@ -112,7 +114,7 @@ priv fn empty_schema(_v:std.json.Value) -> bool {true}
 priv fn fixture_method() -> board.mcp.protocol.Method {
     board.mcp.protocol.Method{name:"tools/list",handler_key:"fixture-channel-read",required_scope:"board:read",request_schema:std.json.object().finish(),result_schema:std.json.object().finish(),required_capabilities:std.json.object().finish(),validate_params:empty_schema,validate_result:empty_schema}
 }
-priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,board.messages.Error,board.interactions.MentionError,sql.Error,board.db.sqlite.Error} {
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,board.messages.Error,board.messages.ScheduleError,board.messages.WatchError,board.interactions.MentionError,sql.Error,board.db.sqlite.Error} {
     let c=input.config
     let mcp=board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
@@ -229,7 +231,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let authenticated=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],"schedule-mcp-fixture")?
             let o=empty()
             if authenticated.verified is .Some(v) {
-                let timing=board.schedules.TimingInput{delay:.Some("1h")}
+                let timing=board.schedules.TimingInput{delay:.Some(if input.operation==.Some("due") {"0s"} else {"1h"}),every:if input.operation==.Some("repeat") {.Some("1m")} else {.None}}
                 let row=board.messages.capture_schedule(.Delegated(v),"schedule-mcp-fixture",need(input.workspace)?,.Channel(need(input.path)?),timing,"Authorized scheduled draft",[],false)?
                 o.changed=true;o.channel_id=.Some(row.schedule_id.clone())
             } else {o.oauth=authenticated.response.clone()}
@@ -250,11 +252,89 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
         "schedule_capture"=>{
             // No scheduler is started; only the real ordinary post/label/mention permits run.
             let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
-            let timing=board.schedules.TimingInput{delay:.Some("1h"),every:.Some("1m")}
+            let timing=board.schedules.TimingInput{delay:.Some(if input.operation==.Some("due") {"0s"} else {"1h"}),every:.Some("1m")}
             let text="Captured @[${p.actor_id}] @future-unresolved"
             let labels:Vec<board.messages.LabelView>=[board.messages.LabelView{key:"state",value:"planned"}]
             let row=board.messages.capture_schedule(.Browser(p),"schedule-capture-fixture",need(input.workspace)?,.Thread(need(input.channel)?),timing,text,labels,true)?
             let o=empty();o.changed=true;o.channel_id=.Some(row.schedule_id.clone());o
+        },
+        "schedule_manage_list"|"schedule_manage_update"|"schedule_manage_cancel"|"watch_manage_register"|"watch_manage_list"|"watch_manage_pull"|"watch_manage_ack"=>{
+            // Actual verified caller and private management methods. These
+            // test-only operations never start a producer, event subscriber,
+            // scheduler, worker, long poll, network callback, or restart.
+            let who:board.events.delivery.Access=if input.access.is_some() {
+                let a=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],"management-fixture")?
+                let .Some(v)=a.verified else {fail board.auth.agents.Error.AuthRequired}
+                .Delegated(v)
+            } else {.Browser(board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?)}
+            let ws=need(input.workspace)?;let rid="management-fixture";let narrowed=input.narrowed??false
+            let o=empty()
+            if input.action=="schedule_manage_list" {
+                let query=input.schedule_query??board.messages.ScheduleQuery{}
+                o.body=std.json.encode(board.messages.list_scheduled(who,rid,ws,query)?)
+            } else if input.action=="schedule_manage_update"||input.action=="schedule_manage_cancel" {
+                let every:Option<str>=if input.action=="schedule_manage_update" {.Some(need(input.path)?)} else {.None}
+                o.body=std.json.encode(board.messages.manage_scheduled(who,rid,ws,need(input.channel)?,every)?)
+            } else if input.action=="watch_manage_register" {
+                o.body=std.json.encode(board.messages.register_watchers(who,rid,ws,input.watch_specs??[],input.wake_path,input.wake_url,input.has_sync??false,narrowed)?)
+            } else if input.action=="watch_manage_list" {
+                o.body=std.json.encode(board.messages.list_watchers(who,rid,ws,input.after??"",input.limit??10i64,narrowed)?)
+            } else if input.action=="watch_manage_pull" {
+                o.body=std.json.encode(board.messages.pull_watchers_once(who,rid,ws,input.limit??10i64,narrowed)?)
+            } else {
+                o.changed=board.messages.ack_watcher(who,rid,ws,need(input.channel)?,need(input.proof)?,input.ack_error,input.skip??false,narrowed)?
+            }
+            o
+        },
+        "schedule_policy_probe"=>{
+            // Authorization proof only. No actual scheduled send, no event or
+            // marker, no worker, no maintenance/restart entrypoint.
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|s:board.db.sqlite.Scope|->Output {
+                let ctx=board.workspaces.browser_context(s,p,"schedule-policy-fixture")?
+                let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                let .Some(row)=board.db.sqlite.scheduled_post(s,need(input.channel)?)? else {fail board.db.sqlite.Error.Corrupt}
+                let tick=board.schedules.Tick{id:row.schedule_id.clone(),n:row.sent,at:row.next_ms??row.first_ms}
+                let result=board.auth.agents.authorize_due_schedule_current(s,tick)?
+                let o=empty()
+                o.body=match result {
+                    .Stale=>"stale",.Early=>"early",.ThreadDeleted=>"thread_deleted",.Revoked=>"revoked",
+                    .Ready(permit)=>{
+                        let .Some(prepared)=board.auth.agents.consume_due_schedule_current(s,move permit,tick)? else {fail board.db.sqlite.Error.Corrupt}
+                        if prepared.row.schedule_id!=row.schedule_id||prepared.row.creator_actor_id!=row.creator_actor_id||prepared.row.text!=row.text||prepared.row.sent!=0i64 {fail board.db.sqlite.Error.Corrupt}
+                        "ready"
+                    },
+                }
+                o
+            })?
+        },
+        "watch_manage_seed"=>{
+            // Synthetic typed queue entries, not a real watcher producer or
+            // event subscription. Ordinary already-written fixture messages
+            // supply only their committed source row identities.
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->Output {
+                let rid="watch-seed-management-fixture"
+                let _=board.workspaces.authorize_channel(s,p,rid,"general","channel.read")?
+                let .Some(reg)=board.db.sqlite.watch_registration(s,p.actor_id)? else {fail board.db.sqlite.Error.Corrupt}
+                let first=need(input.channel)?;let second=need(input.path)?
+                let events=board.db.sqlite.scan_events(s,reg.activated_seq,50i64)?
+                for e in events.events {
+                    if e.subject_type!="message"||e.kind!="message.created"||(e.subject_id!=first&&e.subject_id!=second) {continue}
+                    let .Some(m)=board.db.sqlite.message(s,e.subject_id)? else {fail board.db.sqlite.Error.Corrupt}
+                    let message=board.messages.DelegatedMessage{id:m.message_id.clone(),channel:"general",thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:"Synthetic queued fixture body",deleted:false,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions:[],reactions_more:false,attachments:[],labels:[]}
+                    let snapshot=board.messages.QueuedWatchEvent{event_id:e.event_id.clone(),seq:e.seq,kind:e.kind.clone(),message,before:.None}
+                    let id=if e.subject_id==first {"match-first"} else {"match-second"}
+                    if !board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Lane",reg.registration_hash,id,e.event_id,e.seq,e.subject_id,std.json.encode(snapshot))? {fail board.db.sqlite.Error.Corrupt}
+                    if e.subject_id==first {
+                        if !board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Other",reg.registration_hash,"match-other",e.event_id,e.seq,e.subject_id,std.json.encode(snapshot))? {fail board.db.sqlite.Error.Corrupt}
+                        if !board.db.sqlite.enqueue_watch_match(s,p.actor_id,"Bad",reg.registration_hash,"match-bad",e.event_id,e.seq,e.subject_id,"{\"unknown\":\"private synthetic sentinel\"}")? {fail board.db.sqlite.Error.Corrupt}
+                    }
+                }
+                let o=empty();o.changed=true;o
+            })?
         },
         "watch_schedule_init"|"watch_schedule_queue"=>{
             // Disposable repository probe only. No watcher producer, event
@@ -377,6 +457,22 @@ priv fn error_output(code:str) -> Output {
 priv fn dispatch(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} {
             try {run(input,installation)?}
             catch {
+                board.messages.ScheduleError.InvalidInput=>error_output("SCHEDULE_INVALID"),
+                board.messages.ScheduleError.NotFound=>error_output("SCHEDULE_NOT_FOUND"),
+                board.messages.ScheduleError.Forbidden=>error_output("SCHEDULE_FORBIDDEN"),
+                board.messages.ScheduleError.Ended=>error_output("SCHEDULE_ENDED"),
+                board.messages.ScheduleError.NotRepeating=>error_output("SCHEDULE_NOT_REPEATING"),
+                board.messages.ScheduleError.Conflict=>error_output("SCHEDULE_CONFLICT"),
+                board.messages.ScheduleError.Unavailable=>error_output("SCHEDULE_UNAVAILABLE"),
+                board.messages.WatchError.InvalidInput=>error_output("WATCH_INVALID"),
+                board.messages.WatchError.NoWakeByPath=>error_output("NO_WAKE_BY_PATH"),
+                board.messages.WatchError.NoWakeByUrl=>error_output("NO_WAKE_BY_URL"),
+                board.messages.WatchError.NoSync=>error_output("NO_SYNC"),
+                board.messages.WatchError.Forbidden=>error_output("WATCH_FORBIDDEN"),
+                board.messages.WatchError.NoRegistration=>error_output("NO_REGISTRATION"),
+                board.messages.WatchError.NoMatch=>error_output("NO_MATCH"),
+                board.messages.WatchError.StaleLease=>error_output("STALE_LEASE"),
+                board.messages.WatchError.Unavailable=>error_output("WATCH_UNAVAILABLE"),
                 board.auth.mcp.Error.InvalidInput=>error_output("INVALID_INPUT"),
                 board.auth.mcp.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
                 board.auth.agents.Error.InvalidInput=>error_output("INVALID_INPUT"),

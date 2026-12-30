@@ -17,6 +17,7 @@ pub struct SchedulePage {pub schedules:Vec<ScheduleView>,pub next:Option<board.m
 pub struct ScheduleKey {pub ms:i64,pub id:str}
 @derive(std.Json)
 pub struct ScheduleChange {pub schedule:ScheduleView,pub changed:bool}
+@derive(std.Json)
 pub struct ScheduleQuery {pub channel:Option<str>=.None,pub re:Option<str>=.None,pub by:Option<str>=.None,pub include_all:bool=false,pub after:Option<ScheduleKey>=.None,pub limit:i64=50i64}
 priv fn schedule_ctx(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
     match who {.Browser(p)=>board.workspaces.browser_context(s,p,rid)?,.Delegated(v)=>board.auth.agents.revalidate(s,v,rid)?}

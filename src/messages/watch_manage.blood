@@ -90,7 +90,8 @@ pub fn list_watchers(who:board.events.delivery.Access,rid:str,ws:str,after_actor
     board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->WatchRegistrationsPage {
         let ctx=schedule_ctx(s,who,rid)?
         let .Some(p)=ctx.principal else {fail WatchError.Forbidden}
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        let attribution=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        let binding=capture_work_binding(s,ctx,attribution)?
         let out:Vec<WatchRegistrationView>=[];let next:Option<str>=.None
         if !narrowed&&manage_everywhere(s,ctx)? {
             for r in board.db.sqlite.watch_registrations_page(s,after_actor,limit+1i64)? {
@@ -100,7 +101,7 @@ pub fn list_watchers(who:board.events.delivery.Access,rid:str,ws:str,after_actor
         } else if after_actor==""&&board.db.sqlite.watch_registration(s,p.actor_id)? is .Some(reg) {
             // Same actor with a re-consented different grant does not inherit
             // private registration metadata until it registers anew.
-            if reg.grant_id==p.grant_id&&reg.upper_scopes_json==std.json.encode(p.scopes) {out.push(watch_view(s,reg)?)}
+            if reg.grant_id==binding.grant_id&&reg.client_id==binding.client_id&&reg.upper_scopes_json==binding.scopes_json {out.push(watch_view(s,reg)?)}
         }
         WatchRegistrationsPage{watchers:out,next}
     })?
@@ -124,7 +125,9 @@ priv fn relink_snapshot(s:board.db.sqlite.Scope,m:board.db.sqlite.Message,ch:boa
         if board.db.sqlite.attachment(s,file.id)? is .Some(a) {
             // A linked file still belongs to this exact currently readable
             // message/channel; a stale or unrelated link is omitted.
-            if a.channel_id==m.channel_id&&a.message_id==.Some(m.message_id.clone())&&a.status=="linked" {files.push(file.clone())}
+            if a.channel_id==m.channel_id&&a.message_id==.Some(m.message_id.clone())&&a.status=="attached" {
+                if a.size is .Some(size) {if size>=0i64 {files.push(AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})}}
+            }
         }
     }
     out.attachments=files
@@ -152,7 +155,7 @@ pub fn pull_watchers_once(who:board.events.delivery.Access,rid:str,ws:str,limit:
     let locks=schedule_locks(who,ws)?
     board.db.sqlite.write_authorized(ws,locks,|s:board.db.sqlite.Scope|->WatchPull {
         let ctx=schedule_ctx(s,who,rid)?;let b=watch_binding(s,ctx,narrowed)?
-        let reg=exact_registration(s,b)?
+        let _=exact_registration(s,b)?
         let specs=board.db.sqlite.watch_specs(s,b.actor_id)?
         let matches:Vec<WatchMatchView>=[];let processed=0i64
         // Bounded work per call. Requery after terminal heads so another head
@@ -190,7 +193,7 @@ pub fn ack_watcher(who:board.events.delivery.Access,rid:str,ws:str,id:str,proof:
     let locks=schedule_locks(who,ws)?
     board.db.sqlite.write_authorized(ws,locks,|s:board.db.sqlite.Scope|->bool {
         let ctx=schedule_ctx(s,who,rid)?;let b=watch_binding(s,ctx,narrowed)?
-        let _=exact_registration(s,b)?
+        try {let _=exact_registration(s,b)?} catch {WatchError.NoRegistration=>fail WatchError.NoMatch,_=>?}
         let .Some(row)=board.db.sqlite.watch_match(s,b.actor_id,id)? else {fail WatchError.NoMatch}
         let result=try {board.watchers.ack(.Some(board.db.sqlite.watch_pending(row)?),board.db.sqlite.clock_ms(s),digest,error,skip)?} catch {e=>fail watch_request_error(e)}
         match result {

@@ -362,6 +362,84 @@ class HttpOAuth(unittest.TestCase):
         self.assertFalse(self.ok(self.admin("schedule_binding_status",channel=second))["changed"])
         self.assertFalse(capture(refreshed["access_token"])["changed"])
         self.assertEqual(self.sql("SELECT count(*) FROM scheduled_messages"),[(0,)])
+    def test_private_schedule_management_and_due_permission_only(self):
+        path="/workspaces/"+self.ws+"/messages"
+        root=self.json_response(self.post_json(path,{"channel":"general","text":"fixture root"}))["message"]["id"]
+        reply=self.json_response(self.post_json(path,{"re":root,"text":"fixture reply"}))["message"]["id"]
+        sid=self.ok(self.admin("schedule_capture",channel=reply,operation="due"))["channel_id"]
+        self.assertEqual(self.ok(self.admin("schedule_policy_probe",channel=sid))["body"],"ready")
+        def view(query=None):
+            return json.loads(self.ok(self.admin("schedule_manage_list",schedule_query=query or {}))["body"])["schedules"]
+        row=view(dict(re=reply,by="me",limit=1))[0]
+        self.assertEqual((row["id"],row["re"],row["channel"],row["sent"],row["no_sync"]),(sid,root,"general",0,True))
+        self.assertNotIn("creator_credential_id",row);self.assertNotIn("frozen_mentions_json",row)
+        changed=json.loads(self.ok(self.admin("schedule_manage_update",channel=sid,path="1m"))["body"])
+        self.assertFalse(changed["changed"]);self.assertEqual(changed["schedule"]["next_ms"],row["next_ms"])
+        changed=json.loads(self.ok(self.admin("schedule_manage_update",channel=sid,path="2m"))["body"])
+        self.assertTrue(changed["changed"]);self.assertEqual(changed["schedule"]["every_ms"],120000)
+        self.assertEqual(self.ok(self.admin("schedule_policy_probe",channel=sid))["body"],"early")
+        self.ok(self.admin("rename_channel",path="general",new_path="renamed"))
+        self.assertEqual(view(dict(channel="general")),[])
+        self.assertEqual(view(dict(channel="renamed"))[0]["id"],sid)
+        self.assertTrue(json.loads(self.ok(self.admin("schedule_manage_cancel",channel=sid))["body"])["changed"])
+        self.assertFalse(json.loads(self.ok(self.admin("schedule_manage_cancel",channel=sid))["body"])["changed"])
+        self.assertEqual(self.admin("schedule_manage_update",channel=sid,path="3m")["error"],"SCHEDULE_ENDED")
+        self.assertEqual(view(),[]);self.assertEqual(view(dict(include_all=True))[0]["state"],"canceled")
+        self.assertEqual(self.sql("SELECT count(*) FROM scheduled_messages"),[(0,)])
+    def test_private_delegated_schedule_blind_list_and_current_can(self):
+        path="/workspaces/"+self.ws+"/messages"
+        root=self.json_response(self.post_json(path,{"channel":"general","text":"private human root"}))["message"]["id"]
+        own_human=self.ok(self.admin("schedule_capture",channel=root))["channel_id"]
+        actor,q,v=self.enrollment();f=self.enrollment_form(q);f.update(channels="e0:2")
+        code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+        token=self.json_response(self.exchange(q,code,v))["access_token"]
+        def m(action,**kw):return self.call(action,workspace=self.ws,access="Bearer "+token,**kw)
+        sid=self.ok(m("schedule_capture_mcp",path="general",operation="due"))["channel_id"]
+        self.assertEqual(self.ok(self.admin("schedule_policy_probe",channel=sid))["body"],"ready")
+        rows=json.loads(self.ok(m("schedule_manage_list",schedule_query=dict(limit=1)))["body"])["schedules"]
+        self.assertEqual([x["id"] for x in rows],[sid]);self.assertEqual(rows[0]["by"],actor)
+        self.assertEqual(m("schedule_manage_update",channel=own_human,path="2m")["error"],"SCHEDULE_NOT_FOUND")
+        self.assertEqual(m("schedule_manage_cancel",channel=own_human)["error"],"SCHEDULE_NOT_FOUND")
+        self.assertEqual(m("schedule_manage_update",channel=sid,path="2m")["error"],"SCHEDULE_NOT_REPEATING")
+        self.assertEqual(m("watch_manage_register",watch_specs=[dict(id="Lane",tail="general")])["error"],"WATCH_FORBIDDEN")
+        # Disposable fixture injects a current board can denial; the original
+        # token and grant remain valid, but due authorization may not post.
+        self.sql("UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=? AND grant_id='default'",(self.ws,))
+        self.assertEqual(self.ok(self.admin("schedule_policy_probe",channel=sid))["body"],"revoked")
+        self.assertEqual(json.loads(self.ok(m("schedule_manage_list"))["body"])["schedules"],[])
+        self.assertEqual(self.sql("SELECT count(*) FROM scheduled_messages"),[(0,)])
+    def test_private_watcher_registration_queue_lease_ack_no_producer(self):
+        specs=[dict(id="Lane",tail="general"),dict(id="Other",tail="general"),dict(id="Bad",tail="general")]
+        self.assertEqual(self.admin("watch_manage_register",watch_specs=specs,wake_path="/callback")["error"],"NO_WAKE_BY_PATH")
+        self.assertEqual(self.admin("watch_manage_register",watch_specs=specs,wake_url="https://example.invalid")["error"],"NO_WAKE_BY_URL")
+        self.assertEqual(self.admin("watch_manage_register",watch_specs=specs,has_sync=True)["error"],"NO_SYNC")
+        self.assertEqual(self.admin("watch_manage_register",watch_specs=specs,narrowed=True)["error"],"WATCH_FORBIDDEN")
+        register=json.loads(self.ok(self.admin("watch_manage_register",watch_specs=specs))["body"])
+        expected=hashlib.sha256(json.dumps(sorted((r["id"],r["tail"]) for r in specs),separators=(",",":")).encode()).hexdigest()[:32]
+        self.assertEqual(register["hash"],expected)
+        reread=json.loads(self.ok(self.admin("watch_manage_register",watch_specs=list(reversed(specs))))["body"])
+        self.assertEqual(reread,register)
+        self.assertEqual(json.loads(self.ok(self.admin("watch_manage_list"))["body"])["watchers"],[register])
+        path="/workspaces/"+self.ws+"/messages"
+        first=self.json_response(self.post_json(path,{"channel":"general","text":"fixture first"}))["message"]["id"]
+        second=self.json_response(self.post_json(path,{"re":first,"text":"fixture second"}))["message"]["id"]
+        self.assertTrue(self.ok(self.admin("watch_manage_seed",channel=first,path=second))["changed"])
+        self.ok(self.admin("rename_channel",path="general",new_path="renamed"))
+        self.assertEqual(self.admin("watch_manage_pull",narrowed=True)["error"],"WATCH_FORBIDDEN")
+        def pull(limit=1):return json.loads(self.ok(self.admin("watch_manage_pull",limit=limit))["body"])["matches"]
+        offered=pull(1);self.assertEqual([x["id"] for x in offered],["match-first"])
+        a=offered[0];self.assertEqual(a["event"]["message"]["channel"],"renamed");self.assertEqual(a["event"]["message"]["text"],"Synthetic queued fixture body")
+        self.assertNotIn(a["lease"],str(self.sql("SELECT lease_digest FROM watch_matches")))
+        other=pull(1)[0];self.assertEqual(other["id"],"match-other")
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"],narrowed=True)["error"],"WATCH_FORBIDDEN")
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=secrets.token_urlsafe(32))["error"],"STALE_LEASE")
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"]))["changed"])
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"])["error"],"NO_MATCH")
+        second_match=pull()[0];self.assertEqual(second_match["id"],"match-second")
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=second_match["id"],proof=second_match["lease"],skip=True))["changed"])
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=other["id"],proof=other["lease"]))["changed"])
+        self.assertEqual(pull(),[])
+        self.assertEqual(self.sql("SELECT terminal_reason,event_view_json FROM watch_matches WHERE match_id='match-bad'"),[("skipped",None)])
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
