@@ -16,5 +16,11 @@ mkdir -p "$temp/src/db"
 cp "$here/package.blood" "$here/package.lock" "$temp/"
 cp "$here/main.blood" "$temp/src/"
 cp -R "$source_root/src/db/sqlite" "$temp/src/db/"
+if [ -f "$source_root/src/db/sqlite/watchers_store.blood" ]; then
+  cp -R "$source_root/src/watchers" "$source_root/src/schedules" "$temp/src/"
+  mkdir -p "$temp/src/auth"
+  cp -R "$source_root/src/auth/trust" "$temp/src/auth/"
+  cp "$here/package-v9.blood" "$temp/package.blood"
+fi
 if [ -d "$source_root/src/db/searchnorm" ]; then cp -R "$source_root/src/db/searchnorm" "$temp/src/db/"; fi
 (cd "$temp" && blood pkg fetch && blood --frozen check && blood --frozen build -o "$out")

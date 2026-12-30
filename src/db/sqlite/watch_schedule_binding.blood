@@ -58,6 +58,15 @@ pub fn work_binding_live(s:Scope,actor_id:str,kind:str,user_id:Option<str>,grant
     true
 }
 
+@derive(sql.Row)
+priv struct WorkClient {client_id:str}
+// Exact durable OAuth linkage from the original verified access credential;
+// no client ID may come from scheduler input. This also handles refresh.
+pub fn work_client_capture(s:Scope,id:str)->Option<str> needs {sql.Db} fails {Error,sql.Error} {
+    let linked=select<WorkClient>(s,sql"SELECT client_id FROM mcp_oauth_access WHERE credential_id=$id UNION ALL SELECT c.client_id FROM mcp_oauth_refresh_access r JOIN mcp_oauth_codes c ON c.digest=r.code_digest WHERE r.credential_id=$id")?
+    if linked.len()!=1u64 {fail Error.InvalidInput}
+    .Some(linked[0].client_id.clone())
+}
 pub fn validate_work_capture(s:Scope,b:DurableWorkBinding,required:str) needs {sql.Db} fails {sql.Error,Error} {
     if !s.writable {fail sql.Error.Usage}
     if !work_binding_live(s,b.actor_id,b.kind,b.user_id,b.grant_id,b.client_id,b.scopes_json,required)? {fail Error.InvalidInput}
@@ -70,7 +79,7 @@ pub fn validate_work_capture(s:Scope,b:DurableWorkBinding,required:str) needs {s
         let first=scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_access WHERE credential_id=$id AND client_id=$client")?
         let refresh=scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_refresh_access r JOIN mcp_oauth_codes c ON c.digest=r.code_digest WHERE r.credential_id=$id AND c.client_id=$client")?
         if first+refresh!=1i64 {fail Error.InvalidInput}
-    } else if b.kind=="agent" && cred.kind=="board-access" {
+    } else if cred.kind=="board-access" {
         // Native local CLI agents can have a durable grant without a DCR
         // client. An OAuth-issued credential must retain the exact client.
         fail Error.InvalidInput

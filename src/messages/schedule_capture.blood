@@ -1,0 +1,80 @@
+namespace board.messages
+
+// Internal creation seam. No HTTP handler or enabled scheduling capability
+// calls this until the same-author durable worker is implemented and tested.
+// A real revalidated human/agent, not caller JSON, chooses the post identity.
+priv fn schedule_target(target:board.schedules.Target)->PostTarget fails {Error} {
+    match target {
+        .Channel(path)=>.Channel(path.clone()),
+        .Thread(parent)=>{if !valid_id(parent) {fail Error.InvalidRequest};.Reply{parent_id:parent.clone(),after:.None}},
+    }
+}
+priv fn schedule_binding(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,attribution:board.auth.policy.ActorAttribution)->board.db.sqlite.DurableWorkBinding needs {sql.Db} fails {Error,board.db.sqlite.Error,sql.Error} {
+    let .Some(p)=ctx.principal else {fail Error.Corrupt}
+    if p.actor_id!=attribution.actor_id||p.grant_id!=attribution.grant_id||p.credential_id!=attribution.credential_id||p.kind!=attribution.kind {fail Error.Corrupt}
+    let kind=match p.kind {.Human=>"human",.Agent=>"agent",.Service=>"service"}
+    let uid=if p.kind==.Human {p.user_id.clone()} else {p.on_behalf_of_user_id.clone()}
+    let client:Option<str>=if p.credential_kind==.BoardAccess {board.db.sqlite.work_client_capture(scope,p.credential_id)?} else {.None}
+    board.db.sqlite.DurableWorkBinding{actor_id:p.actor_id.clone(),credential_id:p.credential_id.clone(),kind,user_id:uid,grant_id:p.grant_id.clone(),client_id:client,scopes_json:std.json.encode(p.scopes)}
+}
+priv fn schedule_permissions(ctx:board.auth.policy.AuthContext,channel:board.auth.policy.Target,id:str,actor:str,labels:Vec<LabelView>,mention:bool)->bool fails {Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    // Decide blind access only from the actual current channel and verified
+    // context. A lack of channel read does not itself block a channel post.
+    let can_read=try {let _=board.workspaces.consume(ctx,"channel.read",channel)?;true} catch {
+        board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.NotFound=>false,
+        _=>?,
+    }
+    let intended=channel.clone()
+    // The prospective object is new, like a normal post's pre-insert permit;
+    // its author is the actor that already consumed message.create/reply.
+    intended.object_id=.Some(id.clone());intended.owner_actor_id=.Some(actor.clone())
+    if mention {let _=board.workspaces.consume(ctx,"mention.write",intended)?}
+    for l in labels {
+        let t=intended.clone();t.label_kind=.Some(label_kind(l.key)?)
+        let _=board.workspaces.consume(ctx,"label.write",t)?
+    }
+    !can_read
+}
+priv fn capture_schedule_row(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,b:PostBinding,channel:board.auth.policy.Target,id:str,prepared:board.interactions.ResolvedMentions,labels:Vec<LabelView>,timing:board.schedules.TimingInput,no_sync:bool,mention:bool)->board.db.sqlite.ScheduledPost needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    valid_text_inner(prepared.text,false)?
+    let timing=try {board.schedules.validate(timing,board.db.sqlite.clock_ms(scope))?} catch {_=>fail Error.InvalidRequest}
+    let blind=schedule_permissions(ctx,channel,id,b.actor.actor_id,labels,mention)?
+    let binding=schedule_binding(scope,ctx,b.actor)?
+    let frozen:Vec<board.schedules.Label>=[]
+    for l in labels {frozen.push(board.schedules.Label{key:l.key.clone(),value:l.value.clone()})}
+    board.db.sqlite.insert_scheduled_post(scope,binding,id,b.channel_id,b.root_id,blind,prepared.text,frozen,prepared.recipients,no_sync,timing)?
+}
+pub fn capture_schedule(who:board.events.delivery.Access,rid:str,ws:str,target:board.schedules.Target,timing:board.schedules.TimingInput,text:str,labels:Vec<LabelView>,no_sync:bool)->board.db.sqlite.ScheduledPost needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.MentionError,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    valid_text_inner(text,false)?
+    validate_labels(labels)?
+    let post=schedule_target(target)?
+    let id=board.auth.trust.new_token()?
+    let prepared=board.interactions.prepare_mentions(text)?
+    let has_mentions=prepared.tokens.len()>0u64
+    match who {
+        .Browser(p)=>board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),has_mentions,|scope:board.db.sqlite.Scope|->board.db.sqlite.ScheduledPost {
+            let ctx=board.workspaces.browser_context(scope,p,rid)?
+            let b=bind_post(scope,p,rid,post,"")?
+            if post is .Reply{parent_id,after:_} {if find_message(scope,parent_id)?.deleted {fail Error.MessageDeleted}}
+            let .Some(ch)=board.db.sqlite.channel(scope,b.channel_id)? else {fail Error.Corrupt}
+            let channel=board.workspaces.channel_target(scope,ctx,ch)?
+            let result=board.interactions.resolve_mentions(scope,p,rid,b.channel_id,text,prepared)?
+            capture_schedule_row(scope,ctx,b,channel,id,result,labels,timing,no_sync,has_mentions)?
+        })?,
+        .Delegated(v)=>{
+            if board.auth.agents.verified_workspace(v)!=ws {fail Error.MessageNotFound}
+            board.db.sqlite.write_authorized_mentions(ws,board.auth.agents.auth_locks(v),has_mentions,|scope:board.db.sqlite.Scope|->board.db.sqlite.ScheduledPost {
+                let ctx=board.auth.agents.revalidate(scope,v,rid)?
+                let b=delegated_bind(scope,ctx,post,"")?
+                if post is .Reply{parent_id,after:_} {if find_message(scope,parent_id)?.deleted {fail Error.MessageDeleted}}
+                let channel=board.auth.agents.channel_target(scope,ctx,b.channel_id)?
+                if has_mentions {
+                    board.db.sqlite.require_global_identity_stability(scope)?
+                    let _=board.workspaces.consume(ctx,"actor.discover",channel)?
+                }
+                let result=board.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?
+                capture_schedule_row(scope,ctx,b,channel,id,result,labels,timing,no_sync,has_mentions)?
+            })?
+        },
+    }
+}

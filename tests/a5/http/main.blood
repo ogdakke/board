@@ -112,7 +112,7 @@ priv fn empty_schema(_v:std.json.Value) -> bool {true}
 priv fn fixture_method() -> board.mcp.protocol.Method {
     board.mcp.protocol.Method{name:"tools/list",handler_key:"fixture-channel-read",required_scope:"board:read",request_schema:std.json.object().finish(),result_schema:std.json.object().finish(),required_capabilities:std.json.object().finish(),validate_params:empty_schema,validate_result:empty_schema}
 }
-priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,sql.Error,board.db.sqlite.Error} {
+priv fn run(input:Input,installation:board.auth.google.Installation) -> Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {board.auth.mcp.Error,board.auth.agents.Error,board.auth.trust.Error,board.auth.accounts.Error,board.workspaces.Error,board.auth.policy.AuthError,board.auth.google.Error,board.messages.Error,board.interactions.MentionError,sql.Error,board.db.sqlite.Error} {
     let c=input.config
     let mcp=board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
@@ -223,6 +223,38 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let id=board.auth.google.new_browser_binding(installation,c)?
             let row=board.workspaces.create_channel(p,id,need(input.workspace)?,id,need(input.path)?)?
             let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "schedule_capture_mcp"=>{
+            // Actual OAuth bearer authentication, capture only; never fires.
+            let authenticated=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],"schedule-mcp-fixture")?
+            let o=empty()
+            if authenticated.verified is .Some(v) {
+                let timing=board.schedules.TimingInput{delay:.Some("1h")}
+                let row=board.messages.capture_schedule(.Delegated(v),"schedule-mcp-fixture",need(input.workspace)?,.Channel(need(input.path)?),timing,"Authorized scheduled draft",[],false)?
+                o.changed=true;o.channel_id=.Some(row.schedule_id.clone())
+            } else {o.oauth=authenticated.response.clone()}
+            o
+        },
+        "schedule_binding_status"=>{
+            // Private disposable fixture verifies durable references only, not
+            // a new bearer or a worker authorization decision.
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->Output {
+                let ctx=board.workspaces.browser_context(s,p,"schedule-status-fixture")?
+                let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                let .Some(row)=board.db.sqlite.scheduled_post(s,need(input.channel)?)? else {fail board.db.sqlite.Error.Corrupt}
+                let o=empty();o.changed=board.db.sqlite.schedule_binding_live(s,row)?;o
+            })?
+        },
+        "schedule_capture"=>{
+            // No scheduler is started; only the real ordinary post/label/mention permits run.
+            let p=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let timing=board.schedules.TimingInput{delay:.Some("1h"),every:.Some("1m")}
+            let text="Captured @[${p.actor_id}] @future-unresolved"
+            let labels:Vec<board.messages.LabelView>=[board.messages.LabelView{key:"state",value:"planned"}]
+            let row=board.messages.capture_schedule(.Browser(p),"schedule-capture-fixture",need(input.workspace)?,.Thread(need(input.channel)?),timing,text,labels,true)?
+            let o=empty();o.changed=true;o.channel_id=.Some(row.schedule_id.clone());o
         },
         "watch_schedule_init"|"watch_schedule_queue"=>{
             // Disposable repository probe only. No watcher producer, event

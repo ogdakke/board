@@ -321,6 +321,47 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(json.loads(labels),[{"key":"state","value":"planned"}])
         self.assertEqual(self.sql("SELECT terminal_reason,event_view_json,lease_digest FROM watch_matches WHERE match_id='m1'"),[("acked",None,None)])
         self.assertEqual(self.sql("SELECT count(*) FROM watch_matches"),[(3,)])
+        capture=self.ok(self.admin("schedule_capture",channel=second))["channel_id"]
+        row=self.sql("SELECT root_id,sent,no_sync,text,frozen_mentions_json,labels_json FROM scheduled_posts WHERE schedule_id=?",(capture,))[0]
+        self.assertEqual(row[:3],(first,0,True))
+        ids=json.loads(row[4]);self.assertEqual(len(ids),1)
+        self.assertIn("@["+ids[0]+"]",row[3]);self.assertIn("@future-unresolved",row[3])
+        self.assertEqual(json.loads(row[5]),[{"key":"state","value":"planned"}])
+    def test_schedule_capture_actual_oauth_binding_only(self):
+        # Real DCR + consent + PKCE, then durable identity capture under exact
+        # write scope. The private probe checks references; no scheduler fires.
+        actor,q,v=self.enrollment()
+        f=self.enrollment_form(q);f.update(channels="e0:2")
+        code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+        issued=self.json_response(self.exchange(q,code,v))
+        def capture(token):return self.call("schedule_capture_mcp",workspace=self.ws,path="general",access="Bearer "+token)
+        first=self.ok(capture(issued["access_token"]))["channel_id"]
+        refreshed=self.json_response(self.form("/oauth/token",dict(grant_type="refresh_token",client_id=q["client_id"],refresh_token=issued["refresh_token"],resource=RESOURCE),auth=False))
+        second=self.ok(capture(refreshed["access_token"]))["channel_id"]
+        rows=self.sql("SELECT creator_actor_id,creator_credential_id,grant_id,client_id,captured_scopes_json,blind,sent FROM scheduled_posts ORDER BY created_ms,schedule_id")
+        self.assertEqual(len(rows),2);self.assertNotEqual(rows[0][1],rows[1][1])
+        gid=rows[0][2]
+        for row in rows:
+            self.assertEqual((row[0],row[2],row[3],bool(row[5]),row[6]),(actor,gid,q["client_id"],True,0))
+            self.assertEqual(set(json.loads(row[4])),set(q["scope"].split()))
+        self.assertTrue(self.ok(self.admin("schedule_binding_status",channel=first))["changed"])
+        self.assertTrue(self.ok(self.admin("schedule_binding_status",channel=second))["changed"])
+        # Age one original access credential in this disposable database.
+        # Rotation and expiration alone must not revoke a scheduled draft.
+        self.sql("UPDATE credentials SET expires_ms=0 WHERE credential_id=(SELECT creator_credential_id FROM scheduled_posts WHERE schedule_id=?)",(first,))
+        self.assertTrue(self.ok(self.admin("schedule_binding_status",channel=first))["changed"])
+        self.assertTrue(self.ok(self.admin("schedule_binding_status",channel=second))["changed"])
+        # Explicit OAuth revocation affects the durable family even though its
+        # board grant and named app still remain active.
+        self.assertEqual(self.form("/oauth/revoke",dict(client_id=q["client_id"],token=refreshed["refresh_token"],token_type_hint="refresh_token"),auth=False)["status"],200)
+        self.assertEqual(self.sql("SELECT revoked_ms FROM delegations WHERE grant_id=?",(gid,)),[(None,)])
+        self.assertFalse(self.ok(self.admin("schedule_binding_status",channel=first))["changed"])
+        self.assertFalse(self.ok(self.admin("schedule_binding_status",channel=second))["changed"])
+        self.assertTrue(self.ok(self.admin("revoke_grant",grant=gid))["changed"])
+        self.assertFalse(self.ok(self.admin("schedule_binding_status",channel=first))["changed"])
+        self.assertFalse(self.ok(self.admin("schedule_binding_status",channel=second))["changed"])
+        self.assertFalse(capture(refreshed["access_token"])["changed"])
+        self.assertEqual(self.sql("SELECT count(*) FROM scheduled_messages"),[(0,)])
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

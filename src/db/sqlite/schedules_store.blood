@@ -18,7 +18,23 @@ pub fn scheduled_state(p:ScheduledPost)->board.schedules.State {
     board.schedules.State{timing:board.schedules.Timing{first:p.first_ms,every:p.every_ms,until:p.until_ms,times:p.times},sent:p.sent,next:p.next_ms,last:p.last_message_id.clone(),canceled:p.canceled_reason.clone()}
 }
 pub fn schedule_binding_live(s:Scope,p:ScheduledPost)->bool needs {sql.Db} fails {sql.Error,Error} {
-    work_binding_live(s,p.creator_actor_id,p.creator_kind,p.creator_user_id,p.grant_id,p.client_id,p.captured_scopes_json,"message:write")?
+    if !work_binding_live(s,p.creator_actor_id,p.creator_kind,p.creator_user_id,p.grant_id,p.client_id,p.captured_scopes_json,"message:write")? {return false}
+    if p.creator_kind=="human" {return true}
+    // Expiration alone never cancels a durable scheduled draft. Ordinary
+    // refresh rotation consumes the refresh token, not revokes its access
+    // credential. Explicit OAuth/credential revocation is different and must
+    // stop this work, even while the enclosing grant remains active.
+    let .Some(c)=auth_credential(s,p.creator_credential_id,p.creator_actor_id)? else {return false}
+    if c.revoked_ms.is_some()||c.grant_id!=p.grant_id||c.workspace_id!=.Some(workspace(s))||!work_subset(work_scopes(p.captured_scopes_json)?,work_scopes(c.scopes_json)?) {return false}
+    if p.client_id is .Some(client) {
+        if c.kind!="board-access"||work_client_capture(s,c.credential_id)?!=.Some(client.clone()) {return false}
+        let id=c.credential_id
+        // The maintained OAuth revoker also sets each linked access row's
+        // revoked_ms. Check its authoritative family state explicitly so a
+        // family denial remains terminal independent of token-age checks.
+        if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mcp_oauth_refresh_families WHERE revoked_ms IS NOT NULL AND code_digest IN (SELECT code_digest FROM mcp_oauth_access WHERE credential_id=$id UNION ALL SELECT code_digest FROM mcp_oauth_refresh_access WHERE credential_id=$id)")?>0i64 {return false}
+    } else if c.kind!="local-cli" {return false}
+    true
 }
 // A later send must not resolve the original handle a second time. Validate
 // only exact actor atoms written at creation; unresolved handles remain

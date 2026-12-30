@@ -41,7 +41,7 @@ pub fn replace_watch_registration(s:Scope,b:DurableWorkBinding,hash:str,specs:Ve
     if board.auth.trust.sha256(bytes)?!=hash {fail Error.InvalidInput}
     let ws=workspace(s);let actor=b.actor_id;let old=watch_registration(s,actor)?
     if old is .Some(prev) {
-        if prev.registration_hash==hash&&prev.grant_id==b.grant_id&&prev.client_id==b.client_id&&prev.upper_scopes_json==b.scopes_json {return prev}
+        if prev.registration_hash==hash&&prev.grant_id==b.grant_id&&prev.client_id==b.client_id&&prev.upper_scopes_json==b.scopes_json {return prev.clone()}
     }
     let h=head(s)?;let seq=h.last_seq;let now=clock_ms(s)
     let gid=b.grant_id;let client=b.client_id;let scopes=b.scopes_json

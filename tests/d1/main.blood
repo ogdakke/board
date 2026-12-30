@@ -26,7 +26,6 @@ fn upgrade_search() needs {sql.Db} fails {sql.Error} {
     let committed=false
     defer {if !committed {let _=(try sql.Db.rollback(id)).ok()}}
     for ddl in board.db.searchnorm.migration(false) {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
-    for ddl in board.db.sqlite.watch_schedule_migration() {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
     board.db.searchnorm.backfill(id)?
     sql.Db.commit(id)?
     committed=true
