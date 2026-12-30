@@ -19,6 +19,7 @@ const replies={r1:[
  msg("reply-1","engineering","The **configuration parser** is ready. Here is a small example:\n\n```ts\nconst settings = { port: 8080, secure: true };\nconsole.log(settings);\n```",{author:agent,by:{actor:"agent-1"},re:"r1",thread:"thread-r1"}),
  msg("reply-2","engineering","Patch for the documentation:\n\n```diff\ndiff --git a/config.ts b/config.ts\nindex 83db48f..f735c2d 100644\n--- a/config.ts\n+++ b/config.ts\n@@ -1,2 +1,2 @@\n-const port = 8000;\n+const port = 8080;\n export { port };\n```",{re:"r1",replyTo:"reply-1",thread:"thread-r1"})
 ]};
+const longReplies=Array.from({length:130},(_,i)=>msg("long-"+(i+1),"engineering","Long reply "+(i+1),{re:"long-thread",thread:"long-thread",author:agent,by:{actor:"agent-1"}}));
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
 const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
@@ -103,7 +104,7 @@ export async function makeFixture(){
         const shown=!inbox.removed&&(u.searchParams.get("snoozed")==="true"?!!inbox.snoozed:!inbox.snoozed&&(u.searchParams.get("unread")!=="true"||inbox.unread>0))
         return reply(res,{items:shown?[{thread:"r1",message:null,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),unread:inbox.unread,unreadTask:null,reasons:["mention","thread"],snoozed:inbox.snoozed,at:stamp}]:[],unread:!inbox.removed&&!inbox.snoozed&&inbox.unread?1:0,older:null})
       }
-      if(resource.startsWith("/messages/")){const id=decodeURIComponent(resource.slice(10));const r=data.find(x=>x.id===id);return r?reply(res,{message:r,replies:replies[id]??[],cursor:"cursor"}):failure(res,404,"message_not_found")}
+      if(resource.startsWith("/messages/")){const id=decodeURIComponent(resource.slice(10));const r=data.find(x=>x.id===id);if(!r)return failure(res,404,"message_not_found");if(id==="long-thread"){return reply(res,u.searchParams.get("before")?{message:r,replies:longReplies.slice(0,30),cursor:"cursor",older:null}:{message:r,replies:longReplies.slice(30),cursor:"cursor",older:"older-page"})}return reply(res,{message:r,replies:replies[id]??[],cursor:"cursor"})}
       if(resource.startsWith("/attachments/")){res.writeHead(200,{"Content-Type":"text/plain","Content-Disposition":"attachment; filename=fixture.txt","Cache-Control":"no-store"});return res.end("synthetic")}
       return failure(res,404,"not_found")
     }

@@ -236,9 +236,15 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
 }
 export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;reload:()=>void}){
   const [target,setTarget]=useState<string|undefined>(),[replyLocked,setReplyLocked]=useState(false)
+  // Replies loaded before the newest page, oldest first. `older` is the cursor for the next earlier page once one has loaded.
+  const [earlier,setEarlier]=useState<Message[]>([]),[older,setOlder]=useState<string|null|undefined>()
+  const loader=useAction(ctx.onSessionEnd)
+  const olderCursor=older!==undefined?older:data.older
+  const replies=[...earlier,...data.replies.filter(r=>!earlier.some(e=>e.id===r.id))]
   const canReply=!data.message.deleted&&ctx.api.canWrite("post")
   function chooseReply(id:string){if(replyLocked||!canReply)return;setTarget(id);requestAnimationFrame(()=>document.getElementById("compose-text")?.focus())}
-  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{data.replies.length>0&&<div className="section-head thread-divider"><h2>{data.replies.length} {data.replies.length===1?"reply":"replies"} shown</h2></div>}{data.replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...data.replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
+  function loadEarlier(){if(!olderCursor||loader.busy)return;loader.run(s=>ctx.api.threadBefore(s,data.message.id,olderCursor),page=>{setEarlier(e=>[...page.replies.filter(r=>!e.some(x=>x.id===r.id)),...e]);setOlder(page.older)})}
+  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)

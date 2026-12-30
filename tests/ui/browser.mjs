@@ -125,5 +125,31 @@ try {
   }
 }
 
+// Earlier replies: a long thread shows its newest page first, and the earlier page loads on request.
+{
+  const long=await makeFixture();
+  let lb;
+  try {
+    lb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
+    const page=await (await lb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    const earlierRequests=[];page.on("request",r=>{if(r.url().includes("before="))earlierRequests.push(r.url())});
+    long.addRoot("long-thread","engineering","Long thread fixture\n\nThis thread has many replies.");
+    await page.goto(long.origin+"/board/thread?workspace=w1&root=long-thread");
+    await page.getByRole("heading",{name:"Long thread fixture"}).waitFor();
+    await page.getByText("Long reply 130",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Long reply 1",{exact:true}).count(),0,"the first page omits the oldest replies");
+    const load=page.getByRole("button",{name:"Load earlier replies",exact:true});
+    await load.click();
+    await page.getByText("Long reply 1",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Long reply 130",{exact:true}).count(),1,"earlier replies do not repeat the newest page");
+    assert.equal(await page.locator(".message-card").count(),131,"root plus all 130 replies, each shown once");
+    assert.equal(await load.count(),0,"the button goes away once no earlier page is left");
+    assert.equal(earlierRequests.length,1,"one request for the earlier page");
+    assert.deepEqual(errors,[],"no page errors loading earlier replies");
+    console.log("PASS: earlier replies: the newest page shows first and an earlier page loads once on request.");
+  } finally {await lb?.close();await long.close()}
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
