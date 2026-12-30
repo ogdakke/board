@@ -90,7 +90,7 @@ pub fn handle_typing(c:Config,store:board.typing.Presence,meta:http.RequestMeta,
         // Preserve the generic dependency-failure response, but name each
         // remaining failure so new domain errors cannot be swallowed by a
         // catch-all. Never expose database/provider diagnostics to callers.
-        Error.Unsupported | Error.InvalidCursor | Error.InvalidPost | Error.Internal |
+        Error.GrantLockout | Error.Unsupported | Error.InvalidCursor | Error.InvalidPost | Error.Internal |
         board.messages.Error.TextTooLong | board.messages.Error.InvalidAfter | board.messages.Error.NewerMessage | board.messages.Error.RevisionConflict | board.messages.Error.MessageDeleted | board.messages.Error.Corrupt | board.messages.Error.UnsupportedFeature | board.messages.Error.ReactionProjectionTooLarge | board.messages.Error.AttachmentNotFound | board.messages.Error.NotInInbox | board.messages.Error.LabelConflict | board.messages.Error.ReservedLabel | board.messages.Error.TooManyLabels |
         board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.ChannelNotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.AuthUnavailable |
         board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable |
