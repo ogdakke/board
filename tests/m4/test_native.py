@@ -141,11 +141,8 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(b["state"],"waiting")
         self.denied(tok,"task_needs",dict(id=a["id"],needs=[b["id"]]),"invalid_request")
         self.assertEqual(self.ok(tok,"task_assign",dict(id=b["id"],assigned=self.agent))["task"]["assigned"],self.agent)
-        items=self.ok(tok,"inbox_list")["items"]
-        self.assertEqual([(i["id"],i["unread_task"]) for i in items],[(b["id"],"assigned")])
-        ack=dict(id=b["id"],version=items[0]["version"])
-        self.assertIsNone(self.ok(tok,"inbox_read",ack)["item"]["unread_task"])
-        self.denied(tok,"inbox_read",ack,"revision_conflict")
+        # Assigning one's own task to one's exact actor is not news.
+        self.assertEqual(self.ok(tok,"inbox_list")["items"],[])
         page=self.ok(tok,"events_replay",{"cursor":checkpoint["cursor"],"limit":1})
         self.assertEqual([x["kind"] for x in page["events"]],["message.created"])
         more=self.ok(tok,"events_replay",{"cursor":page["cursor"]})
@@ -203,6 +200,119 @@ class NativeTools(a5.DurableOAuth):
         self.ok(tok,"message_delete",dict(id=b,revision=2));self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(b,)),[("canceled",)])
         self.denied(tok,"message_edit",dict(id=b,text="back",revision=3),"message_deleted");self.denied(tok,"react",dict(id=b,emoji="eyes"),"message_deleted")
         self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
+    def test_task_inbox_exact_assignee_follower_and_historical_news(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        a=self.agent
+        second=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=second["token"],second["actor"]
+        b=self.agent;self.assertNotEqual(a,b)
+        bg=self.assert_ok(self.admin("grant",h,ws,agent=b,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        peer=self.issue_scope(h,ws,bg,SCOPES)
+        def make(token,key,**args):return self.ok(token,"task_create",dict(channel="general",text=key,idempotencyKey=key,**args))["task"]["id"]
+        def claim(token,id):
+            p=self.ok(token,"task_claim",{"id":id})
+            return dict(id=id,token=p["token"],epoch=p["epoch"])
+        def items(token):return {i["id"]:i for i in self.ok(token,"inbox_list")["items"]}
+        # An own task assigned to oneself is silent. The same actor later
+        # completing a different prerequisite can still bring ready news.
+        first=make(tok,"first")
+        waiting=make(tok,"wait",needs=[first],assigned=a)
+        self.assertEqual(items(tok),{});self.assertEqual(items(peer),{})
+        self.ok(tok,"follow",{"channel":"general"})
+        self.ok(peer,"follow",{"thread":waiting})
+        self.ok(tok,"task_complete",claim(tok,first))
+        mine=items(tok)[waiting];follower=items(peer)[waiting]
+        self.assertEqual((mine["reasons"],mine["unread_task"],mine["unread_count"]),(["task","thread","channel"],"ready",0))
+        self.assertEqual((follower["reasons"],follower["unread_task"],follower["unread_count"]),(["thread"],"ready",0))
+        self.assertEqual(mine["version"],1);self.assertEqual(follower["version"],1)
+        # Unassigning and completing the task do not mark already delivered
+        # news read for either recipient, or rewrite their historical reasons.
+        self.ok(tok,"task_assign",{"id":waiting})
+        self.ok(tok,"task_complete",claim(tok,waiting))
+        self.assertEqual(items(tok)[waiting],mine);self.assertEqual(items(peer)[waiting],follower)
+        ack=dict(id=waiting,version=mine["version"])
+        self.assertIsNone(self.ok(tok,"inbox_read",ack)["item"]["unread_task"])
+        self.denied(tok,"inbox_read",ack,"revision_conflict")
+        self.assertEqual(items(peer)[waiting],follower)
+        self.ok(tok,"unfollow",{"channel":"general"})
+        # A separate human assignment reaches only its exact DCR assignee,
+        # as task news without a fabricated unread message. Assignment plus
+        # thread follow coalesces on the real dependency-ready transition.
+        human=lambda **kw:self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",**kw))["message_id"]
+        pre=human();given=human(agent=a,needs_ids=[pre])
+        assigned=items(tok)[given]
+        self.assertEqual((assigned["reasons"],assigned["unread_task"],assigned["unread_count"]),(["task"],"assigned",0))
+        self.assertNotIn(given,items(peer))
+        self.ok(tok,"follow",{"thread":given});self.ok(peer,"follow",{"thread":given})
+        self.ok(tok,"task_complete",claim(tok,pre))
+        news=items(tok)[given]
+        self.assertEqual((news["reasons"],news["unread_task"],news["unread_count"],news["version"]),(["task","thread"],"ready",0,assigned["version"]+1))
+        self.assertEqual((items(peer)[given]["reasons"],items(peer)[given]["unread_task"]),(["thread"],"ready"))
+        # Release does not manufacture another ready notice.
+        self.ok(tok,"task_release",claim(tok,given));self.assertEqual(items(tok)[given],news)
+        # A reader who left their own created thread gets no fallback badge
+        # solely because they originally created an unassigned task.
+        pre=make(tok,"quiet prerequisite");quiet=make(tok,"quiet dependent",needs=[pre])
+        self.ok(tok,"unfollow",{"thread":quiet});self.ok(tok,"task_complete",claim(tok,pre))
+        self.assertNotIn(quiet,items(tok));self.assertNotIn(quiet,items(peer))
+
+    def test_inbox_recipient_governance_denial_does_not_backfill(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        inv=self.invite(h,ws,email="member@example.invalid")
+        member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
+        agent=self.agent;human=member["actor"]
+        # A distinct admitted DCR caller can query the channel while the
+        # recipient app itself is governance-denied there.
+        peer_client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=peer_client["token"],peer_client["actor"]
+        self.assertNotEqual(self.agent,agent)
+        peer_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        peer=self.issue_scope(h,ws,peer_grant,SCOPES)
+        def participants(token):return {a["id"] for a in self.ok(token,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(agent,participants(peer))
+        def make(who=h):return self.assert_ok(self.admin("fixture_create_task",who,ws,path="general"))["message_id"]
+        def reply(root,text):return self.ok(tok,"reply",{"parent":root,"text":text})["message_id"]
+        def deny(grant,kind,key):
+            # Privileged fixture changes only the V6 rule, retaining the
+            # original active membership, OAuth consent and channel ACL.
+            self.sql("INSERT INTO board_grants(workspace_id,grant_id) VALUES(?,?)",(ws,grant))
+            self.sql("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES(?,?,?,?)",(ws,grant,kind,key))
+            self.sql("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES(?,?,?,0,0)",(ws,grant,"general"))
+        def restore(grant):
+            self.sql("DELETE FROM board_grant_can WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grant_principals WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grants WHERE workspace_id=? AND grant_id=?",(ws,grant))
+        def notified(actor,root):
+            return self.sql("SELECT unread_count,unread_task FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(ws,actor,root))
+        self.ok(tok,"follow",{"channel":"general"})
+        before=make();self.assertEqual(notified(agent,before),[(1,None)])
+        deny("app-inbox-denied","app",agent)
+        self.assertNotIn(agent,participants(peer))
+        missed=make();self.assertEqual(notified(agent,missed),[])
+        restore("app-inbox-denied")
+        self.assertIn(agent,participants(peer))
+        after=make();self.assertEqual(notified(agent,after),[(1,None)])
+        self.assertEqual({i["id"] for i in self.ok(tok,"inbox_list")["items"]},{before,after})
+        self.assertEqual(notified(agent,missed),[])
+        # Human reader follows their own task through the real native write.
+        root=make(member);reply(root,"before a governance denial")
+        self.assertEqual(notified(human,root),[(1,None)])
+        deny("user-inbox-denied","user",member["user"])
+        reply(root,"while this reader has no read permission")
+        self.assertEqual(notified(human,root),[(1,None)])
+        # Both the human-only browser directory and MCP channel directory
+        # filter the denied actual user despite intact membership and ACL.
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertNotIn(human,ids);self.assertIn(h["actor"],ids)
+        page=self.assert_ok(self.admin("fixture_human_directory",h,ws,path="general",limit=1))["oauth"]
+        self.assertEqual([a["id"] for a in page["actors"]],[h["actor"]]);self.assertIsNone(page["next"])
+        restore("user-inbox-denied")
+        reply(root,"after read permission was restored")
+        self.assertEqual(notified(human,root),[(2,None)])
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(human,ids)
+        self.assertEqual(notified(agent,missed),[])
+
     def test_follow_snooze_and_inbox_actions(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
         reader=self.issue_scope(h,ws,g,["board:read","inbox:read"])

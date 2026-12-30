@@ -39,6 +39,28 @@ priv fn valid_filter(value:str,allow_empty:bool) -> bool {
     true
 }
 
+// The DB candidate page establishes actual membership/ACL and an exact
+// channel, never a global directory. V6 adds an independently resolved
+// board-policy ceiling. Fill the returned page only from authorized rows;
+// do not stop at an inaccessible candidate or seal its cursor.
+priv fn readable_humans(scope:board.db.sqlite.Scope,channel:str,mode:str,term:str,after_handle:str,after_id:str,limit:i64)->Vec<board.db.sqlite.VisibleActor> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let handle=after_handle.clone()
+    let id=after_id.clone()
+    let out:Vec<board.db.sqlite.VisibleActor>=[]
+    while out.len()<limit.to_u64() {
+        let rows=board.db.sqlite.visible_actors(scope,channel,mode,term,handle,id,64i64)?
+        for row in rows {
+            handle=row.handle_key.clone();id=row.actor_id.clone()
+            if board.auth.agents.inbox_recipient(scope,channel,row.actor_id)? {
+                out.push(row.clone())
+                if out.len()>=limit.to_u64() {return out}
+            }
+        }
+        if rows.len()<64u64 {break}
+    }
+    out
+}
+
 // Prefix matches safe name or handle, SQLite ASCII case-folding with exact
 // Unicode bytes outside ASCII. Cursor key is lower(handle), stable ID tie-break.
 // H1 seals the cursor bound to actor, channel, workspace and exact prefix.
@@ -49,7 +71,7 @@ pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:st
         let key=after??ActorCursor{handle_key:"",id:""}
         if !valid_filter(key.handle_key,true) || !valid_filter(key.id,true) {fail ActorError.InvalidRequest}
         let channel=auth.channel.channel_id
-        let rows=board.db.sqlite.visible_actors(scope,channel,"prefix",prefix,key.handle_key,key.id,limit)?
+        let rows=readable_humans(scope,channel,"prefix",prefix,key.handle_key,key.id,limit)?
         let views:Vec<ActorView>=[]
         let next:Option<ActorCursor>=.None
         for row in rows {
@@ -58,7 +80,7 @@ pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:st
         }
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.visible_actors(scope,channel,"prefix",prefix,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
+            if readable_humans(scope,channel,"prefix",prefix,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
         }
         ActorPage{actors:views,next:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?
@@ -70,7 +92,7 @@ pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str
     if !valid_filter(id,false) || id.len>256u64 {fail ActorError.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Option<ActorView> {
         let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
-        let rows=board.db.sqlite.visible_actors(scope,auth.channel.channel_id,"id",id,"","",2i64)?
+        let rows=readable_humans(scope,auth.channel.channel_id,"id",id,"","",2i64)?
         if rows.len()==0u64 {return .None}
         if rows.len()!=1u64 {fail ActorError.Corrupt}
         .Some(actor_view(rows[0]))

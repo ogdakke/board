@@ -510,8 +510,20 @@ pub fn query_task_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCont
 // A delegated inbox belongs to its actor, never the granting user's inbox.
 // Check a single live grant for all required scopes and this exact channel.
 pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
-    if board.db.sqlite.visible_actors(s,channel,"id",actor,"","",2i64)?.len()==1u64 {return true}
     let .Some(ch)=board.db.sqlite.channel(s,channel)? else {return false}
+    let ws=board.db.sqlite.workspace(s)
+    if board.db.sqlite.visible_actors(s,channel,"id",actor,"","",2i64)?.len()==1u64 {
+        // The exact scoped row already proved active human membership, user
+        // and restricted-channel ACL. V6 board policy is a separate ceiling.
+        let .Some(h)=board.db.sqlite.auth_actor(s,actor)? else {fail board.db.sqlite.Error.Corrupt}
+        let .Some(uid)=h.user_id else {fail board.db.sqlite.Error.Corrupt}
+        let access=board.auth.governance.load(s,"user",uid,true)?
+        return (board.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==1i64
+    }
+    // Evaluate the registered app's governance, not its delegator's. A
+    // later governance expansion must not reveal news written while denied.
+    let access=board.auth.governance.load(s,"app",actor,true)?
+    if (board.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==0i64 {return false}
     for row in board.db.sqlite.active_task_grants(s,actor)? {
         let g=try {current_grant(s,row.grant_id)?} catch {
             Error.RevokedCredential | Error.ExpiredCredential=>continue,

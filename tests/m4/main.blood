@@ -33,6 +33,7 @@ priv struct Input {
     after:Option<str>,
     limit:Option<i64>,
     agent:Option<str>,
+    needs_ids:Option<Vec<str>>,
     owner:Option<str>,
     grant:Option<str>,
     scopes:Option<Vec<str>>,
@@ -218,13 +219,19 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             }
             o
         },
+        "fixture_human_directory"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let page=try {board.interactions.list_actors(h,"fixture-directory",need(input.workspace)?,need(input.path)?,"",.None,input.limit??50i64)?} catch {_=>return error_output("ACTOR_LIST")}
+            let value=std.json.decode<std.json.Value>(std.json.encode(page)) ?? return error_output("ACTOR_LIST")
+            let o=empty();o.oauth=.Some(value);o
+        },
         "fixture_create_task"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let rid=board.auth.trust.new_token()?
             let ws=need(input.workspace)?
             let path=need(input.path)?
             let actor=input.agent.clone()
-            let t=try {board.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
+            let t=try {board.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},input.needs_ids??[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
             let o=empty();o.message_id=.Some(t.task.id.clone());o
         },
         "mcp_auth"=>{

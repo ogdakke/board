@@ -240,10 +240,27 @@ priv fn view(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:st
         state:if t.state=="claimed" && claim.is_none() {"ready"} else {t.state.clone()},epoch:t.epoch,claim,blocked:t.blocked_kind.clone(),result:t.result.clone(),reason:t.reason.clone(),
         version:m.version,revision:m.revision,created_ms:m.created_ms,text:m.text.clone()}
 }
-// Update the task-specific unread indicator without overwriting existing
-// mention/thread unread data. A stale/hidden assignment never receives new
-// notification and must not break dependency completion.
-priv fn task_badge(scope:board.db.sqlite.Scope,id:str,recipient:str,actor:str,badge:Option<str>) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+// Passive task news is separate from unread messages. The reasons of one
+// arrival coalesce in the canonical upstream order. Later task mutations do
+// not read news on a different actor's behalf.
+priv fn task_news_reasons(old:Vec<str>,why:Vec<str>)->Vec<str> fails {Error} {
+    let order:Vec<str>=["mention","task","thread","channel","added"]
+    let all:Vec<str>=[]
+    for r in old {all.push(r.clone())}
+    for r in why {all.push(r.clone())}
+    for r in all {
+        let known=false
+        for k in order {if k==r {known=true}}
+        if !known {fail Error.Corrupt}
+    }
+    let out:Vec<str>=[]
+    for k in order {
+        for r in all {if k==r {out.push(k.clone());break}}
+    }
+    out
+}
+priv fn task_badge(scope:board.db.sqlite.Scope,id:str,recipient:str,actor:str,badge:str,why:Vec<str>) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    if why.len()==0u64 || (badge!="assigned" && badge!="ready") {fail Error.Corrupt}
     board.db.sqlite.require_global_identity_stability(scope)?
     let m=message(scope,id)?
     if !board.auth.agents.inbox_recipient(scope,m.channel_id,recipient)? {return}
@@ -252,51 +269,58 @@ priv fn task_badge(scope:board.db.sqlite.Scope,id:str,recipient:str,actor:str,ba
     let version=1i64
     if board.db.sqlite.inbox_item(scope,recipient,id)? is .Some(old) {
         if old.root_id!=id || old.reply_id.is_some() || old.version>=9223372036854775807 {fail Error.Corrupt}
-        if badge.is_none() && old.unread_task.is_none() {return}
         let reasons=try {std.json.decode<Vec<str>>(old.reasons_json)?} catch {_=>fail Error.Corrupt}
-        let has=false
-        for reason in reasons {if reason=="task" {has=true}}
-        if !has && badge.is_some() {reasons.push("task")}
         let next=old.clone()
-        next.reasons_json=std.json.encode(reasons)
-        next.unread_task=badge.clone()
-        if badge.is_some() {next.snoozed_until_ms=.None;next.at_ms=at}
+        next.reasons_json=std.json.encode(task_news_reasons(reasons,why)?)
+        next.unread_task=.Some(badge.clone())
+        next.snoozed_until_ms=.None;next.at_ms=at
         if !board.db.sqlite.update_inbox(scope,next)? {fail Error.Corrupt}
         version=old.version+1i64
     } else {
-        if badge.is_none() {return}
-        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem{actor_id:recipient.clone(),item_id:id.clone(),root_id:id.clone(),reply_id:.None,reasons_json:"[\"task\"]",unread_from:.None,unread_count:0i64,unread_task:badge.clone(),snoozed_until_ms:.None,at_ms:at,version:1i64})?
+        board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem{actor_id:recipient.clone(),item_id:id.clone(),root_id:id.clone(),reply_id:.None,reasons_json:std.json.encode(task_news_reasons([],why)?),unread_from:.None,unread_count:0i64,unread_task:.Some(badge.clone()),snoozed_until_ms:.None,at_ms:at,version:1i64})?
     }
     let _=board.events.log.append_task_inbox(scope,recipient,id,version,actor,board.auth.trust.new_token()?)?
 }
-// A task that turns ready is news to whoever follows its thread or channel.
-priv fn tell_followers(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,told:str,actor:str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+// A real dependency-ready transition is news to the exact current assignee
+// and all readers following the thread/channel, merged once per actor. An
+// explicit own needs/unblock change is silent only for that changing actor.
+priv fn tell_ready(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,assigned:Option<str>,actor:str,own_change:bool) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
     let ch=board.db.sqlite.channel(scope,m.channel_id)? ?? fail Error.Corrupt
+    let told=false
     let after=""
     while true {
         let rows=board.db.sqlite.followers(scope,m.channel_id,ch.path,m.thread_id,after,200i64)?
         for f in rows {
             after=f.actor_id.clone()
-            if f.actor_id!=actor && f.actor_id!=told {task_badge(scope,m.message_id,f.actor_id,actor,.Some("ready"))?}
+            if own_change && f.actor_id==actor {continue}
+            let why:Vec<str>=[]
+            if assigned==.Some(f.actor_id.clone()) {why.push("task");told=true}
+            if f.by_thread>0 {why.push("thread")}
+            if f.by_channel>0 {why.push("channel")}
+            task_badge(scope,m.message_id,f.actor_id,actor,"ready",why)?
         }
         if rows.len()<200u64 {break}
     }
+    if assigned is .Some(recipient) {
+        if !told && !(own_change && recipient==actor) {task_badge(scope,m.message_id,recipient,actor,"ready",["task"])?}
+    }
 }
-priv fn emit(scope:board.db.sqlite.Scope,op:board.events.log.TaskOp,id:str,actor:str,touch:bool) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+priv fn emit(scope:board.db.sqlite.Scope,op:board.events.log.TaskOp,id:str,actor:str,touch:bool,ready_news:Option<bool>=.None) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
     let m=message(scope,id)?
     let t=task(scope,id)?
     let _=board.db.sqlite.set_label(scope,id,"board.task",t.state)?
     if touch {if !board.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}}
     let _=board.events.log.append_task(scope,op,id,actor,board.auth.trust.new_token()?)?
     if op==.Created || op==.Assigned {
-        if t.assigned_actor_id is .Some(recipient) {task_badge(scope,id,recipient,actor,.Some("assigned"))?}
-    } else if op==.Ready || op==.Expired {
-        let recipient=t.assigned_actor_id??t.by_actor_id
-        if recipient!=actor {task_badge(scope,id,recipient,actor,.Some("ready"))?}
-        if op==.Ready {tell_followers(scope,m,recipient,actor)?}
-    } else if op==.Completed || op==.Failed || op==.Canceled {
-        let recipient=t.assigned_actor_id??t.by_actor_id
-        task_badge(scope,id,recipient,actor,.None)?
+        if t.assigned_actor_id is .Some(recipient) {
+            if recipient!=actor {task_badge(scope,id,recipient,actor,"assigned",["task"])?}
+        }
+    } else if op==.Ready {
+        // Plasma currently emits ready during some transitions where the
+        // upstream fold needs no separate task.ready event. Preserve existing
+        // task event/proof contracts, but never manufacture inbox news for
+        // those transitions (e.g. reopen or clearing all dependencies).
+        if ready_news is .Some(own_change) {tell_ready(scope,m,t.assigned_actor_id,actor,own_change)?}
     }
 }
 priv fn expire_if_needed(scope:board.db.sqlite.Scope,id:str,actor:str) -> bool needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
@@ -452,7 +476,7 @@ priv fn wake_dependents(scope:board.db.sqlite.Scope,id:str,actor:str) needs {sql
             let t=task(scope,dep.task_id)?
             if t.state=="waiting" && board.db.sqlite.dependencies_complete(scope,dep.task_id)? {
                 if !board.db.sqlite.set_task_state(scope,dep.task_id,"waiting",t.epoch,"ready",.None,.None)? {fail Error.Corrupt}
-                emit(scope,.Ready,dep.task_id,actor,true)?
+                emit(scope,.Ready,dep.task_id,actor,true,.Some(false))?
             }
             after=dep.task_id.clone()
         }
@@ -567,7 +591,6 @@ priv fn manage_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
             check_assignment(scope,m,assigned)?
             if t.assigned_actor_id!=assigned {
                 if !board.db.sqlite.assign_task(scope,id,t.epoch,t.assigned_actor_id,assigned)? {fail Error.Corrupt}
-                if t.assigned_actor_id is .Some(previous) {task_badge(scope,id,previous,a.actor_id,.None)?}
                 emit(scope,.Assigned,id,a.actor_id,true)?
             }
         },
@@ -582,7 +605,7 @@ priv fn manage_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
                     if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,next,.None,.None)? {fail Error.Corrupt}
                 }
                 emit(scope,.DependenciesChanged,id,a.actor_id,true)?
-                if t.state=="waiting" && next=="ready" {emit(scope,.Ready,id,a.actor_id,false)?}
+                if t.state=="waiting" && next=="ready" {emit(scope,.Ready,id,a.actor_id,false,if deps.len()>0u64 {.Some(true)} else {.None})?}
             }
         },
         .Cancel(reason)=>{
@@ -610,7 +633,7 @@ priv fn manage_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
                 let next=if board.db.sqlite.dependencies_complete(scope,id)? {"ready"} else {"waiting"}
                 if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,next,.None,.None)? {fail Error.Corrupt}
                 emit(scope,.Unblocked,id,a.actor_id,true)?
-                if next=="ready" {emit(scope,.Ready,id,a.actor_id,false)?}
+                if next=="ready" {emit(scope,.Ready,id,a.actor_id,false,if board.db.sqlite.dependencies(scope,id)?.len()>0u64 {.Some(true)} else {.None})?}
             }
         },
         .Reopen=>{

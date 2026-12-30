@@ -152,7 +152,7 @@ pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepar
             let matches=participants(scope,channel_id,mode,tok.value,.None,2i64)?
             if matches.actors.len()==1u64 {.Some(matches.actors[0].id.clone())} else {.None}
         } else {
-            let matches=board.db.sqlite.visible_actors(scope,channel_id,mode,tok.value,"","",2i64)?
+            let matches=readable_humans(scope,channel_id,mode,tok.value,"","",2i64)?
             if matches.len()==1u64 {.Some(matches[0].actor_id.clone())} else {.None}
         }
         if chosen is .Some(actor) {
