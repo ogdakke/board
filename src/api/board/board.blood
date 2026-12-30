@@ -106,13 +106,13 @@ priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
     if n<1i64 || n>9007199254740991i64 {fail Error.InvalidRequest}
     .Some(n)
 }
-priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,str)> fails {Error} {
+priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,repeat:Vec<str>=[]) -> Vec<(str,str)> fails {Error} {
     if req.query().len()>16384u64 {fail Error.InvalidRequest}
     let raw=std.text.from_utf8_slice(req.query()) ?? fail Error.InvalidRequest
     let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
     let seen:Vec<str>=Vec.new()
     for (k,v) in pairs {
-        if contains(seen,k) || v.len()>5500u64 {fail Error.InvalidRequest}
+        if (contains(seen,k) && !contains(repeat,k)) || v.len()>5500u64 {fail Error.InvalidRequest}
         if contains(deferred,k) {fail Error.Unsupported}
         if !contains(allowed,k) {fail Error.InvalidRequest}
         seen.push(k.clone())
@@ -481,9 +481,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,"{\"ok\":true}")
         },
         LIST_TASKS=>{
-            let qs=query(req,["channel","state","owner","by","for","after","limit"],["label","needs","latest"])?
-            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for")}
-            let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??""]
+            let qs=query(req,["channel","state","owner","by","for","after","limit","label","needs","latest"],[],["label"])?
+            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            let raw_labels:Vec<str>=[]
+            for (k,v) in qs {if k=="label" {if labels.len()>=32u64 {fail Error.InvalidRequest};raw_labels.push(v.clone());labels.push(board.messages.label_filter(v)?)}}
+            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for"),needs:q(qs,"needs"),labels,latest:flag(qs,"latest")?}
+            let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??"",filter.needs.clone()??"",std.json.encode(raw_labels),std.json.encode(filter.latest)]
             let b=binding(p,ws,"tasks",std.json.encode(keys))?
             let data=board.messages.task_summaries(p,rid,ws,filter,task_cursor(c,b,q(qs,"after"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("tasks");w.begin_array()

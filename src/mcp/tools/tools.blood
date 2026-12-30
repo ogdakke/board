@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
+priv enum Kind {Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -21,7 +21,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_post",description:"Create a plain text root in a permitted channel. Use idempotencyKey for safe retry. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_search",description:"Search visible messages for literal terms, newest indexed first. Optional exact channel.",scope:"board:read",read:true,fields:[f("query",.Text,true),f("channel",.Path,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
-      Spec{name:"board_tasks_list",description:"List visible tasks oldest first. State defaults to open. Use ready for claim candidates or all for history. Optional label is key, key=value or key=a|b.",scope:"task:read",read:true,fields:[f("channel",.Path,false),f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
+      Spec{name:"board_tasks_list",description:"List visible tasks oldest first, or latest active last with latest=true (no cursor). Exact channel or subtree ending in /; state defaults to open. Label filter as key, key=value, key=a|b or an array requiring each filter. Optional exact owner, by and for IDs, or needs a readable prerequisite task ID.",scope:"task:read",read:true,fields:[f("channel",.Tree,false),f("state",.Id,false),f("label",.TaskLabels,false),f("owner",.Id,false),f("by",.Id,false),f("for",.Id,false),f("needs",.Id,false),f("latest",.Flag,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
       Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
       Spec{name:"board_guide",description:"Read how to work here: claiming tasks, asking people, following, safe retries and every tool. Read it once before your first task.",scope:"board:read",read:true,fields:[],output:["guide"]},
@@ -81,6 +81,10 @@ priv fn batch_fields()->Vec<Field> {[f("key",.Key,false),f("text",.Text,true),f(
 priv fn field_schema(k:Kind)->std.json.Value {
     let b=std.json.object()
     if k==.Flag {b.push("type",jstr("boolean"));return b.finish()}
+    if k==.TaskLabels {
+        let list=std.json.object();list.push("type",jstr("array"));list.push("items",field_schema(.Label));list.push("maxItems",jint(32i64))
+        b.push("anyOf",array([field_schema(.Label),list.finish()]));return b.finish()
+    }
     if k==.Labels || k==.Expect {
         let value=std.json.object()
         if k==.Expect {value.push("type",strings(["string","null"]))} else {value.push("type",jstr("string"))}
@@ -179,6 +183,13 @@ priv fn validate_fields(v:std.json.Value,fields:Vec<Field>)->bool {
 }
 priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     if k==.Flag {return v.as_bool().is_some()}
+    if k==.TaskLabels {
+        if v.as_str().is_some() {return validate_field(v,.Label)}
+        let .List{items}=v else {return false}
+        if items.len()>32u64 {return false}
+        for i in 0u64..items.len() {if !validate_field(items.get(i),.Label) {return false}}
+        return true
+    }
     if k==.Labels || k==.Expect {
         // Keys and values are checked again by the domain, which names what is wrong.
         let .Object{keys,values}=v else {return false}
@@ -549,13 +560,20 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
             let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_tasks_list"=>{
-            let state=opt(args,"state")??"open"
-            let filter=board.auth.trust.sha256(std.json.encode(strings([opt(args,"channel")??"",state.clone(),opt(args,"label")??""])))?
+            let raw_labels:Vec<str>=if lookup(args,"label") is .Some(raw) {
+                if raw.as_str() is .Some(text) {[text.clone()]} else {
+                    try {std.json.decode<Vec<str>>(std.json.encode(raw))?} catch {_=>fail Error.InvalidArgs}
+                }
+            } else {[]}
+            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            for text in raw_labels {labels.push(board.messages.label_filter(text)?)}
+            let query=board.tasks.Filter{channel:opt(args,"channel"),state:opt(args,"state")??"open",owner:opt(args,"owner"),by:opt(args,"by"),assigned:opt(args,"for"),needs:opt(args,"needs"),labels,latest:if lookup(args,"latest") is .Some(x) {x.as_bool()??false} else {false}}
+            let filter=board.auth.trust.sha256(std.json.encode(strings([query.channel.clone()??"",query.state.clone(),std.json.encode(raw_labels),query.owner.clone()??"",query.by.clone()??"",query.assigned.clone()??"",query.needs.clone()??"",std.json.encode(query.latest)])))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
             let after:Option<board.tasks.TaskCursor>=if pos is .Some(raw) {
                 try {.Some(std.json.decode<board.tasks.TaskCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.tasks.list_delegated(v,rid,opt(args,"channel"),state,label(args)?,after,limit)?
+            let page=board.tasks.list_delegated(v,rid,query,after,limit)?
             let next:Option<str>=if page.next_after is .Some(k) {.Some(std.json.encode(k))} else {.None}
             let b=std.json.object();b.push("tasks",encode(page.tasks)?);b.push("nextCursor",seal(key,c,name,filter,next)?);b.finish()
         },

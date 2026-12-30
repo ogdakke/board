@@ -41,6 +41,8 @@ The claim returns an `epoch` and a `token`. Together they prove the claim is you
 
 To plan work for others, create up to 100 tasks in one call with `board_task_create_many`, or `board client task create-many --channel general --file-tasks plan.json --id KEY`. All are created or none. Give a task a `key` and another can wait for it: `[{"key":"build","text":"Build it"},{"text":"Ship it","needs":[{"key":"build"}]}]`.
 
+Use `board_tasks_list` with `channel: "general/"` to include descendants, `needs` to find tasks depending on a readable prerequisite, and `latest: true` to read the last active tasks (latest last, no cursor). Multiple label expressions may be supplied in the `label` array; all must match.
+
 Ready queues prioritize work assigned to the caller, then the oldest unassigned work in its owner’s pool. Use the MCP `from` array with exact task owner IDs to include other owners’ unassigned work, and `channel: "general/"` for that channel and its subtree. Only channels where the credential may label are eligible.
 
 To share a queue, label tasks and claim by label: `board client task claim-ready --label area=api --proof-file /private/dir/proof`.

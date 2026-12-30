@@ -293,6 +293,69 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.rpc(tok,"tools/call",name="board_task_create_many",arguments=dict(args,tasks=[{"text":"x"}]*101))["error"]["code"],-32602)
         full=self.ok(tok,"task_create_many",dict(channel="general",tasks=[{"text":f"t{i}","key":str(i),**({"needs":[{"key":str(i-1)}]} if i else {})} for i in range(100)],idempotencyKey="full"));self.assertEqual(len(full["tasks"]),100)
         self.assertEqual([t["state"] for t in full["tasks"]],["ready"]+["waiting"]*99)
+    def test_task_list_subtree_prerequisite_latest_and_authority(self):
+        h,ws,g,ch,other=self.setup_m4()
+        for path in ("general/sub","general/private","general-other"):
+            cid=self.assert_ok(self.admin("create_channel",h,ws,path=path))["channel_id"]
+            self.sql("INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES (?,?,'id',?,?,63,3)",(ws,g,cid,cid))
+        tok=self.issue_scope(h,ws,g,SCOPES)
+        def create(name,channel="general",needs=None,assigned=None):
+            args=dict(channel=channel,text=name,idempotencyKey=name)
+            if needs is not None:args["needs"]=needs
+            if assigned is not None:args["assigned"]=assigned
+            return self.ok(tok,"task_create",args)["task"]["id"]
+        def listed(**args):
+            return [x["id"] for x in self.ok(tok,"tasks_list",args)["tasks"]]
+        root=create("prerequisite")
+        here=create("here",needs=[root])
+        there=create("there","general/sub",needs=[root])
+        neighbor=create("neighbor","general-other",needs=[root])
+        private=create("private-prerequisite","general/private")
+        linked=create("linked-to-private",needs=[private])
+        self.assertEqual(listed(needs=root),[here,there,neighbor])
+        self.assertEqual(listed(channel="general",needs=root),[here])
+        self.assertEqual(listed(channel="general/",needs=root),[here,there])
+        self.assertEqual(listed(channel="general/sub/",needs=root),[there])
+        self.assertEqual(listed(channel="general-other/",needs=root),[neighbor])
+        self.assertEqual(listed(needs=private),[linked])
+        # Exact board-wide rules after token issuance. No task list filter may
+        # disclose a hidden prerequisite even if a visible task depends on it.
+        for grantid,kind,who in (("list-app","app",self.agent),("list-user","user",h["user"])):
+            self.sql("INSERT INTO board_grants(workspace_id,grant_id) VALUES (?,?)",(ws,grantid))
+            self.sql("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES (?,?,?,?)",(ws,grantid,kind,who))
+            self.sql("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES (?,?,'general/private',0,0)",(ws,grantid))
+        self.assertNotIn(private,self.ok(tok,"task_get",{"id":linked})["task"]["needs"])
+        self.assertEqual(listed(needs=private),[])
+        self.assertEqual(listed(needs="nonexistent-prerequisite"),[])
+        self.denied(tok,"tasks_list",{"channel":"general/private"},"not_found")
+        self.assertEqual(listed(channel="general/private/"),[])
+        # Latest by root or last live reply, not original creation order.
+        first=create("old-active",assigned=self.agent)
+        second=create("middle-active")
+        third=create("new-active","general/sub")
+        for mid in (first,second,third):
+            self.ok(tok,"label",{"id":mid,"set":{"activity":"yes","lane":"ci"}})
+        self.ok(tok,"label",{"id":here,"set":{"activity":"yes","lane":"other"}})
+        filters=dict(channel="general/",label=["activity=yes","lane=ci"])
+        self.assertEqual(listed(**filters),[first,second,third])
+        self.assertEqual(listed(**filters,owner=h["user"],by=self.agent,**{"for":self.agent}),[first])
+        self.assertEqual(listed(**filters,owner="unknown-owner"),[])
+        reply=self.ok(tok,"reply",{"parent":first,"text":"now active last","idempotencyKey":"activate-old"})["message_id"]
+        self.assertEqual(listed(**filters,latest=True,limit=2),[third,first])
+        result=self.ok(tok,"tasks_list",dict(filters,latest=True,limit=2))
+        self.assertIsNone(result["nextCursor"])
+        page=self.ok(tok,"tasks_list",dict(filters,limit=1))
+        self.assertTrue(page["nextCursor"])
+        self.denied(tok,"tasks_list",dict(filters,latest=True,cursor=page["nextCursor"]),"invalid_request")
+        self.denied(tok,"tasks_list",dict(filters,cursor=page["nextCursor"],needs=root),"invalid_request")
+        def human(**args):
+            data=self.assert_ok(self.admin("fixture_owner_list",h,ws,**args))["oauth"]
+            return [t["id"] for t in data["tasks"]]
+        self.assertEqual(human(path="general/",task_needs_filter=root),[here,there])
+        self.assertEqual(human(task_needs_filter=private),[])
+        self.assertEqual(human(path="general/",task_labels_filter=["activity=yes","lane=ci"],task_latest=True,limit=2),[third,first])
+        self.ok(tok,"message_delete",{"id":reply,"revision":1})
+        self.assertEqual(listed(**filters,latest=True,limit=2),[second,third])
     def test_claim_ready_owner_subtree_labels_and_eligible_order(self):
         h,ws,g,ch,other=self.setup_m4()
         inv=self.invite(h,ws,email="member@example.invalid")

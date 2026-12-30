@@ -55,7 +55,7 @@ pub enum CreateTarget { New {channel:str,text:str}, Existing(str) }
 pub struct InitialClaim {pub lease_ms:i64,pub caller_token:Option<str>}
 pub enum Work { Renew(i64), Release, Complete(Option<str>), Fail(str), Block {reason:str,kind:Option<str>} }
 pub enum Manage { Assign(Option<str>), Needs(Vec<str>), Cancel(str), Block {reason:str,kind:Option<str>}, Unblock, Reopen }
-pub struct Filter {pub channel:Option<str>,pub state:str,pub owner:Option<str>,pub by:Option<str>,pub assigned:Option<str>}
+pub struct Filter {pub channel:Option<str>,pub state:str,pub owner:Option<str>,pub by:Option<str>,pub assigned:Option<str>,pub needs:Option<str>,pub labels:Vec<board.db.sqlite.LabelMatch>,pub latest:bool}
 
 priv const MAX_DEPENDENCIES: u64 = 20u64
 
@@ -642,21 +642,49 @@ priv fn require_task_scope(ctx:board.auth.policy.AuthContext,required:str,workin
     }
 }
 // Called only from the same authoritative read Scope by B2 summary adapter.
+// Match a requested dependency only if it is itself currently readable.
+// The visible task projection redacts inaccessible needs; filtering must not
+// become a side channel for those same hidden IDs.
+priv fn visible_needed(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:Option<str>)->bool needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    let .Some(need)=id else {return true}
+    let .Some(m)=board.db.sqlite.message(scope,need)? else {return false}
+    if m.deleted {return false}
+    let .Some(t)=board.db.sqlite.task(scope,need)? else {return false}
+    let target=task_target(scope,ctx,m,t,false)?
+    let .Allowed(permit)=board.auth.policy.authorize(ctx,"task.read",target) else {return false}
+    let .Some(binding)=board.auth.policy.request_binding(ctx,"task.read",target) else {fail Error.Corrupt}
+    board.auth.policy.consume_permit(move permit,binding).is_some()
+}
+priv fn validate_list(filter:Filter,after:Option<TaskCursor>,limit:i64,max:i64) fails {Error} {
+    if limit<1||limit>max||filter.labels.len()>32u64|| (filter.latest && after.is_some()) || (filter.state!="all" && filter.state!="open" && !open(filter.state) && filter.state!="completed" && filter.state!="failed" && filter.state!="canceled") {fail Error.InvalidRequest}
+    if filter.needs is .Some(id) {if !valid_id(id) {fail Error.InvalidRequest}}
+}
+priv fn list_selection(filter:Filter,ch:str,subtree:str,after:Option<TaskCursor>,limit:i64)->board.db.sqlite.TaskSelection {
+    let cursor=after??TaskCursor{ms:-1,id:""}
+    board.db.sqlite.TaskSelection{channel_id:ch.clone(),subtree:subtree.clone(),state:filter.state.clone(),owner:filter.owner.clone()??"",by:filter.by.clone()??"",assigned:filter.assigned.clone()??"",needs:filter.needs.clone()??"",labels:filter.labels.clone(),latest:filter.latest,after:board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit}
+}
+priv fn reverse_tasks(tasks:Vec<TaskView>)->Vec<TaskView> {
+    let out:Vec<TaskView>=[]
+    for i in 0u64..tasks.len() {out.push(tasks[tasks.len()-1u64-i].clone())}
+    out
+}
 pub fn list_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,filter:Filter,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>500 || (filter.state!="all" && filter.state!="open" && !open(filter.state) && filter.state!="completed" && filter.state!="failed" && filter.state!="canceled") {fail Error.InvalidRequest}
-        let ctx=board.workspaces.browser_context(scope,p,request_id)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
-        require_task_scope(ctx,"task:read",false)?
-        let channel=if filter.channel is .Some(path) {board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}
-        let cursor=after ?? TaskCursor{ms:-1,id:""}
-        let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,channel,filter.state,filter.owner??"",filter.by??"",filter.assigned??"",board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit)?
-        let tasks:Vec<TaskView>=[]
-        let next:Option<TaskCursor>=.None
-        for row in rows {
-            tasks.push(view(scope,ctx,row.root_message_id)?)
-            next=.Some(TaskCursor {ms:row.created_ms,id:row.root_message_id.clone()})
-        }
-        TaskPage {tasks,next_after:next}
+    validate_list(filter,after,limit,500i64)?
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    require_task_scope(ctx,"task:read",false)?
+    let subtree=queue_subtree(filter.channel)?
+    let channel=if filter.channel is .Some(path) {if subtree=="" {board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}} else {""}
+    if !visible_needed(scope,ctx,filter.needs)? {return TaskPage{tasks:[],next_after:.None}}
+    let rows=board.db.sqlite.task_list_rows(scope,.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()},list_selection(filter,channel,subtree,after,limit))?
+    let tasks:Vec<TaskView>=[]
+    let next:Option<TaskCursor>=.None
+    for row in rows {
+        tasks.push(view(scope,ctx,row.root_message_id)?)
+        next=.Some(TaskCursor{ms:row.created_ms,id:row.root_message_id.clone()})
+    }
+    if filter.latest {return TaskPage{tasks:reverse_tasks(tasks),next_after:.None}}
+    TaskPage{tasks,next_after:if rows.len()==limit.to_u64() {next} else {.None}}
 }
 
 pub fn list(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:Filter,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
@@ -826,26 +854,31 @@ pub fn project(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:s
     .Some(view(scope,ctx,m.message_id)?)
 }
 
-pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,state:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>50 || (state!="all" && state!="open" && !open(state) && state!="completed" && state!="failed" && state!="canceled") {fail Error.InvalidRequest}
+pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:Filter,after:Option<TaskCursor>,limit:i64) -> TaskPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    validate_list(filter,after,limit,50i64)?
     board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> TaskPage {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let ch=board.auth.agents.query_task_channel(s,ctx,path)?
+        let subtree=queue_subtree(filter.channel)?
+        let ch=board.auth.agents.query_task_channel(s,ctx,if subtree=="" {filter.channel} else {.None})?
         require_task_scope(ctx,"task:read",false)?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
-        let cursor=after ?? TaskCursor{ms:-1,id:""}
-        let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,want,board.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit+1i64)?
+        if !visible_needed(s,ctx,filter.needs)? {return TaskPage{tasks:[],next_after:.None}}
+        let rows=board.db.sqlite.task_list_rows(s,.Grant(g.id.clone()),list_selection(filter,ch,subtree,after,if filter.latest {limit} else {limit+1i64}))?
         let tasks:Vec<TaskView>=[]
         let next:Option<TaskCursor>=.None
         let bytes=0u64
         for row in rows {
             let item=view(s,ctx,row.root_message_id)?
             let size=std.json.encode(item).len()
-            if tasks.len()>=limit.to_u64() || (tasks.len()>0u64 && bytes+size>180000u64) {return TaskPage{tasks,next_after:next}}
+            if tasks.len()>=limit.to_u64() || (tasks.len()>0u64 && bytes+size>180000u64) {
+                if filter.latest {return TaskPage{tasks:reverse_tasks(tasks),next_after:.None}}
+                return TaskPage{tasks,next_after:next}
+            }
             bytes+=size
             tasks.push(item)
             next=.Some(TaskCursor{ms:row.created_ms,id:row.root_message_id.clone()})
         }
+        if filter.latest {return TaskPage{tasks:reverse_tasks(tasks),next_after:.None}}
         TaskPage{tasks,next_after:.None}
     })?
 }

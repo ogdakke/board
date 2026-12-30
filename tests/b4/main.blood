@@ -249,7 +249,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let req=board.auth.trust.new_token()?
             let o=empty()
             if input.action=="task_read" {o.task=.Some(board.tasks.read(p,req,need(input.workspace)?,need(input.id)?)?)}
-            else {o.task_page=.Some(board.tasks.list(p,req,need(input.workspace)?,board.tasks.Filter {channel:input.path.clone(),state:(input.task_state??"open").clone(),owner:.None,by:.None,assigned:input.assigned.clone()},input.task_after,input.limit??100i64)?)}
+            else {o.task_page=.Some(board.tasks.list(p,req,need(input.workspace)?,board.tasks.Filter {channel:input.path.clone(),state:(input.task_state??"open").clone(),owner:.None,by:.None,assigned:input.assigned.clone(),needs:.None,labels:[],latest:false},input.task_after,input.limit??100i64)?)}
             o
         },
         "post" | "reply" | "edit" | "delete" | "stale_post" => {
