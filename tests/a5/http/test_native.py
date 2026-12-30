@@ -420,6 +420,17 @@ class HttpOAuth(unittest.TestCase):
         reread=json.loads(self.ok(self.admin("watch_manage_register",watch_specs=list(reversed(specs))))["body"])
         self.assertEqual(reread,register)
         self.assertEqual(json.loads(self.ok(self.admin("watch_manage_list"))["body"])["watchers"],[register])
+        # Distinct actual DCR registrant; manage-everywhere can list it while
+        # a narrowed/current-private-ACL caller must see only its own record.
+        actor,q,v=self.enrollment();f=self.enrollment_form(q);f.update(channels="e0:1")
+        code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+        token=self.json_response(self.exchange(q,code,v))["access_token"]
+        def m(action,**kw):return self.call(action,workspace=self.ws,access="Bearer "+token,**kw)
+        remote=json.loads(self.ok(m("watch_manage_register",watch_specs=[dict(id="Remote",tail="general")]))["body"])
+        self.assertEqual(remote["owner"],actor)
+        self.assertEqual(json.loads(self.ok(m("watch_manage_list"))["body"])["watchers"],[remote])
+        self.assertEqual({x["owner"] for x in json.loads(self.ok(self.admin("watch_manage_list"))["body"])["watchers"]},{register["owner"],actor})
+        self.assertEqual(json.loads(self.ok(self.admin("watch_manage_list",narrowed=True))["body"])["watchers"],[register])
         path="/workspaces/"+self.ws+"/messages"
         first=self.json_response(self.post_json(path,{"channel":"general","text":"fixture first"}))["message"]["id"]
         second=self.json_response(self.post_json(path,{"re":first,"text":"fixture second"}))["message"]["id"]
@@ -453,6 +464,7 @@ class HttpOAuth(unittest.TestCase):
         # next item is scrubbed, not returned; another already-held lease can
         # still be explicitly acknowledged by this exact registrant.
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,self.channel))
+        self.assertEqual(json.loads(self.ok(self.admin("watch_manage_list"))["body"])["watchers"],[register])
         self.assertEqual(pull(),[])
         self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=other["id"],proof=other["lease"],skip=True))["changed"])
         self.assertEqual(pull(),[])

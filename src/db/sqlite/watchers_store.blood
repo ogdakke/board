@@ -21,9 +21,13 @@ pub fn watch_registrations_page(s:Scope,after_actor:str,limit:i64)->Vec<WatchReg
     let ws=workspace(s)
     select<WatchRegistration>(s,sql"SELECT registrant_actor_id,grant_id,client_id,upper_scopes_json,registration_hash,activated_seq,updated_ms FROM watch_registrations WHERE workspace_id=$ws AND registrant_actor_id>$after_actor ORDER BY registrant_actor_id LIMIT $limit")?
 }
+@derive(sql.Row)
+priv struct MissingWatchChannel {channel_id:str}
 pub fn all_private_channels_visible(s:Scope,actor_id:str)->bool needs {sql.Db} fails {sql.Error} {
     let ws=workspace(s)
-    scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM channels c WHERE c.workspace_id=$ws AND c.visibility='restricted' AND NOT EXISTS(SELECT 1 FROM channel_access a WHERE a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id)")?==0i64
+    // Same exact ACL join used by normal board reads. Only test whether an
+    // inaccessible private channel exists, without counting or returning it.
+    one<MissingWatchChannel>(s,sql"SELECT c.channel_id FROM channels c LEFT JOIN channel_access a ON a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id WHERE c.workspace_id=$ws AND c.visibility='restricted' AND a.actor_id IS NULL ORDER BY c.channel_id LIMIT 1")?.is_none()
 }
 pub fn watch_specs(s:Scope,actor:str)->Vec<StoredWatchSpec> needs {sql.Db} fails {sql.Error,Error} {
     let ws=workspace(s)
