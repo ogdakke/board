@@ -329,7 +329,7 @@ priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> b
     let user:Option<board.auth.policy.User>=match r.owner {.Some(m)=>.Some(board.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
     let ctx=board.auth.policy.AuthContext{available:true,transaction_id:std.json.encode(board.db.sqlite.scope_transaction_id(scope)),request_id:rid.clone(),now:board.db.sqlite.clock_ms(scope),expected_audience:v.audience.clone(),transport:v.transport,
         principal:.Some(board.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
-        credential:.Some(board.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),allow_workspace_create:false}
+        credential:.Some(board.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),board_access:board.auth.governance.load(scope,"app",c.actor_id,true)?,allow_workspace_create:false}
     if board.auth.policy.revalidate(ctx) is .Some(e) {fail e}
     ctx
 }

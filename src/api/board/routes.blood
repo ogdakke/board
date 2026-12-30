@@ -40,11 +40,20 @@ priv const CREATE_TASK_BATCH: u32 = 22036u32
 priv const TYPING_START: u32 = 22037u32
 priv const TYPING_LIST: u32 = 22038u32
 
+priv const LIST_BOARD_GRANTS:u32=22111u32
+priv const CREATE_BOARD_GRANT:u32=22112u32
+priv const UPDATE_BOARD_GRANT:u32=22113u32
+priv const REVOKE_BOARD_GRANT:u32=22114u32
+
 pub fn owns(route_id: u32) -> bool {
-    route_id >= LIST_CHANNELS && route_id <= TYPING_LIST
+    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||(route_id>=LIST_BOARD_GRANTS&&route_id<=REVOKE_BOARD_GRANT)
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
+    add_route(mut b,.Get,"/workspaces/{workspace}/grants",LIST_BOARD_GRANTS,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/grants",CREATE_BOARD_GRANT,131072u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/grants/{id}/update",UPDATE_BOARD_GRANT,131072u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/grants/{id}/revoke",REVOKE_BOARD_GRANT,4096u64)?
     add_route(mut b, .Get, "/workspaces/{workspace}/channels", LIST_CHANNELS, 0u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/channels", CREATE_CHANNEL, 8192u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/channels/rename", RENAME_CHANNEL, 16384u64)?

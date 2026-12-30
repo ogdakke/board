@@ -162,6 +162,10 @@ pub fn create_workspace<T>(ws:str,slug:str,display:str,locks:AuthLocks,body:|Sco
     require_one(statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?)?
     let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true}
     defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_}=move scope}
+    require_one(execute(scope,sql"INSERT INTO board_grants(workspace_id,grant_id) VALUES($ws,'default')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES($ws,'default','all-users','')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES($ws,'default','all-apps','')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES($ws,'default','*',63,64)")?)?
     let result=body(scope)?
     if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true

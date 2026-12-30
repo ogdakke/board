@@ -7,6 +7,7 @@ import subprocess
 import sys
 from provider_fixture import before_v4, after_v4
 from can_fixture import before_v5, after_v5
+from board_grant_fixture import before_v6, after_v6
 
 binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 root.mkdir(mode=0o700)
@@ -162,22 +163,49 @@ with connect(v2) as db:
     before_v5(db)
     # This legacy shape was rejected by the v4 server, not a broad grant.
     db.execute("INSERT INTO delegation_channels VALUES('w5','open','old')")
-run("production",v2)
+run("v5",v2)
 run("v4-check",v2,"ok 4 0")
 with connect(v2) as db:
     assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='grant_can_rules'").fetchall()
     db.execute("DELETE FROM delegation_channels WHERE workspace_id='w5' AND grant_id='open'")
-run("production-check",v2)
-run("production",v2,"ok 5 1")
-run("v4-check",v2) # the old binary must reject v5
-run("production-check",v2,"ok 5 0")
-run("production",v2,"ok 5 0")
+run("v5-check",v2)
+run("v5",v2,"ok 5 1")
+run("v4-check",v2)
+run("v5-check",v2,"ok 5 0")
 assert history(v2)[-1]==(5,"sqlite","4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7")
 with connect(v2) as db:
     db.execute("PRAGMA foreign_keys=ON")
     after_v5(db)
+    before_v6(db)
+# A v6 seed encountering an exhausted authorization epoch must roll back
+# its DDL, inserted grants and history together.
+run("production",v2)
+run("v5-check",v2,"ok 5 0")
+with connect(v2) as db:
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='board_grants'").fetchall()
+    db.execute("UPDATE stream_heads SET auth_epoch=9 WHERE workspace_id='w5'")
+run("production-check",v2)
+run("production",v2,"ok 6 1")
+run("v5-check",v2)
+run("production-check",v2,"ok 6 0")
+assert history(v2)[-1]==(6,"sqlite","43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c")
+with connect(v2) as db:
+    db.execute("PRAGMA foreign_keys=ON")
+    after_v6(db)
     assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
-    db.execute("DROP INDEX mcp_oauth_code_client")
+old_history=history(v2)
+run("production",v2,"ok 6 0")
+assert history(v2)==old_history
+with connect(v2) as db:
+    assert db.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
+    db.execute("DROP INDEX board_principal_matching")
 run("production-check",v2)
 run("production",v2)
-print("D3 actual shipped v2→v3→v4→v5 upgrade, SIGKILL rollback, data and frozen v1/v2 markers, idempotency, exact catalog tamper rejection PASS")
+print("D3 native SQLite v2→v3→v4→v5→v6 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+
+fresh6=root/"fresh-v6.sqlite"
+run("production-check",fresh6)
+run("production",fresh6,"ok 6 6")
+run("production-check",fresh6,"ok 6 0")
+with connect(fresh6) as db:
+    assert db.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)

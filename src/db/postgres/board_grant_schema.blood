@@ -1,0 +1,19 @@
+namespace board.db.postgres
+
+// Immutable v6: every existing board receives one ordinary, editable grant
+// preserving existing invited-user and verified-workload access. Existing
+// membership, live consents, token scopes and private ACLs remain ceilings.
+// No "everyone" admission and no fallback when the default is removed.
+pub fn board_grants_migration() -> Vec<str> {
+    [
+        "CREATE TABLE board_grants(workspace_id TEXT COLLATE \"C\" NOT NULL REFERENCES workspaces(workspace_id), grant_id TEXT COLLATE \"C\" NOT NULL CHECK(length(grant_id) BETWEEN 1 AND 256), updated_by_actor_id TEXT COLLATE \"C\" REFERENCES actors(actor_id),updated_ms BIGINT CHECK(updated_ms>=0),PRIMARY KEY(workspace_id,grant_id),CHECK((updated_by_actor_id IS NULL AND updated_ms IS NULL) OR (updated_by_actor_id IS NOT NULL AND updated_ms IS NOT NULL)))",
+        "CREATE TABLE board_grant_principals(workspace_id TEXT COLLATE \"C\" NOT NULL, grant_id TEXT COLLATE \"C\" NOT NULL, kind TEXT COLLATE \"C\" NOT NULL CHECK(kind IN ('user','app','all-users','all-apps','everyone')), principal_key TEXT COLLATE \"C\" NOT NULL CHECK((kind IN ('user','app') AND length(principal_key) BETWEEN 1 AND 2048) OR (kind IN ('all-users','all-apps','everyone') AND principal_key='')), PRIMARY KEY(workspace_id,grant_id,kind,principal_key), FOREIGN KEY(workspace_id,grant_id) REFERENCES board_grants(workspace_id,grant_id) ON DELETE CASCADE)",
+        "CREATE INDEX board_principal_matching ON board_grant_principals(workspace_id,kind,principal_key,grant_id)",
+        "CREATE TABLE board_grant_can(workspace_id TEXT COLLATE \"C\" NOT NULL,grant_id TEXT COLLATE \"C\" NOT NULL,pattern TEXT COLLATE \"C\" NOT NULL CHECK(length(pattern) BETWEEN 1 AND 2049),permissions BIGINT NOT NULL CHECK(permissions BETWEEN 0 AND 63 AND ((permissions & 28)=0 OR (permissions & 1)=1) AND ((permissions & 32)=0 OR permissions=63)), written BIGINT NOT NULL CHECK(written BETWEEN 0 AND 64),CHECK(permissions=CASE WHEN written=64 OR (written & 32)<>0 THEN 63 WHEN (written & 28)<>0 THEN (written | 1) ELSE written END), PRIMARY KEY(workspace_id,grant_id,pattern),FOREIGN KEY(workspace_id,grant_id) REFERENCES board_grants(workspace_id,grant_id) ON DELETE CASCADE)",
+        "INSERT INTO board_grants(workspace_id,grant_id) SELECT workspace_id,'default' FROM workspaces",
+        "INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) SELECT workspace_id,'default','all-users','' FROM workspaces",
+        "INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) SELECT workspace_id,'default','all-apps','' FROM workspaces",
+        "INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) SELECT workspace_id,'default','*',63,64 FROM workspaces",
+        "UPDATE stream_heads SET auth_epoch=CASE WHEN auth_epoch>=9223372036854775807 THEN -1 ELSE auth_epoch+1 END",
+    ]
+}

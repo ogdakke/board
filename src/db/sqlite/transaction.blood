@@ -280,6 +280,7 @@ pub fn create_workspace<T>(ws:str,slug:str,display:str,body:|Scope| -> T from {b
     let _=statement(id,sql"INSERT INTO stream_heads(workspace_id,last_wall_ms) VALUES($ws,$now)")?
     let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true,global_writable:true,global_identity_stable:true}
     defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move scope}
+    seed_board_grants(scope)?
     let result=body(scope)?
     if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true

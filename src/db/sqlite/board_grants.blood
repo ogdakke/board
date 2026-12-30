@@ -1,0 +1,129 @@
+namespace board.db.sqlite
+
+// Canonical board-wide StoredGrant: a set of principals sharing one can map.
+// Matching precedence is derived from the verified caller, not stored here.
+// Per-consent delegation caps live separately in grant_can_rules.
+@derive(sql.Row)
+pub struct BoardGrantPrincipal {
+    pub kind:str,pub principal_key:str,
+}
+@derive(sql.Row)
+pub struct BoardGrantRule {
+    pub pattern:str,pub permissions:i64,pub written:i64,
+}
+pub struct BoardGrant {
+    pub grant_id:str,pub principals:Vec<BoardGrantPrincipal>,pub can:Vec<BoardGrantRule>,
+    pub updated_by_actor_id:Option<str>,pub updated_ms:Option<i64>,
+}
+@derive(sql.Row)
+priv struct BoardGrantId {grant_id:str,updated_by_actor_id:Option<str>,updated_ms:Option<i64>}
+pub fn list_board_grants(scope:Scope)->Vec<BoardGrant> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let ids=select<BoardGrantId>(scope,sql"SELECT grant_id,updated_by_actor_id,updated_ms FROM board_grants WHERE workspace_id=$ws ORDER BY grant_id")?
+    let out:Vec<BoardGrant>=[]
+    for row in ids {
+        let id=row.grant_id.clone()
+        let principals=select<BoardGrantPrincipal>(scope,sql"SELECT kind,principal_key FROM board_grant_principals WHERE workspace_id=$ws AND grant_id=$id ORDER BY kind,principal_key LIMIT 33")?
+        let can=select<BoardGrantRule>(scope,sql"SELECT pattern,permissions,written FROM board_grant_can WHERE workspace_id=$ws AND grant_id=$id ORDER BY pattern LIMIT 65")?
+        if principals.len()==0u64||principals.len()>32u64||can.len()>64u64 {fail Error.Corrupt}
+        out.push(BoardGrant{grant_id:id.clone(),principals,can,updated_by_actor_id:row.updated_by_actor_id.clone(),updated_ms:row.updated_ms})
+    }
+    out
+}
+// DB ports require an already-authorized workspace writer. The management
+// layer validates name/subject resolution and before/after reach. These ports
+// check shape before touching any row and never permit cross-workspace writes.
+pub fn store_board_grant(scope:Scope,g:BoardGrant,create:bool,by_actor_id:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let id=g.grant_id
+    let now=scope.now_ms
+    let .Some(actor)=auth_actor(scope,by_actor_id)? else {fail Error.InvalidInput}
+    if !actor.active||by_actor_id=="" {fail Error.InvalidInput}
+    if id.len()==0u64||id.len()>256u64||g.principals.len()==0u64||g.principals.len()>32u64||g.can.len()>64u64 {fail Error.InvalidInput}
+    let seen:Vec<BoardGrantPrincipal>=[]
+    for p in g.principals {
+        let named=p.kind=="user"||p.kind=="app"
+        let group=p.kind=="everyone"||p.kind=="all-users"||p.kind=="all-apps"
+        if (!named&&!group)||(named&&(p.principal_key==""||p.principal_key.len()>2048u64))||(group&&p.principal_key!="") {fail Error.InvalidInput}
+        for old in seen {if old.kind==p.kind&&old.principal_key==p.principal_key {fail Error.InvalidInput}}
+        seen.push(p.clone())
+    }
+    let patterns:Vec<str>=[]
+    for r in g.can {
+        let expanded=if r.written==64i64||(r.written & 32)!=0i64 {63i64} else if (r.written & 28)!=0i64 {r.written | 1i64} else {r.written}
+        if !board_grant_pattern(r.pattern)||r.written<0i64||r.written>64i64||r.permissions!=expanded {fail Error.InvalidInput}
+        for p in patterns {if p==r.pattern {fail Error.InvalidInput}}
+        patterns.push(r.pattern.clone())
+    }
+    if create {
+        require_one(execute(scope,sql"INSERT INTO board_grants(workspace_id,grant_id,updated_by_actor_id,updated_ms) VALUES($ws,$id,$by_actor_id,$now)")?)?
+    } else {
+        if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM board_grants WHERE workspace_id=$ws AND grant_id=$id")?!=1i64 {fail sql.Error.NotFound}
+        require_one(execute(scope,sql"UPDATE board_grants SET updated_by_actor_id=$by_actor_id,updated_ms=$now WHERE workspace_id=$ws AND grant_id=$id")?)?
+        let _=execute(scope,sql"DELETE FROM board_grant_principals WHERE workspace_id=$ws AND grant_id=$id")?
+        let _=execute(scope,sql"DELETE FROM board_grant_can WHERE workspace_id=$ws AND grant_id=$id")?
+    }
+    for p in g.principals {require_one(execute(scope,sql"INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES($ws,$id,${p.kind},${p.principal_key})")?)?}
+    for r in g.can {require_one(execute(scope,sql"INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES($ws,$id,${r.pattern},${r.permissions},${r.written})")?)?}
+    bump_authorization_epoch(scope)?
+}
+priv fn board_grant_pattern(pattern:str)->bool {
+    if pattern=="*" {return true}
+    let b:[u8]=pattern
+    if b.len()==0u64||b.len()>2049u64 {return false}
+    let end=b.len()
+    if b[end-1u64]==47u8 {end-=1u64}
+    if end==0u64||end>2048u64 {return false}
+    let start=true
+    for i in 0u64..end {
+        let c=b[i]
+        let alnum=(c>=97u8&&c<=122u8)||(c>=48u8&&c<=57u8)
+        if start {if !alnum {return false};start=false}
+        else if c==47u8 {start=true}
+        else if !alnum&&c!=45u8&&c!=95u8 {return false}
+    }
+    !start
+}
+pub fn remove_board_grant(scope:Scope,id:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let found=execute(scope,sql"DELETE FROM board_grants WHERE workspace_id=$ws AND grant_id=$id")?==1i64
+    if found {bump_authorization_epoch(scope)?}
+    found
+}
+
+// Seed exactly once, in the same writer as workspace creation. Never run on
+// startup/reopen, nor re-seed an ordinary grant that an owner has removed.
+priv fn seed_board_grants(scope:Scope) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO board_grants(workspace_id,grant_id) VALUES($ws,'default')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES($ws,'default','all-users','')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES($ws,'default','all-apps','')")?)?
+    require_one(execute(scope,sql"INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES($ws,'default','*',63,64)")?)?
+}
+
+// Matched rule candidates for a verified workspace principal. Existing
+// membership/ACL and live delegated-grant filters on callers remain mandatory;
+// merely having a DCR registration cannot make an app a member.
+priv fn board_matching_rules(scope:Scope,kind:str,key:str,group:str)->sql.Query {
+    let ws=scope.workspace_id
+    sql"SELECT r.workspace_id,r.pattern,r.permissions,CASE WHEN p.kind='everyone' THEN 1 WHEN p.kind=$group THEN 2 ELSE 3 END AS level FROM board_grant_can r JOIN board_grant_principals p ON p.workspace_id=r.workspace_id AND p.grant_id=r.grant_id WHERE r.workspace_id=$ws AND (p.kind='everyone' OR p.kind=$group OR (p.kind=$kind AND p.principal_key=$key))"
+}
+// Select matching paths before an outer LIMIT. This is the same precedence as
+// the pure evaluator: exact > deepest slash subtree > *, then named > group
+// > everyone; at ties union individual bits. Do not use LIKE (literal "_").
+priv fn board_channels_for(scope:Scope,kind:str,key:str,required:i64)->sql.Query {
+    let ws=scope.workspace_id
+    let group=if kind=="user" {"all-users"} else {"all-apps"}
+    let admission=if kind=="user" {sql"1=1"} else {
+        sql"EXISTS(SELECT 1 FROM board_grant_principals p WHERE p.workspace_id=$ws AND (p.kind='all-apps' OR (p.kind='app' AND p.principal_key=$key)))"
+    }
+    sql"SELECT c.channel_id FROM channels c JOIN (${board_matching_rules(scope,kind,key,group)}) r ON r.workspace_id=c.workspace_id AND (r.pattern='*' OR r.pattern=c.path OR (substr(r.pattern,length(r.pattern),1)='/' AND (c.path=substr(r.pattern,1,length(r.pattern)-1) OR substr(c.path,1,length(r.pattern))=r.pattern))) LEFT JOIN (${board_matching_rules(scope,kind,key,group)}) s ON s.workspace_id=c.workspace_id AND (s.pattern='*' OR s.pattern=c.path OR (substr(s.pattern,length(s.pattern),1)='/' AND (c.path=substr(s.pattern,1,length(s.pattern)-1) OR substr(c.path,1,length(s.pattern))=s.pattern))) AND (CASE WHEN s.pattern=c.path THEN 10000 WHEN s.pattern='*' THEN 0 ELSE 4+4*length(s.pattern) END+s.level)>(CASE WHEN r.pattern=c.path THEN 10000 WHEN r.pattern='*' THEN 0 ELSE 4+4*length(r.pattern) END+r.level) WHERE c.workspace_id=$ws AND s.workspace_id IS NULL AND ${admission} GROUP BY c.channel_id HAVING ((MAX(r.permissions & 1)+MAX(r.permissions & 2)+MAX(r.permissions & 4)+MAX(r.permissions & 8)+MAX(r.permissions & 16)+MAX(r.permissions & 32)) & $required)=$required"
+}
+priv fn board_human_read_channels(scope:Scope,user_id:str)->sql.Query {
+    board_channels_for(scope,"user",user_id,1i64)
+}
+priv fn board_grant_read_channels(scope:Scope,id:str)->sql.Query needs {sql.Db} fails {sql.Error} {
+    let .Some(grant)=auth_grant(scope,id)? else {return sql"SELECT channel_id FROM channels WHERE 1=0"}
+    if grant.revoked_ms.is_some()||grant.expires_ms<=scope.now_ms {return sql"SELECT channel_id FROM channels WHERE 1=0"}
+    board_channels_for(scope,"app",grant.actor_id,1i64)
+}

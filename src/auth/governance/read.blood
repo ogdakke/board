@@ -1,0 +1,70 @@
+namespace board.auth.governance
+// Callers have already verified the credential and its live workspace
+// membership/delegation in this Scope. Never derive principals from a header,
+// email, display handle, or actor-id prefix.
+pub fn load(s:board.db.sqlite.Scope,kind:str,key:str,member:bool)->board.auth.policy.BoardAccess needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let ws=board.db.sqlite.workspace(s)
+    let out=board.auth.policy.BoardAccess{workspace_id:ws.clone(),admitted:false,lines:[]}
+    if !member || key=="" || (kind!="user" && kind!="app") {return out}
+    out.admitted=kind=="user"
+    for r in board.db.sqlite.matched_board_rules(s,kind,key)? {
+        if r.level>1i64 {out.admitted=true}
+        if r.pattern is .Some(pattern) {
+            let permissions=r.permissions??fail board.db.sqlite.Error.Corrupt
+            out.lines.push(board.auth.policy.CanLine{pattern:pattern.clone(),anchor_id:.None,permissions,level:r.level})
+        } else if r.permissions.is_some() {fail board.db.sqlite.Error.Corrupt}
+    }
+    out
+}
+
+fn by_grants(ws:str,grants:Vec<board.db.sqlite.BoardGrant>,uid:str,own:bool)->board.auth.policy.BoardAccess {
+    let a=board.auth.policy.BoardAccess{workspace_id:ws.clone(),admitted:true,lines:[]}
+    for g in grants {
+        let level=0i64
+        for p in g.principals {
+            let at=if p.kind=="user"&&p.principal_key==uid {3i64} else if p.kind=="all-users" {2i64} else if p.kind=="everyone"&&!own {1i64} else {0i64}
+            if at>level {level=at}
+        }
+        if level>0i64 {for r in g.can {a.lines.push(board.auth.policy.CanLine{pattern:r.pattern.clone(),anchor_id:.None,permissions:r.permissions,level})}}
+    }
+    a
+}
+fn has_pattern(a:Vec<str>,pat:str)->bool {for p in a {if p==pat {return true}};false}
+fn under(spot:str,pattern:str)->bool {
+    if spot==pattern {return false}
+    if pattern=="*" {return true}
+    if !pattern.ends_with("/") {return false};let stem=std.text.strip_suffix(pattern,"/")??""
+    spot==stem||spot.starts_with(pattern)
+}
+// Upstream checkGrantChange: reach before/after, own reach under each
+// changed pattern, and no indirect admission through everyone's other rules.
+pub fn may_change(ws:str,uid:str,role:str,before:Vec<board.db.sqlite.BoardGrant>,after:Vec<board.db.sqlite.BoardGrant>,old:Option<board.db.sqlite.BoardGrant>,next:Option<board.db.sqlite.BoardGrant>,lockout:bool)->bool {
+    if role=="owner" {return true} // only the reverified unscoped owner session gets this exception.
+    if role!="admin" {return false} // existing workspace role caps remain in force
+    let caller=by_grants(ws,before,uid,false);let own=by_grants(ws,before,uid,true)
+    let then_caller=by_grants(ws,after,uid,false);let then_own=by_grants(ws,after,uid,true)
+    let touched:Vec<str>=[]
+    if old is .Some(g) {for r in g.can {if !has_pattern(touched,r.pattern) {touched.push(r.pattern.clone())}}}
+    if next is .Some(g) {for r in g.can {if !has_pattern(touched,r.pattern) {touched.push(r.pattern.clone())}}}
+    let spots=touched.clone()
+    let everyone=board.auth.policy.BoardAccess{workspace_id:ws.clone(),admitted:true,lines:[]}
+    for g in after {
+        let match_all=false
+        for p in g.principals {if p.kind=="everyone" {match_all=true}}
+        if match_all {for r in g.can {everyone.lines.push(board.auth.policy.CanLine{pattern:r.pattern.clone(),anchor_id:.None,permissions:r.permissions,level:1i64});if !has_pattern(spots,r.pattern) {spots.push(r.pattern.clone())}}}
+    }
+    for r in caller.lines {if !has_pattern(spots,r.pattern) {spots.push(r.pattern.clone())}}
+    // own is a subset of matched rules in caller.
+    for pat in touched {
+        if (board.auth.policy.board_at_pattern(caller,pat)&32i64)==0i64||(board.auth.policy.board_at_pattern(own,pat)&32i64)==0i64 {return false}
+        for spot in spots {if under(spot,pat)&&(board.auth.policy.board_at_pattern(own,spot)&32i64)==0i64 {return false}}
+        if !lockout&&((board.auth.policy.board_at_pattern(then_caller,pat)&32i64)==0i64||(board.auth.policy.board_at_pattern(then_own,pat)&32i64)==0i64) {return false}
+    }
+    if next is .Some(made) && made.can.len()>0u64 {
+        for spot in spots {
+            let given=board.auth.policy.board_at_pattern(everyone,spot)
+            if (board.auth.policy.board_at_pattern(caller,spot)&given)!=given {return false}
+        }
+    }
+    true
+}
