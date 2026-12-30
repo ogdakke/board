@@ -598,6 +598,48 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,filt
     })?
 }
 
+@derive(std.Json)
+pub struct ActiveThreadSummaryPage {
+    pub threads:Vec<ThreadSummary>,
+    pub cursor_seq:i64,
+}
+pub fn active_search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:SearchFilter,start:ActivityStart,limit:i64)->ActiveThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->ActiveThreadSummaryPage {
+        let _=board.workspaces.authorize_workspace(scope,p,request_id,"search")?
+        let criteria=search_criteria(scope,p.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?}}
+        let after=match start {
+            .Message(id)=>{
+                let anchor=find_message(scope,id)?
+                let _=authorize_message(scope,p,request_id,anchor,"message.read")?
+                active_anchor(scope,anchor)?
+            },
+            .Cursor(seq)=>seq,
+        }
+        let through=check_active_position(scope,after)?
+        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}
+        let rows=board.db.sqlite.active_search_summaries(scope,viewer,criteria,after,through,limit)?
+        let summaries:Vec<ThreadSummary>=[]
+        let remaining=reaction_budget()
+        let scanned=after
+        for row in rows {
+            if summaries.len()>=limit.to_u64() {return ActiveThreadSummaryPage{threads:summaries,cursor_seq:scanned}}
+            let root=find_message(scope,row.root_id)?
+            let last=find_message(scope,row.last_id)?
+            if root.channel_id!=row.channel_id || last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id.is_some() || row.replies<0i64 || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            let _=authorize_message(scope,p,request_id,root,"thread.read")?
+            let _=authorize_message(scope,p,request_id,last,"message.read")?
+            let first=view(scope,p,request_id,root,remaining)?
+            remaining-=used_reaction_budget(first)
+            let final=view(scope,p,request_id,last,remaining)?
+            remaining-=used_reaction_budget(final)
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            scanned=row.activity_seq
+        }
+        ActiveThreadSummaryPage{threads:summaries,cursor_seq:through}
+    })?
+}
 // Authorization is derived from the exact reply target (including root and
 // nested parent). Typing is allowed by the same permission as a real reply.
 pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {

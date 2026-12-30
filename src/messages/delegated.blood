@@ -265,15 +265,18 @@ pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:
     })?
 }
 
-pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:SearchFilter,before:Option<ThreadCursor>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+@derive(std.Json)
+pub struct DelegatedSearchPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>,pub activity_seq:i64}
+pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:SearchFilter,before:Option<ThreadCursor>,limit:i64) -> DelegatedSearchPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 {fail Error.InvalidRequest}
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedPage {
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedSearchPage {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
         let _=board.workspaces.consume(ctx,"search",board.workspaces.workspace_target(s)?)?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
         let criteria=search_criteria(s,g.actor_id,filter)?
         if !criteria.subtree {if criteria.path is .Some(ch) {let _=delegated_channel(s,ctx,ch,"channel.read")?}}
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
+        let head=board.db.sqlite.head(s)?.last_seq
         let rows=board.db.sqlite.search_matches(s,board.db.sqlite.Viewer.Grant(g.id.clone()),criteria,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let messages:Vec<DelegatedMessage>=[]
         let next:Option<str>=.None
@@ -284,15 +287,51 @@ pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:Search
             let _=delegated_allow(s,ctx,m,"message.read")?
             let item=delegated_view(s,m)?
             let size=delegated_size(item)
-            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedPage{messages,next}}
+            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedSearchPage{messages,next,activity_seq:head}}
             messages.push(item)
             bytes+=size
             next=.Some(std.json.encode(ThreadCursor{ms:row.matched_ms,id:row.message_id.clone()}))
         }
-        DelegatedPage{messages,next:.None}
+        DelegatedSearchPage{messages,next:.None,activity_seq:head}
     })?
 }
 
+
+pub fn active_search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:SearchFilter,start:ActivityStart,limit:i64)->DelegatedSearchPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>50 {fail Error.InvalidRequest}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope|->DelegatedSearchPage {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let _=board.workspaces.consume(ctx,"search",board.workspaces.workspace_target(s)?)?
+        let .Some(g)=ctx.grant else {fail Error.Corrupt}
+        let criteria=search_criteria(s,g.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=delegated_channel(s,ctx,ch,"channel.read")?}}
+        let after=match start {
+            .Message(id)=>{
+                let anchor=find_message(s,id)?
+                let _=delegated_allow(s,ctx,anchor,"message.read")?
+                active_anchor(s,anchor)?
+            },
+            .Cursor(seq)=>seq,
+        }
+        let through=check_active_position(s,after)?
+        let rows=board.db.sqlite.active_search_summaries(s,board.db.sqlite.Viewer.Grant(g.id.clone()),criteria,after,through,limit)?
+        let messages:Vec<DelegatedMessage>=[]
+        let bytes=0u64
+        let scanned=after
+        for row in rows {
+            let m=find_message(s,row.matched_id)?
+            if m.deleted || m.channel_id!=row.channel_id || (m.root_id??m.message_id)!=row.root_id || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            let _=delegated_allow(s,ctx,m,"message.read")?
+            let item=delegated_view(s,m)?
+            let size=delegated_size(item)
+            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedSearchPage{messages,next:.None,activity_seq:scanned}}
+            messages.push(item)
+            bytes+=size
+            scanned=row.activity_seq
+        }
+        DelegatedSearchPage{messages,next:.None,activity_seq:through}
+    })?
+}
 // Unlike a reply, a typing signal changes only the root's ephemeral presence
 // and returns no thread contents. Its channel verb is post independently,
 // exactly as upstream. Resolve the parent/root relationship first, then bind

@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_literal_search_filters","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_literal_search_filters","test_active_search_cursor","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -118,6 +118,42 @@ class NativeMcp(m4.NativeTools):
         tail=self.ok(full,"search",{"query":"match","cursor":page["nextCursor"],"limit":1})
         self.assertEqual([x["id"] for x in tail["messages"]],[reply])
         self.assertIsNone(tail["nextCursor"])
+    def test_active_search_cursor(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        full=self.issue_scope(h,ws,g,SCOPES)
+        def post(text):
+            return self.ok(full,"post",{"channel":"general","text":text})["message_id"]
+        anchor=post("anchor")
+        a=post("active-proof A")
+        b=post("active-proof B")
+        later=self.ok(full,"reply",{"parent":a,"text":"unrelated later"})["message_id"]
+        for mid in (anchor,a,b,later):self.sql("UPDATE messages SET created_ms=20 WHERE message_id=?",(mid,))
+        def page(**kw):
+            return self.ok(full,"search",{"query":"active-proof",**kw})
+        ids=lambda result:[x["id"] for x in result["messages"]]
+        self.assertEqual(ids(page(after=anchor)),[b,a])
+        first=page(after=anchor,limit=1);self.assertEqual(ids(first),[b]);self.assertIsNone(first["nextCursor"])
+        tail=page(after=first["cursor"],limit=1);self.assertEqual(ids(tail),[a])
+        empty=page(after=tail["cursor"]);self.assertEqual(ids(empty),[])
+        self.ok(full,"reply",{"parent":a,"text":"new unrelated activity"})
+        delta=page(after=empty["cursor"]);self.assertEqual(ids(delta),[a])
+        self.assertEqual(ids(page(after=delta["cursor"])),[])
+        self.denied(full,"search",{"query":"other","after":empty["cursor"]},"invalid_request")
+        self.denied(full,"search",{"query":"active-proof","after":anchor,"cursor":"x"},"invalid_request")
+        self.denied(full,"search",{"query":"active-proof","after":"missing"},"not_found")
+        hidden_id=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        self.denied(full,"search",{"query":"active-proof","after":hidden_id},"not_found")
+        # A backward read gives an activity cursor, even when empty.
+        old=self.ok(full,"search",{"query":"brand-new-forward"})
+        new=post("brand-new-forward")
+        self.assertEqual(ids(self.ok(full,"search",{"query":"brand-new-forward","after":old["cursor"]})),[new])
+        # A scoped cursor is not transferable to another credential,
+        # even one with the same actor and read grant. Write-only cannot
+        # use this read operation at all.
+        read=self.issue_scope(h,ws,g,["board:read"])
+        self.denied(read,"search",{"query":"brand-new-forward","after":old["cursor"]},"invalid_request")
+        writer=self.issue_scope(h,ws,g,["message:write"])
+        self.denied(writer,"search",{"query":"active-proof","after":anchor},"forbidden")
     def test_discovery_and_post_provenance(self):
         h,ws,g,ch,hidden=self.setup_live()
         read=self.issue_scope(h,ws,g,["board:read"])

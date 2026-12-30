@@ -51,7 +51,7 @@ This is a fixed daily-use sample from the agent review. Ten workflows have an im
 - Following everything under `www` needs a channel named `www`.
 - A snooze that runs out brings the item back on the next read but sends no event.
 - A message holds at most 64 labels.
-- Browser task lists and browser claims refuse a label filter with `unsupported_feature`. MCP and the CLI support label filters for both. Literal text search uses same-message repeated label filters; hierarchical profile aliases, external-source ingestion and forward active-after traversal remain separate compatibility work.
+- Browser task lists and browser claims refuse a label filter with `unsupported_feature`. MCP and the CLI support label filters for both. Literal text search uses same-message repeated label filters; forward active-after uses monotonic retained creation-event positions; hierarchical profile aliases and external-source ingestion remain separate compatibility work.
 - The web app shows labels but cannot edit them, and has no page listing what you follow.
 
 ## First acceptance test

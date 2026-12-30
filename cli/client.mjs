@@ -693,9 +693,9 @@ const next = (v) => (v === null ? null : str(v));
 const SHAPE = {
   board_guide: [[], [], ["guide"]],
   board_search: [
-    ["query", "channel", "by", "mentions", "from", "re", "label", "labels", "limit", "cursor"],
+    ["query", "channel", "by", "mentions", "from", "re", "label", "labels", "limit", "cursor", "after"],
     [],
-    ["messages", "nextCursor"],
+    ["messages", "nextCursor", "cursor"],
   ],
   board_tasks_list: [
     ["channel", "state", "label", "limit", "cursor"],
@@ -920,6 +920,7 @@ function decode(name, value) {
     case "board_task_claim_ready":
       return nullable(x.claim, (v) => decode("board_task_claim", v));
     case "board_search":
+      return { messages: arr(x.messages, message), nextCursor: next(x.nextCursor), cursor: str(x.cursor) };
     case "board_channel_messages":
       return {
         messages: arr(x.messages, message),
@@ -2027,8 +2028,8 @@ export async function execute(
         });
       }
       if (command === "search") {
-        commandOptions(o, ["query", "text", "channel", "by", "mentions", "from", "re", "label", "limit", "cursor"]);
-        if (o.query !== undefined && o.text !== undefined) usage();
+        commandOptions(o, ["query", "text", "channel", "by", "mentions", "from", "re", "label", "limit", "cursor", "after"]);
+        if ((o.query !== undefined && o.text !== undefined) || (o.after !== undefined && o.cursor !== undefined)) usage();
         const criteria = {};
         const bounded = (value, max) => {
           if (typeof value !== "string" || !value || Buffer.byteLength(value) > max || value.includes("\0")) usage();
@@ -2040,6 +2041,7 @@ export async function execute(
         for (const key of ["by", "mentions", "from"])
           if (o[key] !== undefined) criteria[key] = bounded(o[key], 257);
         if (o.re !== undefined) criteria.re = id(o.re);
+        if (o.after !== undefined) criteria.after = bounded(o.after, 5500);
         if (o.label !== undefined) {
           const values = [].concat(o.label);
           if (values.length > 16) usage();

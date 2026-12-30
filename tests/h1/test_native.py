@@ -371,7 +371,8 @@ class H1(unittest.TestCase):
         search=self.req(self.route("/threads?channel=abc&text=needle"))
         self.assertEqual([row["message"]["id"] for row in search["threads"]],[visible["id"]])
         self.assertIsNone(search["older"])
-        self.assertEqual(self.req(self.route("/threads?channel=def&text=needle")),{"threads":[],"older":None})
+        empty=self.req(self.route("/threads?channel=def&text=needle"))
+        self.assertEqual((empty["threads"],empty["older"]),([],None));self.assertTrue(empty["cursor"])
         self.assertEqual([row["message"]["id"] for row in self.req(self.route("/threads"))["threads"]],[visible["id"]])
         # Absent and real foreign workspaces are indistinguishable, including
         # where D1 cannot sample a workspace clock for the absent workspace.

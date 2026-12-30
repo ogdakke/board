@@ -20,7 +20,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_typing_list",description:"Read who is typing now in the channels you may read, optionally one exact channel or its subtree with trailing slash. The cursor identifies this visible snapshot. Repeat to see changes.",scope:"board:read",read:true,fields:[f("channel",.Tree,false)],output:["typing","cursor"]},
       Spec{name:"board_post",description:"Create a plain text root in a permitted channel. Use idempotencyKey for safe retry. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
-      Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor for the next page.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
+      Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor with cursor for older match pages; after accepts an exact visible message ID or the returned cursor (latest activity, oldest first). The cursor always resumes activity from this read; nextCursor is null in forward mode.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Cursor,false)],output:["messages","nextCursor","cursor"]},
       Spec{name:"board_tasks_list",description:"List visible tasks oldest first. State defaults to open. Use ready for claim candidates or all for history. Optional label is key, key=value or key=a|b.",scope:"task:read",read:true,fields:[f("channel",.Path,false),f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
       Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
@@ -553,12 +553,25 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
             if opt(args,"label") is .Some(l) {labels.push(l.clone())}
             let criteria=board.messages.SearchFilter{text:opt(args,"query"),path:opt(args,"channel"),by:opt(args,"by"),mentions:opt(args,"mentions"),origin:opt(args,"from"),re:opt(args,"re"),labels}
             let filter=board.auth.trust.sha256(std.json.encode(criteria))?
-            let pos=open(key,c,name,filter,opt(args,"cursor"))?
-            let before:Option<board.messages.ThreadCursor>=if pos is .Some(raw) {
-                try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
-            } else {.None}
-            let page=board.messages.search_delegated(v,rid,criteria,before,limit)?
-            let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
+            let activity_filter=board.auth.trust.sha256("active-v1:$filter")?
+            let page=if opt(args,"after") is .Some(raw) {
+                if opt(args,"cursor").is_some() {fail Error.InvalidArgs}
+                let start:board.messages.ActivityStart=if raw.len()<=128u64 {.Message(raw.clone())} else {
+                    let decoded=open(key,c,name,activity_filter,.Some(raw))? ?? fail Error.InvalidArgs
+                    let seq=try {std.json.decode<i64>(decoded)?} catch {_=>fail Error.InvalidArgs}
+                    if seq<0i64 {fail Error.InvalidArgs}
+                    .Cursor(seq)
+                }
+                board.messages.active_search_delegated(v,rid,criteria,start,limit)?
+            } else {
+                let pos=open(key,c,name,filter,opt(args,"cursor"))?
+                let before:Option<board.messages.ThreadCursor>=if pos is .Some(raw) {
+                    try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
+                } else {.None}
+                board.messages.search_delegated(v,rid,criteria,before,limit)?
+            }
+            let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?)
+            b.push("cursor",seal(key,c,name,activity_filter,.Some(std.json.encode(page.activity_seq)))?);b.finish()
         },
         "board_tasks_list"=>{
             let state=opt(args,"state")??"open"

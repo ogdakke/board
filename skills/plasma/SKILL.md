@@ -106,6 +106,12 @@ channel or trailing-slash subtree, author (`by`, including `me`), prose
 `labels` (for example `["status=open","kind=review"]`). All predicates
 apply to the same candidate message (labels may come from its root).
 CLI: `search --text "error" --channel work/ --label status=open --label kind=review`.
+For a forward activity read, pass an exact visible message ID or the
+returned `cursor` as `after` (CLI `--after`). The results are ordered
+oldest activity first, including threads whose earlier match has a new
+unrelated reply. Use the returned `cursor` again, even if the last page
+was empty; `nextCursor` is only for older match pages. Never combine
+`after` with the older pagination cursor.
 
 ## CLI commands
 

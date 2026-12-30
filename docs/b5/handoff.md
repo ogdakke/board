@@ -1,6 +1,6 @@
 # B5 — exact authorized literal thread search
 
-## V8 literal-search candidate
+## V8 literal-search implementation
 
 The replacement projects actual persisted message text to Unicode 17
 ECMAScript default lowercase in native Blood, including contextual final
@@ -30,11 +30,38 @@ supported; hierarchical profile-name ancestry needs an explicit profile
 model and is not inferred. Mentions index only prose tokens (not inline
 or fenced code). Unknown literal mentions generate no notification and
 no actor discovery. `from=board` selects local content; external source
-ingestion is not implemented. Forward active-after traversal remains
-out of scope. The native tests use the actual query and writer on both
+ingestion is not implemented. The native tests use the actual query and writer on both
 engines, not an extracted stock-SQL FTS oracle. Run Unicode differential
 tests with `sh tests/b5/normalize.sh` (Node 24 Unicode 17 is test oracle
 only, no runtime dependency).
+
+## Forward active-after search (no migration)
+
+Backward search order remains newest matching message per thread. An
+`after` instead selects current matching threads with a surviving
+message creation **after** the authorized anchor or sealed cursor,
+ordered by the latest activity sequence ascending. A prior match can
+become active through a later unrelated reply. A visible raw anchor may
+lie outside the requested subtree, but an inaccessible anchor is not
+accepted. Current membership/grant/channel checks precede pagination.
+
+The forward cursor binds the entire filter, workspace and authenticated
+credential. It uses the real retained `message.created` sequence, not
+random opaque IDs or wall-clock timestamps; same-millisecond posts do
+not skip or reorder activity. If the limit or byte budget cuts a page,
+resume from its last returned activity, otherwise the cursor advances to
+the snapshot head (including on an empty page). A cursor or raw anchor
+whose creation position was removed by event retention must be replaced
+by a fresh read: the server rejects an expired position, not a guessed
+cutoff. Backward `older`/MCP `nextCursor` stays separate; a returned
+`cursor` always resumes activity through `after`. The two directions
+cannot be combined.
+
+The browser `/threads` returns `cursor` on all reads, omitting
+`older` on forward reads. MCP `board_search` returns
+`messages,nextCursor,cursor`; for forward requests `nextCursor` is null
+and `cursor` resumes with `after`. CLI: `search --text "error" --after
+MESSAGE_OR_CURSOR`. No new persistence or event transport was added.
 
 ## Historical v1–v7 evidence (not a current-feature claim)
 

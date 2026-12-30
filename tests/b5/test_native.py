@@ -46,7 +46,7 @@ class Search(h1.H1):
         self.sql("UPDATE messages SET created_ms=100 WHERE workspace_id=? AND message_id IN (?,?)",(self.ws,last['id'],older['id']))
         self.sql("UPDATE messages SET created_ms=200 WHERE workspace_id=? AND message_id=?",(self.ws,rev['id']))
         self.sql("UPDATE messages SET created_ms=50 WHERE workspace_id=? AND message_id IN (?,?)",(self.ws,root['id'],reply['id']))
-        p=self.search(limit=1);self.assertEqual(p['threads'][0]['message']['id'],rev['id']);self.assertIsInstance(p['older'],str);self.assertEqual(set(p),{'threads','older'})
+        p=self.search(limit=1);self.assertEqual(p['threads'][0]['message']['id'],rev['id']);self.assertIsInstance(p['older'],str);self.assertEqual(set(p),{'threads','older','cursor'})
         cursor=p['older']
         self.sql("DELETE FROM channel_access WHERE workspace_id=? AND actor_id=?",(self.ws,self.owner))
         p=self.search(limit=1,before=cursor);self.assertEqual(len(p['threads']),1);cursor=p['older']
@@ -116,6 +116,55 @@ class Search(h1.H1):
         self.req(post+'/'+first['id']+'/delete',{})
         self.assertEqual(self.sql("SELECT term FROM search_mentions WHERE message_id=?",(first['id'],)),[])
         self.assertEqual(ids(self.search('ÉCHO')),[])
+    def test_active_after_exact_and_subtree_with_cursor(self):
+        for path in ('work/main','work/sub/api','work/sub/hidden'):
+            self.req(self.base+'/channels',{'path':path})
+        post=self.base+'/messages'
+        def make(channel,text):
+            return self.req(post,{'channel':channel,'text':text})['message']['id']
+        word='forward-proof'
+        older=make('work/sub/api',word+' older')
+        anchor=make('work/main','anchor only')
+        a=make('work/main',word+' A')
+        b=make('work/sub/api',word+' B')
+        r=self.req(post,{'re':a,'text':'unrelated activity'})['message']['id']
+        hidden=make('work/sub/hidden',word+' hidden')
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='work/sub/hidden'",(self.ws,))
+        # Sequence ordering stands even when wall-clock timestamps tie.
+        for mid in (anchor,a,b,r,hidden):self.sql("UPDATE messages SET created_ms=50 WHERE message_id=?",(mid,))
+        ids=lambda result:[t['message']['id'] for t in result['threads']]
+        page=self.search(word,after=anchor)
+        self.assertEqual(ids(page),[b,a]);self.assertEqual(set(page),{'threads','cursor'})
+        first=self.search(word,after=anchor,limit=1)
+        self.assertEqual(ids(first),[b])
+        tail=self.search(word,after=first['cursor'],limit=1)
+        self.assertEqual(ids(tail),[a])
+        empty=self.search(word,after=tail['cursor'])
+        self.assertEqual(ids(empty),[])
+        sub=self.search(word,after=anchor,channel='work/sub/')
+        self.assertEqual(ids(sub),[b]);self.assertNotIn(older,ids(sub));self.assertNotIn(hidden,ids(sub))
+        self.assertEqual(ids(self.search(word,channel='work/main',after=anchor)),[a])
+        self.assertEqual(ids(self.search(word+'missing',after=anchor)),[])
+        self.req(post,{'re':a,'text':'new unrelated again'})
+        self.req(post,{'re':b,'text':'new unrelated again'})
+        more=self.search(word,channel='work/sub/',after=sub['cursor'])
+        self.assertEqual(ids(more),[b])
+        self.assertEqual(ids(self.search(word,channel='work/sub/',after=more['cursor'])),[])
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':word,'after':sub['cursor'],'channel':'work/main'}))['status'],400)
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':word,'after':'tampered','channel':'work/sub/'}))['status'],404)
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':word,'after':anchor,'before':'wrong'}))['status'],400)
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':word,'after':hidden,'channel':'work/sub/'}))['status'],404)
+        # A normal backward page supplies a synchronized activity cursor
+        # even when there were no matches. Read newly created work after it.
+        old=self.search('brand-new-active')
+        fresh=make('work/main','brand-new-active')
+        self.assertEqual(ids(self.search('brand-new-active',after=old['cursor'])),[fresh])
+        # Synthetic retention-floor fixture: a stale cursor may not silently
+        # skip a gap. This is a query check, not event-stream execution.
+        head=self.sql("SELECT last_seq FROM stream_heads WHERE workspace_id=?",(self.ws,))[0][0]
+        self.sql("DELETE FROM events WHERE workspace_id=? AND seq<=?",(self.ws,head))
+        self.sql("UPDATE stream_heads SET retention_floor=? WHERE workspace_id=?",(head,self.ws))
+        self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':word,'after':first['cursor']}))['status'],400)
 class PgSearch(Search):
     def setUp(self):
         import psycopg
@@ -143,4 +192,4 @@ class PgSearch(Search):
         with self.conn() as db,db.cursor() as c:c.executemany(s.replace('?','%s'),rows)
 if __name__=='__main__':
     cls=PgSearch if os.environ.get('B5_PG_NATIVE') else Search
-    sys.exit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls('test_b5_501_authorized_ties_hidden_revoked_and_no_count'),cls('test_literal_filters_same_message_and_subtree')])).wasSuccessful())
+    sys.exit(not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls('test_b5_501_authorized_ties_hidden_revoked_and_no_count'),cls('test_literal_filters_same_message_and_subtree'),cls('test_active_after_exact_and_subtree_with_cursor')])).wasSuccessful())

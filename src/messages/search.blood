@@ -54,3 +54,16 @@ priv fn search_criteria(s:board.db.sqlite.Scope,actor_id:str,f:SearchFilter)->bo
     for label in f.labels.view_of() {labels.push(label_filter(label)? )}
     board.db.sqlite.SearchCriteria{text_lower,path,subtree,author:by,mentions,origin,re:f.re.clone(),labels}
 }
+
+// A first request may anchor to a message the viewer can currently read;
+// subsequent requests use a filter-bound opaque sequence from the server.
+pub enum ActivityStart { Message(str), Cursor(i64) }
+priv fn active_anchor(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message)->i64 needs {sql.Db} fails {Error,sql.Error} {
+    board.db.sqlite.message_creation_seq(scope,m.message_id,m.channel_id)? ?? fail Error.InvalidAfter
+}
+priv fn check_active_position(scope:board.db.sqlite.Scope,seq:i64)->i64 needs {sql.Db} fails {Error,sql.Error} {
+    let h=board.db.sqlite.head(scope)?
+    // No silent gap or restart from a guessed cutoff after retention.
+    if seq<h.retention_floor || seq>h.last_seq || seq<0i64 {fail Error.InvalidAfter}
+    h.last_seq
+}
