@@ -1,10 +1,7 @@
 namespace board.api.board
 
-pub const EVENTS_ROUTE:u32=22039u32
-pub const INBOX_EVENTS_ROUTE:u32=22040u32
 // A request to these may be held until there is something to tell.
-pub fn waits(route_id:u32) -> bool {route_id==EVENTS_ROUTE || route_id==INBOX_EVENTS_ROUTE || route_id==CLAIM_ROUTE}
-const CLAIM_ROUTE:u32=22015u32
+pub fn waits(route_id:u32) -> bool {route_id==EVENTS_ROUTE || route_id==INBOX_EVENTS_ROUTE || route_id==CLAIM_READY_TASK}
 // Longest a poll may ask to be held. How long one is held is the server's own
 // limit, which may be less: a held request answers early, never late.
 priv const MAX_WAIT_S:i64=300i64
@@ -143,7 +140,7 @@ priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys
 // Each look signs in and decides visibility again, so a revoked credential or
 // a channel taken away is seen while a request is still being held.
 pub fn poll(c:Config,req:http.Request,from:Option<board.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
-    if req.route_id==CLAIM_ROUTE {return poll_claim(c,req,over)}
+    if req.route_id==CLAIM_READY_TASK {return poll_claim(c,req,over)}
     // Caller handling (x-board-can, x-board-profile) is not on these routes yet, so
     // a request that sends either is refused rather than answered wider than meant.
     if req.route_id==EVENTS_ROUTE || req.route_id==INBOX_EVENTS_ROUTE {

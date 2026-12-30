@@ -39,6 +39,8 @@ priv const CREATE_TASK_BATCH: u32 = 22036u32
 
 priv const TYPING_START: u32 = 22037u32
 priv const TYPING_LIST: u32 = 22038u32
+priv const EVENTS_ROUTE: u32 = 22039u32
+priv const INBOX_EVENTS_ROUTE: u32 = 22040u32
 
 priv const LIST_BOARD_GRANTS: u32 = 22111u32
 priv const CREATE_BOARD_GRANT: u32 = 22112u32
