@@ -7,7 +7,6 @@
 # throwaway install under /private/tmp or /tmp fails that check. Install into a
 # throwaway HOME under your home directory, never your own ~/.plasma or
 # ~/.local/share/plasma:
-#   HOME=$HOME/.plasma-test/home blood pkg fetch
 #   HOME=$HOME/.plasma-test/home BLOOD=/path/to/blood sh deploy/local/install.sh
 #   TMPDIR=$HOME/.plasma-test/tmp sh tests/local/plasma.sh $HOME/.plasma-test/home/.local/bin/plasma 4187
 set -eu

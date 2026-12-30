@@ -58,7 +58,7 @@ cp "$work/include/libpq-fe.h" "$work/include/postgres_ext.h" "$src/vendor/libpq/
 cp "$work/pg/package/native/lib/libpq.5.dylib" "$src/vendor/libpq/lib/libpq.dylib"
 cp -RL "$ssl/include/openssl" "$src/vendor/ssl/include/openssl"
 cp "$ssl/lib/libcrypto.a" "$src/vendor/ssl/lib/"
-(cd "$src" && "$blood" --frozen build -o board) > "$work/build.log" 2>&1 || { grep -v '^ld: warning' "$work/build.log" >&2; die 'the server did not build'; }
+(cd "$src" && "$blood" pkg fetch && "$blood" --frozen build -o board) > "$work/build.log" 2>&1 || { grep -v '^ld: warning' "$work/build.log" >&2; die 'the server did not build'; }
 
 echo 'install: building the web client'
 mkdir "$work/web"
