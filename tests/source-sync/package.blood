@@ -1,0 +1,1 @@
+Package {name:"board",src:"src",entry:"board.main",toolchain:"0.0.26"}

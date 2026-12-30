@@ -1,0 +1,2 @@
+namespace board.main
+fn main()->i32 {0i32}
