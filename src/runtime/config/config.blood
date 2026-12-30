@@ -112,7 +112,7 @@ priv const FIELDS: [Field; 30] = [
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
     Field { key: "server.shutdown_seconds", env: "BOARD_SHUTDOWN_SECONDS", low: 1, high: 120 },
-    Field { key: "server.max_request_bytes", env: "BOARD_MAX_REQUEST_BYTES", low: 1024, high: 67108864 },
+    Field { key: "server.max_request_bytes", env: "BOARD_MAX_REQUEST_BYTES", low: 1024, high: 104857600 },
     Field { key: "server.max_header_bytes", env: "BOARD_MAX_HEADER_BYTES", low: 1024, high: 65536 },
     Field { key: "server.request_timeout_seconds", env: "BOARD_REQUEST_TIMEOUT_SECONDS", low: 1, high: 300 },
     Field { key: "server.stream_idle_seconds", env: "BOARD_STREAM_IDLE_SECONDS", low: 5, high: 3600 },
@@ -130,7 +130,7 @@ priv const FIELDS: [Field; 30] = [
     Field { key: "storage.s3_prefix", env: "BOARD_S3_PREFIX", low: 0, high: 0 },
     Field { key: "storage.chunk_bytes", env: "BOARD_STORAGE_CHUNK_BYTES", low: 1024, high: 1048576 },
     Field { key: "storage.operation_timeout_seconds", env: "BOARD_STORAGE_OPERATION_TIMEOUT_SECONDS", low: 1, high: 600 },
-    Field { key: "upload.max_bytes", env: "BOARD_UPLOAD_MAX_BYTES", low: 1, high: 67108864 },
+    Field { key: "upload.max_bytes", env: "BOARD_UPLOAD_MAX_BYTES", low: 1, high: 104857600 },
     Field { key: "upload.staging_quota_bytes", env: "BOARD_UPLOAD_STAGING_QUOTA_BYTES", low: 1, high: 1099511627776 },
     Field { key: "upload.max_concurrent", env: "BOARD_UPLOAD_MAX_CONCURRENT", low: 1, high: 128 },
     Field { key: "auth.google_client_id", env: "BOARD_GOOGLE_CLIENT_ID", low: 0, high: 0 },
@@ -384,7 +384,7 @@ priv fn server(m: Map<str,str>) -> ServerConfig fails { ConfigError } {
     ServerConfig {
         bind, port, public_url,
         shutdown_seconds: number(m,"server.shutdown_seconds",20)?,
-        max_request_bytes: number(m,"server.max_request_bytes",33554432)?,
+        max_request_bytes: number(m,"server.max_request_bytes",104857600)?,
         max_header_bytes: number(m,"server.max_header_bytes",32768)?,
         request_timeout_seconds: number(m,"server.request_timeout_seconds",30)?,
         stream_idle_seconds: number(m,"server.stream_idle_seconds",60)?,
@@ -452,8 +452,10 @@ priv fn valid_prefix(s: str) -> bool {
     segment
 }
 priv fn upload_config(m: Map<str,str>, request_cap: u64) -> UploadConfig fails { ConfigError } {
-    let max_bytes = number(m,"upload.max_bytes",26214400)?
     let staging_quota_bytes = number(m,"upload.staging_quota_bytes",268435456)?
+    // Derive the default from the same existing operator-owned bounds.
+    let default_max=if staging_quota_bytes<request_cap {staging_quota_bytes} else {request_cap}
+    let max_bytes = number(m,"upload.max_bytes",default_max)?
     if max_bytes > request_cap { fail err("CONFIG_CONFLICT","upload.max_bytes") }
     if staging_quota_bytes < max_bytes { fail err("CONFIG_CONFLICT","upload.staging_quota_bytes") }
     UploadConfig {

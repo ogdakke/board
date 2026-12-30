@@ -193,7 +193,7 @@ def request(port, route, method="GET", body=None, headers=None, timeout=30):
     try:
         conn.request(method, route, body, headers or {})
         response = conn.getresponse()
-        return response.status, response.read(64*1024*1024+1), response.getheaders()
+        return response.status, response.read(100*1024*1024+1), response.getheaders()
     finally:
         conn.close()
 
@@ -612,8 +612,8 @@ def valid_json_response(status,body,key):
 
 def board(args, report):
     report["product_coverage"]="actual Board serve binary, HTTP loopback, real H2/H1/A2/A3/B1/B2/E1/D1 with synthetic signed Google transport only; SQLite/local, no deployment"
-    report["fixture_limits"]={"max_request_bytes":33554432,"max_connections":16,
-                              "max_operations":8,"BLOOD_WORKERS":8,"database":"sqlite","storage":"local"}
+    report["fixture_limits"]={"max_request_bytes":104857600,"max_connections":5,
+                              "max_operations":5,"BLOOD_WORKERS":8,"database":"sqlite","storage":"local"}
     report["dataset"]={"channels":args.channels,"roots":args.threads,
                        "replies_per_root":args.replies,"seed_messages":args.threads*(args.replies+1),
                        "body_bytes":256,"page_limit":20}

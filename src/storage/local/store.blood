@@ -97,7 +97,7 @@ pub linear struct Reader {
     priv fd: i32, priv sha: u64, priv read_bytes: u64, priv deadline: u64,
     priv chunk_bytes: u64, priv full: bool, priv done: bool,
 }
-const MAX_OBJECT: u64 = 67108864
+const MAX_OBJECT: u64 = 104857600
 const HEADER: u64 = 48
 
 priv fn hex_digit(c: u8) -> bool {

@@ -21,8 +21,8 @@
           "database.driver": "sqlite",
           "storage.driver": "local",
           "runtime.mode": "single",
-          "upload.max_bytes": 26214400,
-          "server.max_request_bytes": 33554432
+          "upload.max_bytes": 104857600,
+          "server.max_request_bytes": 104857600
         }
       }
     },
@@ -429,6 +429,7 @@
       "id": "upload-exceeds-http-cap",
       "toml": "",
       "env": {
+        "BOARD_MAX_REQUEST_BYTES": "33554432",
         "BOARD_UPLOAD_MAX_BYTES": "34603008"
       },
       "expect": {
@@ -440,7 +441,8 @@
       "id": "staging-quota-too-small",
       "toml": "",
       "env": {
-        "BOARD_UPLOAD_STAGING_QUOTA_BYTES": "1000"
+        "BOARD_UPLOAD_STAGING_QUOTA_BYTES": "1000",
+        "BOARD_UPLOAD_MAX_BYTES": "26214400"
       },
       "expect": {
         "accept": false,

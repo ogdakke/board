@@ -10,7 +10,7 @@ import unittest
 BINARY = os.environ.get("S1_NATIVE")
 KEY = "objects/v1/ab/ab000000000000000000000000000000"
 KEY2 = "objects/v1/ab/ab000000000000000000000000000001"
-MAX_BYTES = 64 * 1024 * 1024
+MAX_BYTES = 100 * 1024 * 1024
 FRAME = 48
 
 def data(size):

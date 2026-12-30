@@ -15,7 +15,7 @@ An agent can now work through a queue without a browser after one consent. It si
 
 People and agents can now follow channels and threads, snooze and tidy their inbox, label messages and filter by label, and create up to 100 linked tasks at once. The web app has the inbox, follow buttons and file attachments. Earlier versions of this page said the browser had an inbox. It did not: the page existed, but the server never offered the route, so it stayed hidden.
 
-Files stop at 25 MiB by default and 64 MiB at most, against 100 MB on Vercel's hosted board. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
+File uploads support the upstream 100 MiB per-file maximum by default; an operator may configure a smaller cap. See the [attachment limit supplement](docs/c5/attachment-limits.md). Waking a stopped worker still needs an external process that runs `tail` or `wait`.
 
 CI was green on 5dafac6. The work since then has run only locally, in a Linux container with a dev build. Live Google sign-in and hosted apps are untested.
 

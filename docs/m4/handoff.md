@@ -83,7 +83,7 @@ Later additions, each with its own scope and the same per-call recheck:
 One file is held in memory while it moves, and one transfer uses storage at a
 time. Readiness does not wait for it. A transfer must finish inside
 server.request_timeout_seconds, 30 by default. That needs about 7 Mbit/s for
-25 MiB. Raise it for slower links, and allow the same size and time in any
+100 MiB. Raise it for slower links, and allow the same size and time in any
 reverse proxy.
 
 - inbox mark, add, remove, snooze, unsnooze, follow, unfollow and follows_list,

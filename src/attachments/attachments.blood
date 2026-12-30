@@ -1,10 +1,10 @@
 namespace board.attachments
 
 // One file is held in memory while it moves. This is the storage contract's
-// ceiling; the operator's upload.max_bytes (default 25 MiB) is the real limit.
-pub const MAX_FILE:u64=67108864u64
+// ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
+pub const MAX_FILE:u64=104857600u64
 @derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
+pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
 @derive(Copy)
 pub enum BlobAccess {Local(board.storage.local.StoreAccess),Remote(board.storage.s3.StoreAccess)}
 @derive(std.Json)
@@ -26,6 +26,10 @@ priv fn name_ok(s:str)->bool {
     if b.len==0u64 || b.len>255u64 || s=="." || s==".." {return false}
     for c in b {if c<32u8 || c==127u8 || c==47u8 || c==92u8 {return false}}
     true
+}
+// Stored legacy metadata remains readable; new uploads cannot request a dotfile.
+priv fn upload_name_ok(s:str)->bool {
+    name_ok(s) && !std.text.trim(s).starts_with(".")
 }
 priv fn media_ok(s:str)->bool {
     let b:[u8]=s
@@ -170,7 +174,8 @@ pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],acce
 }
 // The caller picks the ID so one transfer can never create two files.
 priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    if !name_ok(name) || !media_ok(media) || !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    if !upload_name_ok(name) || !media_ok(media) {fail Error.InvalidAttachment}
+    if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
     let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:board.auth.trust.sha256(data)?}

@@ -150,15 +150,15 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
         "quota" | "concurrency" => {
             let next = board.storage.s3.allocate_key(store, 0, { => false })?
             let tested = false
-            let _ = board.storage.s3.put_new(store, request(key, 67108864), 0,
+            let _ = board.storage.s3.put_new(store, request(key, 104857600), 0,
                 { _want =>
-                    let result = try put_generated(store, next, 1, 67108864, .None, .None)
+                    let result = try put_generated(store, next, 1, 104857600, .None, .None)
                     if !(result is .Err(board.storage.s3.Error.ResourceExhausted)) { .Err(.Corrupt) }
                     else { tested = true; .Ok(.Eof) }
                 }, { => false })?
             if !tested { fail .Corrupt }
             // Reservation is released after outer operation; a full-size reservation now succeeds.
-            let _ = put_generated(store, next, 1, 67108864, .None, .None)?
+            let _ = put_generated(store, next, 1, 104857600, .None, .None)?
             board.storage.s3.delete(store, next, 0, { => false })?
         },
         "race" => {
@@ -207,7 +207,7 @@ pub fn main() -> u8 {
             let raw = try { std.sys.Stdio.read_all_bytes(131072)? } catch { _ => fail board.storage.s3.Error.InvalidContent }
             let spec = try { std.json.decode_bytes<Spec>(raw.view_of())? } catch { _ => fail board.storage.s3.Error.InvalidContent }
             let limits = board.storage.s3.Limits {
-                staging_quota_bytes: if args[1] == "quota" { 67108864 } else { 134217728 },
+                staging_quota_bytes: if args[1] == "quota" { 104857600 } else { 209715200 },
                 max_concurrent: if args[1] == "concurrency" { 1 } else { 4 }, operation_timeout_seconds: spec.timeout_seconds,
             }
             let store = board.storage.s3.open_store(spec.config.clone(), board.storage.s3.Installation { python: spec.python.clone(), helper: spec.helper.clone() }, limits)?

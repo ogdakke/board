@@ -98,7 +98,9 @@ def main():
 
                         ch=browser.json_call(base+"/channels","POST",{"path":"integration"})
                         assert ch["channel"]["path"]=="integration"
-                        payload=bytes(range(256))*102400 # 25 MiB: exactly the default upload.max_bytes
+                        # Keep the matrix lean; the local SQLite lane covers the exact
+                        # new HTTP max. S1/S2 separately exercise 100 MiB storage.
+                        payload=bytes(range(256))*(409600 if name=="sqlite-local" else 102400)
                         headers=browser.headers(True)
                         headers.update({"Content-Type":"application/octet-stream","X-Board-Channel":"integration","X-Board-Filename":"probe.bin"})
                         status,raw,_=bench.request(port,base+"/attachments","POST",payload,headers,30)

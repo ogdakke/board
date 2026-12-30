@@ -15,7 +15,7 @@ const VERSION = "2026-07-28",
   CAP = 1_048_576,
   MAX_REQUEST = 1_048_576,
   // The storage contract's ceiling. The server enforces the operator's lower limit.
-  MAX_FILE = 67_108_864,
+  MAX_FILE = 104_857_600,
   // Matches the longest request a server can be configured to allow.
   TRANSFER_MS = 300_000;
 const READ = [
@@ -36,6 +36,7 @@ const TASK_WORK = [
 ];
 const ERRORS = {
   invalid_request: [64, "Invalid input."],
+  invalid_attachment: [64, "Invalid attachment name or metadata."],
   text_too_long: [64, "Text exceeds limit."],
   too_large: [64, "File exceeds this server's upload limit."],
   invalid_after: [64, "Invalid reply anchor."],
@@ -710,7 +711,7 @@ const SHAPE = {
   board_label: [["id", "set", "unset", "if"], ["id"], ["message_id", "changed", "revision", "version"]],
   board_task_create_many: [["channel", "tasks", "idempotencyKey"], ["channel", "tasks", "idempotencyKey"], ["tasks", "replayed"]],
   board_task_create: [
-    ["channel", "text", "idempotencyKey", "assigned", "needs"],
+    ["channel", "text", "idempotencyKey", "assigned", "needs", "attachments"],
     ["channel", "text", "idempotencyKey"],
     ["task", "replayed"],
   ],
@@ -1977,11 +1978,12 @@ export async function execute(
         });
       }
       if (command === "task create") {
-        commandOptions(o, ["channel", "text", "file-text", "id", "assigned", "needs"]);
+        commandOptions(o, ["channel", "text", "file-text", "id", "assigned", "needs", "attach"]);
         return call("board_task_create", {
           channel: channelPath(o.channel),
           text: textOption(o),
           idempotencyKey: idKey(o.id),
+          ...attachOption(o),
           ...(o.assigned !== undefined ? { assigned: id(o.assigned) } : {}),
           ...(o.needs !== undefined ? { needs: prerequisites(o.needs) } : {}),
         });

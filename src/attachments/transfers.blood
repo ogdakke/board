@@ -54,7 +54,8 @@ pub fn mint(v:board.auth.agents.VerifiedAccess,rid:str,what:Mint,limit:u64,maste
     try {
         match what {
             .Upload(file)=>{
-                if !name_ok(file.name) || !media_ok(file.media) || !board.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
+                if !upload_name_ok(file.name) || !media_ok(file.media) {fail Error.InvalidAttachment}
+                if !board.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
                 if file.size>limit || file.size>MAX_FILE {fail Error.TooLarge}
                 let now=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->i64 {let _=authorize_upload_channel(scope,who,rid,file.channel)?;board.db.sqlite.clock_ms(scope)})?
                 let id=board.auth.trust.new_token()?

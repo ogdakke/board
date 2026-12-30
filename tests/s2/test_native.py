@@ -31,7 +31,7 @@ NATIVE=os.environ["S2_NATIVE"]
 PYTHON=os.environ["S2_PYTHON"]
 HELPER=os.environ["S2_HELPER"]
 WEED=os.environ["S2_WEED"]
-CAP=67108864
+CAP=104857600
 def key():
     ident=secrets.token_hex(16)
     return f"objects/v1/{ident[:2]}/{ident}"
@@ -126,7 +126,7 @@ class NativeS3(unittest.TestCase):
         self.call("ready")
         k=self.fresh();self.put(k,CAP,CAP)
         # Production helper performed a COMPLETE authenticated re-read/hash
-        # after the 64MiB conditional write, so this is not metadata-only.
+        # after the 100 MiB conditional write, so this is not metadata-only.
         self.assertEqual(self.call("stat",k).decode().strip(),f"{CAP} {digest(CAP)}")
         k2=self.fresh();self.call("put",k2,CAP+1,CAP,"-","-",ok=False,code="LIMIT_EXCEEDED");self.missing(k2)
     def test_immutable_duplicate_race(self):

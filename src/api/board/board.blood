@@ -479,7 +479,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         CREATE_TASK=>{
-            let v=body(req,["channel","text","re","id","needs","for","claim","lease","token"],["labels","attachments","noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","id","needs","for","claim","lease","token","attachments"],["labels","noSync","blocks","schema"],131072u64)?
             let idem_key=idem(req,v)?
             let target:board.tasks.CreateTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"text")?) {
                 (.Some(channel),.None,.Some(text))=>.New{channel:channel.clone(),text:text.clone()},
@@ -491,7 +491,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
                 if v.get_view("lease").is_some() || v.get_view("token").is_some() {fail Error.InvalidRequest}
                 .None
             }
-            let r=board.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial)?
+            let r=board.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial,attachment_ids(v)?)?
             task_response(board.messages.read_message(p,rid,ws,r.task.id)?,r.claim,false)?
         },
         CLAIM_READY_TASK | CLAIM_TASK=>{

@@ -6,5 +6,5 @@
   "src/db/sqlite/tasks.blood": "3752b39939fbe82f94c9eac20c4220de3211e23e2918715b34c2a18514a7aee7",
   "src/db/sqlite/transaction.blood": "14318ce8a762595f3fab8993c24134617ae6c7f3b1363bc8ddff57857c8d853c",
   "src/events/log/tasks.blood": "7ade0d4aebc72c330b506c67529e658824923a379b5f47e2aa891f846707cab4",
-  "src/tasks/tasks.blood": "a867ea10554c748093fcf7fce541417089d1977fc34e51909f62ae718757c903"
+  "src/tasks/tasks.blood": "48b7670a84a61a2c02f82b636414c3ddeeba592b244bf9b78cfc5d75d5ae23ad"
 }

@@ -313,7 +313,8 @@ pub fn create(p:board.auth.accounts.Principal,request_id:str,ws:str,which:Create
     create_with_claim(p,request_id,ws,which,needs_ids,assigned,key,.None)?
 }
 
-pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+    if attachments.len()>0u64 && which is .Existing(_) {fail Error.InvalidRequest}
     let deps=normalized_needs(needs_ids)?
     let id=match which {.New{channel:_,text:_}=>board.auth.trust.new_token()?,.Existing(old)=>old.clone()}
     let thread=board.auth.trust.new_token()?
@@ -329,6 +330,9 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
         std.json.encode(claim_fields)
     } else {""}
     let fields:Vec<str>=match which {.New{channel,text}=>["task.create","new",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned),requested_claim.clone()],.Existing(old)=>["task.create","existing",old.clone(),std.json.encode(deps),std.json.encode(assigned),requested_claim.clone()]}
+    // Keep an old empty-attachment request's idempotency digest stable;
+    // a distinct attachment list is part of a new request's identity.
+    if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
     let idem:Option<board.events.log.IdempotencyKey>=match key {
         .Some(k)=>.Some(board.events.log.IdempotencyKey {key:k.clone(),digest:board.auth.trust.sha256(std.json.encode(fields))?}),
         .None=>.None,
@@ -356,6 +360,7 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
                 let resolved=board.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared)?
                 validate_text(resolved.text)?
                 board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
+                board.messages.attach_new_task_root(scope,p,request_id,id,ch.actor.clone(),attachments)?
                 board.db.sqlite.put_search(scope,id,board.messages.literal_terms(resolved.text)?)?
                 let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
                 let _=board.events.log.finish_message(scope,plan,true,board.auth.trust.new_token()?)?
@@ -880,14 +885,15 @@ pub fn manage_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,action
         manage_current(scope,ctx,id,action)?
     })?
 }
-pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
     let deps=normalized_needs(needs_ids)?
     let fields:Vec<str>=["agent.task.create",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned)]
+    if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
     let idem=board.events.log.IdempotencyKey{key:key.clone(),digest:board.auth.trust.sha256(std.json.encode(fields))?}
     board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|scope:board.db.sqlite.Scope| -> CreateResult {
         let ctx=board.auth.agents.revalidate(scope,v,rid)?
         require_task_scope(ctx,"task:read",false)?
-        let post=board.messages.post_current(scope,ctx,.Channel(channel.clone()),text,.Some(idem.clone()),board.messages.Extras{attachments:[],labels:[]})?
+        let post=board.messages.post_current(scope,ctx,.Channel(channel.clone()),text,.Some(idem.clone()),board.messages.Extras{attachments:attachments.clone(),labels:[]})?
         let id=post.message_id
         let m=message(scope,id)?
         let a=board.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?

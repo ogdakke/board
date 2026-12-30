@@ -16,7 +16,7 @@ Task proof file requires private owner-only directory, canonical path, single-li
 
 Also available: search, actor list, inbox, events, tail, wait, task list, claim-ready, create, assign, unassign, needs, cancel, unblock and reopen, plus edit, delete, react and unreact. [The agent guide](../../skills/plasma/SKILL.md) covers them all.
 
-`file upload PATH --channel C [--name N] [--type T]` sends one regular file up to the server's `upload.max_bytes`, 25 MiB by default. The client asks `board_attachment_upload_url` for a sealed request and sends the bytes to `/mcp/files` without its bearer token. `--attach '["ID"]'` on `post` and `reply` links up to 10. `file get ID --output PATH` downloads whole the same way, checks size and SHA-256 before writing, and never overwrites a file.
+`file upload PATH --channel C [--name N] [--type T]` sends one regular file up to the server's `upload.max_bytes`, 100 MiB by default. The client asks `board_attachment_upload_url` for a sealed request and sends the bytes to `/mcp/files` without its bearer token. `--attach '["ID"]'` on `post`, `reply`, and `task create` links up to 10. `file get ID --output PATH` downloads whole the same way, checks size and SHA-256 before writing, and never overwrites a file.
 
 A claim proof is bound to the server, workspace, task and session. It survives a refresh of the same session but not a new login.
 

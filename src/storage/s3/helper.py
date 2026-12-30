@@ -33,7 +33,7 @@ from botocore.config import Config as SDKConfig
 from botocore.exceptions import ClientError, BotoCoreError
 from botocore.utils import S3RegionRedirectorv2
 
-CAP = 64 * 1024 * 1024
+CAP = 100 * 1024 * 1024
 CONTROL = 128 * 1024
 CHUNK = 1024 * 1024
 KEY = re.compile(r"objects/v1/([0-9a-f]{2})/([0-9a-f]{32})\Z", re.ASCII)

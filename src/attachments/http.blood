@@ -74,6 +74,7 @@ priv fn parse_range(raw:Option<str>)->board.attachments.RangeRequest fails {boar
     .From{start:number(left)?,end:if right=="" {.None} else {.Some(number(right)?)}}
 }
 priv fn filename(s:str)->str {
+    if std.text.trim(s).starts_with(".") {return "download"}
     let bytes:[u8]=s;let hex:[u8]="0123456789ABCDEF"
     let out=std.bytes.Bytes.with_capacity(bytes.len*3u64)
     for b in bytes {
@@ -107,7 +108,7 @@ priv fn send(who:board.attachments.Caller,rid:str,ws:str,id:str,access:board.att
     let result=try {board.attachments.download(who,rid,ws,id,range,access,deadline,cancelled)?} catch {
         board.attachments.Error.InvalidRange=>{
             let meta=board.attachments.metadata(who,rid,ws,id)?
-            let r=error(416u16,"invalid_range");r.headers.push("Content-Range: bytes */${meta.size}\r\n");return r
+            let r=error(416u16,"range_not_satisfiable");r.headers.push("Content-Range: bytes */${meta.size}\r\n");return r
         },
         _=>?,
     }
@@ -160,6 +161,7 @@ pub fn handle(via:Via,access:board.attachments.BlobAccess,req:http.Request,limit
             .Ticket{auth,master}=>moved(auth,master,access,req,limit,deadline,cancelled)?,
         }
     } catch {
+        board.attachments.Error.InvalidAttachment=>error(400u16,"invalid_attachment"),
         board.attachments.Error.InvalidRequest | board.auth.accounts.Error.InvalidInput | board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput=>error(400u16,"invalid_request"),
         board.attachments.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>error(404u16,"attachment_not_found"),
         board.attachments.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.agents.Error.Forbidden=>error(403u16,"forbidden"),

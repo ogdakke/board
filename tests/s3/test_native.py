@@ -53,14 +53,32 @@ class Lifecycle(h1.H1):
     def owner_session(self):self.cookies=self.owner_cookie.copy();self.csrf=self.owner_csrf
     def test_s3_binary_link_ranges_tombstone(self):
         data=bytes(reversed(range(256)))*257;a=self.upload(data)
-        self.assertEqual(self.download(a['id'])[0],data)
-        part,h=self.download(a['id'],'bytes=1-7');self.assertEqual(part,data[1:8]);self.assertIn(f'Content-Range: bytes 1-7/{len(data)}',h)
+        whole,h=self.download(a['id']);self.assertEqual(whole,data);self.assertIn('Accept-Ranges: bytes',h)
+        for range_,start,end in [('bytes=0-1',0,1),('bytes=5-',5,len(data)-1),('bytes=-3',len(data)-3,len(data)-1)]:
+            part,h=self.download(a['id'],range_)
+            self.assertEqual(part,data[start:end+1]);self.assertIn(f'Content-Range: bytes {start}-{end}/{len(data)}',h);self.assertIn(f'Content-Length: {end-start+1}',h)
+        past=self.raw(self.endpoint(a['id']),extra=f'Range: bytes={len(data)}-\r\n')
+        self.assertEqual(past['status'],416);self.assertEqual(json.loads(past['body'])['error']['code'],'range_not_satisfiable')
+        self.assertIn(f'Content-Range: bytes */{len(data)}',past['headers'])
         self.assertEqual(self.sql('SELECT status,checksum FROM attachments WHERE attachment_id=?',(a['id'],)),[('staged',hashlib.sha256(data).hexdigest())])
         post={'channel':'general','text':'','attachments':[a['id']],'id':'linked'}
         m=self.req(self.base+'/messages',post)['message'];self.assertEqual(m['attachments'],[a]);self.assertEqual(self.req(self.base+'/messages',post)['message']['id'],m['id'])
         self.assertEqual(self.sql('SELECT status,message_id FROM attachments WHERE attachment_id=?',(a['id'],)),[('attached',m['id'])])
         self.req(self.base+'/messages/'+m['id']+'/delete',{'revision':m['revision']});self.assertEqual(self.raw(self.endpoint(a['id']))['status'],404)
         self.assertEqual(self.sql('SELECT status,message_id FROM attachments WHERE attachment_id=?',(a['id'],)),[('orphan',None)])
+    def test_s3_task_root_carries_attachment(self):
+        data=b'conformance: task file';a=self.upload(data,name='task.txt',type='text/plain')
+        payload={'channel':'general','text':'task with file','attachments':[a['id']],'id':'task-with-file'}
+        t=self.req(self.base+'/tasks',payload)['task']
+        self.assertEqual(t['attachments'],[a]);self.assertEqual(t['task']['state'],'ready')
+        self.assertEqual(self.req(self.base+'/tasks',payload)['task']['id'],t['id'])
+        thread=self.req(self.base+'/messages/'+t['id'])['message']
+        self.assertEqual(thread['attachments'],[a]);self.assertEqual(self.download(a['id'])[0],data)
+        self.assertEqual(self.sql("SELECT status,message_id FROM attachments WHERE attachment_id=?",(a['id'],)),[('attached',t['id'])])
+        other=self.upload(b'other',channel='other')
+        self.assertEqual(self.raw(self.base+'/tasks',dict(payload,id='wrong-channel',attachments=[other['id']]))['status'],404)
+        self.assertEqual(self.sql("SELECT status,message_id FROM attachments WHERE attachment_id=?",(other['id'],)),[('staged',None)])
+        self.assertEqual(self.raw(self.base+'/tasks',dict(payload,attachments=[]))['status'],409)
     def test_s3_hidden_owner_and_rollback(self):
         a=self.upload(b'private');self.member();self.assertEqual(self.raw(self.endpoint(a['id']))['status'],404);self.owner_session()
         self.assertEqual(self.raw(self.base+'/messages',{'channel':'other','text':'rollback','attachments':[a['id']]} )['status'],404)
@@ -83,6 +101,9 @@ class Lifecycle(h1.H1):
             return self.call(method="POST",target=self.endpoint(),headers=headers,body_b64=base64.b64encode(data).decode())
         for h in [base+"X-Board-Filename: file\r\n",base+good+"X-Board-Channel: other\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: ..%2Fbad\r\n",base+good+"Content-Encoding: gzip\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: evil%0D%0Aheader\r\n"]:
             self.assertEqual(raw(h)["status"],400)
+        dot=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: .conformance\r\n")
+        self.assertEqual(dot["status"],400)
+        self.assertEqual(json.loads(dot["body"])["error"]["code"],"invalid_attachment")
         self.assertEqual(raw(base+good+"Authorization: Bearer synthetic\r\n")["status"],403)
         self.assertEqual(raw(base+good,b"x"*8388609)["status"],413)
         self.assertEqual(self.sql("SELECT count(*) FROM attachments"),[(0,)])

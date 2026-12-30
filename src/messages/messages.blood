@@ -114,7 +114,7 @@ priv fn attachment_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message)-
     let out:Vec<AttachmentView>=[]
     for a in rows {
         let size=a.size ?? fail Error.Corrupt
-        if size<0i64 || size>67108864i64 || a.channel_id!=m.channel_id || a.message_id!=.Some(m.message_id.clone()) || a.checksum.is_none() {fail Error.Corrupt}
+        if size<0i64 || size>104857600i64 || a.channel_id!=m.channel_id || a.message_id!=.Some(m.message_id.clone()) || a.checksum.is_none() {fail Error.Corrupt}
         out.push(AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})
     }
     out
@@ -190,6 +190,16 @@ priv fn attach_all(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,r
     let ctx=board.workspaces.browser_context(scope,p,rid)?
     let ch=board.db.sqlite.channel(scope,b.channel_id)? ?? fail Error.AttachmentNotFound
     link_staged(scope,ctx,board.workspaces.channel_target(scope,ctx,ch)?,b,message_id,ids)?
+}
+// The task creator has just inserted its root inside this same authorized
+// transaction. Use exactly the ordinary post attachment validations and CAS.
+pub fn attach_new_task_root(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,message_id:str,actor:board.auth.policy.ActorAttribution,ids:Vec<str>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if ids.len()==0u64 {return}
+    validate_attachments(ids)?
+    let m=find_message(scope,message_id)?
+    if m.deleted || m.root_id.is_some() || m.reply_to_id.is_some() || m.actor_id!=actor.actor_id || actor.actor_id!=p.actor_id {fail Error.InvalidRequest}
+    let b=PostBinding{channel_id:m.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:m.thread_id.clone(),actor:actor.clone()}
+    attach_all(scope,p,rid,b,message_id,ids)?
 }
 // Only the uploader may link, once, in the upload's own channel.
 priv fn link_staged(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,channel:board.auth.policy.Target,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {

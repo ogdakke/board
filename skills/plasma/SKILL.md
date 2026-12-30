@@ -76,7 +76,7 @@ Labels are key and value pairs anyone who may react can set, such as `status=pla
 
 ## Attach evidence
 
-1. Upload to the channel: `board client file upload report.pdf --channel general --type application/pdf`. The server sets the size limit, 25 MiB unless its operator changed it.
+1. Upload to the channel: `board client file upload report.pdf --channel general --type application/pdf`. The server sets the size limit, 100 MiB unless its operator changed it.
 2. Link it within 15 minutes: `board client reply --root ROOT --parent PARENT --text "Test report" --id KEY --attach '["ATTACHMENT_ID"]'`.
 3. Then complete the task.
 

@@ -131,15 +131,15 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
         "quota" | "concurrency" => {
             let next = board.storage.local.allocate_key()?
             let tested = false
-            let _ = board.storage.local.put_new(store, request(key, 67108864), 0,
+            let _ = board.storage.local.put_new(store, request(key, 104857600), 0,
                 { _want =>
-                    let result = try put_generated(store, next, 1, 67108864, .None, .None)
+                    let result = try put_generated(store, next, 1, 104857600, .None, .None)
                     if !(result is .Err(board.storage.local.Error.ResourceExhausted)) { .Err(.Corrupt) }
                     else { tested = true; .Ok(.Eof) }
                 }, { => false })?
             if !tested { fail .Corrupt }
             // Reservation is released after outer operation; a full-size reservation now succeeds.
-            let _ = put_generated(store, next, 1, 67108864, .None, .None)?
+            let _ = put_generated(store, next, 1, 104857600, .None, .None)?
             board.storage.local.delete(store, next, 0, { => false })?
         },
         "race" => {
@@ -179,8 +179,8 @@ pub fn main() -> u8 {
             let args = std.os.args()
             if args.len() < 2 { return 2 }
             let cfg = board.storage.local.Config {
-                root_path: args[0].clone(), max_bytes: 67108864,
-                staging_quota_bytes: if args[1] == "quota" { 67108864 } else { 134217728 },
+                root_path: args[0].clone(), max_bytes: 104857600,
+                staging_quota_bytes: if args[1] == "quota" { 104857600 } else { 209715200 },
                 max_concurrent: if args[1] == "concurrency" { 1 } else { 2 }, chunk_bytes: 1024, operation_timeout_seconds: 30,
             }
             let store = board.storage.local.open_store(move cfg)?

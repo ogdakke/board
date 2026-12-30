@@ -92,6 +92,21 @@ class NativeConfig(unittest.TestCase):
                 self.assertEqual(code,64)
                 self.assertIn("CLI_USAGE",err)
 
+    def test_file_cap_and_lower_operator_overrides(self):
+        for env,want in [
+            ({},104857600),
+            ({"BOARD_MAX_REQUEST_BYTES":"67108864"},67108864),
+            ({"BOARD_UPLOAD_STAGING_QUOTA_BYTES":"33554432"},33554432),
+            ({"BOARD_UPLOAD_MAX_BYTES":"26214400"},26214400),
+        ]:
+            with tempfile.TemporaryDirectory() as root:
+                code,out,err=self.run_config(root,env)
+                self.assertEqual(code,0,err)
+                self.assertIn(f"upload.max_bytes={want}\n",out)
+        for key in ("BOARD_UPLOAD_MAX_BYTES","BOARD_MAX_REQUEST_BYTES"):
+            with tempfile.TemporaryDirectory() as root:
+                self.assertEqual(self.run_config(root,{key:"104857601"})[0],78)
+
     def test_secret_files_real_descriptors(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root)
