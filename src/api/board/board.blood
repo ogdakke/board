@@ -8,8 +8,8 @@ pub struct Config {
 }
 
 priv enum Error { InvalidRequest, GrantLockout, GrantInvalid, GrantEmpty, GrantMissingPrincipal, GrantNotFound, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, NotTask, InvalidProfile, InvalidScope, Internal }
-priv enum Header { Missing, Invalid, Value{value:str} }
-priv fn header(req:http.Request,sought:str) -> Header {
+pub enum Header { Missing, Invalid, Value{value:str} }
+pub fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
     let at=req.head.headers.off.to_u64()
     let end=at+req.head.headers.len.to_u64()

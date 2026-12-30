@@ -144,6 +144,11 @@ priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys
 // a channel taken away is seen while a request is still being held.
 pub fn poll(c:Config,req:http.Request,from:Option<board.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
     if req.route_id==CLAIM_ROUTE {return poll_claim(c,req,over)}
+    // Caller handling (x-board-can, x-board-profile) is not on these routes yet, so
+    // a request that sends either is refused rather than answered wider than meant.
+    if req.route_id==EVENTS_ROUTE || req.route_id==INBOX_EVENTS_ROUTE {
+        if !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing) {return .Answer(err(403u16,"forbidden"))}
+    }
     try {poll_inner(c,req,from,over)?} catch {
         Error.InvalidRequest | board.messages.Error.InvalidRequest | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput=>.Answer(err(400u16,"invalid_request")),
         Error.InvalidCursor=>.Answer(err(400u16,"invalid_cursor")),
