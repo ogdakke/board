@@ -29,9 +29,13 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                             } catch {
                                 board.db.migrate.Error.InvalidPath => { std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?; return 78u8 },
                                 board.db.migrate.Error.AlreadyRunning => { std.sys.Stdio.write_err_bytes("migration: ALREADY_RUNNING\n")?; return 75u8 },
+                                board.db.migrate.Error.PendingAt { current: c, target: t } => { std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?; return 78u8 },
+                                board.db.migrate.Error.NewerAt { current: c, app: a } => { std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?; return 78u8 },
                                 board.db.migrate.Error.Pending => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
                                 board.db.migrate.Error.SchemaMismatch => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
                                 board.db.migrate.Error.CommitUnknown => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_COMMIT_UNKNOWN; verify before retry\n")?; return 75u8 },
+                                board.db.migrate.Error.Unavailable => { std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?; return 70u8 },
+                                board.db.migrate.Error.MigrationFailed => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?; return 70u8 },
                                 _ => { std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?; return 70u8 }
                             }
                             std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
@@ -47,8 +51,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                                 }
                             } catch {
                                 board.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?;return 78u8},
+                                board.db.migrate.Error.PendingAt { current: c, target: t }=>{std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?;return 78u8},
+                                board.db.migrate.Error.NewerAt { current: c, app: a }=>{std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?;return 78u8},
                                 board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?;return 78u8},
                                 board.db.migrate.Error.AlreadyRunning | board.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("migration: RETRY_OR_VERIFY\n")?;return 75u8},
+                                sql.Error.Connection | board.db.migrate.Error.Unavailable=>{std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?;return 70u8},
+                                board.db.migrate.Error.MigrationFailed=>{std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?;return 70u8},
                                 _=>{std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?;return 70u8}
                             }
                             std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?

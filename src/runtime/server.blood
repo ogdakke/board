@@ -493,7 +493,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
                 provide {sql.sqlite.Open(db_path,busy_ms:3000u64)} {let _=board.db.migrate.apply_sqlite(lock,if auto {.Auto} else {.Check})?}
                 true
             } catch {
-                board.db.migrate.Error.SchemaMismatch | board.db.migrate.Error.Pending=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.SchemaMismatch},
+                board.db.migrate.Error.SchemaMismatch | board.db.migrate.Error.Pending | board.db.migrate.Error.PendingAt { current: _, target: _ } | board.db.migrate.Error.NewerAt { current: _, app: _ }=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.SchemaMismatch},
                 board.db.migrate.Error.CommitUnknown=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.CommitUnknown},
                 board.db.migrate.Error.AlreadyRunning=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.AlreadyRunning},
                 _=>{board.db.migrate.release_sqlite(move lock);fail board.db.migrate.Error.Unavailable},
@@ -542,7 +542,7 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
     } catch {
         board.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("serve: CONFIG_INVALID\n")?;return 78u8},
         board.db.migrate.Error.InvalidPath=>{std.sys.Stdio.write_err_bytes("serve: CONFIG_INVALID\n")?;return 78u8},
-        board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("serve: SCHEMA_MISMATCH\n")?;return 78u8},
+        board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch | board.db.migrate.Error.PendingAt { current: _, target: _ } | board.db.migrate.Error.NewerAt { current: _, app: _ }=>{std.sys.Stdio.write_err_bytes("serve: SCHEMA_MISMATCH\n")?;return 78u8},
         board.db.migrate.Error.AlreadyRunning=>{std.sys.Stdio.write_err_bytes("serve: ALREADY_RUNNING\n")?;return 75u8},
         board.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("serve: MIGRATION_COMMIT_UNKNOWN\n")?;return 75u8},
         board.db.migrate.Error.Unavailable | board.db.migrate.Error.Busy=>{std.sys.Stdio.write_err_bytes("serve: DATABASE_UNAVAILABLE\n")?;return 70u8},

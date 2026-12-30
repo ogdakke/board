@@ -11,6 +11,10 @@ shareable extern service Native {
 pub enum Error {
     InvalidPath, AlreadyRunning, Pending, SchemaMismatch, MigrationFailed,
     Unavailable, Busy, CommitUnknown, Unsupported,
+    // Check mode: the database is at `current`, this build's newest is `target`.
+    PendingAt { current: i64, target: i64 },
+    // The database is at `current`, past what this build knows (`app`).
+    NewerAt { current: i64, app: i64 },
 }
 @derive(Copy, Eq, Show)
 pub enum Mode { Auto, Check }
@@ -24,6 +28,8 @@ pub fn error_code(e: Error) -> str {
         .InvalidPath => "CONFIG_INVALID",
         .AlreadyRunning => "ALREADY_RUNNING",
         .Pending => "SCHEMA_MISMATCH",
+        .PendingAt { current: _, target: _ } => "SCHEMA_MISMATCH",
+        .NewerAt { current: _, app: _ } => "SCHEMA_MISMATCH",
         .SchemaMismatch => "SCHEMA_MISMATCH",
         .MigrationFailed => "MIGRATION_FAILED",
         .Unavailable => "DEPENDENCY_UNAVAILABLE",
@@ -314,7 +320,8 @@ priv fn verify_history(id:u64,plan:Vec<Migration>) -> u64 needs { sql.Db,Native 
     if exists!=1 { fail Error.SchemaMismatch }
     let records=try { select<HistoryRow>(id,sql"SELECT version,substr(driver,1,32) AS driver,substr(checksum,1,65) AS checksum,applied_ms FROM schema_migrations ORDER BY version LIMIT 129")? } catch { _=>fail Error.SchemaMismatch }
     // A real v1 commit always writes its marker in the same transaction.
-    if records.len()==0u64 || records.len()>plan.len() { fail Error.SchemaMismatch }
+    if records.len()>plan.len() { fail Error.NewerAt { current: records.len().to_i64(), app: plan.len().to_i64() } }
+    if records.len()==0u64 { fail Error.SchemaMismatch }
     for i in 0u64..records.len() {
         let r=records[i]
         if r.version!=plan[i].version || r.driver!="sqlite" ||
@@ -346,7 +353,7 @@ priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> Result
     verify_connection(id,lock)?
     Observer.phase("verify history")
     let prefix=verify_history(id,plan)?
-    if mode==.Check && prefix!=plan.len() { fail Error.Pending }
+    if mode==.Check && prefix!=plan.len() { fail Error.PendingAt { current: prefix.to_i64(), target: plan.len().to_i64() } }
     for i in prefix..plan.len() {
         let m=plan[i]
         let n=0u64
@@ -381,6 +388,8 @@ pub fn apply_sqlite(lock:view SqliteLock,mode:Mode) -> ResultInfo needs { sql.Db
                         Error.InvalidPath => fail Error.InvalidPath,
             Error.AlreadyRunning => fail Error.AlreadyRunning,
             Error.Pending => fail Error.Pending,
+            Error.PendingAt { current: c, target: t } => fail Error.PendingAt { current: c, target: t },
+            Error.NewerAt { current: c, app: a } => fail Error.NewerAt { current: c, app: a },
             Error.SchemaMismatch => fail Error.SchemaMismatch,
             Error.MigrationFailed => fail Error.MigrationFailed,
             Error.Unavailable => fail Error.Unavailable,

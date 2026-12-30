@@ -191,7 +191,8 @@ priv fn pg_verify_history(id:u64,plan:Vec<Migration>) -> u64 needs {sql.Db,Nativ
     }
     if exists!=1 {fail Error.SchemaMismatch}
     let rr=try {pg_rows(id,"SELECT version,driver,left(checksum,65),applied_ms FROM public.schema_migrations ORDER BY version LIMIT 129",[])?} catch {_=>fail Error.SchemaMismatch}
-    if rr.items.len()==0u64 || rr.items.len()>plan.len() {fail Error.SchemaMismatch}
+    if rr.items.len()>plan.len() {fail Error.NewerAt {current:rr.items.len().to_i64(),app:plan.len().to_i64()}}
+    if rr.items.len()==0u64 {fail Error.SchemaMismatch}
     for i in 0u64..rr.items.len() {
         let r=rr.items[i]
         if r.vals.len()!=4u64 || pg_val<i64>(r.vals[0])?!=plan[i].version || pg_val<str>(r.vals[1])?!="postgres" || pg_val<str>(r.vals[2])?!=plan[i].checksum || pg_val<i64>(r.vals[3])?<0 {fail Error.SchemaMismatch}
@@ -211,7 +212,7 @@ priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native
     pg_verify_connection(id,mode==.Check)?
     Observer.phase("postgres history")
     let prefix=pg_verify_history(id,plan)?
-    if mode==.Check && prefix!=plan.len() {fail Error.Pending}
+    if mode==.Check && prefix!=plan.len() {fail Error.PendingAt {current:prefix.to_i64(),target:plan.len().to_i64()}}
     for i in prefix..plan.len() {
         let m=plan[i]
         let n=0u64
@@ -256,13 +257,12 @@ priv fn pg_gate(mode:Mode,plan:Vec<Migration>) -> (PostgresGuard,ResultInfo) nee
     }
     if !board.db.postgres.try_migration_lock(false)? {fail Error.AlreadyRunning}
     shared=true
-    let ready:Option<ResultInfo>=try {.Some(pg_run(.Check,plan)?)} catch {Error.Pending=>.None,e=>fail e}
+    let ready:Option<ResultInfo>=try {.Some(pg_run(.Check,plan)?)} catch {Error.PendingAt {current:c,target:t}=>{if mode==.Check {fail Error.PendingAt {current:c,target:t}};.None},e=>fail e}
     if ready is .Some(r) {
         if !pg_shared_present()? {fail Error.Unavailable}
         returned=true
         return (PostgresGuard {backend},r)
     }
-    if mode==.Check {fail Error.Pending}
     if !board.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
     shared=false
     if !board.db.postgres.try_migration_lock(true)? {fail Error.AlreadyRunning}
