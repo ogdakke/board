@@ -111,3 +111,25 @@ Exact joined base a6b73c5; B5 additive patch, capability and live fixture at ec9
 
 Reproduce with the built root binary and exact source revision:
     python tests/b5/live.py --binary /abs/plasma --revision <source-sha> --auth-venv /abs/a1-venv --pg-native /abs/postgresql18.7 --scratch /abs/disposable-test-dir
+
+## Combined source integration verification
+
+Exact integrated product source `9024e891c06f2feceae151c900e9cc827a1e9414`
+(with the metadata-only current proof gate at
+`360341e37496a0eddb47c1dff28a7d7dae999934`) includes the restored v6
+governance and task queue, v7 schema registry, v8 literal search and active
+after, CLI descriptor closure, and the independently verified task inbox-news
+source. Each native fixture staged these exact product modules and only
+substituted its test entry; no production data or F0 capture was accessed.
+
+- Actual signed browser API B5: SQLite 3/3 (5.397s), PostgreSQL 18.7
+  TLS/SCRAM 3/3 (8.856s).
+- Actual signed DCR/PKCE MCP TCP M2 focused search: SQLite 2/2 (15.298s),
+  PostgreSQL 18.7 TLS/SCRAM 2/2 (13.707s).
+- Both native source checks and dev codegen passed. Official SDK CLI
+  22/22, native catalog/guide contract 7/7, pure selected v8 readback
+  parser/marker controls 4/4, source ownership lint clean.
+
+These are selected actual product-route tests and authored pure controls,
+not a new F0 capture/replay verdict or all upstream cases. Subsequent
+source commits require their own appropriate verification.

@@ -445,6 +445,25 @@ def by_id(m):
         result[ident]=r
     return result
 
+# Current F14 projection format is selected by the immutable migration, not
+# by the presence of conveniently shaped rows. Historical adapter 1/2
+# evidence retains its original grammar and never substitutes for adapter 3.
+F14_V8_MARKERS = {
+    "sqlite":"cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de",
+    "postgres":"448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208",
+}
+F14_V8_FIELDS = {"message","channel","projectionFormat","textLower","updatedMs","mentionCount"}
+
+def check_f14_v8_snapshot(observation, backend):
+    require(backend in F14_V8_MARKERS,"unsupported V8 backend")
+    migrations=arr(observation.get("migrations"),"V8 migration observations")
+    require(all(type(row) is list and len(row)==3 and type(row[0]) is int and row[0]>0 and row[1]==backend and is_sha(row[2]) for row in migrations),"malformed V8 migration observations")
+    require([row for row in migrations if row[0]==8]==[[8,backend,F14_V8_MARKERS[backend]]],"current F14 snapshot lacks exact V8 migration marker")
+    rows=arr(observation.get("searchProjection"),"V8 projection rows")
+    for row in rows:
+        fields(row,F14_V8_FIELDS,"V8 projection row")
+        require(row["projectionFormat"]=="unicode17-ecmascript-literal-v1" and type(row["textLower"]) is str and is_nat(row["mentionCount"]) and is_nat(row["updatedMs"]),"invalid current F14 projection format")
+
 def trace_headers(trace,case,trust,contracts):
     require(0<trace.stat().st_size<=MAX_TRACE,"empty/oversized trace")
     invocations={};responses=set();completed=set();ancillary=set();counts={};seq=0
@@ -500,6 +519,8 @@ def trace_headers(trace,case,trust,contracts):
             else:
                 require(r["knowledge"] is None,"unexpected nonresponse knowledge")
                 require(bool(r["observation"]),"missing durable readback or nonoperation observation")
+                if kind=="durableReadback" and case["adapterVersion"]=="3":
+                    check_f14_v8_snapshot(r["observation"],case["backend"])
                 if kind=="barrier" and op in invocations and op not in responses:
                     # Historical and current capture protocols may attach an
                     # in-flight marker to an operation ID. It does not become
@@ -594,10 +615,10 @@ def check_capture(m,c,req,trust,contracts,products):
         related_names.add(ref["artifact"])
     marker=check_f14_runtime_relation(c,trust,products,related_names) if m.slot=="f14" else c["traceToolchain"]
     if c["client"]=="browser": require("browser-static" in related_names,"browser bundle provenance missing")
-    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback","f14.sqlite.browser.task-lifecycle","f14.postgres.browser.task-lifecycle","f14.sqlite.browser.uncertain-refresh","f14.postgres.browser.uncertain-refresh"} and c["adapterVersion"]=="2":
+    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback","f14.sqlite.browser.task-lifecycle","f14.postgres.browser.task-lifecycle","f14.sqlite.browser.uncertain-refresh","f14.postgres.browser.uncertain-refresh"} and c["adapterVersion"] in ("2","3"):
         require(related_names==({"browser-static","native-expiry-fixture-runtime"} if private_trust(trust) else {"browser-static"}),"selected browser static artifact reference mismatch")
         verify_browser_release_marker(marker,c["backend"],products["browser-static"][1],c["scenario"])
-    if c["client"]=="cli" and c["adapterVersion"]=="2":verify_cli_release_marker(c["traceToolchain"])
+    if c["client"]=="cli" and c["adapterVersion"] in ("2","3"):verify_cli_release_marker(c["traceToolchain"])
     trace=m.file(c["trace"],c["traceSha256"])
     return trace,trace_headers(trace,c,trust,contracts)
 

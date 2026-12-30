@@ -68,7 +68,8 @@ priv fn notification(s:board.db.sqlite.Scope,r:Reader,row:board.db.sqlite.InboxI
     t.owner_actor_id=.Some(row.actor_id.clone())
     t.object_id=.Some(row.item_id.clone())
     let _=board.workspaces.consume(r.ctx,op,t)?
-    let reasons=try {std.json.decode<Vec<str>>(row.reasons_json)?} catch {_=>fail Error.Corrupt}
+    let stored=try {std.json.decode<Vec<str>>(row.reasons_json)?} catch {_=>fail Error.Corrupt}
+    let reasons=try {board.interactions.inbox_reasons(stored,[])?} catch {_=>fail Error.Corrupt}
     // A snooze that has run out is over, and brought its item back then.
     let snoozed=row.snoozed_until_ms
     let at=row.at_ms
@@ -227,10 +228,12 @@ pub fn inbox_snooze(who:board.events.delivery.Access,rid:str,ws:str,id:str,until
         if row.snoozed_until_ms==until {return notification(s,r,row,"inbox.read_self")?}
         let next=row.clone()
         next.snoozed_until_ms=until
-        // Ended early, it is back on top. One that had already ended returned at its own time.
+        // Manual unsnooze is a reader action, not a passive arrival: do not
+        // reorder a live snoozed item. The existing due-time projection is
+        // materialized only for an already elapsed snooze, pending a durable
+        // wake transition in a future inbox storage revision.
         if until is .None {if row.snoozed_until_ms is .Some(old) {
-            let back=if old<now {old} else {now}
-            if back>next.at_ms {next.at_ms=back}
+            if old<=now && old>next.at_ms {next.at_ms=old}
         }}
         notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
     })?
@@ -249,9 +252,8 @@ pub fn inbox_add(who:board.events.delivery.Access,rid:str,ws:str,id:str)->Notifi
         let old=board.db.sqlite.inbox_item(s,r.actor,id)?
         if old is .Some(x) {if !board.db.sqlite.inbox_removed(x) {
             let current=notification(s,r,x,"inbox.read_self")?
-            let reasons=current.reasons.clone()
-            for reason in reasons {if reason=="added" {return current}}
-            reasons.push("added")
+            for reason in current.reasons {if reason=="added" {return current}}
+            let reasons=try {board.interactions.inbox_reasons(current.reasons,["added"])?} catch {_=>fail Error.Corrupt}
             let next=x.clone()
             next.reasons_json=std.json.encode(reasons)
             return notification(s,r,change_item(s,r,next)?,"inbox.read_self")?

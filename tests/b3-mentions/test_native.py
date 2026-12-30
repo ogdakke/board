@@ -82,13 +82,17 @@ class NativeMentions(fixture.NativeMessages):
         self.assert_ok(self.req("edit",owner,ws,id=first,text="No mention now",revision=2))
         self.assertEqual(self.sql("SELECT count(*) FROM mentions"),[(0,)])
         self.assertEqual(self.event_count(),4)
+        self.assert_ok(self.req("edit",owner,ws,id=first,text=f"Re-added {mention}",revision=3))
+        self.assertEqual(self.sql("SELECT message_id,actor_id FROM mentions"),[(first,member["actor"])])
+        self.assertEqual(self.sql("SELECT unread_count,version FROM inbox"),[(1,1)])
+        self.assertEqual(self.event_count(),5)
         # Existing delivered notification remains historical, a fresh reply
         # clears snooze and increments recipient's own thread inbox.
         self.sql("UPDATE inbox SET snoozed_until_ms=9223372036854775807 WHERE actor_id=?",(member["actor"],))
         reply=self.assert_ok(self.req("reply",owner,ws,id=first,text="Reply @bob"))["message_id"]
         self.assertEqual(self.msg(owner,ws,reply)["text"],f"Reply {mention}")
         self.assertEqual(self.sql("SELECT unread_count,snoozed_until_ms,version FROM inbox"),[(2,None,2)])
-        self.assertEqual(self.event_count(),6)
+        self.assertEqual(self.event_count(),7)
         self.assertEqual(self.sql("SELECT policy_ref FROM events WHERE kind='inbox.changed'"),[(member["actor"],),(member["actor"],)])
 
     def test_ambiguity_hidden_and_no_code_notifications(self):
