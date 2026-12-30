@@ -11,6 +11,7 @@ from board_grant_fixture import before_v6, after_v6
 from schema_fixture import after_v7, persisted_v7
 from search_fixture import before_v8,repaired_v7,after_v8
 from watch_schedule_fixture import after_v9
+from profile_fixture import after_v10
 
 binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 root.mkdir(mode=0o700)
@@ -224,24 +225,32 @@ with connect(v2) as db:
     after_v8(db,False)
     assert db.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
 old_history=history(v2)
-run("production-check",v2)
-run("production",v2,"ok 9 1")
+run("v9-check",v2)
+run("v9",v2,"ok 9 1")
 assert history(v2)==old_history+[(9,"sqlite","8d05b37b1523c46b9fca948f076aeacc706c69329631ebc62831f5eaaef87b4f")]
 run("v8-check",v2)
-run("production-check",v2,"ok 9 0")
+run("v9-check",v2,"ok 9 0")
 with connect(v2) as db:
     after_v8(db,False)
     for table in ("watch_registrations","watch_specs","watch_matches","scheduled_posts","scheduled_messages"):
         assert db.execute("SELECT COUNT(*) FROM "+table).fetchone()==(0,)
     after_v9(db,sqlite3.IntegrityError,False)
-    db.execute("DROP INDEX watch_pending_lane")
+old_history=history(v2)
+run("production-check",v2)
+run("production",v2,"ok 10 1")
+assert history(v2)==old_history+[(10,"sqlite","1216c7b9e6cffaa9a1e35686916fc3200a03c01b0a667a54706d01e0f5506af6")]
+run("v9-check",v2)
+run("production-check",v2,"ok 10 0")
+with connect(v2) as db:
+    after_v10(db,sqlite3.IntegrityError,False)
+    db.execute("DROP TABLE workspace_profiles")
 run("production-check",v2)
 run("production",v2)
-print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8→v9→v10 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
 fresh6=root/"fresh-v6.sqlite"
 run("production-check",fresh6)
-run("production",fresh6,"ok 9 9")
-run("production-check",fresh6,"ok 9 0")
+run("production",fresh6,"ok 10 10")
+run("production-check",fresh6,"ok 10 0")
 with connect(fresh6) as db:
     assert db.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)

@@ -24,6 +24,7 @@ pub struct ActorView {
 pub struct AuthorView {
     pub actor:str,
     pub principal:Option<str>,
+    pub profile_path:Option<str>,
     pub profile:ActorView,
 }
 
@@ -126,15 +127,16 @@ priv fn find_message(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Mess
     m
 }
 
-priv fn message_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+priv fn message_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else { fail Error.Corrupt }
     let t=board.workspaces.channel_target(scope,ctx,ch)?
     t.object_id=.Some(m.message_id.clone())
     t.owner_actor_id=.Some(m.actor_id.clone())
+    t.owner_identity=.Some(board.auth.profile.stored_identity(scope,m.actor_id)?)
     t
 }
 
-priv fn ref_of(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
+priv fn ref_of(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.db.sqlite.Error} {
     let t=message_target(scope,ctx,m)?
     board.auth.policy.ScopedReference {object_id:m.message_id.clone(),exists:true,visible:true,workspace_id:board.db.sqlite.workspace(scope),channel_id:t.channel_id.clone(),channel:t.channel}
 }
@@ -255,8 +257,7 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
-            let a=authorize_message(scope,p,request_id,m,"message.read")?
-            if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
+            if m.channel_id!=b.channel_id||m.actor_id!=b.actor.actor_id||m.root_id!=b.root_id||m.reply_to_id!=b.reply_to_id {fail Error.MessageNotFound}
             result
         },
         .Proceed(plan)=>{
@@ -275,10 +276,13 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
             }
             let resolved=board.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
             valid_text_inner(resolved.text,ids.len()>0u64)?
-            board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {
+            let ctx=board.workspaces.browser_context(scope,p,request_id)?
+            let ch=board.db.sqlite.channel(scope,b.channel_id)? ?? fail Error.Corrupt
+            let blind=!post_readable(ctx,board.workspaces.channel_target(scope,ctx,ch)?)
+            board.db.sqlite.insert_message_with_blind(scope,board.db.sqlite.NewMessage {
                 message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
                 actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone(),
-            })?
+            },blind)?
             attach_all(scope,p,request_id,b,id,ids)?
             if extra.labels.len()>0u64 {label_posted(scope,board.workspaces.browser_context(scope,p,request_id)?,message_target(scope,board.workspaces.browser_context(scope,p,request_id)?,find_message(scope,id)?)?,id,b.actor.actor_id,extra.labels)?}
             board.db.sqlite.put_search(scope,id)?
@@ -290,15 +294,32 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     }
 }
 
+// A read probe controls existence concealment. Both scope and channel grants
+// are evaluated by the same live policy. Supply a resolved object ID solely
+// for the message.read permit; it is never returned as evidence to the caller.
+priv fn post_readable(ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target)->bool {
+    let target=t.clone()
+    if target.object_id.is_none() {target.object_id=.Some("new-message")}
+    board.auth.policy.authorize(ctx,"message.read",target) is .Allowed(_)
+}
+priv fn authorize_own_change(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,t:board.auth.policy.Target,deleting:bool) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let .Some(p)=ctx.principal else {fail Error.Corrupt}
+    let author=t.owner_identity??fail Error.Corrupt
+    let caller=board.auth.policy.attributed_identity(ctx,p)?
+    let readable=post_readable(ctx,t)
+    let blind=board.db.sqlite.message_posted_blind(scope,m.message_id)?
+    // Missing current channel access, revoked grants and scopes cannot become
+    // write permission merely because a historical blind post was owned.
+    if !board.auth.profile.wrote_as(caller,author)||(!readable&&!blind) {
+        if readable {fail board.auth.policy.AuthError.Forbidden}
+        fail Error.MessageNotFound
+    }
+    board.workspaces.consume(ctx,if deleting {"message.delete_self"} else {"message.edit_self"},t)?
+}
 priv fn authorize_change(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,id:str,deleting:bool) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let m=find_message(scope,id)?
-    // Compare only exact verified actor, never the displayed author or user.
     let ctx=board.workspaces.browser_context(scope,p,request_id)?
-    let .Some(principal)=ctx.principal else {fail Error.Corrupt}
-    let op=if m.actor_id==principal.actor_id {
-        if deleting {"message.delete_self"} else {"message.edit_self"}
-    } else {"message.moderate"}
-    board.workspaces.consume(ctx,op,message_target(scope,ctx,m)?)?
+    authorize_own_change(scope,ctx,m,message_target(scope,ctx,m)?,deleting)?
 }
 
 priv fn revision_check(m:board.db.sqlite.Message,rev:Option<i64>) -> i64 fails {Error} {
@@ -388,7 +409,8 @@ priv fn reaction_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,bud
 priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
+    let identity=board.auth.profile.stored_identity(scope,m.actor_id)?
+    let author=AuthorView {actor:m.actor_id.clone(),principal:.Some(board.auth.profile.principal(identity)),profile_path:board.auth.profile.path(identity),profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
     MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 

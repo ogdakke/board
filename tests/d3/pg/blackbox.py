@@ -25,6 +25,7 @@ from board_grant_fixture import before_v6, after_v6
 from schema_fixture import after_v7, persisted_v7
 from search_fixture import before_v8,repaired_v7,after_v8
 from watch_schedule_fixture import after_v9
+from profile_fixture import after_v10
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -279,24 +280,32 @@ def suite(binary, cfg):
         after_v8(c,True)
         assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
     before=history(real)
-    invoke(real,"production-check")
-    invoke(real,"production","ok 9 1")
+    invoke(real,"v9-check")
+    invoke(real,"v9","ok 9 1")
     assert history(real)==before+[(9,"postgres","b4155451a644aa6161b557cd711a1aa671d10fb88e00ec5b8cde656605e50561")]
     invoke(real,"v8-check")
-    invoke(real,"production-check","ok 9 0")
+    invoke(real,"v9-check","ok 9 0")
     with connect(real) as c:
         after_v8(c,True)
         for table in ("watch_registrations","watch_specs","watch_matches","scheduled_posts","scheduled_messages"):
             assert c.execute("SELECT COUNT(*) FROM "+table).fetchone()==(0,)
         after_v9(c,psycopg.IntegrityError,True)
-        c.execute("DROP INDEX watch_pending_lane")
+    before=history(real)
+    invoke(real,"production-check")
+    invoke(real,"production","ok 10 1")
+    assert history(real)==before+[(10,"postgres","52afef1a15e9acfac19c4c003d020bc1a89f3576d9bd0058c5b63b7183f50ebd")]
+    invoke(real,"v9-check")
+    invoke(real,"production-check","ok 10 0")
+    with connect(real) as c:
+        after_v10(c,psycopg.IntegrityError,True)
+        c.execute("DROP TABLE workspace_profiles")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9→v10 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
     fresh="d3fresh6";create_db(fresh)
     invoke(fresh,"production-check")
-    invoke(fresh,"production","ok 9 9")
-    invoke(fresh,"production-check","ok 9 0")
+    invoke(fresh,"production","ok 10 10")
+    invoke(fresh,"production-check","ok 10 0")
     with connect(fresh) as c:
         assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 

@@ -101,7 +101,7 @@ priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
 
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.profile_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }

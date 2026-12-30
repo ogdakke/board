@@ -38,6 +38,7 @@ pub fn revalidate_mcp(c:Config,p:board.mcp.http.Verified,audience:str,methods:Ve
     let current=try {project(s,methods)?} catch {Error.InvalidRequest | Error.Forbidden | Error.Unavailable | Error.TransactionUnavailable | Error.CommitUnknown | Error.ResponseAdapterUnavailable=>return .Unavailable}
     if current.credential_ref!=p.credential_ref||current.access.principal_key!=p.access.principal_key {return .Invalid}
     if std.sys.Clock.now()>=deadline_ns {return .Unavailable}
+    current.profile=p.profile.clone()
     .Valid{principal:current}
 }
 // Only a trusted M2 invocation receives the credential reference here.
@@ -49,6 +50,7 @@ pub fn invocation_proof(c:Config,p:board.mcp.http.Verified,method:board.mcp.prot
     }
     let projection=try {project(s,[method.clone()])?} catch {Error.InvalidRequest | Error.Forbidden | Error.Unavailable | Error.TransactionUnavailable | Error.CommitUnknown | Error.ResponseAdapterUnavailable=>return .None}
     if projection.access.principal_key!=p.access.principal_key||projection.access.allowed_methods.len()!=1u64 {return .None}
+    s.proof=board.auth.agents.with_profile(s.proof,p.profile)
     .Some(s)
 }
 // A sealed file transfer names the credential that minted it. Its live grant,

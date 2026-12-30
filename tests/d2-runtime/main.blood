@@ -38,14 +38,14 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
         let id=sql.Db.begin(.Immediate)?
         let closed=false
         defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
-        for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration(),board.db.postgres.board_grants_migration(),board.db.postgres.schema_registry_migration(),board.db.searchnorm.migration(true)] { for s in batch {
+        for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration(),board.db.postgres.profile_migration(),board.db.postgres.board_grants_migration(),board.db.postgres.schema_registry_migration(),board.db.searchnorm.migration(true)] { for s in batch {
             let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
         } }
         sql.Db.commit(id)?
         closed=true
     } else {
         let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-            for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
+            for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.profile_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
             0
         })?
     }

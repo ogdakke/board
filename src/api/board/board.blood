@@ -304,7 +304,7 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.field("re",m.root_id)
     w.field("replyTo",m.reply_to_id)
     w.field_str("thread",m.thread_id)
-    w.key("by");w.begin_object();w.field_str("actor",m.author.actor);w.field("principal",m.author.principal);w.field_null("profile");w.end_object()
+    w.key("by");w.begin_object();w.field_str("actor",m.author.actor);w.field("principal",m.author.principal);w.field("profile",m.author.profile_path);w.end_object()
     w.field("author",m.author.profile)
     w.field_str("createdAt",timestamp(m.created_ms)?)
     w.key("editedAt")

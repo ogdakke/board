@@ -1,17 +1,5 @@
 namespace board.auth.profile
 
-// Avatars are decoration only. A conservative URL parser rejects malformed
-// or non-web URLs; the server does not resolve or fetch these addresses.
-pub fn validated_claim(raw:Option<str>)->Option<Claim> fails {Error} {
-    let claim=checked_claim(raw)?
-    if claim is .Some(c) {
-        if c.avatar is .Some(a) {
-            let u=try {std.url.parse(a)?} catch {_=>fail Error.InvalidHeader}
-            if u.host==""||u.userinfo!=""||(u.scheme!="https"&&(u.scheme!="http"||(u.host!="localhost"&&u.host!="127.0.0.1"))) {fail Error.InvalidHeader}
-        }
-    }
-    claim
-}
 pub struct BoundActor {pub actor:board.db.sqlite.Actor,pub identity:Identity}
 // Actual typed author facts from the explicit relation. Legacy root IDs may
 // contain arbitrary '+' characters; never decode them as profile separators.

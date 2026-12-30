@@ -33,6 +33,7 @@ pub struct VerifiedAccess {
     priv digest:str,
     priv owner_user_id:Option<str>,
     priv owner_human_actor_id:Option<str>,
+    priv profile:Option<board.auth.profile.Claim>=.None,
 }
 
 @derive(std.Json)
@@ -111,7 +112,7 @@ priv struct Recipient {
 }
 priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> Recipient needs {sql.Db} fails {Error,sql.Error} {
     let .Some(a)=board.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.NotFound}
-    if !a.active || a.user_id is .Some(_) {fail Error.RevokedCredential}
+    if !a.active || a.user_id is .Some(_) || board.db.sqlite.stored_profile(scope,actor_id)?.is_some() {fail Error.RevokedCredential}
     if a.kind=="agent" {
         let .Some(uid)=owner else {fail Error.InvalidCredential}
         if service is .Some(_) {fail Error.InvalidCredential}
@@ -331,6 +332,11 @@ priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> b
         principal:.Some(board.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
         credential:.Some(board.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),board_access:board.auth.governance.load(scope,"app",c.actor_id,true)?,allow_workspace_create:false}
     if board.auth.policy.revalidate(ctx) is .Some(e) {fail e}
+    if v.profile.is_some() {
+        if !ctx.board_access.admitted {fail Error.NotFound}
+        let a=board.auth.profile.bound_actor(scope,c.actor_id,v.profile)?
+        ctx.selected=.Some(board.auth.policy.SelectedActor{actor_id:a.actor.actor_id.clone(),identity:a.identity})
+    }
     ctx
 }
 
@@ -372,7 +378,7 @@ pub fn auth_locks(v:VerifiedAccess) -> board.db.sqlite.AuthLocks {
     if v.owner_human_actor_id is .Some(a) {actors.push(a.clone())}
     let users:Vec<str>=[]
     if v.owner_user_id is .Some(u) {users.push(u.clone())}
-    board.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users}
+    board.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users,profile_write:v.profile.is_some()}
 }
 pub fn revalidate(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     check_context(scope,v,rid)?
@@ -408,6 +414,14 @@ pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id
 // Verified capability is workspace-bound by A4/A5; this routing reference is
 // not an authority grant and is never supplied by MCP request arguments.
 pub fn verified_workspace(v:VerifiedAccess) -> str {v.workspace_id.clone()}
+// A transport may attach an already grammar-checked label to the verified
+// credential proof, never a caller ID. The actual row is bound at revalidate.
+pub fn with_profile(v:VerifiedAccess,profile:Option<board.auth.profile.Claim>)->VerifiedAccess {
+    let next=v.clone()
+    next.profile=profile.clone()
+    next
+}
+pub fn has_profile(v:VerifiedAccess)->bool {v.profile.is_some()}
 pub fn verified_actor(v:VerifiedAccess) -> str {v.actor_id.clone()}
 
 // C3 owner-facing management is a read-only projection of registered OAuth

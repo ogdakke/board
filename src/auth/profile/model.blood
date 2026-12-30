@@ -220,6 +220,7 @@ pub fn parse_header(raw:str)->Header fails {Error} {
     Header{name:name.value.clone(),avatar}
 }
 
+@derive(std.Eq)
 pub struct Claim {priv canonical:str,priv name:str,priv avatar:Option<str>}
 pub fn checked_claim(header:Option<str>)->Option<Claim> fails {Error} {
     let .Some(raw)=header else {return .None}
@@ -259,4 +260,17 @@ pub fn author_change(caller:Identity,author:Identity,exists:bool,readable:bool,w
         return if readable {.Forbidden} else {.NotFound}
     }
     if post {.Permit} else {.Forbidden}
+}
+
+// Avatars are decoration only. A conservative URL parser rejects malformed
+// or non-web URLs; the server does not resolve or fetch these addresses.
+pub fn validated_claim(raw:Option<str>)->Option<Claim> fails {Error} {
+    let claim=checked_claim(raw)?
+    if claim is .Some(c) {
+        if c.avatar is .Some(a) {
+            let u=try {std.url.parse(a)?} catch {_=>fail Error.InvalidHeader}
+            if u.host==""||u.userinfo!=""||(u.scheme!="https"&&(u.scheme!="http"||(u.host!="localhost"&&u.host!="127.0.0.1"))) {fail Error.InvalidHeader}
+        }
+    }
+    claim
 }

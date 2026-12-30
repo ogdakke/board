@@ -66,3 +66,7 @@ pub fn fixture_v7(lock:view SqliteLock,mode:Mode) -> ResultInfo needs {sql.Db,sq
 pub fn fixture_v8(lock:view SqliteLock,mode:Mode) -> ResultInfo needs {sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio} fails {sql.Error,Error} {
     provide {Diagnostic} {run_sqlite(lock,mode,sqlite_manifest_v8())?}
 }
+
+pub fn fixture_v9(lock:view SqliteLock,mode:Mode) -> ResultInfo needs {sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio} fails {sql.Error,Error} {
+    provide {Diagnostic} {run_sqlite(lock,mode,sqlite_manifest_v9())?}
+}

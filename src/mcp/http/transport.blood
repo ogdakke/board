@@ -68,6 +68,7 @@ pub fn Config.protected_metadata(c: Config) -> str { c.metadata_url.clone() }
 pub struct Verified {
     pub credential_ref: str,
     pub access: board.mcp.protocol.AccessView,
+    pub profile:Option<board.auth.profile.Claim>=.None,
 }
 pub enum Auth {
     Valid { principal: Verified },
@@ -385,7 +386,7 @@ priv fn preflight(req: http.Request, origin: str) -> http.Response {
        single(req,"access-control-request-method") != .Some("POST") { return plain_status(403u16,origin) }
     let wanted = single(req,"access-control-request-headers") ?? ""
     if wanted.is_empty() { return plain_status(403u16,origin) }
-    let allowed: Vec<str> = ["authorization","content-type","accept","mcp-protocol-version","mcp-method","mcp-name"]
+    let allowed: Vec<str> = ["authorization","content-type","accept","mcp-protocol-version","mcp-method","mcp-name","x-board-profile"]
     for part in wanted.split(",") {
         let found = false
         let key = std.text.trim(part)
@@ -395,7 +396,7 @@ priv fn preflight(req: http.Request, origin: str) -> http.Response {
         if !found { return plain_status(403u16,origin) }
     }
     plain_status(204u16,origin).with_header("Access-Control-Allow-Methods","POST")
-        .with_header("Access-Control-Allow-Headers","Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
+        .with_header("Access-Control-Allow-Headers","Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, X-Board-Profile")
         .with_header("Access-Control-Max-Age","600")
         .with_header("Vary","Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
 }
@@ -505,7 +506,7 @@ priv fn usable(p: Verified) -> bool {
     p.access.allowed_methods.len() <= 64u64
 }
 priv fn same_principal(a: Verified, b: Verified) -> bool {
-    usable(b) && a.credential_ref == b.credential_ref && a.access.principal_key == b.access.principal_key
+    usable(b) && a.credential_ref == b.credential_ref && a.access.principal_key == b.access.principal_key && a.profile==b.profile
 }
 priv fn permitted(p: Verified, method: str) -> bool {
     for name in p.access.allowed_methods { if method == name { return true } }
@@ -583,6 +584,12 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         _ => return .Reply(auth_error(c,origin,auth)),
     }
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
+    let profile=match headers(req,"x-board-profile") {
+        .Missing=>.None,
+        .Value{value}=>.Some(value.clone()),
+        .Invalid=>return .Reply(plain_status(400u16,origin)),
+    }
+    principal.profile=try {board.auth.profile.validated_claim(profile)?} catch {_=>return .Reply(plain_status(400u16,origin))}
     let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
     if !bounded_nesting(raw) { return .Reply(parse_failure(c,origin)) }
     let parsed = board.mcp.protocol.decode(raw)

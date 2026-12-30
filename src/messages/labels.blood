@@ -78,10 +78,10 @@ priv fn label_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Ve
     out
 }
 // Labels a new post starts with. message.created covers them.
-priv fn label_posted(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target,id:str,actor:str,set:Vec<LabelView>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn label_posted(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target,id:str,actor:str,set:Vec<LabelView>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
     for l in set {
         let own=t.clone()
-        own.object_id=.Some(id.clone());own.owner_actor_id=.Some(actor.clone());own.label_kind=.Some(label_kind(l.key)?)
+        own.object_id=.Some(id.clone());own.owner_actor_id=.Some(actor.clone());own.owner_identity=.Some(board.auth.profile.stored_identity(scope,actor)?);own.label_kind=.Some(label_kind(l.key)?)
         let _=board.workspaces.consume(ctx,"label.write",own)?
         let _=board.db.sqlite.set_label(scope,id,l.key,l.value)?
     }
@@ -106,7 +106,7 @@ pub fn write_labels(who:board.events.delivery.Access,rid:str,ws:str,id:str,w:Lab
     let event_id=board.auth.trust.new_token()?
     board.db.sqlite.write_authorized(ws,reader_locks(who),|s:board.db.sqlite.Scope| -> bool {
         let r=reader(s,who,rid)?
-        let m=visible_message(s,r,id)?
+        let m=find_message(s,id)?
         let t=own_target(s,r,m)?
         let actor=""
         for kind in kinds {
@@ -136,7 +136,10 @@ pub fn label_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,w:Label
     let changed=write_labels(.Delegated(v.clone()),rid,board.auth.agents.verified_workspace(v),id,w)?
     board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedChange {
         let r=reader(s,.Delegated(v.clone()),rid)?
-        let _=visible_message(s,r,id)?
+        let m=find_message(s,id)?
+        let t=own_target(s,r,m)?
+        t.label_kind=.Some(board.auth.policy.LabelKind.Ordinary)
+        let _=board.workspaces.consume(r.ctx,"label.write",t)?
         delegated_change(s,id,changed)?
     })?
 }

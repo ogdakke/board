@@ -8,6 +8,8 @@ trap 'rm -rf -- "$out"' EXIT
 mkdir -p "$out/src/mcp/http" "$out/src/mcp/protocol"
 test -f "$root/src/mcp/protocol/protocol.blood"
 cp "$root/src/mcp/protocol/protocol.blood" "$out/src/mcp/protocol/"
+mkdir -p "$out/src/auth/profile"
+cp "$root/src/auth/profile/model.blood" "$out/src/auth/profile/"
 cp "$root/src/mcp/http/transport.blood" "$out/src/mcp/http/"
 cp "$here/probe.blood" "$out/src/main.blood"
 cp "$here/package.blood" "$here/package.lock" "$out/"

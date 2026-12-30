@@ -48,6 +48,10 @@ pub struct Grant {
     pub expires_at: i64, pub revoked: bool,
 }
 
+// Verified selection is attribution only. The principal and credential below
+// remain the authenticated root for OAuth, membership, grants and ACLs.
+pub struct SelectedActor {pub actor_id:str,pub identity:board.auth.profile.Identity}
+
 pub struct AuthContext {
     // False means verifier or authoritative state could not be read, not anonymous.
     pub available: bool,
@@ -63,6 +67,7 @@ pub struct AuthContext {
     pub service: Option<ServiceIdentity>,
     pub grant: Option<Grant>,
     pub board_access: BoardAccess,
+    pub selected:Option<SelectedActor>=.None,
     pub allow_workspace_create: bool,
 }
 
@@ -128,6 +133,7 @@ pub struct Target {
     pub exists: bool,
     pub visible: bool,
     pub owner_actor_id: Option<str>,
+    pub owner_identity:Option<board.auth.profile.Identity>=.None,
     pub owner_user_id: Option<str>,
     pub references: Vec<ScopedReference>,
     pub membership_change: Option<MembershipChange>,
@@ -169,7 +175,7 @@ pub fn request_binding(ctx: AuthContext, operation: str,target: Target) -> Optio
     }
     .Some(PermitBinding {
         transaction_id:ctx.transaction_id.clone(),request_id:ctx.request_id.clone(),
-        actor_id:p.actor_id.clone(),operation:operation.clone(),workspace_id:target.workspace_id.clone(),
+        actor_id:attributed_actor(ctx,p),operation:operation.clone(),workspace_id:target.workspace_id.clone(),
         channel_id:target.channel_id.clone(),object_id:target.object_id.clone(),references:refs,
     })
 }
@@ -396,9 +402,26 @@ fn rule(op: str) -> Option<Rule> {
         _ => .None,
     }
 }
+pub fn attributed_actor(ctx:AuthContext,p:Principal)->str {
+    if ctx.selected is .Some(a) {return a.actor_id.clone()}
+    p.actor_id.clone()
+}
+pub fn attributed_identity(ctx:AuthContext,p:Principal)->board.auth.profile.Identity fails {AuthError} {
+    if ctx.selected is .Some(a) {return a.identity.clone()}
+    try {board.auth.profile.identity(p.actor_id,.None)?} catch {_=>fail AuthError.InvalidCredential}
+}
+fn author_owns(ctx:AuthContext,p:Principal,t:Target)->bool {
+    if t.owner_identity is .Some(author) {
+        let caller=try {attributed_identity(ctx,p)?} catch {_=>return false}
+        return board.auth.profile.wrote_as(caller,author)
+    }
+    // Synthetic pure-policy fixtures may supply an exact opaque author only.
+    // A caller claims no subtree from an identifier in isolation.
+    has_opt(t.owner_actor_id,attributed_actor(ctx,p))
+}
 fn exact_self(op: str) -> bool {
     match op {
-        "message.edit_self" | "message.delete_self" | "inbox.read_self" | "inbox.update_self" |
+        "inbox.read_self" | "inbox.update_self" |
         "attachment.upload" | "attachment.delete_self" | "session.revoke_self" => true,
         _ => false,
     }
@@ -533,7 +556,8 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
     true
 }
 fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> Option<AuthError> {
-    if exact_self(op) && !has_opt(t.owner_actor_id,p.actor_id) { return .Some(.Forbidden) }
+    if exact_self(op) && !has_opt(t.owner_actor_id,attributed_actor(ctx,p)) { return .Some(.Forbidden) }
+    if (op=="message.edit_self"||op=="message.delete_self")&&!author_owns(ctx,p,t) {return .Some(.Forbidden)}
     if op == "workspace.create" && !ctx.allow_workspace_create { return .Some(.Forbidden) }
     if op == "session.revoke_self" {
         if ctx.transport != Transport.Browser || !has_opt(t.session_credential_id,p.credential_id) {
@@ -561,9 +585,7 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
         let .Some(label) = t.label_kind else { return .Some(.Forbidden) }
         if label == LabelKind.SystemOwned { return .Some(.Forbidden) }
         if label == LabelKind.AuthorOnly {
-            let own = has_opt(t.owner_actor_id,p.actor_id) && scope_permitted(ctx,p,"message:write")
-            let moderator = p.kind == PrincipalKind.Human && rank >= 3u8 && scope_permitted(ctx,p,"workspace:manage")
-            if !own && !moderator { return .Some(.Forbidden) }
+            if !author_owns(ctx,p,t) { return .Some(.Forbidden) }
         }
     }
     if is_task_management(op) {
@@ -574,7 +596,7 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     if is_lease_work(op) {
         let .Some(task) = t.task else { return .Some(.Forbidden) }
         if op == "task.claim" {
-            if task.assigned_actor_id is .Some(actor) { if actor != p.actor_id { return .Some(.Forbidden) } }
+            if task.assigned_actor_id is .Some(actor) { if actor != attributed_actor(ctx,p) { return .Some(.Forbidden) } }
             if task.state == "ready" && task.lease.is_none() { return .None }
             if task.state == "claimed" {
                 if task.lease is .Some(old) { if ctx.now >= old.until { return .None } }
@@ -583,7 +605,7 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
         }
         if task.state != "claimed" { return .Some(.Conflict) }
         let .Some(l) = task.lease else { return .Some(.Conflict) }
-        if l.actor_id != p.actor_id { return .Some(.Forbidden) }
+        if l.actor_id != attributed_actor(ctx,p) { return .Some(.Forbidden) }
         if !l.proof_verified || l.epoch < 1i64 { return .Some(.Conflict) }
         // Internal denial-sealing operation has deliberately disjoint time
         // preconditions from all work permits; it cannot authorize work.
@@ -614,13 +636,16 @@ fn make_permit(ctx: AuthContext,p: Principal,t: Target,op: str,event_read: Optio
     let .Some(binding) = request_binding(ctx,op,t) else { return .Denied(.AuthRequired) }
     .Allowed(Permit {
         binding:binding,event_read_operation:event_read.clone(),
-        actor:ActorAttribution { actor_id:p.actor_id.clone(),kind:p.kind,
+        actor:ActorAttribution { actor_id:attributed_actor(ctx,p),kind:p.kind,
             on_behalf_of_user_id:p.on_behalf_of_user_id.clone(),credential_id:p.credential_id.clone(),grant_id:p.grant_id.clone() },
     })
 }
 pub fn authorize(ctx: AuthContext, operation: str, target: Target) -> Decision {
     if revalidate(ctx) is .Some(e) { return .Denied(e) }
     let .Some(p) = ctx.principal else { return .Denied(.AuthRequired) }
+    if ctx.selected is .Some(a) {
+        if a.actor_id==""||board.auth.profile.principal(a.identity)!=p.actor_id||board.auth.profile.path(a.identity).is_none() {return .Denied(.InvalidCredential)}
+    }
     if check_rule(ctx,p,target,operation) is .Some(e) { return .Denied(e) }
     make_permit(ctx,p,target,operation,.None)
 }
