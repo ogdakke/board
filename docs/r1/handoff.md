@@ -43,7 +43,7 @@ real environment/argv raw bytes to distinguish missing vs invalid UTF-8;
 needs `std.sys.Fs` and `std.sys.Env`. `LoadResult.Valid(ValidatedConfig)`
 holds the command, typed mode/migration settings, canonical data directory
 and SQLite/Postgres enum. Serve/check also populate optional ServerConfig,
-StorageConfig, GoogleConfig and UploadConfig. Migration-only config skips all
+StorageConfig, OidcConfig and UploadConfig. Migration-only config skips all
 server/auth/blob construction and reads only required DB secrets. Provider
 constructors must consume the typed enum, not reread environment or defaults.
 

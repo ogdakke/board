@@ -451,8 +451,8 @@ def create_fixture_provider(args, root):
         return result.stdout
     (google/"provider.py").write_bytes(source_file("src/auth/google/helper.py"))
     fixture=source_file("tests/a2/helper_fixture.py").decode()
-    old='        if (method, url) == ("GET", h.JWKS) and self.key is not None:\n            return {"keys": [self.key.as_dict(private=False)]}'
-    new='        if (method, url) == ("GET", h.JWKS):\n            if self.key is not None:\n                return {"keys": [self.key.as_dict(private=False)]}\n            return {"keys": [json.loads((root / "ready-jwk.json").read_text())]}'
+    old='        if (method, url) == ("GET", self.jwks) and self.key is not None:\n            return {"keys": [self.key.as_dict(private=False)]}'
+    new='        if (method, url) == ("GET", self.jwks):\n            if self.key is not None:\n                return {"keys": [self.key.as_dict(private=False)]}\n            return {"keys": [json.loads((root / "ready-jwk.json").read_text())]}'
     if fixture.count(old)!=1:
         raise RuntimeError("A2 signed fixture transport shape changed; review adapter")
     (google/"helper.py").write_text(fixture.replace(old,new))

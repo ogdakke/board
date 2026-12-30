@@ -39,6 +39,10 @@ pub fn fixture_v2(lock:view SqliteLock,mode:Mode) -> ResultInfo needs {sql.Db,sq
     provide {Diagnostic} {run_sqlite(lock,mode,sqlite_manifest_v2())?}
 }
 
+pub fn fixture_v3(lock:view SqliteLock,mode:Mode) -> ResultInfo needs {sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio} fails {sql.Error,Error} {
+    provide {Diagnostic} {run_sqlite(lock,mode,sqlite_manifest_v3())?}
+}
+
 pub fn fixture_v2_pause(lock:view SqliteLock) -> ResultInfo needs {sql.Db,sql.sqlite.Sqlite,Native,std.sys.Stdio} fails {sql.Error,Error} {
     provide {Paused} {run_sqlite(lock,.Auto,sqlite_manifest_v2())?}
 }

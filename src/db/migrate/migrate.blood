@@ -94,7 +94,7 @@ priv fn sqlite_manifest_v2() -> Vec<Migration> {
     })
     plan
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v3() -> Vec<Migration> {
     let plan=sqlite_manifest_v2()
     plan.push(Migration {
         version: 3,
@@ -108,6 +108,23 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn sqlite_manifest_v4() -> Vec<Migration> {
+    let plan=sqlite_manifest_v3()
+    plan.push(Migration {
+        version: 4,
+        checksum: "d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c",
+        catalog_hash: "5140ee3d6d932dd3fc329a0c9c04a8068e108675ea41bd56a4a90117c0d79806",
+        statements:[
+            "CREATE TABLE external_identities_v4(issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(user_id), provider TEXT NOT NULL CHECK(length(provider) BETWEEN 1 AND 40), PRIMARY KEY(issuer,subject))",
+            "INSERT INTO external_identities_v4(issuer,subject,user_id,provider) SELECT issuer,subject,user_id,provider FROM external_identities",
+            "DROP TABLE external_identities",
+            "ALTER TABLE external_identities_v4 RENAME TO external_identities",
+        ],
+    })
+    plan
+}
+priv fn sqlite_manifest() -> Vec<Migration> { sqlite_manifest_v4() }
+
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
     let out: [u8;32] = [0;32]
     if Native.sha256(data,mut out)!=0 { fail .Unavailable }

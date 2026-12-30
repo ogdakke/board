@@ -69,7 +69,7 @@ priv fn run(ws:str,token:str,audience:str,key:str)->u8 needs {sql.Db,std.sys.Std
 }
 pub fn serve(config:board.runtime.config.ValidatedConfig)->u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
-    let g=config.google ?? return 78u8
+    let g=config.oidc ?? return 78u8
     let local=config.local ?? return 78u8
     let audience="${s.public_url}/mcp-stdio"
     let token=std.Redacted.expose(local.credential).to_owned()

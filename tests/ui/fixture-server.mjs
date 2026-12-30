@@ -32,7 +32,7 @@ export async function makeFixture(){
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
     recorded.push({path:pathname,method:req.method,query:u.search});
-    if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",signInUrl:"/fixture/sign-in",csrf:"fixture-only-csrf"}))}
+    if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",providers:[{id:"google",issuer:"https://accounts.google.com",signInUrl:"/fixture/sign-in"}],signInUrl:"/fixture/sign-in",csrf:"fixture-only-csrf"}))}
     if(pathname==="/fixture/sign-in"){
       if(req.method!=="POST"||req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
       let b="";for await(const chunk of req)b+=chunk;let data;try{data=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}

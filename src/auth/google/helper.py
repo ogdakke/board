@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private one-request Google OIDC verifier. Never expose this protocol via HTTP.
+"""Private one-request OIDC verifier. Never expose this protocol via HTTP.
 
 This process authenticates provider identities only. Board's A2 account service
 must persist and atomically consume attempts before requesting finish.
@@ -18,7 +18,7 @@ import ssl
 import sys
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit, urlunsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -173,20 +173,45 @@ def canonical_origin(origin, local_development):
     return normalized
 
 
+def issuer_url(raw):
+    string(raw, 2048)
+    u = urlsplit(raw)
+    origin = canonical_origin(urlunsplit((u.scheme, u.netloc, "", "", "")), False)
+    if (u.query or u.fragment or "%" in raw or "\\" in raw or raw.endswith("/")
+            or any(p in (".", "..") for p in u.path.split("/")) or raw != origin + u.path):
+        deny()
+    return raw
+
+
 @dataclass(frozen=True, repr=False)
 class Config:
     client_id: str
     client_secret: str
     origin: str
     session_key: bytes
+    provider_id: str = "google"
+    issuer: str = ISSUER
 
     @property
     def redirect_uri(self):
-        return self.origin + CALLBACK
+        return self.origin + f"/auth/{self.provider_id}/callback"
 
     @classmethod
     def load(cls, raw):
+        if not isinstance(raw, dict):
+            deny()
+        raw = dict(raw)
+        provider = raw.pop("provider", None)
         obj(raw, ("clientId", "clientSecret", "publicOrigin", "localDevelopment", "sessionKey"))
+        provider_id, issuer = "google", ISSUER
+        if provider is not None:
+            obj(provider, ("id", "issuer"))
+            provider_id = string(provider["id"], 40)
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", provider_id):
+                deny()
+            issuer = issuer_url(provider["issuer"])
+            if (provider_id == "google") != (issuer == ISSUER):
+                deny()
         client_id = string(raw["clientId"], 1024)
         client_secret = string(raw["clientSecret"], 65536)
         origin = canonical_origin(raw["publicOrigin"], raw["localDevelopment"])
@@ -197,8 +222,9 @@ class Config:
         from cryptography.hazmat.primitives.kdf.hkdf import HKDF
         from cryptography.hazmat.primitives import hashes
         key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
-                   info=b"board/auth/google/attempt/v1").derive(raw_key)
-        return cls(client_id, client_secret, origin, key)
+                   info=(b"board/auth/google/attempt/v1" if provider_id == "google" else
+                         b"board/auth/oidc/attempt/v1\0" + encoded([provider_id, issuer]))).derive(raw_key)
+        return cls(client_id, client_secret, origin, key, provider_id, issuer)
 
 
 class TLSAdapter(HTTPAdapter):
@@ -220,16 +246,22 @@ class TLSAdapter(HTTPAdapter):
         return host, kwargs
 
 
-class GoogleTransport:
+class OIDCTransport:
     """Fixed destinations, independent CA/hostname/TLS floor, no proxy/redirects."""
-    def request(self, method, url, data=None):
-        if (method, url) not in (("GET", DISCOVERY), ("GET", JWKS), ("POST", TOKEN)):
+    def __init__(self, discovery=DISCOVERY):
+        self.allowed = {("GET", discovery)}
+
+    def configure(self, metadata):
+        self.allowed.update({("GET", metadata["jwks_uri"]), ("POST", metadata["token_endpoint"])})
+
+    def request(self, method, url, data=None, basic=None):
+        if (method, url) not in self.allowed or basic is not None and method != "POST":
             deny("AUTH_UNAVAILABLE")
         try:
             with requests.Session() as session:
                 session.trust_env = False
                 session.mount("https://", TLSAdapter(max_retries=0))
-                with session.request(method, url, data=data, timeout=(3, 5), stream=True,
+                with session.request(method, url, data=data, auth=basic, timeout=(3, 5), stream=True,
                                      verify=requests.certs.where(), allow_redirects=False,
                                      headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as reply:
                     if 300 <= reply.status_code < 400:
@@ -237,7 +269,7 @@ class GoogleTransport:
                     if reply.status_code != 200:
                         # One rejected authorization code is a credential failure;
                         # rate-limit or infrastructure failure is retryable only by new login.
-                        if url == TOKEN and reply.status_code in (400, 401):
+                        if method == "POST" and reply.status_code in (400, 401):
                             deny("INVALID_CREDENTIAL")
                         deny("AUTH_UNAVAILABLE")
                     if reply.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
@@ -258,24 +290,54 @@ class GoogleTransport:
 class Provider:
     def __init__(self, config, transport=None, clock=time.time):
         self.config = config
-        self.transport = transport if transport is not None else GoogleTransport()
+        self.discovery_url = config.issuer + "/.well-known/openid-configuration"
+        self.transport = transport if transport is not None else OIDCTransport(self.discovery_url)
+        self.metadata = None
         self.clock = clock
         self.keys = None
 
     def discovery(self):
-        data = self.transport.request("GET", DISCOVERY)
-        if (not isinstance(data, dict) or data.get("issuer") != ISSUER
-                or data.get("authorization_endpoint") != AUTHORIZE
-                or data.get("token_endpoint") != TOKEN or data.get("jwks_uri") != JWKS
-                or "RS256" not in data.get("id_token_signing_alg_values_supported", [])
-                or "S256" not in data.get("code_challenge_methods_supported", [])):
+        data = self.transport.request("GET", self.discovery_url)
+        if (not isinstance(data, dict) or data.get("issuer") != self.config.issuer
+                or not isinstance(data.get("id_token_signing_alg_values_supported"), list)
+                or "RS256" not in data["id_token_signing_alg_values_supported"]
+                or not isinstance(data.get("code_challenge_methods_supported"), list)
+                or "S256" not in data["code_challenge_methods_supported"]):
             deny("AUTH_UNAVAILABLE")
+        # No URL from a browser or token is ever fetched. Only this configured
+        # issuer's HTTPS origin may supply generic endpoints; Google has a fixed
+        # split-origin preset. No redirects, ambient proxies, or arbitrary hosts.
+        expected = {"authorization_endpoint": AUTHORIZE, "token_endpoint": TOKEN, "jwks_uri": JWKS}
+        for field, google_url in expected.items():
+            value = data.get(field)
+            if self.config.issuer == ISSUER:
+                if value != google_url: deny("AUTH_UNAVAILABLE")
+            else:
+                try:
+                    string(value, 2048)
+                    u = urlsplit(value)
+                    if (u.scheme != "https" or u.netloc != urlsplit(self.config.issuer).netloc
+                            or u.fragment or u.query or not u.path.startswith("/")
+                            or "%" in value or "\\" in value or any(p in (".", "..") for p in u.path.split("/"))):
+                        deny("AUTH_UNAVAILABLE")
+                except (ValueError, AuthFailure):
+                    deny("AUTH_UNAVAILABLE")
+        methods = data.get("token_endpoint_auth_methods_supported", ["client_secret_basic"])
+        if not isinstance(methods, list) or not any(m in methods for m in ("client_secret_basic","client_secret_post")):
+            deny("AUTH_UNAVAILABLE")
+        # Google's pinned preset historically uses client_secret_post. Generic
+        # OIDC discovery defaults to client_secret_basic when methods are omitted.
+        self.use_post = ("client_secret_post" in methods if self.config.issuer != ISSUER
+                         else "token_endpoint_auth_methods_supported" not in data or "client_secret_post" in methods)
+        if isinstance(self.transport, OIDCTransport):
+            self.transport.configure(data)
+        self.metadata = data
         return data
 
     def trusted_keys(self, refresh=False):
         if self.keys is not None and not refresh:
             return self.keys
-        data = self.transport.request("GET", JWKS)
+        data = self.transport.request("GET", (self.metadata or self.discovery())["jwks_uri"])
         keys = data.get("keys") if isinstance(data, dict) else None
         if not isinstance(keys, list) or not 1 <= len(keys) <= 32:
             deny("AUTH_UNAVAILABLE")
@@ -335,8 +397,8 @@ class Provider:
         attempt = dict(meta, pkceVerifierEncrypted=b64(iv + ciphertext))
         with OAuth2Session(self.config.client_id, scope=SCOPES, redirect_uri=self.config.redirect_uri,
                            state=state, code_challenge_method="S256") as session:
-            url, generated_state = session.create_authorization_url(AUTHORIZE, state=state, nonce=nonce,
-                                                                   code_verifier=verifier, access_type="online")
+            url, generated_state = session.create_authorization_url(self.metadata["authorization_endpoint"], state=state, nonce=nonce,
+                                                                   code_verifier=verifier, **({"access_type": "online"} if self.config.issuer == ISSUER else {}))
         if not matches(generated_state, state):
             deny("AUTH_UNAVAILABLE")
         return {"authorizationUrl": url, "attempt": attempt}
@@ -405,11 +467,14 @@ class Provider:
         self.discovery()
         # Explicit OAuth2 token request body, confidential client_secret_post; this
         # avoids Authlib's unbounded response decoding. PKCE and redirect are exact.
-        token = self.transport.request("POST", TOKEN, {
-            "grant_type": "authorization_code", "client_id": self.config.client_id,
-            "client_secret": self.config.client_secret, "code": code,
-            "code_verifier": material["verifier"], "redirect_uri": self.config.redirect_uri,
-        })
+        form = {"grant_type": "authorization_code", "code": code,
+                "code_verifier": material["verifier"], "redirect_uri": self.config.redirect_uri}
+        if self.use_post:
+            form.update(client_id=self.config.client_id, client_secret=self.config.client_secret)
+            token = self.transport.request("POST", self.metadata["token_endpoint"], form)
+        else:
+            basic = (quote_plus(self.config.client_id), quote_plus(self.config.client_secret))
+            token = self.transport.request("POST", self.metadata["token_endpoint"], form, basic=basic)
         if not isinstance(token, dict):
             deny("AUTH_UNAVAILABLE")
         raw = string(token.get("id_token"), MAX_TOKEN, "INVALID_CREDENTIAL")
@@ -438,7 +503,7 @@ class Provider:
             parsed = jwt.decode(raw, imported, algorithms=["RS256"])
             claims = parsed.claims
             issuer = claims.get("iss")
-            if issuer not in ISSUERS:
+            if issuer != self.config.issuer and not (self.config.issuer == ISSUER and issuer in ISSUERS):
                 deny("INVALID_CREDENTIAL")
             subject = string(claims.get("sub"), 255, "INVALID_CREDENTIAL")
             audience = claims.get("aud")
@@ -470,7 +535,7 @@ class Provider:
             # Authlib validates dates, audience, issuer, nonce, azp and optional at_hash.
             # Only bounded future iat tolerance; expiry and nbf enforced separately above.
             oidc.validate(now=now, leeway=60)
-            result = {"issuer": ISSUER, "subject": subject, "verifiedEmail": None, "displayName": None}
+            result = {"issuer": self.config.issuer, "subject": subject, "verifiedEmail": None, "displayName": None}
             if claims.get("email_verified") is True and isinstance(claims.get("email"), str):
                 result["verifiedEmail"] = string(claims["email"], 320, "INVALID_CREDENTIAL")
             if isinstance(claims.get("name"), str) and claims["name"]:

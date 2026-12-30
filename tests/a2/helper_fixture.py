@@ -17,18 +17,23 @@ class Wire:
     def __init__(self, request):
         self.request_data = request
         self.key = None
-    def request(self, method, url, data=None):
-        if (method, url) == ("GET", h.DISCOVERY):
-            return {"issuer": h.ISSUER, "authorization_endpoint": h.AUTHORIZE,
-                    "token_endpoint": h.TOKEN, "jwks_uri": h.JWKS,
+        self.issuer = h.Config.load(request["config"]).issuer
+        google = self.issuer == h.ISSUER
+        self.authorize = h.AUTHORIZE if google else self.issuer+"/authorize"
+        self.token = h.TOKEN if google else self.issuer+"/token"
+        self.jwks = h.JWKS if google else self.issuer+"/keys"
+    def request(self, method, url, data=None, basic=None):
+        if (method, url) == ("GET", self.issuer+"/.well-known/openid-configuration"):
+            return {"issuer": self.issuer, "authorization_endpoint": self.authorize,
+                    "token_endpoint": self.token, "jwks_uri": self.jwks,
                     "id_token_signing_alg_values_supported": ["RS256"],
                     "code_challenge_methods_supported": ["S256"]}
-        if (method, url) == ("POST", h.TOKEN):
+        if (method, url) == ("POST", self.token):
             args = self.request_data["arguments"]
             provider = h.Provider(h.Config.load(self.request_data["config"]), self)
             material = provider._validate_attempt(args["attempt"], args["returnedState"], args["browserBinding"])
             code = data["code"]
-            identities = {"owner": ("owner-sub", "owner@example.invalid"),
+            identities = {"wrong-issuer": ("owner-sub", "owner@example.invalid"), "owner": ("owner-sub", "owner@example.invalid"),
                           "other-owner-email": ("other-sub", "owner@example.invalid"),
                           "member": ("member-sub", "member@example.invalid"),
                           "intruder": ("intruder-sub", "intruder@example.invalid"),
@@ -42,13 +47,13 @@ class Wire:
                 f.write("exchange\n")
             self.key = RSAKey.generate_key(2048, parameters={"kid": "test-key"})
             now = int(time.time())
-            claims = {"iss": h.ISSUER, "sub": subject,
+            claims = {"iss": h.ISSUER if code=="wrong-issuer" else self.issuer, "sub": subject,
                       "aud": self.request_data["config"]["clientId"], "iat": now,
                       "exp": now + 600, "nonce": material["nonce"],
                       "email": email, "email_verified": True, "name": subject}
             signed = jwt.encode({"alg": "RS256", "kid": self.key.kid}, claims, self.key)
             return {"id_token": signed, "access_token": "fixture-only", "token_type": "Bearer"}
-        if (method, url) == ("GET", h.JWKS) and self.key is not None:
+        if (method, url) == ("GET", self.jwks) and self.key is not None:
             return {"keys": [self.key.as_dict(private=False)]}
         raise AssertionError("unexpected network operation")
 

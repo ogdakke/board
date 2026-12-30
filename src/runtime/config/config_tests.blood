@@ -35,7 +35,7 @@ test "migrate contains only DB-related runtime values and may omit Google" {
         std.sys.Fs.make_dir_all("/work")?
         let r = load(["migrate"],Vec.new(),"/work")
         let .Valid(c) = r else { assert false; return }
-        assert c.command == Command.Migrate && c.google.is_none() && c.server.is_none() && c.storage.is_none() && c.uploads.is_none()
+        assert c.command == Command.Migrate && c.oidc.is_none() && c.server.is_none() && c.storage.is_none() && c.uploads.is_none()
         assert c.database is DatabaseConfig.Sqlite { .. }
     }
 }

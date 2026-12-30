@@ -3,27 +3,32 @@ namespace board.runtime.server
 // Operator-selected, immutable provider tree. Production uses a non-root
 // service and root-owned package; the only local development exception is a
 // literal HTTP loopback origin validated by R1. Never select from a request.
-priv fn admin_config(server:board.runtime.config.ServerConfig, google:board.runtime.config.GoogleConfig)
+priv fn admin_config(server:board.runtime.config.ServerConfig, oidc:board.runtime.config.OidcConfig)
     -> board.api.admin.Config needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
     let local=std.text.starts_with(server.public_url,"http://127.0.0.1:")
     let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
-    let python="${google.provider_root}/google/venv/bin/python"
-    let helper="${google.provider_root}/google/helper.py"
-    board.auth.trust.verify_package_tree("${google.provider_root}/google",mode)?
+    let python="${oidc.provider_root}/google/venv/bin/python"
+    let helper="${oidc.provider_root}/google/helper.py"
+    board.auth.trust.verify_package_tree("${oidc.provider_root}/google",mode)?
     board.auth.trust.verify_installation(python,helper,mode)?
+    let providers:Vec<board.auth.google.Config>=Vec.new()
+    for client in oidc.clients.view_of() {
+        providers.push(board.auth.google.Config {
+            provider:.Some(board.auth.google.Provider {id:client.id.clone(),issuer:client.issuer.clone()}),
+            client_id:client.client_id.clone(),client_secret:std.Redacted.expose(client.client_secret).to_owned(),
+            public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(oidc.session_key).to_owned(),
+        })
+    }
     board.api.admin.Config {
         installation:board.auth.google.Installation {python,helper},
-        google:board.auth.google.Config {
-            client_id:google.client_id.clone(),client_secret:std.Redacted.expose(google.client_secret).to_owned(),
-            public_origin:server.public_url.clone(),local_development:local,session_key:std.Redacted.expose(google.session_key).to_owned(),
-        },
+        google:providers[0].clone(),providers:providers.clone(),
         operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment"],
     }
 }
 
 // Only explicit operator opt-in, immutable provider package, own-origin
 // issuer/resource and reviewed native A5/M4 worker adapters.
-priv fn mcp_config(admin:board.api.admin.Config,s:board.runtime.config.ServerConfig,g:board.runtime.config.GoogleConfig)
+priv fn mcp_config(admin:board.api.admin.Config,s:board.runtime.config.ServerConfig,g:board.runtime.config.OidcConfig)
     -> Option<board.mcp.http.WorkerConfig> needs {board.auth.trust.Native,std.sys.Process}
     fails {board.auth.trust.Error,board.mcp.http.InvalidSettings,board.auth.mcp.Error} {
     if !g.mcp_enabled {return .None}
@@ -273,8 +278,8 @@ priv fn open_blob(config:board.runtime.config.ValidatedConfig,local:bool)->BlobO
             })?)
         },
         .S3 {endpoint,r#region,bucket,addressing,prefix,access_key_id,secret_access_key,session_token}=>{
-            let google=config.google ?? fail board.storage.s3.Error.Unsupported
-            let root="${google.provider_root}/s3"
+            let oidc=config.oidc ?? fail board.storage.s3.Error.Unsupported
+            let root="${oidc.provider_root}/s3"
             let install=board.storage.s3.Installation {python:"${root}/venv/bin/python",helper:"${root}/helper.py"}
             let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
             board.auth.trust.verify_package_tree(root,mode)?
@@ -308,12 +313,12 @@ priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.pos
         match db {
             .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                 board.db.sqlite.configure()?
-                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f'))",[])?==3i64
+                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c'))",[])?==4i64
             },
             .Pg {config,flag}=>{
                 if flag.get()!=1u64 {return false}
                 provide {board.db.postgres.Open(config)} {
-                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720'))",[])?==3i64 && flag.get()==1u64
+                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0'))",[])?==4i64 && flag.get()==1u64
                 }
             },
         }
@@ -454,13 +459,13 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
 pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
-    let google=config.google ?? return 78u8
+    let oidc=config.oidc ?? return 78u8
     let limits=board.runtime.limits.for_server(s) ?? return 78u8
-    let admin=try {admin_config(s,google)?} catch {
+    let admin=try {admin_config(s,oidc)?} catch {
         _=>{std.sys.Stdio.write_err_bytes("serve: PROVIDER_INSTALLATION_UNAVAILABLE\n")?;return 70u8}
     }
-    let mcp=try {mcp_config(admin,s,google)?} catch {_=>{std.sys.Stdio.write_err_bytes("serve: MCP_PROVIDER_UNAVAILABLE\n")?;return 70u8}}
-    let api=board.api.board.Config {admin,cursor_key:std.Redacted.expose(google.cursor_key).to_owned()}
+    let mcp=try {mcp_config(admin,s,oidc)?} catch {_=>{std.sys.Stdio.write_err_bytes("serve: MCP_PROVIDER_UNAVAILABLE\n")?;return 70u8}}
+    let api=board.api.board.Config {admin,cursor_key:std.Redacted.expose(oidc.cursor_key).to_owned()}
     let result:Option<u8>=try {
         let c=board.runtime.http.Control.new(limits)?
         defer c.release()
@@ -472,9 +477,9 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
 }
 pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
-    let google=config.google ?? return 78u8
+    let oidc=config.oidc ?? return 78u8
     let proof=try {
-        let admin=admin_config(s,google)?
+        let admin=admin_config(s,oidc)?
         match config.database {
             .Sqlite {path}=>{
                 let lock=board.db.migrate.acquire_sqlite(path,false)?
@@ -505,12 +510,12 @@ pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.s
 // A verified existing schema/guard is required, never auto-migrate here.
 pub fn mcp_operator(config:board.runtime.config.ValidatedConfig,provision:bool) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
-    let google=config.google ?? return 78u8
-    if provision && !google.mcp_enabled {std.sys.Stdio.write_err_bytes("mcp-client: MCP_DISABLED\n")?;return 78u8}
+    let oidc=config.oidc ?? return 78u8
+    if provision && !oidc.mcp_enabled {std.sys.Stdio.write_err_bytes("mcp-client: MCP_DISABLED\n")?;return 78u8}
     let code=try {
         if provision {
-            let admin=admin_config(s,google)?
-            let _=mcp_config(admin,s,google)?
+            let admin=admin_config(s,oidc)?
+            let _=mcp_config(admin,s,oidc)?
         }
         match config.database {
             .Sqlite {path}=>{

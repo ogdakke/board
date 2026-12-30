@@ -365,18 +365,20 @@ priv fn consume(installation:board.auth.google.Installation,config:board.auth.go
     board.auth.google.ConsumptionProof { attempt_id:prep.attempt_id.clone(),state_digest:prep.state_digest.clone(),browser_binding_digest:prep.browser_binding_digest.clone(),intent:prep.intent.clone(),initiating_user_id:prep.initiating_user_id.clone(),expires_at:prep.expires_at,consumed_at:(consumed/1000).to_u64() }
 }
 
-priv fn canonical_identity(id:board.auth.google.Identity) -> board.auth.google.Identity fails {Error} {
+priv fn canonical_identity(config:board.auth.google.Config,id:board.auth.google.Identity) -> board.auth.google.Identity fails {Error} {
     // A1 already signature-verified and canonicalizes Google aliases. Never
     // accept this type from a user-controlled request body.
-    if id.issuer!="https://accounts.google.com" || id.subject.len==0u64 || id.subject.len>256u64 { fail Error.InvalidCredential }
+    let provider=config.provider ?? board.auth.google.legacy_provider()
+    if id.issuer!=provider.issuer || id.subject.len==0u64 || id.subject.len>256u64 { fail Error.InvalidCredential }
     id.clone()
 }
 
-priv fn new_user(g:board.db.sqlite.GlobalScope,id:board.auth.google.Identity,ids:AccountIds) -> str needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn new_user(config:board.auth.google.Config,g:board.db.sqlite.GlobalScope,id:board.auth.google.Identity,ids:AccountIds) -> str needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let provider=config.provider ?? board.auth.google.legacy_provider()
     let display=id.display_name ?? "Board member"
     board.db.sqlite.global_insert_user(g,ids.user_id,display)?
     board.db.sqlite.global_insert_actor(g,board.db.sqlite.Actor { actor_id:ids.actor_id.clone(),kind:"human",user_id:.Some(ids.user_id.clone()),handle:ids.actor_id.clone(),display_name:display.clone(),avatar:.None,active:true })?
-    board.db.sqlite.link_identity(g,board.db.sqlite.Identity { issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:ids.user_id.clone(),provider:"google" })?
+    board.db.sqlite.link_identity(g,board.db.sqlite.Identity { issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:ids.user_id.clone(),provider:provider.id.clone() })?
     ids.user_id.clone()
 }
 
@@ -390,7 +392,7 @@ priv fn active_actor(g:board.db.sqlite.GlobalScope,uid:str) -> str needs {sql.Db
 priv fn known_sign_in(config:board.auth.google.Config,id:board.auth.google.Identity,t:SessionTokens) -> IssuedSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> IssuedSession {
         let .Some(existing)=board.db.sqlite.identity(g,id.issuer,id.subject)? else { fail Error.Forbidden }
-        if existing.provider!="google" { fail Error.InvalidCredential }
+        // Issuer and subject identify the account. The instance-local alias is display/routing metadata only.
         let actor=active_actor(g,existing.user_id)?
         issue(g,config,existing.user_id,actor,t)?
     })?
@@ -418,7 +420,7 @@ priv fn invited_sign_in(config:board.auth.google.Config,id:board.auth.google.Ide
                     let _=active_actor(g,existing.user_id)?
                     existing.user_id.clone()
                 },
-                .None => new_user(g,id,ids)?,
+                .None => new_user(config,g,id,ids)?,
             }
         })?
         if board.db.sqlite.membership(scope,uid)? is .Some(_) { fail Error.Conflict }
@@ -436,7 +438,7 @@ priv fn bootstrap_sign_in(config:board.auth.google.Config,id:board.auth.google.I
         if !board.db.sqlite.consume_bootstrap_enrollment(scope,proof_digest)? { fail Error.Forbidden }
         let uid=board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> str {
             if board.db.sqlite.identity(g,id.issuer,id.subject)? is .Some(_) { fail Error.Conflict }
-            new_user(g,id,ids)?
+            new_user(config,g,id,ids)?
         })?
         board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership {membership_id:ids.membership_id.clone(),user_id:uid.clone(),role:"owner",active:true})?
         board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> IssuedSession {
@@ -450,7 +452,8 @@ priv fn linked_sign_in(config:board.auth.google.Config,id:board.auth.google.Iden
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> IssuedSession {
         let p=checked_link(g,row,audience,link_hash)?
         if board.db.sqlite.identity(g,id.issuer,id.subject)? is .Some(_) { fail Error.Conflict }
-        board.db.sqlite.link_identity(g,board.db.sqlite.Identity {issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:p.user_id.clone(),provider:"google"})?
+        let provider=config.provider ?? board.auth.google.legacy_provider()
+        board.db.sqlite.link_identity(g,board.db.sqlite.Identity {issuer:id.issuer.clone(),subject:id.subject.clone(),user_id:p.user_id.clone(),provider:provider.id.clone()})?
         // Rotate the exact authenticating session after privilege/elevation.
         if !board.db.sqlite.revoke_global_credential(g,p.credential_id,p.actor_id)? { fail Error.RevokedCredential }
         issue(g,config,p.user_id,p.actor_id,t)?
@@ -472,7 +475,7 @@ pub fn finish_login(installation:board.auth.google.Installation,config:board.aut
     let proof=consume(installation,config,row,state,binding,link_hash)?
     let a=provider_attempt(row)?
     let verified=try {board.auth.google.exchange_and_verify(installation,config,a,state,binding,authorization_code,proof)?} catch {e=>fail google_error(e)}
-    let id=canonical_identity(verified)?
+    let id=canonical_identity(config,verified)?
     let tokens=session_tokens(installation,config)?
     if row.intent=="link" { return linked_sign_in(config,id,row,link_hash,tokens)? }
     if row.intent!="signIn" { fail Error.LoginReplay }

@@ -27,3 +27,24 @@ The shared release gate is still open; do not treat development fixture success 
 The optional web client uses **React 19**, shadcn/ui and selected Pierre libraries (including tested prereleases). C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Plasma service serves the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
 
 The Board OAuth client is separate from any agent's Google Cloud administration OAuth client. The callback will be the configured public HTTPS origin plus `/auth/google/callback` (only explicit C7 loopback development may be HTTP); login requests basic OIDC identity scopes only. Do not register a guessed production origin or commit credentials.
+
+### Sign-in providers
+
+The existing Google settings and `/auth/google/callback` keep working.
+To configure additional OIDC providers, mount a mode-0600 file and set
+`BOARD_OIDC_PROVIDERS_FILE` to its path. Put a single-line JSON array in it:
+
+```json
+[{"id":"staff","issuer":"https://id.example.org/realms/plasma","clientId":"plasma","clientSecret":"<from your identity provider>"}]
+```
+
+Register the exact callback `<public-origin>/auth/staff/callback` with that
+provider. The Google settings are optional if the registry supplies a provider.
+Each provider needs a distinct, stable ID and issuer. The issuer must serve HTTPS
+OpenID discovery with same-origin authorization, token and JWKS endpoints,
+RS256 ID tokens, S256 PKCE and confidential-client basic or POST authentication.
+OAuth-only providers without OpenID Connect are not supported.
+The Google preset permits its documented split endpoints. The server, not the
+browser, selects and validates discovery destinations. Users select the provider
+on sign-in or during MCP authorization. The account key is the verified
+`(issuer, subject)`; equal emails do not merge identities or grant access.

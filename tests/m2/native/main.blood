@@ -337,7 +337,7 @@ priv fn native_listener(input:Input,installation:board.auth.google.Installation,
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
     let c=board.mcp.http.WorkerConfig.new(board.mcp.http.WorkerConfig{
         transport:board.mcp.http.Config.new(board.mcp.http.Settings{public_origin:mc.origin.clone(),trusted_origins:["https://agent.example.test"]})?,
-        auth:board.api.mcp_auth.Config{admin:board.api.admin.Config{installation:installation.clone(),google:input.config.clone(),operations:[]},
+        auth:board.api.mcp_auth.Config{admin:board.api.admin.Config{providers:[input.config.clone()],installation:installation.clone(),google:input.config.clone(),operations:[]},
             installation:board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()},
             oauth:mc,review_key:(input.cursor_key??"").clone()},
         cursor_key:(input.cursor_key??"").clone(),

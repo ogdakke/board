@@ -82,14 +82,14 @@ pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.
     provide {std.sys.Host,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,board.db.migrate.Native,Initial} {
         let args=std.os.args();if args.len()!=4u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(16777216u64)?.view_of())?
-        let conf=board.api.admin.Config{google:input.config.clone(),installation:board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","channelMessages","post","message","delete","upload","attachment"]}
+        let conf=board.api.admin.Config{providers:[input.config.clone()],google:input.config.clone(),installation:board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","channelMessages","post","message","delete","upload","attachment"]}
         let out:Output=match input.pg.clone() {
             .Some(pg)=>{
                 let c=board.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
                 provide {board.db.postgres.Open(c)} {
                     let (guard,version)=board.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
                     defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
-                    if version.current_version!=3 {fail board.db.migrate.Error.SchemaMismatch}
+                    if version.current_version!=4 {fail board.db.migrate.Error.SchemaMismatch}
                     board.db.migrate.verify_postgres_guard(guard)?
                     dispatch(input,conf,args[3].clone())?
                 }

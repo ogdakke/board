@@ -114,7 +114,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
     let c=input.config
     let mcp=board.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
     let mc=board.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
-    let ac=board.api.mcp_auth.Config{admin:board.api.admin.Config{installation:installation.clone(),google:c.clone(),operations:[]},installation:mcp.clone(),oauth:mc.clone(),review_key:(input.cursor_key??"").clone()}
+    let ac=board.api.mcp_auth.Config{admin:board.api.admin.Config{providers:[c.clone()],installation:installation.clone(),google:c.clone(),operations:[]},installation:mcp.clone(),oauth:mc.clone(),review_key:(input.cursor_key??"").clone()}
     match input.action {
         "http"|"http_enrollment_commit_loss"=>{
             // Disposable fixture ONLY: real failure at commit after grant and

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual listener and built static web app, never real Google or production."""
+import json
 import os
 import pathlib
 import secrets
@@ -33,8 +34,11 @@ with tempfile.TemporaryDirectory(dir=scratch,prefix="plasma-browser-provider-") 
         "BOARD_GOOGLE_CLIENT_ID":"perf-fixture.apps.googleusercontent.com","BOARD_GOOGLE_CLIENT_SECRET":secrets.token_urlsafe(32),
         "BOARD_AUTH_SESSION_KEY":secrets.token_urlsafe(32),"BOARD_AUTH_CURSOR_KEY":secrets.token_urlsafe(32),
         "BOARD_MIGRATIONS":"auto","BOARD_REQUEST_TIMEOUT_SECONDS":"30","BLOOD_WORKERS":"8"}
+    from oidc_accounts import verify_identities, ISSUER
+    env["BOARD_OIDC_PROVIDERS"]=json.dumps([{"id":"staff","issuer":ISSUER,"clientId":"staff-fixture","clientSecret":secrets.token_urlsafe(32)}])
     bench.operator(binary,"migrate",root,env,60)
     proof=bench.operator(binary,"bootstrap-owner",root,env,60)
     with bench.process([binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
         subprocess.run(["node",str(repo/"tests/coordinator/live-ui-wire.mjs"),origin],input=proof,timeout=120,check=True)
+        verify_identities(bench.Browser,port)
     assert proc.returncode==0

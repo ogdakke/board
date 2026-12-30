@@ -3,7 +3,15 @@ namespace board.auth.google
 // Server-only typed IPC. These types contain secrets or trusted proof and MUST
 // never be accepted directly as an HTTP request or serialized into its response.
 @derive(std.Json)
+pub struct Provider { pub id:str, pub issuer:str }
+
+pub fn legacy_provider() -> Provider {
+    Provider {id:"google",issuer:"https://accounts.google.com"}
+}
+
+@derive(std.Json)
 pub struct Config {
+    pub provider:Option<Provider>,
     @std.Json(rename: "clientId") client_id: str,
     @std.Json(rename: "clientSecret") client_secret: str,
     @std.Json(rename: "publicOrigin") public_origin: str,

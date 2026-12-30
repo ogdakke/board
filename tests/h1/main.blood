@@ -29,7 +29,7 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlit
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
-        let conf=board.api.admin.Config {google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"]}
+        let conf=board.api.admin.Config {providers:[input.config.clone()],google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"]}
         let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
             board.db.sqlite.configure()?
             match input.action {

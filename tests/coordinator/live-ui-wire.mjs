@@ -30,6 +30,10 @@ try {
  await p.goto(origin+"/board/sign-in");
  await p.getByRole("heading",{name:"Welcome to Plasma."}).waitFor();
  await shot(p,"01-sign-in");
+ assert.deepEqual(await p.getByLabel("Identity provider").locator("option").allTextContents(),["google","staff"]);
+ await p.getByLabel("Identity provider").selectOption("staff");
+ await p.getByRole("button",{name:"Continue with Staff"}).waitFor();
+ await p.getByLabel("Identity provider").selectOption("google");
  await p.getByLabel("Sign-in method").selectOption("bootstrap");
  await p.getByLabel("One-time setup token").fill(token);
  await p.getByRole("button",{name:"Continue with Google"}).click();

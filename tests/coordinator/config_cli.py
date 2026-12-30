@@ -21,9 +21,22 @@ with tempfile.TemporaryDirectory() as root:
         assert not (Path(root)/"data").exists(), "configuration unexpectedly mutated state"
         return text
     assert "sqlite" in run(["check-config"], 0).lower()
+    oidc={"id":"staff","issuer":"https://idp.example.invalid/realms/staff","clientId":"local-test","clientSecret":"fixture-oidc-secret"}
+    only={k:v for k,v in base.items() if not k.startswith("BOARD_GOOGLE_")}
+    def oidc_config(entries, expected, base_env):
+        payload=json.dumps(entries,separators=(",",":"))
+        result=run(["check-config"],expected,{**base_env,"BOARD_OIDC_PROVIDERS":payload})
+        assert oidc["clientSecret"] not in result and payload not in result
+        return result
+    assert "auth=oidc" in oidc_config([oidc],0,only)
+    assert "auth=oidc" in oidc_config([oidc],0,base)
+    for bad in ([oidc,oidc],[dict(oidc,issuer="http://idp.invalid")],
+                [dict(oidc,id="../google")],[dict(oidc,id="google")],
+                [oidc,dict(oidc,id="duplicate-issuer")]):
+        oidc_config(bad,78,base)
     assert "PROVIDER_INSTALLATION_UNAVAILABLE" in run(["serve"], 70)
     # Real migration is tested separately; config validation must not create data.
     run(["migrate"], 78, {"BOARD_MIGRATIONS":"check"})
     run(["check-config"], 78, {})
     run(["invalid-command"], 64)
-print("root CLI: 5/5 check-config and fail-closed gates passed")
+print("root CLI: check-config and fail-closed gates passed")

@@ -4,7 +4,8 @@
 export type Actor = { id: string; name: string; kind: "person" | "agent" | "service" }
 export type MentionActor={id:string;name:string;handle:string;kind:"person"|"agent"}
 export type Workspace = { id:string; name:string; apiBase:string; operations:string[] }
-export type Session = { state:"signedOut"; signInUrl?:string;csrf?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
+export type IdentityProvider={id:string;issuer:string;signInUrl:string}
+export type Session = { state:"signedOut"; providers?:IdentityProvider[]; signInUrl?:string;csrf?:string } | {state:"signedIn";actor:Actor;workspaces:Workspace[];csrf?:string;signOutUrl?:string}
 export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
 export type Task = {state:TaskState;epoch:number;owner?:string;for?:string|null;needs:string[];claim?:{actor:string;until:string}|null;reason?:string|null;result?:string|null;blocked?:unknown}
 export type Attachment = {id:string;name:string;type:string;size:number}
@@ -41,7 +42,15 @@ export function localPath(value:unknown, base = false):string {
 function parseSession(x:unknown):Session {
   if (!obj(x)) return bad()
   if (x.csrf!==undefined && (!nonempty(x.csrf) || x.csrf.length>4096 || /[\r\n]/.test(String(x.csrf)))) return bad()
-  if (x.state === "signedOut") return {state:"signedOut",signInUrl:x.signInUrl===undefined?undefined:localPath(x.signInUrl),csrf:x.csrf as string|undefined}
+  if (x.state === "signedOut") {
+    const providers=x.providers===undefined?[]:Array.isArray(x.providers)?x.providers.map((p:unknown)=>{
+      if(!obj(p)||typeof p.id!=="string"||!/^[a-z][a-z0-9-]{0,39}$/.test(p.id)||!nonempty(p.issuer))return bad()
+      const issuer=new URL(p.issuer)
+      if(issuer.protocol!=="https:"||issuer.username||issuer.password||issuer.hash||issuer.search)return bad()
+      return {id:p.id,issuer:p.issuer,signInUrl:localPath(p.signInUrl)}
+    }):bad()
+    return {state:"signedOut",providers,signInUrl:x.signInUrl===undefined?undefined:localPath(x.signInUrl),csrf:x.csrf as string|undefined}
+  }
   if (x.state !== "signedIn" || !obj(x.actor) || !nonempty(x.actor.id) || !nonempty(x.actor.name) || !["person","agent","service"].includes(String(x.actor.kind)) || !Array.isArray(x.workspaces)) return bad()
   const actor = x.actor as Actor
   const workspaces:Workspace[] = x.workspaces.map(w=>{
@@ -112,12 +121,13 @@ export async function revokeReadGrant(session:Extract<Session,{state:"signedIn"}
   if(r!==null)throw new ApiError("unknownCommit")
 }
 export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
-export async function startGoogle(session:Extract<Session,{state:"signedOut"}>,enrollment:Enrollment,signal:AbortSignal){
-  if(!session.signInUrl||!session.csrf)throw new ApiError("unsupported")
-  const r=await request(session.signInUrl,signal,enrollment,session.csrf)
+export async function startSignIn(session:Extract<Session,{state:"signedOut"}>,id:string,enrollment:Enrollment,signal:AbortSignal){
+  const provider=session.providers?.find(p=>p.id===id)
+  if(!provider||!session.csrf)throw new ApiError("unsupported")
+  const r=await request(provider.signInUrl,signal,enrollment,session.csrf)
   if(!obj(r)||!nonempty(r.authorizationUrl))throw new ApiError("unavailable")
   let uri:URL;try{uri=new URL(r.authorizationUrl)}catch{throw new ApiError("unavailable")}
-  if(uri.origin!=="https://accounts.google.com"||uri.username||uri.password||uri.hash||uri.pathname!=="/o/oauth2/v2/auth")throw new ApiError("unavailable")
+  if(uri.protocol!=="https:"||uri.origin!==new URL(provider.issuer).origin||uri.username||uri.password||uri.hash)throw new ApiError("unavailable")
   return uri.href
 }
 export async function signOut(session:Extract<Session,{state:"signedIn"}>, signal:AbortSignal){if(!session.signOutUrl) throw new ApiError("unsupported"); await request(session.signOutUrl,signal,{},session.csrf)}

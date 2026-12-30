@@ -228,6 +228,58 @@ class GoogleWorkflow(unittest.TestCase):
             self.assertEqual(err.exception.code, "INVALID_CREDENTIAL")
 
 
+class MultiIssuer(unittest.TestCase):
+    issuer = "https://idp.example.invalid/realms/plasma"
+    def setUp(self):
+        self.key = RSAKey.generate_key(2048, parameters={"kid": "oidc-test"})
+        self.discovery = self.issuer + "/.well-known/openid-configuration"
+        self.cfg = {**CONFIG, "provider": {"id": "staff", "issuer": self.issuer}, "clientId":"other:app"}
+        self.metadata = {"issuer":self.issuer, "authorization_endpoint":self.issuer+"/authorize",
+                         "token_endpoint": self.issuer+"/token", "jwks_uri":self.issuer+"/keys",
+                         "id_token_signing_alg_values_supported":["RS256"], "code_challenge_methods_supported":["S256"]}
+        self.provider = h.Provider(h.Config.load(self.cfg), self, lambda: NOW)
+        self.calls = []
+    def request(self, method, url, data=None, basic=None):
+        self.calls.append((method,url))
+        if (method,url) == ("GET",self.discovery):
+            return self.metadata
+        if (method,url) == ("GET",self.metadata["jwks_uri"]):
+            return {"keys":[self.key.as_dict(private=False)]}
+        if (method,url) == ("POST",self.metadata["token_endpoint"]):
+            self.assertEqual(basic, ("other%3Aapp", CONFIG["clientSecret"]))
+            self.assertNotIn("client_secret",data)
+            return {"id_token":self.token,"access_token":"synthetic"}
+        raise AssertionError("unapproved call")
+    def test_signed_flow_issuer_alias_and_cross_provider_attempt_denied(self):
+        browser = h.random_token()
+        start = self.provider.start({"browserBinding":browser,"intent":"signIn","initiatingUserId":None})
+        q = parse_qs(urlsplit(start["authorizationUrl"]).query)
+        self.assertNotIn("access_type",q)
+        self.assertEqual(q["redirect_uri"],[CONFIG["publicOrigin"]+"/auth/staff/callback"])
+        self.assertEqual(q["code_challenge_method"],["S256"])
+        args = {"attempt":start["attempt"],"returnedState":q["state"][0],"browserBinding":browser}
+        google = h.Provider(h.Config.load(CONFIG), self, lambda: NOW)
+        with self.assertRaises(h.AuthFailure): google.prepare(args)
+        proof = {**self.provider.prepare(args)["consume"],"consumedAt":NOW}
+        args.update(authorizationCode="synthetic",consumption=proof)
+        claims = {"iss":self.issuer,"sub":"same-sub","aud":self.cfg["clientId"],
+                  "iat":NOW-1,"exp":NOW+600,"nonce":q["nonce"][0]}
+        for issuer in [h.ISSUER, self.issuer]:
+            self.token=jwt.encode({"alg":"RS256","kid":self.key.kid},{**claims,"iss":issuer},self.key)
+            if issuer != self.issuer:
+                with self.assertRaises(h.AuthFailure): self.provider.finish(args)
+            else:
+                self.assertEqual(self.provider.finish(args)["issuer"],self.issuer)
+    def test_metadata_cannot_redirect_tokens_or_keys(self):
+        for field in ("issuer","authorization_endpoint","token_endpoint","jwks_uri"):
+            original=self.metadata[field]
+            with self.subTest(field=field):
+                self.metadata[field]="https://different.example.invalid/elsewhere"
+                self.calls.clear()
+                with self.assertRaises(h.AuthFailure):self.provider.ready()
+                self.assertEqual(self.calls,[("GET",self.discovery)])
+            self.metadata[field]=original
+
 class ProtocolBoundary(unittest.TestCase):
     def test_configuration_rejects_arbitrary_hosts_paths_and_bad_keys(self):
         for origin, local in [("http://board.example.invalid", True), ("https://evil.invalid/path", False),
@@ -252,7 +304,7 @@ class ProtocolBoundary(unittest.TestCase):
         with self.assertRaises(h.AuthFailure):
             adapter.build_connection_pool_key_attributes(request, False)
         with self.assertRaises(h.AuthFailure):
-            h.GoogleTransport().request("GET", "https://evil.invalid/")
+            h.OIDCTransport().request("GET", "https://evil.invalid/")
 
     def test_wire_duplicate_invalid_and_overflow_redacted(self):
         req = {"version": 1, "operation": "unknown", "config": CONFIG, "arguments": {}}

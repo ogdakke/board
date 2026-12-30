@@ -18,6 +18,8 @@ from psycopg import sql
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/"tests/d2"))
 from fixture import cluster
+sys.path.insert(0,str(ROOT/"tests/d3"))
+from provider_fixture import before_v4, after_v4
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -201,17 +203,26 @@ def suite(binary, cfg):
     finally:cleanup(first)
     wait_unlocked(real)
     invoke(real,"v2-check","ok 2 0")
-    invoke(real,"production","ok 3 1")
-    invoke(real,"production-check","ok 3 0")
-    invoke(real,"production","ok 3 0")
+    invoke(real,"v3","ok 3 1")
+    invoke(real,"v3-check","ok 3 0")
+    invoke(real,"v3","ok 3 0")
     invoke(real,"v2-check") # old v2-only binary cannot serve newer schema
     assert history(real)==old_history+[(3,"postgres","289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720")]
     with connect(real) as c:
         assert c.execute("SELECT display_name FROM workspaces WHERE workspace_id='w'").fetchone()==("preserved",)
         assert c.execute("SELECT count(*) FROM mcp_oauth_refresh_families").fetchone()==(0,)
+        before_v4(c, psycopg.IntegrityError)
+    invoke(real,"production-check")
+    invoke(real,"production","ok 4 1")
+    invoke(real,"production-check","ok 4 0")
+    invoke(real,"production","ok 4 0")
+    invoke(real,"v3-check")
+    assert history(real)[-1]==(4,"postgres","70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0")
+    with connect(real) as c:
+        after_v4(c, psycopg.IntegrityError)
         c.execute("DROP INDEX mcp_oauth_code_client")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→refresh v3 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
 
     # Independent reference, a fresh actual PG DB installed using the frozen
     # SQL rather than native runner. Check both script and catalog separately.
