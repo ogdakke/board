@@ -47,7 +47,7 @@ priv fn known(items:Vec<str>,want:str)->bool {for s in items {if s==want {return
 priv fn text_value(v:std.json.Value)->bool {v.as_str().is_some()}
 priv fn number(v:std.json.Value)->Option<f64> {
     let .Number{value}=v else {return .None}
-    let n=try {std.num.parse_f64(value.text)?} catch {_=>return .None}
+    let .Some(n)=(try std.num.parse_f64(value.text)).ok() else {return .None}
     if std.f64.is_nan(n)||std.f64.is_infinite(n) {return .None};.Some(n)
 }
 priv fn whole(n:f64)->bool {!std.f64.is_nan(n)&&!std.f64.is_infinite(n)&&std.f64.trunc(n)==n}

@@ -52,7 +52,7 @@ priv fn block_data(v:std.json.Value)->bool {
 priv fn found(source:str,id:str,start:u64,end:u64,unclosed:bool)->Found {
     let out=Found{id:id.clone(),source:source.clone(),start,end,block:.None,problem:.None}
     if unclosed {out.problem=.Some("unclosed_fence");return out};let .Some(named)=parse_id(id) else {out.problem=.Some("invalid_schema_id");return out}
-    let v=try {std.json.decode_value_bytes(source,64u64)?} catch {_=>{out.problem=.Some("invalid_json");return out}}
+    let .Some(v)=(try std.json.decode_value_bytes(source,64u64)).ok() else {out.problem=.Some("invalid_json");return out}
     if !v.is_object()||!block_data(v) {out.problem=.Some("invalid_json_object");return out};out.block=.Some(Block{schema:named.name.clone(),version:named.version,data:v});out
 }
 priv fn emit(mut result:Vec<Found>,text:[u8],to:Open,source_end:u64,end:u64,unclosed:bool) {
