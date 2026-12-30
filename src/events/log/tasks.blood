@@ -15,7 +15,7 @@ pub fn task_kind(op:TaskOp) -> str {
 }
 
 pub fn append_task(scope:board.db.sqlite.Scope,op:TaskOp,id:str,actor_id:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
-    if !token(event_id) || !safe_id(actor_id,256u64) || !safe_id(id,128u64) {fail Error.InvalidInput}
+    if !token(event_id) || !board.auth.profile.actor_wire_id(actor_id) || !safe_id(id,128u64) {fail Error.InvalidInput}
     let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.Integrity}
     let .Some(t)=board.db.sqlite.task(scope,id)? else {fail Error.Integrity}
     if m.root_id is .Some(_) || m.deleted || m.version<1 || !safe_id(m.channel_id,128u64) {fail Error.Integrity}
@@ -41,7 +41,7 @@ pub fn append_task(scope:board.db.sqlite.Scope,op:TaskOp,id:str,actor_id:str,eve
 // actor literal is permitted only at this producer with validated task/item
 // state and current visible recipient. No arbitrary request sender.
 pub fn append_task_inbox(scope:board.db.sqlite.Scope,recipient:str,id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
-    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(id,128u64) || version<1 {fail Error.InvalidInput}
+    if !token(event_id) || !board.auth.profile.actor_wire_id(actor) || !board.auth.profile.actor_wire_id(recipient) || !safe_id(id,128u64) || version<1 {fail Error.InvalidInput}
     if actor!="system:expiry" {
         let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
         if !author.active {fail Error.PermissionDenied}

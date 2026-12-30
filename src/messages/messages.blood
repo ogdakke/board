@@ -127,16 +127,16 @@ priv fn find_message(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Mess
     m
 }
 
-priv fn message_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.db.sqlite.Error} {
+priv fn message_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else { fail Error.Corrupt }
     let t=board.workspaces.channel_target(scope,ctx,ch)?
     t.object_id=.Some(m.message_id.clone())
     t.owner_actor_id=.Some(m.actor_id.clone())
-    t.owner_identity=.Some(board.auth.profile.stored_identity(scope,m.actor_id)?)
+    t.owner_identity=.Some(try {board.auth.profile.stored_identity(scope,m.actor_id)?} catch {_=>fail Error.Corrupt})
     t
 }
 
-priv fn ref_of(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.db.sqlite.Error} {
+priv fn ref_of(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error} {
     let t=message_target(scope,ctx,m)?
     board.auth.policy.ScopedReference {object_id:m.message_id.clone(),exists:true,visible:true,workspace_id:board.db.sqlite.workspace(scope),channel_id:t.channel_id.clone(),channel:t.channel}
 }
@@ -203,6 +203,7 @@ priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,re
         .Reply{parent_id,after:_}=>{
             let ctx=board.workspaces.browser_context(scope,p,request_id)?
             let parent=find_message(scope,parent_id)?
+            let _=board.workspaces.consume(ctx,"message.read",message_target(scope,ctx,parent)?)?
             let root=root_of(scope,parent)?
             let t=message_target(scope,ctx,parent)?
             t.references.push(ref_of(scope,ctx,root)?)
@@ -310,9 +311,10 @@ priv fn authorize_own_change(scope:board.db.sqlite.Scope,ctx:board.auth.policy.A
     let blind=board.db.sqlite.message_posted_blind(scope,m.message_id)?
     // Missing current channel access, revoked grants and scopes cannot become
     // write permission merely because a historical blind post was owned.
-    if !board.auth.profile.wrote_as(caller,author)||(!readable&&!blind) {
-        if readable {fail board.auth.policy.AuthError.Forbidden}
-        fail Error.MessageNotFound
+    match board.auth.profile.author_change(caller,author,true,readable,blind,true) {
+        .NotFound=>fail Error.MessageNotFound,
+        .Forbidden=>fail board.auth.policy.AuthError.Forbidden,
+        .Permit=>{},
     }
     board.workspaces.consume(ctx,if deleting {"message.delete_self"} else {"message.edit_self"},t)?
 }
@@ -408,7 +410,7 @@ priv fn reaction_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,bud
 
 priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,m:board.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
-    let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
+    let .Some(actor)=board.db.sqlite.profile_display_actor(scope,m.actor_id)? else {fail Error.Corrupt}
     let identity=board.auth.profile.stored_identity(scope,m.actor_id)?
     let author=AuthorView {actor:m.actor_id.clone(),principal:.Some(board.auth.profile.principal(identity)),profile_path:board.auth.profile.path(identity),profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
     MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
@@ -663,7 +665,7 @@ priv fn typing_visible_view(scope:board.db.sqlite.Scope,root:board.db.sqlite.Mes
     let prefix=filter.ends_with("/")
     if filter!="" && (if prefix {"${ch.path}/"!=filter && !std.text.starts_with(ch.path,filter)} else {ch.path!=filter}) {return .None}
     if board.db.sqlite.typing_post_count(scope,root.thread_id,entry.actor)?!=entry.posted {return .None}
-    let .Some(a)=board.db.sqlite.auth_actor(scope,entry.actor)? else {return .None}
+    let .Some(a)=board.db.sqlite.profile_display_actor(scope,entry.actor)? else {return .None}
     if !a.active {return .None}
     if a.user_id is .Some(u) {
         let .Some(m)=board.db.sqlite.membership(scope,u)? else {return .None}

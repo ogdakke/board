@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_literal_search_filters","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_literal_search_filters","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed","test_profiles_and_blind_authorization","test_profile_workspace_metadata")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -150,6 +150,7 @@ class NativeMcp(m4.NativeTools):
         self.denied(writer,"post",{"channel":"hidden","text":"not allowed"},"not_found")
         created=self.ok(writer,"post",{"channel":"general","text":"write only","idempotencyKey":"write-only"})
         self.denied(writer,"thread_get",{"id":created["message_id"]},"forbidden")
+        self.denied(writer,"reply",{"parent":created["message_id"],"text":"cannot read thread"},"forbidden")
         reader=self.issue_scope(h,ws,g,["task:read"])
         self.assertEqual(self.rpc(reader,"server/discover")["result"]["capabilities"],{"tools":{}})
         self.assertEqual({t["name"] for t in self.rpc(reader,"tools/list")["result"]["tools"]},{"board_tasks_list","board_task_get"})
@@ -309,6 +310,112 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(st,401)
         self.assertIn("invalid_token",head["www-authenticate"])
         self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(task,)),[("claimed",)])
+    def test_profile_workspace_metadata(self):
+        # Same actual signed human can own more than one board. Test the
+        # shared storage projection directly through an authenticated fixture
+        # port, without extending unreviewed browser profile endpoints.
+        h,ws=self.bootstrap()
+        other="fixture-second-workspace"
+        self.assert_ok(self.admin("fixture_profile_workspace",h,other))
+        def selected(place,claim):
+            return self.assert_ok(self.admin("fixture_profile_select",h,place,prefix=claim))
+        a=selected(ws,'Shared;avatar="https://fixture.invalid/a"')
+        a_child=selected(ws,"Shared/Run")
+        b_child=selected(other,"shared/run")
+        self.assertEqual(a_child["actor"],b_child["actor"])
+        self.assertEqual((a_child["paths"][1],a_child["binding"]),("Shared","https://fixture.invalid/a"))
+        self.assertEqual((b_child["paths"][1],b_child["binding"]),("shared",None))
+        # Separate workspace styling doesn't track or overwrite first board.
+        selected(other,'SHARED;avatar="https://fixture.invalid/b"')
+        b2=selected(other,"SHARED/run")
+        self.assertEqual((b2["paths"][1],b2["binding"]),("SHARED","https://fixture.invalid/b"))
+        a2=selected(ws,"Shared/run")
+        self.assertEqual((a2["paths"][1],a2["binding"]),("Shared","https://fixture.invalid/a"))
+        self.assertEqual(self.sql("SELECT avatar,display_name FROM actors WHERE actor_id=?",(a_child["actor"],)),[(None,"shared")])
+        self.assertEqual(self.sql("SELECT count(*) FROM actor_profiles WHERE profile_actor_id=?",(a_child["actor"],)),[(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM workspace_profiles WHERE profile_actor_id=?",(a_child["actor"],)),[(2,)])
+    def test_profiles_and_blind_authorization(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        full=self.issue_scope(h,ws,g,SCOPES)
+        blind=self.issue_scope(h,ws,g,["message:write"])
+        def prof(token,name,args,profile,code=None):
+            header={"X-Board-Profile":profile} if profile is not None else {}
+            status,_,body=self.request(token,"tools/call",dict(name="board_"+name,arguments=args),extra=header)
+            self.assertEqual(status,200,body)
+            result=body["result"]
+            if code is not None:
+                self.assertTrue(result["isError"],result)
+                self.assertEqual(result["content"][0]["text"],code)
+                self.assertNotIn("structuredContent",result)
+                return None
+            self.assertFalse(result["isError"],result)
+            return result["structuredContent"]
+        def post(profile,token=full,key="same-profile-key",channel="general"):
+            return prof(token,"post",dict(channel=channel,text="profile payload",idempotencyKey=key),profile)
+        self.assertEqual(self.request(full,"tools/list",extra={"X-Board-Profile":"../invalid"})[0],400)
+        self.assertEqual(self.request(full,"tools/list",extra={"X-Board-Profile":'bot;avatar="javascript:alert(1)"'})[0],400)
+        # Read-only selection never creates storage, nor does a denied write.
+        self.assertEqual(self.request(full,"tools/list",extra={"X-Board-Profile":"Unused/child"})[0],200)
+        self.assertEqual(self.sql("SELECT count(*) FROM actor_profiles"),[(0,)])
+        prof(full,"post",dict(channel="hidden",text="denied"),"Denied/child","not_found")
+        self.assertEqual(self.sql("SELECT count(*) FROM actor_profiles"),[(0,)])
+        # Unsupported upstream request attenuation cannot be silently ignored.
+        for header in ("X-Board-Can","X-Board-Scope"):
+            request=dict(name="board_post",arguments=dict(channel="general",text="must not execute"))
+            self.assertEqual(self.request(full,"tools/call",request,extra={header:'{"*":[]}',"X-Board-Profile":"bot"})[0],400)
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM actor_profiles"),[(0,)])
+        root=post(None)["message_id"]
+        top=post('Bot;avatar="https://example.invalid/avatar.png"')["message_id"]
+        child=post("bOt/One")["message_id"]
+        self.assertEqual(post("BOT/one"),dict(message_id=child,replayed=True))
+        sibling=post("bot/two",key="sibling")["message_id"]
+        self.assertEqual(len({root,top,child,sibling}),4)
+        prof(full,"message_edit",dict(id=top,text="parent denied",revision=1),"bot/one","forbidden")
+        prof(full,"message_delete",dict(id=sibling,revision=1),"bot/one","forbidden")
+        prof(full,"message_edit",dict(id=root,text="root denied",revision=1),"bot","forbidden")
+        prof(full,"label",dict(id=sibling,set={"board.author.model":"wrong"}),"bot/one","forbidden")
+        self.assertTrue(prof(full,"label",dict(id=child,set={"board.author.model":"ok"}),"bot")["changed"])
+        self.assertEqual(prof(full,"message_edit",dict(id=child,text="ancestor allowed",revision=1),"bot")["revision"],2)
+        self.assertEqual(prof(full,"message_edit",dict(id=sibling,text="root allowed",revision=1),None)["revision"],2)
+        view=self.ok(full,"thread_get",dict(id=child))["root"]
+        self.assertEqual((view["actor_id"],view["principal_actor_id"],view["profile"]),(self.agent+"+bot/one",self.agent,"bot/one"))
+        self.assertEqual(self.sql("SELECT actor_id FROM events WHERE subject_id=? AND kind='message.created'",(child,)),[(self.agent+"+bot/one",)])
+        self.assertEqual(self.sql("SELECT principal_actor_id,profile_path,parent_path FROM actor_profiles ORDER BY profile_path"),[(self.agent,"bot",None),(self.agent,"bot/one","bot"),(self.agent,"bot/two","bot")])
+        self.assertEqual(self.sql("SELECT avatar FROM workspace_profiles WHERE workspace_id=? AND profile_actor_id=?",(ws,self.agent+"+bot/one")),[("https://example.invalid/avatar.png",)])
+        handle=self.sql("SELECT handle FROM actors WHERE actor_id=?",(self.agent,))[0][0]
+        visible=lambda prefix:{a["id"] for a in self.ok(full,"actors_list",dict(channel="general",prefix=prefix))["actors"]}
+        self.assertIn(self.agent+"+bot",visible(handle+"/"));self.assertNotIn(self.agent+"+bot/one",visible(handle+"/"))
+        self.assertEqual(visible(handle+"/bot/"),{self.agent+"+bot/one",self.agent+"+bot/two"})
+        exact=lambda **f:{a["id"] for a in self.ok(full,"actors_list",dict(channel="general",**f))["actors"]}
+        self.assertEqual(exact(id=[self.agent+"+bot/one"]),{self.agent+"+bot/one"})
+        self.assertEqual(exact(handle=[handle+"/BOT/TWO"],bare=["bot/one"]),{self.agent+"+bot/one",self.agent+"+bot/two"})
+        # Name lookup never bypasses visibility. A separately granted actor
+        # who wrote only in the hidden channel must not appear even by ID.
+        saved=(self.client,self.agent)
+        second=self.assert_ok(self.call("fixture_dcr",cursor_key=m4.CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=second["token"],second["actor"]
+        other_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[hidden]))["grant_id"]
+        hidden_token=self.issue_scope(h,ws,other_grant,SCOPES)
+        hidden_actor=self.agent+"+hidden/child"
+        prof(hidden_token,"post",dict(channel="hidden",text="private profile"),"Hidden/child")
+        self.client,self.agent=saved
+        self.assertEqual(exact(id=[hidden_actor]),set())
+        self.assertEqual(exact(bare=["hidden/child"]),set())
+        # A readable historical post stays unreadable to a post-only token;
+        # own originally blind messages can be replayed and edited/deleted.
+        prof(blind,"message_edit",dict(id=child,text="not originally blind",revision=2),"bot","not_found")
+        blind_post=post("bot/one",blind,key="blind")["message_id"]
+        self.assertEqual(self.sql("SELECT blind FROM messages WHERE message_id=?",(blind_post,)),[(True,)])
+        self.assertEqual(post("bot/one",blind,key="blind"),dict(message_id=blind_post,replayed=True))
+        prof(blind,"message_edit",dict(id=blind_post,text="sibling blocked",revision=1),"bot/two","not_found")
+        self.assertEqual(prof(blind,"message_edit",dict(id=blind_post,text="blind own update",revision=1),"bot")["revision"],2)
+        self.assertTrue(prof(blind,"message_delete",dict(id=blind_post,revision=2),"bot/one")["changed"])
+        self.assertEqual(self.sql("SELECT blind,deleted FROM messages WHERE message_id=?",(blind_post,)),[(True,True)])
+        # Same idempotency key/profile cannot grant a credential for the
+        # selected actor; profile actor registration is attribution only.
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE actor_id IN (SELECT profile_actor_id FROM actor_profiles)"),[(0,)])
+        prof(full,"inbox_list",{},"bot","forbidden")
     def test_transport_fail_closed(self):
         h,ws,g,ch,hidden=self.setup_live()
         token=self.issue_scope(h,ws,g,["board:read"])

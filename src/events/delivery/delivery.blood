@@ -166,8 +166,8 @@ priv fn state_ok(k:str,state:str)->bool {
 priv fn payload(e:board.db.sqlite.StoredEvent,d:Descriptor)->std.json.Value fails {Error} {
     let .Some(ch)=e.channel_id else {fail Error.Integrity}
     let raw:[u8]=e.data_json
-    if e.seq<1||!token(e.event_id)||!safe(ch,128u64)||!safe(e.subject_id,128u64)||!safe(e.actor_id,256u64)||e.kind!=d.kind||e.subject_type!=d.subject_type||e.occurred_ms<0||e.occurred_ms>9223372036854i64||raw.len>8192u64 {fail Error.Integrity}
-    if d.subject_type=="inbox" {if !safe(e.policy_ref,256u64) {fail Error.Integrity}}
+    if e.seq<1||!token(e.event_id)||!safe(ch,128u64)||!safe(e.subject_id,128u64)||!board.auth.profile.actor_wire_id(e.actor_id)||e.kind!=d.kind||e.subject_type!=d.subject_type||e.occurred_ms<0||e.occurred_ms>9223372036854i64||raw.len>8192u64 {fail Error.Integrity}
+    if d.subject_type=="inbox" {if !board.auth.profile.actor_wire_id(e.policy_ref) {fail Error.Integrity}}
     else if e.policy_ref!=ch {fail Error.Integrity}
     let v=try {std.json.Value.parse(e.data_json)?} catch {_=>fail Error.Integrity}
     if !positive(field(v,"version")?) {fail Error.Integrity}

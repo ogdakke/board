@@ -35,7 +35,7 @@ priv fn search_identity(value:str,actor:board.db.sqlite.Actor,mention:bool)->boa
     board.db.sqlite.SearchIdentity{value:actual.clone(),lower,under,exact_only:by_me,alias_id:if own {actor.actor_id.clone()} else {""},alias_handle:if own {folded_query(actor.handle)?} else {""}}
 }
 priv fn search_criteria(s:board.db.sqlite.Scope,actor_id:str,f:SearchFilter)->board.db.sqlite.SearchCriteria needs {sql.Db} fails {Error,sql.Error} {
-    let actor=board.db.sqlite.auth_actor(s,actor_id)? ?? fail Error.Corrupt
+    let actor=board.db.sqlite.profile_display_actor(s,actor_id)? ?? fail Error.Corrupt
     let path:Option<str>=.None
     let subtree=false
     if f.path is .Some(raw) {

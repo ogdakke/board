@@ -177,8 +177,8 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     let plan=sqlite_manifest_v9()
     plan.push(Migration {
         version: 10,
-        checksum: "1216c7b9e6cffaa9a1e35686916fc3200a03c01b0a667a54706d01e0f5506af6",
-        catalog_hash: "b316de7d94c3c0fce11f8956842b938182f8999841e81962326df6881a3a1257",
+        checksum: "6d517fbddcbd6b90ec916b6c3ca99e8ea200edeaabe41a7732973dd16f9bd812",
+        catalog_hash: "cebbea1f872421a6c8348aaa696b130918fb152c4feab61d356fac33f7402535",
         statements:board.db.sqlite.profile_migration(),
     })
     plan

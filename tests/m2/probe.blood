@@ -73,7 +73,9 @@ priv layer FixtureBackend(f: Fixture): board.mcp.http.Backend {
             let revoked = std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| -> bool { s.revoked })
             if revoked { return .Invalid }
         }
-        .Valid { principal:access(principal.credential_ref,principal.credential_ref != "fixture-limited") }
+        let current=access(principal.credential_ref,principal.credential_ref != "fixture-limited")
+        current.profile=principal.profile.clone()
+        .Valid { principal:current }
     }
     fn invoke(principal: board.mcp.http.Verified, req: board.mcp.protocol.Request, _method: board.mcp.protocol.Method, _deadline_ns: u64) -> board.mcp.http.Invocation {
         std.sync.Shared.with_mutex(f.inner, |mut s: FixtureState| { s.invokes += 1u64 })

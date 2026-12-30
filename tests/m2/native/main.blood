@@ -219,6 +219,29 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             }
             o
         },
+        // Fixture-only setup: actual signed actor owns both disposable
+        // workspaces. This is not a public workspace or profile API.
+        "fixture_profile_workspace"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            board.db.sqlite.create_workspace(ws,ws.clone(),"Profile metadata fixture",|scope:board.db.sqlite.Scope| -> () {
+                board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership{membership_id:"profile-fixture-owner",user_id:h.user_id.clone(),role:"owner",active:true})?
+            })?
+            empty()
+        },
+        "fixture_profile_select"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let claim=try {board.auth.profile.validated_claim(input.prefix)?} catch {_=>fail board.auth.accounts.Error.InvalidInput}
+            let ws=need(input.workspace)?
+            let locks=board.auth.accounts.auth_locks(h)
+            locks.profile_write=true
+            let a=board.db.sqlite.write_authorized(ws,locks,|scope:board.db.sqlite.Scope| -> board.auth.profile.BoundActor {
+                let ctx=board.workspaces.browser_context(scope,h,"profile-fixture")?
+                let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+                board.auth.profile.bound_actor(scope,h.actor_id,claim)?
+            })?
+            let o=empty();o.actor=.Some(a.actor.actor_id.clone());o.paths=[a.actor.handle.clone(),a.actor.display_name.clone()];o.binding=a.actor.avatar.clone();o
+        },
         "fixture_create_task"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let rid=board.auth.trust.new_token()?

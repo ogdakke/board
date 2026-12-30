@@ -354,6 +354,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
+    if !(header(req,"x-board-profile") is .Missing)||!(header(req,"x-board-can") is .Missing)||!(header(req,"x-board-scope") is .Missing) {fail Error.Unsupported}
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
     let ws=path_arg(req,0u64,128u64)?

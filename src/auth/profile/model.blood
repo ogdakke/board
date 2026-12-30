@@ -60,6 +60,16 @@ pub fn profile_above(canonical:str)->Option<str> fails {Error} {
     .None
 }
 
+// Event actor IDs are safe opaque strings, including the two separators in
+// constructed profile IDs. This is encoding validation, NEVER proof of the
+// principal/profile relation. Message/channel IDs keep their original grammar.
+pub fn actor_wire_id(s:str)->bool {
+    let b:[u8]=s
+    if b.len()==0u64||b.len()>256u64 {return false}
+    for c in b {if !alnum(c)&&c!=45u8&&c!=95u8&&c!=46u8&&c!=58u8&&c!=43u8&&c!=47u8 {return false}}
+    true
+}
+
 pub struct Identity {
     priv principal_id:str,
     priv profile:Option<str>,

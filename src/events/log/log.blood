@@ -96,7 +96,7 @@ priv fn valid_key(k: IdempotencyKey) -> bool {
 // Generated Board IDs are URL-safe strings. Restrict event identity and
 // references to safe opaque identifiers; cannot inject JSON or policy fields.
 pub fn encode_message(op: MessageOp, f: MessageFacts, actor: str, event_id: str) -> ValidatedEvent fails { Error } {
-    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(f.id,128u64) || !safe_id(f.channel_id,128u64) || f.version<1 || f.revision<1 { fail Error.InvalidInput }
+    if !token(event_id) || !board.auth.profile.actor_wire_id(actor) || !safe_id(f.id,128u64) || !safe_id(f.channel_id,128u64) || f.version<1 || f.revision<1 { fail Error.InvalidInput }
     let root=f.root_id ?? f.id.clone()
     if !safe_id(root,128u64) { fail Error.InvalidInput }
     let parent="null"
@@ -178,7 +178,7 @@ pub enum MessageStart {
 pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,Error } {
     if !safe_id(id,128u64) { fail Error.InvalidInput }
     if idem is .Some(k) { if !valid_key(k) { fail Error.InvalidInput } }
-    if !safe_id(actor,256u64) { fail Error.PermissionDenied }
+    if !board.auth.profile.actor_wire_id(actor) { fail Error.PermissionDenied }
     let .Some(a)=board.db.sqlite.auth_actor(scope,actor)? else { fail Error.PermissionDenied }
     if !a.active { fail Error.PermissionDenied }
     if idem is .Some(k) {
@@ -266,7 +266,7 @@ pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,boar
 // recipient actor ID (NOT author or caller-provided filter). Channel is
 // the actual root message channel. Payload contains positive version only.
 pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str,version:i64,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
-    if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(item_id,128u64) || version<1 {fail Error.InvalidInput}
+    if !token(event_id) || !board.auth.profile.actor_wire_id(actor) || !board.auth.profile.actor_wire_id(recipient) || !safe_id(item_id,128u64) || version<1 {fail Error.InvalidInput}
     let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
     if !author.active {fail Error.PermissionDenied}
     let .Some(item)=board.db.sqlite.inbox_item(scope,recipient,item_id)? else {fail Error.Integrity}

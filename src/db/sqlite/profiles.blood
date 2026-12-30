@@ -15,6 +15,17 @@ pub fn stored_profile(scope:Scope,actor_id:str)->Option<ProfileRow> needs {sql.D
 pub fn profile_at(scope:Scope,principal_actor_id:str,profile_path:str)->Option<ProfileRow> needs {sql.Db} fails {sql.Error} {
     one<ProfileRow>(scope,sql"SELECT profile_actor_id,principal_actor_id,profile_path,parent_path FROM actor_profiles WHERE principal_actor_id=$principal_actor_id AND profile_path=$profile_path")?
 }
+// A known profile's presentation metadata belongs to this workspace. The
+// global actor row contains only canonical attribution, never another board's
+// case-spelled display name or avatar URL.
+pub fn workspace_profile_actor(scope:Scope,actor_id:str)->Option<Actor> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<Actor>(scope,sql"SELECT a.actor_id,a.kind,a.user_id,p.handle,p.display_name,p.avatar,a.active FROM workspace_profiles p JOIN actors a ON a.actor_id=p.profile_actor_id WHERE p.workspace_id=$ws AND p.profile_actor_id=$actor_id")?
+}
+pub fn profile_display_actor(scope:Scope,actor_id:str)->Option<Actor> needs {sql.Db} fails {sql.Error} {
+    if stored_profile(scope,actor_id)?.is_some() {return workspace_profile_actor(scope,actor_id)?}
+    auth_actor(scope,actor_id)?
+}
 // Global identity writers take this lock before the workspace lock. A second
 // writer cannot race an opaque actor insertion or profile metadata update.
 pub fn profile_write_scope(scope:Scope)->bool {scope.writable}
@@ -31,17 +42,47 @@ pub fn remember_profile(scope:Scope,a:Actor,p:ProfileRow)->Actor needs {sql.Db} 
         // Never reinterpret an old root actor as a profile, even if its opaque
         // ID happens to be the same as the newly selected presentation ID.
         if auth_actor(scope,a.actor_id)?.is_some() {fail Error.Conflict}
-        insert_actor(scope,a)?
+        let neutral=Actor{actor_id:a.actor_id.clone(),kind:"agent",user_id:.None,handle:"${root.handle}/${p.profile_path}",display_name:p.profile_path.split("/").get(0u64)??p.profile_path,avatar:.None,active:true}
+        insert_actor(scope,neutral)?
         require_one(execute(scope,sql"INSERT INTO actor_profiles(profile_actor_id,principal_actor_id,profile_path,parent_path) VALUES(${p.profile_actor_id},${p.principal_actor_id},${p.profile_path},${p.parent_path})")?)?
     }
     let ws=scope.workspace_id
-    let n=execute(scope,sql"INSERT INTO workspace_profiles(workspace_id,profile_actor_id) VALUES($ws,${p.profile_actor_id}) ON CONFLICT DO NOTHING")?
+    let n=execute(scope,sql"INSERT INTO workspace_profiles(workspace_id,profile_actor_id,handle,display_name,avatar) VALUES($ws,${p.profile_actor_id},${a.handle},${a.display_name},${a.avatar}) ON CONFLICT DO NOTHING")?
     if n<0i64||n>1i64 {fail Error.Corrupt}
-    auth_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+    workspace_profile_actor(scope,a.actor_id)? ?? fail Error.Corrupt
 }
 pub fn refresh_profile(scope:Scope,a:Actor)->Actor needs {sql.Db} fails {sql.Error,Error} {
     require_global_write(scope)?
     if a.kind!="agent"||a.user_id.is_some()||!a.active||stored_profile(scope,a.actor_id)?.is_none() {fail Error.InvalidInput}
-    require_one(execute(scope,sql"UPDATE actors SET handle=${a.handle},display_name=${a.display_name},avatar=${a.avatar} WHERE actor_id=${a.actor_id} AND kind='agent' AND user_id IS NULL AND active=${db_bool(true)}")?)?
-    auth_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"UPDATE workspace_profiles SET handle=${a.handle},display_name=${a.display_name},avatar=${a.avatar} WHERE workspace_id=$ws AND profile_actor_id=${a.actor_id}")?)?
+    workspace_profile_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+}
+
+@derive(sql.Row)
+pub struct DirectoryCandidate {
+    pub actor_id:str,pub kind:str,pub handle:str,pub handle_key:str,pub display_name:str,
+    pub profile_path:Option<str>,
+}
+// Authoritative profile directory visibility before the page limit: selected
+// actor or known actors with author/ID-mention/reaction activity in readable
+// channels. Whole-workspace read can see known profiles (never foreign ones).
+// Old unprofiled mention candidates retain the existing recipient policy.
+pub fn directory_candidates(s:Scope,grant:str,selected:str,whole_board:bool,term:str,ids:Vec<str>,handles:Vec<str>,bare:Vec<str>,after_handle:str,after_id:str,limit:i64)->Vec<DirectoryCandidate> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=s.workspace_id
+    let now=s.now_ms
+    let channels=grant_channels(s,grant,"")?
+    let activity=sql"SELECT m.actor_id FROM messages m WHERE m.workspace_id=$ws AND m.channel_id IN ($channels) UNION SELECT r.actor_id FROM reactions r JOIN messages m ON m.workspace_id=r.workspace_id AND m.message_id=r.message_id WHERE m.workspace_id=$ws AND m.channel_id IN ($channels) UNION SELECT n.term AS actor_id FROM search_mentions n JOIN messages m ON m.workspace_id=n.workspace_id AND m.message_id=n.message_id WHERE m.workspace_id=$ws AND n.exact=${db_bool(true)} AND m.channel_id IN ($channels)"
+    let all=if whole_board {scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM channels WHERE workspace_id=$ws")?==scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM ($channels) readable")?} else {false}
+    let shown=if all {sql"1=1"} else {sql"a.actor_id=$selected OR a.actor_id IN ($activity)"}
+    let named=ids.len()>0u64||handles.len()>0u64||bare.len()>0u64
+    let by_id=if ids.len()>0u64 {sql"a.actor_id IN ${sql.list(ids)}"} else {sql"1=0"}
+    let by_handle=if handles.len()>0u64 {sql"lower(a.handle) IN ${sql.list(handles)}"} else {sql"1=0"}
+    let by_bare=if bare.len()>0u64 {sql"p.profile_path IN ${sql.list(bare)}"} else {sql"1=0"}
+    let base_names=if named {sql"($by_id OR $by_handle)"} else {sql"1=1"}
+    let profile_handle=if handles.len()>0u64 {sql"lower(w.handle) IN ${sql.list(handles)}"} else {sql"1=0"}
+    let profile_names=if named {sql"($by_id OR $profile_handle OR $by_bare)"} else {sql"1=1"}
+    let depth=if named {sql"1=1"} else {sql"p.parent_path IS NULL OR length(x.term)>length(root.handle)+1+length(p.parent_path)"}
+    select<DirectoryCandidate>(s,sql"WITH input AS (SELECT CAST($term AS TEXT) AS term,CAST($after_handle AS TEXT) AS after_handle,CAST($after_id AS TEXT) AS after_id), candidates AS (SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name,CAST(NULL AS TEXT) AS profile_path FROM actors a CROSS JOIN input x WHERE a.active=${db_bool(true)} AND (EXISTS (SELECT 1 FROM memberships m WHERE m.user_id=a.user_id AND m.workspace_id=$ws AND m.active=${db_bool(true)}) OR EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=a.actor_id AND d.workspace_id=$ws AND d.revoked_ms IS NULL AND d.expires_ms>$now)) AND ($base_names) AND (substr(lower(a.handle),1,length(x.term))=lower(x.term) OR substr(lower(a.display_name),1,length(x.term))=lower(x.term)) UNION ALL SELECT a.actor_id,a.kind,w.handle,lower(w.handle) AS handle_key,w.display_name,p.profile_path FROM workspace_profiles w JOIN actor_profiles p ON p.profile_actor_id=w.profile_actor_id JOIN actors a ON a.actor_id=p.profile_actor_id JOIN actors root ON root.actor_id=p.principal_actor_id CROSS JOIN input x WHERE w.workspace_id=$ws AND a.active=${db_bool(true)} AND root.active=${db_bool(true)} AND ($shown) AND ($profile_names) AND substr(lower(w.handle),1,length(x.term))=lower(x.term) AND ($depth)) SELECT c.actor_id,c.kind,c.handle,c.handle_key,c.display_name,c.profile_path FROM candidates c CROSS JOIN input x WHERE c.handle_key>x.after_handle OR (c.handle_key=x.after_handle AND c.actor_id>x.after_id) ORDER BY c.handle_key,c.actor_id LIMIT $limit")?
 }

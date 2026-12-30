@@ -97,13 +97,57 @@ priv fn participants(s:board.db.sqlite.Scope,ch:str,mode:str,term:str,after:Opti
     }
     Directory{actors,next:.None}
 }
-pub fn directory(v:board.auth.agents.VerifiedAccess,rid:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if !valid_filter(prefix,true) || limit<1 || limit>50 {fail board.auth.policy.AuthError.InvalidInput}
+priv fn whole_read(ctx:board.auth.policy.AuthContext,g:board.auth.policy.Grant)->bool {
+    if (board.auth.policy.board_at_pattern(ctx.board_access,"*") & board.auth.policy.CAN_READ)==0i64 {return false}
+    for r in ctx.board_access.lines {if (r.permissions & board.auth.policy.CAN_READ)==0i64 {return false}}
+    let wildcard=false
+    for r in g.can {
+        if r.anchor_id.is_none()&&r.pattern=="*"&&(r.permissions&board.auth.policy.CAN_READ)!=0i64 {wildcard=true}
+        if (r.permissions&board.auth.policy.CAN_READ)==0i64 {return false}
+    }
+    wildcard
+}
+priv fn profile_participants(s:board.db.sqlite.Scope,ch:str,ctx:board.auth.policy.AuthContext,term:str,ids:Vec<str>,handles:Vec<str>,bare:Vec<str>,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let .Some(g)=ctx.grant else {fail board.db.sqlite.Error.Corrupt}
+    let .Some(p)=ctx.principal else {fail board.db.sqlite.Error.Corrupt}
+    let pos=after ?? ActorCursor{handle_key:"",id:""}
+    let actors:Vec<Participant>=[]
+    let next:Option<str>=.None
+    let reader=board.auth.policy.attributed_actor(ctx,p)
+    let whole=whole_read(ctx,g)
+    loop {
+        let rows=board.db.sqlite.directory_candidates(s,g.id,reader,whole,term,ids,handles,bare,pos.handle_key,pos.id,64i64)?
+        for row in rows {
+            pos.handle_key=row.handle_key.clone();pos.id=row.actor_id.clone()
+            // Profiles already passed the actual reader-visible activity
+            // projection in SQL. Notification-recipient eligibility is not
+            // ownership or directory visibility, and is checked separately.
+            if row.profile_path.is_none()&&!board.auth.agents.inbox_recipient(s,ch,row.actor_id)? {continue}
+            if actors.len()>=limit.to_u64() {return Directory{actors,next}}
+            actors.push(Participant{id:row.actor_id.clone(),kind:row.kind.clone(),handle:row.handle.clone(),name:row.display_name.clone()})
+            next=.Some(std.json.encode(pos))
+        }
+        if rows.len()<64u64 {break}
+    }
+    Directory{actors,next:.None}
+}
+pub fn directory(v:board.auth.agents.VerifiedAccess,rid:str,path:str,prefix:str,ids:Vec<str>,handles:Vec<str>,bare:Vec<str>,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if !valid_filter(prefix,true) || limit<1 || limit>500 {fail board.auth.policy.AuthError.InvalidInput}
+    let keys:Vec<str>=[];let names:Vec<str>=[]
+    for id in ids {if !valid_filter(id,false) {fail board.auth.policy.AuthError.InvalidInput}}
+    for h in handles {
+        if !valid_filter(h,false) {fail board.auth.policy.AuthError.InvalidInput}
+        keys.push(try {board.db.searchnorm.folded(h)?} catch {_=>fail board.auth.policy.AuthError.InvalidInput})
+    }
+    for b in bare {
+        if !valid_filter(b,false) {fail board.auth.policy.AuthError.InvalidInput}
+        names.push(try {board.db.searchnorm.folded(b)?} catch {_=>fail board.auth.policy.AuthError.InvalidInput})
+    }
     board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope|->Directory {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
         let .Some(row)=board.db.sqlite.channel_path(s,path)? else {fail board.auth.agents.Error.NotFound}
         let ch=row.channel_id.clone()
         let _=board.workspaces.consume(ctx,"actor.discover",board.auth.agents.channel_target(s,ctx,ch)?)?
-        participants(s,ch,"prefix",prefix,after,limit)?
+        profile_participants(s,ch,ctx,prefix,ids,keys,names,after,limit)?
     })?
 }

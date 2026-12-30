@@ -185,6 +185,17 @@ class NativeM2(unittest.TestCase):
         self.rpc(400,-32700,raw=b"["*80+b"]"*80)
         self.rpc(400,-32700,raw=b"{")
         self.rpc(400,-32600,raw=b"[]")
+    def test_no_silent_request_attenuation_fallback(self):
+        request=call("tools/call",name="profile-write-fixture",arguments={})
+        before=self.server.stats()[2]
+        for header in ("X-Board-Can","X-Board-Scope"):
+            for value in ("",'{}','{"*":[]}'):
+                self.assertEqual(self.server.get(body=request,over={header:value})[0],400)
+            self.assertEqual(self.server.get(body=request,duplicate=[(header,"a"),(header.lower(),"b")])[0],400)
+            self.assertEqual(self.server.get(body=request,over={header:"a","X-Board-Profile":"bot/child"})[0],400)
+        self.assertEqual(self.server.stats()[2],before)
+        self.assertEqual(self.server.get(body=request,over={"X-Board-Profile":"bot/child"})[0],200)
+        self.assertEqual(self.server.stats()[2],before+1)
     def test_header_mirror(self):
         for omit in ("MCP-Protocol-Version","Mcp-Method"):
             self.rpc(400,-32020,omit=(omit,))

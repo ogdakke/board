@@ -19,18 +19,18 @@ pub struct DelegatedThread {pub root:DelegatedMessage,pub replies:Vec<DelegatedM
 @derive(std.Json)
 pub struct DelegatedPost {pub message_id:str,pub replayed:bool}
 
-priv fn delegated_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {board.auth.agents.Error,board.db.sqlite.Error,sql.Error} {
+priv fn delegated_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {board.auth.agents.Error,sql.Error} {
     let t=board.auth.agents.channel_target(scope,ctx,m.channel_id)?
     t.object_id=.Some(m.message_id.clone())
     t.owner_actor_id=.Some(m.actor_id.clone())
-    t.owner_identity=.Some(board.auth.profile.stored_identity(scope,m.actor_id)?)
+    t.owner_identity=.Some(try {board.auth.profile.stored_identity(scope,m.actor_id)?} catch {_=>fail sql.Error.Decode})
     t
 }
-priv fn delegated_ref(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {board.auth.agents.Error,board.db.sqlite.Error,sql.Error} {
+priv fn delegated_ref(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message) -> board.auth.policy.ScopedReference needs {sql.Db} fails {board.auth.agents.Error,sql.Error} {
     let t=delegated_target(scope,ctx,m)?
     board.auth.policy.ScopedReference{object_id:m.message_id.clone(),exists:true,visible:true,workspace_id:board.db.sqlite.workspace(scope),channel_id:t.channel_id.clone(),channel:t.channel}
 }
-priv fn delegated_allow(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn delegated_allow(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,m:board.db.sqlite.Message,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     board.workspaces.consume(ctx,op,delegated_target(scope,ctx,m)?)?
 }
 priv fn delegated_channel(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:str,op:str) -> board.workspaces.AuthorizedChannel needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
@@ -61,6 +61,7 @@ priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
         },
         .Reply{parent_id,after:_}=>{
             let parent=find_message(scope,parent_id)?
+            let _=delegated_allow(scope,ctx,parent,"message.read")?
             let root=root_of(scope,parent)?
             let t=delegated_target(scope,ctx,parent)?
             t.references.push(delegated_ref(scope,ctx,root)?)

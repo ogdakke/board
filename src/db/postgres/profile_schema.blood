@@ -5,7 +5,7 @@ namespace board.db.postgres
 pub fn profile_migration()->Vec<str> {
     [
         "CREATE TABLE actor_profiles(profile_actor_id TEXT COLLATE \"C\" PRIMARY KEY NOT NULL REFERENCES actors(actor_id), principal_actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actors(actor_id), profile_path TEXT COLLATE \"C\" NOT NULL CHECK(length(profile_path) BETWEEN 1 AND 128 AND profile_path=lower(profile_path)), parent_path TEXT COLLATE \"C\", UNIQUE(principal_actor_id,profile_path), FOREIGN KEY(principal_actor_id,parent_path) REFERENCES actor_profiles(principal_actor_id,profile_path), CHECK(profile_actor_id<>principal_actor_id), CHECK((parent_path IS NULL AND strpos(profile_path,'/')=0) OR (parent_path IS NOT NULL AND substr(profile_path,1,length(parent_path)+1)=parent_path||'/' AND strpos(substr(profile_path,length(parent_path)+2),'/')=0 AND length(profile_path)>length(parent_path)+1)))",
-        "CREATE TABLE workspace_profiles(workspace_id TEXT COLLATE \"C\" NOT NULL REFERENCES workspaces(workspace_id), profile_actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actor_profiles(profile_actor_id), PRIMARY KEY(workspace_id,profile_actor_id))",
+        "CREATE TABLE workspace_profiles(workspace_id TEXT COLLATE \"C\" NOT NULL REFERENCES workspaces(workspace_id), profile_actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actor_profiles(profile_actor_id), handle TEXT COLLATE \"C\" NOT NULL, display_name TEXT COLLATE \"C\" NOT NULL, avatar TEXT COLLATE \"C\", PRIMARY KEY(workspace_id,profile_actor_id))",
         "ALTER TABLE messages ADD COLUMN blind BOOLEAN NOT NULL DEFAULT FALSE",
     ]
 }

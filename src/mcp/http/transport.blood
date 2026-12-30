@@ -354,6 +354,10 @@ priv fn auth_error(c: Config, origin: str, auth: Auth) -> http.Response {
 priv fn denied(c: Config, req: http.Request, origin: str) -> Option<http.Response> {
     if req.head.target.len.to_u64() != 4u64 || req.path() != b"/mcp" { return .Some(plain_status(404u16,origin)) }
     if req.method() != .Post { return .Some(plain_status(405u16,origin).with_header("Allow","POST, OPTIONS")) }
+    // A proxy's request-wide attenuation must never be treated as an
+    // unattenuated bearer. Until the same live policy supports x-board-can,
+    // reject it and its deprecated spelling before invoking any backend.
+    if !(headers(req,"x-board-can") is .Missing) || !(headers(req,"x-board-scope") is .Missing) {return .Some(plain_status(400u16,origin))}
     if !(headers(req,"last-event-id") is .Missing) || !(headers(req,"mcp-session-id") is .Missing) {
         return .Some(plain_status(400u16,origin))
     }
@@ -584,7 +588,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         _ => return .Reply(auth_error(c,origin,auth)),
     }
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
-    let profile=match headers(req,"x-board-profile") {
+    let profile:Option<str>=match headers(req,"x-board-profile") {
         .Missing=>.None,
         .Value{value}=>.Some(value.clone()),
         .Invalid=>return .Reply(plain_status(400u16,origin)),

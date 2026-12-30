@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {SearchText,SearchName,LabelFilters,Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
+priv enum Kind {SearchText,SearchName,ActorName,ActorPrefix,ActorNames,ActorPage,LabelFilters,Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -39,7 +39,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_task_reopen",description:"Return a failed task this agent created to ready.",scope:"task:manage",read:false,fields:[f("id",.Id,true)],output:["task"]},
       Spec{name:"board_task_assign",description:"Assign your own task to an eligible actor. Omit assigned to clear.",scope:"task:manage",read:false,fields:[f("id",.Id,true),f("assigned",.Id,false)],output:["task"]},
       Spec{name:"board_task_needs",description:"Replace prerequisites on your own task. An empty array removes all prerequisites.",scope:"task:manage",read:false,fields:[f("id",.Id,true),f("needs",.Ids,true)],output:["task"]},
-      Spec{name:"board_actors_list",description:"List visible people and agents accepting inbox notifications in a channel. Mention an exact ID with @[ID].",scope:"actor:read",read:true,fields:[f("channel",.Path,true),f("prefix",.Id,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["actors","nextCursor"]},
+      Spec{name:"board_actors_list",description:"List visible people and profiles. Prefix lists profiles at the next level; id, handle and bare profile names match visible actors at any depth. Mention an exact ID with @[ID].",scope:"actor:read",read:true,fields:[f("channel",.Path,true),f("prefix",.ActorPrefix,false),f("id",.ActorNames,false),f("handle",.ActorNames,false),f("bare",.ActorNames,false),f("limit",.ActorPage,false),f("cursor",.Cursor,false)],output:["actors","nextCursor"]},
       Spec{name:"board_events_replay",description:"Read one authorized event page. Use start=checkpoint for new changes, start=retained for history, or cursor to resume. Save the returned cursor even for an empty page.",scope:"events:read",read:true,fields:[f("start",.Id,false),f("cursor",.Cursor,false),f("kind",.Id,false),f("limit",.Page,false)],output:["events","cursor"]},
       Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. state is all, unread, read or snoozed; all leaves snoozed items out. Optional label filters by the thread root.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["items","nextCursor"]},
       Spec{name:"board_inbox_read",description:"Mark a visible inbox item read only at its observed version.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("version",.Epoch,true)],output:["item"]},
@@ -103,16 +103,16 @@ priv fn field_schema(k:Kind)->std.json.Value {
         b.push("type",jstr("array"));b.push("items",item.finish());b.push("minItems",jint(1i64));b.push("maxItems",jint(100i64))
         return b.finish()
     }
-    if k==.Ids || k==.Files || k==.Keys {
-        b.push("type",jstr("array"));b.push("items",field_schema(.Id));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else {20i64}));b.push("uniqueItems",jbool(true))
-    } else if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    if k==.Ids || k==.Files || k==.Keys || k==.ActorNames {
+        b.push("type",jstr("array"));b.push("items",field_schema(if k==.ActorNames {.ActorName} else {.Id}));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else if k==.ActorNames {100i64} else {20i64}));if k==.ActorNames {b.push("minItems",jint(1i64))} else {b.push("uniqueItems",jbool(true))}
+    } else if k==.Page || k==.ActorPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         b.push("type",jstr("integer"))
         b.push("minimum",jint(if k==.Lease {30i64} else if k==.Offset || k==.Size {0i64} else {1i64}))
-        b.push("maximum",jint(if k==.Page {50i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
+        b.push("maximum",jint(if k==.Page {50i64} else if k==.ActorPage {500i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
     } else {
         b.push("type",jstr("string"))
-        b.push("minLength",jint(if k==.Token {43i64} else if k==.Hash {64i64} else {1i64}))
-        let max=match k {.SearchText=>4096i64,.SearchName=>257i64,.Path=>2048i64,.Tree=>2049i64,.Label=>4096i64,.Text=>10000i64,.Detail=>1000i64,.TypingStatus=>50i64,.Key=>200i64,.Cursor=>5500i64,.Token=>43i64,.Hash=>64i64,.Name=>255i64,.Data=>983040i64,_=>128i64}
+        b.push("minLength",jint(if k==.Token {43i64} else if k==.Hash {64i64} else if k==.ActorPrefix {0i64} else {1i64}))
+        let max=match k {.SearchText=>4096i64,.SearchName=>257i64,.ActorName|.ActorPrefix=>300i64,.Path=>2048i64,.Tree=>2049i64,.Label=>4096i64,.Text=>10000i64,.Detail=>1000i64,.TypingStatus=>50i64,.Key=>200i64,.Cursor=>5500i64,.Token=>43i64,.Hash=>64i64,.Name=>255i64,.Data=>983040i64,_=>128i64}
         b.push("maxLength",jint(max))
         if k==.Path {b.push("pattern",jstr("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$"))}
         if k==.Tree {b.push("pattern",jstr("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*/?$"))}
@@ -215,19 +215,24 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         for i in 0u64..items.len() {if !validate_fields(items.get(i),batch_fields()) {return false}}
         return true
     }
-    if k==.Ids || k==.Files || k==.Keys {
+    if k==.Ids || k==.Files || k==.Keys || k==.ActorNames {
         let .List{items}=v else {return false}
-        if items.len()>(if k==.Files {10u64} else if k==.Keys {64u64} else {20u64}) {return false}
-        for i in 0..items.len() {if !validate_field(items.get(i),.Id) {return false}}
+        if items.len()>(if k==.Files {10u64} else if k==.Keys {64u64} else if k==.ActorNames {100u64} else {20u64})|| (k==.ActorNames&&items.len()==0u64) {return false}
+        for i in 0..items.len() {if !validate_field(items.get(i),if k==.ActorNames {.ActorName} else {.Id}) {return false}}
         return true
     }
-    if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    if k==.Page || k==.ActorPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         let .Some(n)=v.as_i64() else {return false}
-        return if k==.Page {n>=1 && n<=50} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
+        return if k==.Page {n>=1 && n<=50} else if k==.ActorPage {n>=1&&n<=500} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
     }
     let .Some(s)=v.as_str() else {return false}
-    if s=="" {return false}
+    if s=="" {return k==.ActorPrefix}
     let bs:[u8]=s
+    if k==.ActorName||k==.ActorPrefix {
+        let units=0u64
+        for byte in bs {if byte==0u8 {return false};if byte<128u8||byte>=192u8 {units+=if byte>=240u8 {2u64} else {1u64}}}
+        return units<=300u64
+    }
     for byte in bs {if byte==0u8 {return false}}
     if k==.TypingStatus {return board.typing.normalize_status(s).is_some()}
     if k==.Path {return board.workspaces.valid_path(s)}
@@ -415,7 +420,7 @@ priv fn wrap(key:str,v:std.json.Value)->std.json.Value {let b=std.json.object();
 priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,board.auth.trust.Native,board.attachments.Files,board.typing.Port} fails {Error,board.auth.accounts.Error,board.attachments.Error,board.events.delivery.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,board.interactions.Error,board.tasks.Error,sql.Error} {
     let name=s.name
     let who=board.events.delivery.Access.Delegated(v.clone())
-    let limit=number(args,"limit",20i64)
+    let limit=number(args,"limit",if name=="board_actors_list" {100i64} else {20i64})
     match name {
         "board_typing"=>{
             let status:Option<str>=if opt(args,"status") is .Some(text) {.Some(board.typing.normalize_status(text)??fail Error.InvalidArgs)} else {.None}
@@ -479,12 +484,14 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
         "board_actors_list"=>{
             let path=req(args,"channel")?
             let prefix=opt(args,"prefix")??""
-            let filter=board.auth.trust.sha256(std.json.encode(strings([path.clone(),prefix.clone()])))?
+            let named_ids=ids(args,"id")?;let handles=ids(args,"handle")?;let bare=ids(args,"bare")?
+            let filter_parts:Vec<str>=[path.clone(),prefix.clone(),std.json.encode(named_ids),std.json.encode(handles),std.json.encode(bare)]
+            let filter=board.auth.trust.sha256(std.json.encode(filter_parts))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
             let after:Option<board.interactions.ActorCursor>=if pos is .Some(raw) {
                 try {.Some(std.json.decode<board.interactions.ActorCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.interactions.directory(v,rid,path,prefix,after,limit)?
+            let page=board.interactions.directory(v,rid,path,prefix,named_ids,handles,bare,after,limit)?
             let b=std.json.object();b.push("actors",encode(page.actors)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_events_replay"=>{

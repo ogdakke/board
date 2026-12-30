@@ -39,8 +39,9 @@ pub fn bound_actor(scope:board.db.sqlite.Scope,principal_id:str,claim:Option<Cla
         let parent=try {profile_above(name)?} catch {_=>fail board.db.sqlite.Error.Corrupt}
         let old=board.db.sqlite.profile_at(scope,principal_id,name)?
         let id=if old is .Some(p) {p.profile_actor_id.clone()} else {"${principal_id}+${name}"}
-        let existing=board.db.sqlite.auth_actor(scope,id)?
-        if old.is_none()&&existing.is_some() {fail board.db.sqlite.Error.Conflict}
+        let global=board.db.sqlite.auth_actor(scope,id)?
+        let existing=board.db.sqlite.workspace_profile_actor(scope,id)?
+        if old.is_none()&&global.is_some() {fail board.db.sqlite.Error.Conflict}
         let is_selected=at==0u64
         let a=board.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:"${root.handle}/${name}",display_name:s.name.clone(),avatar:if is_selected&&s.avatar.is_some() {s.avatar.clone()} else {inherited.clone()},active:true}
         if !is_selected && existing is .Some(saved) {a=saved.clone()}
