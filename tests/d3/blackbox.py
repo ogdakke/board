@@ -210,13 +210,13 @@ assert history(v2)==old_history
 run("v7-check",v2,"ok 7 0")
 with connect(v2) as db:repaired_v7(db,False)
 run("production-check",v2)
-run("production",v2,"ok 8 1")
+run("production",v2,"ok 9 2")
 run("v7-check",v2)
-run("production-check",v2,"ok 8 0")
-assert history(v2)[-1]==(8,"sqlite","cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de")
+run("production-check",v2,"ok 9 0")
+assert history(v2)[-2:]==[(8,"sqlite","cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de"),(9,"sqlite","50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2")]
 with connect(v2) as db:after_v8(db,False)
 old_history=history(v2)
-run("production",v2,"ok 8 0")
+run("production",v2,"ok 9 0")
 assert history(v2)==old_history
 with connect(v2) as db:
     persisted_v7(db)
@@ -225,11 +225,11 @@ with connect(v2) as db:
     db.execute("DROP INDEX board_principal_matching")
 run("production-check",v2)
 run("production",v2)
-print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+print("D3 native SQLite v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
 fresh6=root/"fresh-v6.sqlite"
 run("production-check",fresh6)
-run("production",fresh6,"ok 8 8")
-run("production-check",fresh6,"ok 8 0")
+run("production",fresh6,"ok 9 9")
+run("production-check",fresh6,"ok 9 0")
 with connect(fresh6) as db:
     assert db.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)

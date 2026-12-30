@@ -299,11 +299,11 @@ class H1(unittest.TestCase):
         me=self.req("/api/session");self.csrf=me["csrf"];member=self.cookies.copy(),self.csrf
         def as_(who):self.cookies,self.csrf=who[0].copy(),who[1]
         def threads(query=""):return [i["thread"] for i in self.req(inbox+query)["items"]]
-        self.assertEqual(self.req(inbox),{"items":[],"unread":0,"older":None})
+        empty=self.req(inbox);self.assertTrue(empty.pop("cursor"));self.assertEqual(empty,{"items":[],"unread":0,"older":None})
         # A subtree is named by its own channel.
         self.error(inbox+"/follow",404,"channel_not_found",{"channel":"www/"})
         as_(owner);self.req(self.route("/channels"),{"path":"www"});as_(member)
-        self.assertEqual(self.req(inbox+"/follow",{"channel":"www/"}),{"follow":{"channel":"www/"}})
+        followed=self.req(inbox+"/follow",{"channel":"www/"})["follow"];self.assertTrue(followed.pop("at"));self.assertEqual(followed,{"channel":"www/","by":"asked"})
         self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["www/"])
         self.assertEqual(len(self.req(inbox+"/follows?channel=www%2F")["follows"]),1);self.assertEqual(self.req(inbox+"/follows?channel=www%2Fsite")["follows"],[]);self.error(inbox+"/follows?channel=www&limit=1",400,"invalid_request")
         for body in ({},{"channel":"a","thread":"b"}):self.error(inbox+"/follow",400,"invalid_request",body)
@@ -355,7 +355,8 @@ class H1(unittest.TestCase):
         self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status&text=a"))["threads"]],[a])
         self.assertEqual(self.req(label,{"unset":["status"]}),{"ok":True});self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{})
         body={"channel":"general","id":"plan","tasks":[{"text":"last","needs":[{"key":"one"},b]},{"key":"one","text":"first","labels":{"area":"ci"}}]}
-        self.error(tasks+"/batch",404,"not_found",body)
+        # Another task it needs that is not there is a fault of the request.
+        self.error(tasks+"/batch",400,"invalid_needs",body)
         body["tasks"][0]["needs"]=[{"key":"one"}]
         before=self.sql("SELECT count(*) FROM messages")
         self.error(tasks+"/batch",400,"invalid_needs",{**body,"tasks":[{"text":"x","needs":[{"key":"nope"}]}]});self.error(tasks+"/batch",400,"batch_too_large",{**body,"tasks":[{"text":"x"}]*101})
@@ -373,9 +374,11 @@ class H1(unittest.TestCase):
         self.assertIn(self.raw(ch,{"path":"x"},csrf=False)["status"],[400,403])
         self.error(ch,400,"invalid_request",literal='{"path":"a","path":"b"}')
         self.error(ch,400,"invalid_request",{"path":"a","actor":"spoof"})
-        # S3/B5 are now implemented: existing channel authorization still
-        # precedes attachment resolution; absent channel is not a feature error.
-        self.error(posts,404,"channel_not_found",{"channel":"x","text":"hey","attachments":[]})
+        # The owner may make channels, so a first post starts one. A post that
+        # fails leaves no channel behind.
+        self.error(posts,404,"attachment_not_found",{"channel":"y","text":"hey","attachments":["missing-attachment"]})
+        self.assertEqual(self.sql("SELECT path FROM channels"),[])
+        started=self.req(posts,{"channel":"x","text":"hey","attachments":[]})["message"];self.assertEqual(started["channel"],"x")
         for path in ["abc","def","foo/bar"]:self.req(ch,{"path":path})
         visible=self.req(posts,{"channel":"abc","text":"needle visible","attachments":[]})["message"]
         self.assertEqual(visible["attachments"],[])
@@ -394,7 +397,7 @@ class H1(unittest.TestCase):
         self.assertIsNone(search["older"])
         empty=self.req(self.route("/threads?channel=def&text=needle"))
         self.assertEqual((empty["threads"],empty["older"]),([],None));self.assertTrue(empty["cursor"])
-        self.assertEqual([row["message"]["id"] for row in self.req(self.route("/threads"))["threads"]],[visible["id"]])
+        self.assertEqual([row["message"]["id"] for row in self.req(self.route("/threads"))["threads"]],[visible["id"],started["id"]])
         # Absent and real foreign workspaces are indistinguishable, including
         # where D1 cannot sample a workspace clock for the absent workspace.
         self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")

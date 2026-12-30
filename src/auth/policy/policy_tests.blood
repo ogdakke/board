@@ -28,14 +28,14 @@ test "board access alone allows a post where it grants post" {
 // Model 2: the caller's own narrowing (x-board-can). Read only narrowing must
 // refuse a post, even when board access and the grant would allow it.
 test "caller narrowing alone refuses a post that it did not request" {
-    let .Some(c)=parse_can("general=read",|p:str|->bool {true}) else { assert false }
+    let .Some(c)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
     let ctx=empty_context(.Some(c))
     let t=channel_target("general")
     assert narrowed(ctx,t,"message.create") is .Some(.Forbidden)
 }
 
 test "caller narrowing alone allows a read it requested" {
-    let .Some(c)=parse_can("general=read",|p:str|->bool {true}) else { assert false }
+    let .Some(c)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
     let ctx=empty_context(.Some(c))
     let t=channel_target("general")
     assert narrowed(ctx,t,"message.read") is .None
