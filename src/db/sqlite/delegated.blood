@@ -136,9 +136,9 @@ pub fn delegated_write<T>(ws:str,locks:AuthLocks,target:Option<str>,body:|Scope|
 // Candidate sets only. The caller must revalidate the credential in this
 // transaction and consume a fresh object permit before projecting any row.
 // A delegated human's restricted-channel ACL belongs to the human actor.
-priv fn grant_channels(scope:Scope,grant:str,path_id:str) -> sql.Query needs {sql.Db} {
+priv fn grant_channels(scope:Scope,grant:str,path_id:str,permissions:i64=1i64) -> sql.Query needs {sql.Db} {
     let ws=scope.workspace_id
-    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) JOIN grant_can_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id CROSS JOIN (SELECT CAST($path_id AS TEXT) AS ch) f WHERE c.workspace_id=$ws AND g.grant_id=$grant AND g.revoked_ms IS NULL AND (f.ch='' OR c.channel_id=f.ch) AND (dc.permissions & 1)=1 AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
+    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) JOIN grant_can_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id CROSS JOIN (SELECT CAST($path_id AS TEXT) AS ch) f WHERE c.workspace_id=$ws AND g.grant_id=$grant AND g.revoked_ms IS NULL AND (f.ch='' OR c.channel_id=f.ch) AND (dc.permissions & $permissions)=$permissions AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
 }
 
 pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,want:Option<LabelMatch>,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
