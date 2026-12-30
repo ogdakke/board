@@ -58,7 +58,7 @@ pub fn can_valid_pattern(pattern:str)->bool {
     }
     !start
 }
-fn can_weight(r:CanLine,path:str,id:str)->i64 {
+pub fn can_weight(r:CanLine,path:str,id:str)->i64 {
     if r.anchor_id is .Some(anchor) {return if id!=""&&id==anchor {4096i64} else {-1i64}}
     if r.pattern=="*" {return 0i64}
     if r.pattern==path {return 4096i64}

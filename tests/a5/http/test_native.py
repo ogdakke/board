@@ -229,7 +229,7 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/"+grant["id"]+"/revoke",{}))
         everyone=self.json_response(self.post_json(path,{"principals":[{"kind":"everyone"}],"can":{"*":"all"}}))["grant"]
         self.assertFalse(permits(other,"channel.read","board:read")) # everyone does not admit apps
-        admitted=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{}}))["grant"]
+        admitted=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{"unused":[]}}))["grant"]
         self.assertTrue(permits(other,"channel.read","board:read"))
         self.json_response(self.post_json(path+"/"+everyone["id"]+"/update",{"can":{"*":[]}}))
         self.assertFalse(permits(other,"channel.read","board:read"))
@@ -304,6 +304,154 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/grants/"+new["id"]+"/revoke",{}))
         after=self.json_response(self.get(path+"/channels?limit=10",origin=ORIGIN))
         self.assertEqual([x["path"] for x in after["channels"]],["a-hidden","general","z-kept"])
+    def as_grant_admin(self,role="admin"):
+        invite=self.ok(self.admin("invite",role=role,email="member@example.invalid"))["token"]
+        oc,ot=self.cookies.copy(),self.csrf
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="invite",workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        uid=self.sql("SELECT user_id FROM users WHERE user_id<>?",(self.uid,))[0][0]
+        return uid,(oc,ot)
+    def test_grant_raw_written_can_and_update_errors(self):
+        path="/workspaces/"+self.ws+"/grants"
+        user=lambda uid:{"kind":"user","userId":uid}
+        raw={"principals":[user(self.uid)],"can":{"alpha/":["label","post","read","react","post"],"alpha":[]}}
+        one=self.json_response(self.post_json(path,raw))["grant"]
+        two=self.json_response(self.post_json(path,raw))["grant"]
+        self.assertNotEqual(one["id"],two["id"])
+        self.assertEqual(one["can"],{"alpha/":["read","post","react","label"],"alpha":[]})
+        for invalid in ({},{"alpha/*":["read"]},{"*":["dance"]}):
+            self.assertEqual(self.json_response(self.post_json(path,dict(raw,can=invalid)),400)["error"]["code"],"invalid_grant")
+        target=path+"/"+one["id"]+"/update"
+        self.assertEqual(self.json_response(self.post_json(target,{"remove":[user("not-there")]}),400)["error"]["code"],"not_in_grant")
+        self.assertEqual(self.json_response(self.post_json(target,{"remove":[user(self.uid)]}),400)["error"]["code"],"grant_empty")
+        self.assertEqual(self.json_response(self.post_json(path+"/missing/update",{"can":{"*":"all"}}),404)["error"]["code"],"grant_not_found")
+        changed=self.json_response(self.post_json(target,{"add":[{"kind":"all-users"}],"can":{"general":"all"}}))["grant"]
+        self.assertEqual(changed["id"],one["id"]);self.assertEqual(changed["can"],{"general":"all"})
+        self.assertEqual({p["kind"] for p in changed["principals"]},{"user","all-users"})
+        revoke=path+"/"+one["id"]+"/revoke"
+        self.assertEqual(self.json_response(self.request(revoke,method="POST",origin=ORIGIN,extra=f"X-Board-CSRF: {self.csrf}\r\n")),{"revoked":True})
+        self.assertEqual(self.json_response(self.post_json(revoke,{})),{"revoked":False})
+    def test_grant_batch_lock_and_keep_both_orders_and_update_lockout(self):
+        path="/workspaces/"+self.ws+"/grants";uid,owner=self.as_grant_admin()
+        user=lambda uid:{"kind":"user","userId":uid}
+        lock={"principals":[{"kind":"everyone"}],"can":{"factory/":["read"],"factory/memory/":[]}}
+        keep={"principals":[user(uid),user(self.uid)],"can":{"factory/":"all","factory/memory/":"all"}}
+        def batch(rows,**kw):return self.post_json(path+"/batch",dict(grants=rows,**kw))
+        def listed():return self.json_response(self.get(path,origin=ORIGIN))["grants"]
+        self.assertEqual(self.json_response(batch([lock]),409)["error"]["code"],"grant_lockout")
+        self.assertEqual(self.json_response(batch([dict(keep,can={"factory/":"all"}),lock]),409)["error"]["code"],"grant_lockout")
+        self.assertEqual(len(listed()),1)
+        for rows in ([lock,keep],[keep,lock]):
+            result=self.json_response(batch(rows))["grants"];self.assertEqual([x["can"] for x in result],[x["can"] for x in rows]);self.assertEqual(len(listed()),3)
+            lock_grant=next(g for g in result if g["principals"][0]["kind"]=="everyone")
+            keep_grant=next(g for g in result if g["id"]!=lock_grant["id"])
+            kg=path+"/"+keep_grant["id"]
+            self.assertEqual(self.json_response(self.post_json(kg+"/revoke",{}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.json_response(self.post_json(kg+"/update",{"remove":[user(uid)]}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.json_response(self.post_json(kg+"/update",{"can":{"factory/":["read"]}}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.post_json(kg+"/update",{"remove":[user(self.uid)]})["status"],200)
+            self.json_response(self.post_json(path+"/"+lock_grant["id"]+"/revoke",{}))
+            self.json_response(self.post_json(kg+"/revoke",{}))
+            self.assertEqual(len(listed()),1)
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[lock],"lockMeOut":True})["status"],200)
+        refused_before=listed()
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[keep]})["status"],403)
+        self.assertEqual(listed(),refused_before)
+    def test_grant_batch_never_bootstraps_own_authority_and_rolls_back(self):
+        path="/workspaces/"+self.ws+"/grants"
+        lock=self.json_response(self.post_json(path,{"principals":[{"kind":"everyone"}],"can":{"security/":[]}}))["grant"]
+        uid,owner=self.as_grant_admin()
+        user=lambda uid:{"kind":"user","userId":uid}
+        good={"principals":[user(uid)],"can":{"ci/":["post"]}}
+        forbidden={"principals":[user(uid)],"can":{"security/":"all"}}
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[good,forbidden],"lockMeOut":True})["status"],403)
+        before=self.json_response(self.get(path,origin=ORIGIN))["grants"];self.assertEqual(len(before),2)
+        for rows in ([],[good]*17,[dict(good,lockMeOut=True)],[good,dict(good,can={})]):
+            self.assertEqual(self.post_json(path+"/batch",{"grants":rows})["status"],400)
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN))["grants"],before)
+        self.assertEqual(self.post_json(path+"/"+lock["id"]+"/revoke",{"lockMeOut":True})["status"],403)
+    def test_grant_batch_second_write_failure_rolls_back_first_and_epoch(self):
+        path="/workspaces/"+self.ws+"/grants"
+        g={"principals":[{"kind":"all-users"}],"can":{"fixtures/":["read"]}}
+        before=self.sql("SELECT grant_id FROM board_grants ORDER BY grant_id")
+        epoch=self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,))
+        # Disposable fixture only: make the second actual native insert fail
+        # after the first grant and authorization-epoch bump have executed.
+        if self.extra_config().get("pg"):
+            self.sql("CREATE FUNCTION fail_second_board_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 THEN RAISE EXCEPTION 'fixture second write' USING ERRCODE='23514'; END IF; RETURN NEW; END $$")
+            self.sql("CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants FOR EACH ROW EXECUTE FUNCTION fail_second_board_grant()")
+        else:
+            self.sql("CREATE TRIGGER fail_second_board_grant BEFORE INSERT ON board_grants WHEN (SELECT count(*) FROM board_grants WHERE workspace_id=NEW.workspace_id)>1 BEGIN SELECT RAISE(ABORT,'fixture second write'); END")
+        try:
+            refused=self.post_json(path+"/batch",{"grants":[g,g]})
+            self.assertGreaterEqual(refused["status"],400)
+            self.assertEqual(self.sql("SELECT grant_id FROM board_grants ORDER BY grant_id"),before)
+            self.assertEqual(self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,)),epoch)
+        finally:
+            self.sql("DROP TRIGGER fail_second_board_grant ON board_grants" if self.extra_config().get("pg") else "DROP TRIGGER fail_second_board_grant")
+        self.assertEqual(len(self.json_response(self.post_json(path+"/batch",{"grants":[g,g]}))["grants"]),2)
+    def test_grant_explain_precedence_ties_and_named_admission(self):
+        path="/workspaces/"+self.ws+"/grants"
+        explain=lambda **args:self.json_response(self.get(path+"/explain?"+urlencode(args),origin=ORIGIN))
+        seed=self.json_response(self.get(path,origin=ORIGIN))["grants"][0]
+        def make(principals,can):return self.json_response(self.post_json(path,{"principals":principals,"can":can}))["grant"]
+        lock=make([{"kind":"everyone"}],{"security/":[]})
+        named={"kind":"app","app":self.client}
+        a=make([named],{"security/":["post"],"security/exact":["label"]})
+        b=make([named],{"security/":["react"]})
+        result=explain(channel="security",app=self.client)
+        self.assertEqual((result["pattern"],result["level"],result["over"],result["can"]),("security/","principal",["*"],["read","post","react"]))
+        self.assertEqual({x["id"] for x in result["grants"]},{a["id"],b["id"]})
+        result=explain(channel="security/exact",app=self.client)
+        self.assertEqual((result["pattern"],result["over"],result["can"]),("security/exact",["security/","*"],["read","label"]))
+        self.assertEqual([x["id"] for x in result["grants"]],[a["id"]])
+        own=explain(channel="security")
+        self.assertEqual((own["level"],own["can"],own["grants"]),("everyone",[],[lock]))
+        self.assertEqual(explain(channel="unknown",user="not-invited")["pattern"],None)
+        missing=explain(channel="unknown",app="not-installed")
+        self.assertEqual((missing["pattern"],missing["level"],missing["can"],missing["grants"]),(None,None,[],[]))
+        self.assertEqual(self.get(path+"/explain?channel=ci&user=x&app=y",origin=ORIGIN)["status"],400)
+        self.assertEqual(self.get(path+"/explain?channel=ci&channel=other",origin=ORIGIN)["status"],400)
+        self.json_response(self.post_json(path+"/"+seed["id"]+"/revoke",{}))
+        for g in (a,b):self.json_response(self.post_json(path+"/"+g["id"]+"/revoke",{}))
+        closed=explain(channel="security",app=self.client)
+        self.assertEqual((closed["pattern"],closed["can"]),(None,[]))
+    def test_grant_explain_other_principal_and_private_data_not_disclosed(self):
+        path="/workspaces/"+self.ws+"/grants"
+        uid,owner=self.as_grant_admin("viewer")
+        self.cookies,self.csrf=owner
+        private=self.ok(self.admin("create_channel",path="private"))["channel_id"]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,private))
+        minted=self.json_response(self.post_json(path,{"principals":[{"kind":"user","userId":uid},{"kind":"user","userId":self.uid}],"can":{"general":"all"}}))["grant"]
+        # Real own role; exact user grant cannot give a viewer a write.
+        named=self.json_response(self.get(path+"/explain?"+urlencode({"channel":"general","user":uid}),origin=ORIGIN))
+        self.assertEqual(named["can"],["read"]);self.assertTrue(named["capped"])
+        self.assertEqual(named["grants"],[minted])
+        hidden=self.json_response(self.get(path+"/explain?"+urlencode({"channel":"private","user":uid}),origin=ORIGIN))
+        self.assertEqual((hidden["can"],hidden["grants"],hidden["pattern"]),([],[],None))
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="existing")))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        own=self.json_response(self.get(path+"/explain?channel=general",origin=ORIGIN))
+        self.assertEqual((own["pattern"],own["grants"],own["can"]),("general",[],["read"]))
+        self.assertEqual(self.get(path+"/explain?"+urlencode({"channel":"general","user":self.uid}),origin=ORIGIN)["status"],403)
+        self.assertEqual(self.get(path+"/explain?channel=general&app=guess",origin=ORIGIN)["status"],403)
+        self.assertEqual(self.get(path+"/explain?channel=general",auth=False,origin=ORIGIN)["status"],401)
+    def test_grant_update_concurrent_adds_do_not_lose_each_other(self):
+        from concurrent.futures import ThreadPoolExecutor
+        path="/workspaces/"+self.ws+"/grants"
+        g=self.json_response(self.post_json(path,{"principals":[{"kind":"user","userId":self.uid}],"can":{"*":"all"}}))["grant"]
+        target=path+"/"+g["id"]+"/update"
+        bodies=[{"add":[{"kind":"all-users"}]},{"add":[{"kind":"all-apps"}]}]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=list(pool.map(lambda body:self.post_json(target,body)["status"],bodies))
+        self.assertEqual(outcomes,[200,200])
+        final=next(x for x in self.json_response(self.get(path,origin=ORIGIN))["grants"] if x["id"]==g["id"])
+        self.assertEqual({p["kind"] for p in final["principals"]},{"user","all-users","all-apps"})
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
