@@ -241,7 +241,27 @@ pub fn visible_human_task_ids(scope:Scope,user_id:str,actor_id:str,channel_id:st
     check_limit(limit)?
     let ws=scope.workspace_id
     let now=scope.now_ms
-    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id CROSS JOIN (SELECT $actor_id AS actor, $channel_id AS ch, $state AS st, $owner_filter AS own, $actor_filter AS creator, $assigned_filter AS assignee, CAST($now AS BIGINT) AS tick) f JOIN memberships me ON me.workspace_id=t.workspace_id AND me.user_id=$user_id AND me.active=${db_bool(true)} JOIN users u ON u.user_id=me.user_id AND u.active=${db_bool(true)} JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND (f.ch='' OR c.channel_id=f.ch) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=f.tick THEN 'ready' ELSE t.state END)=f.st) AND (f.own='' OR t.owner_user_id=f.own) AND (f.creator='' OR t.by_actor_id=f.creator) AND (f.assignee='' OR t.assigned_actor_id=f.assignee) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id CROSS JOIN (SELECT $actor_id AS actor, $channel_id AS ch, $state AS st, $owner_filter AS own, $actor_filter AS creator, $assigned_filter AS assignee, CAST($now AS BIGINT) AS tick) f JOIN memberships me ON me.workspace_id=t.workspace_id AND me.user_id=$user_id AND me.active=${db_bool(true)} JOIN users u ON u.user_id=me.user_id AND u.active=${db_bool(true)} JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_human_read_channels(scope,user_id)}) AND (f.ch='' OR c.channel_id=f.ch) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=f.tick THEN 'ready' ELSE t.state END)=f.st) AND (f.own='' OR t.owner_user_id=f.own) AND (f.creator='' OR t.by_actor_id=f.creator) AND (f.assignee='' OR t.assigned_actor_id=f.assignee) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+}
+
+// Claim-ready is a work queue, not a read listing. The same candidate set is
+// used on both stores. Filter channel/ACL, owner pools, state and labels
+// before ordering and LIMIT. Recovery is a separate live-claim scan; the
+// caller still verifies the private digest in constant time before returning.
+pub fn ready_queue(scope:Scope,viewer:Viewer,actor:str,own:str,owners:Vec<str>,channel_id:str,subtree:str,labels:Vec<LabelMatch>,recovery:bool,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    let visible=viewer_channels(scope,viewer,9i64)?
+    let filters=sql"1=1"
+    if !recovery {for label in labels {filters=sql"($filters AND ${labeled(scope,sql"m.message_id",.Some(label.clone()))})"}}
+    let eligible=if recovery {
+        sql"t.state='claimed' AND t.claim_until_ms>$now AND t.claim_actor_id=$actor"
+    } else {
+        sql"(t.state='ready' OR (t.state='claimed' AND t.claim_until_ms<=$now)) AND ((t.assigned_actor_id=$actor AND t.owner_user_id=$own) OR (t.assigned_actor_id IS NULL AND t.owner_user_id IN ${sql.list(owners)})) AND t.root_message_id NOT IN (SELECT d.task_id FROM task_dependencies d JOIN tasks n ON n.workspace_id=d.workspace_id AND n.root_message_id=d.depends_on_id WHERE d.workspace_id=$ws AND n.state<>'completed')"
+    }
+    let order=if recovery {sql"m.created_ms,t.root_message_id"} else {sql"CASE WHEN t.assigned_actor_id=$actor THEN 0 ELSE 1 END,m.created_ms,t.root_message_id"}
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN ($visible) AND ($channel_id='' OR m.channel_id=$channel_id) AND ($subtree='' OR c.path=$subtree OR substr(c.path,1,length($subtree)+1)=($subtree || '/')) AND $eligible AND $filters AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY $order LIMIT $limit")?
 }
 
 // Runtime-only scheduler selection under workspace writer. No external

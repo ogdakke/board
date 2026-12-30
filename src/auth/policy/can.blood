@@ -68,22 +68,32 @@ fn can_weight(r:CanLine,path:str,id:str)->i64 {
 // Input consists of rules whose principal matched. Admission is independent
 // of the requested path. First compare pattern specificity, then subject
 // specificity: named=3, group=2, everyone=1. A tied deny never vetoes a tie.
-pub fn can_resolve(lines:Vec<CanLine>,path:str,id:str,cap:i64)->i64 {
+fn resolve_lines(lines:Vec<CanLine>,path:str,id:str,cap:i64)->i64 {
     if path==""||cap<0i64||cap>CAN_ALL {return 0i64}
-    let admitted=false
     let best=-1i64
     let level=0i64
     let mask=0i64
     for r in lines {
         if r.level<1i64||r.level>3i64||can_expand(r.permissions)!=r.permissions||r.permissions<0i64 {return 0i64}
-        if r.level>1i64 {admitted=true}
         let weight=can_weight(r,path,id)
         if weight<0i64 {continue}
         if weight>best||(weight==best&&r.level>level) {
             best=weight;level=r.level;mask=r.permissions
         } else if weight==best&&r.level==level {mask=mask | r.permissions}
     }
-    if !admitted {0i64} else {mask & cap}
+    mask & cap
+}
+pub fn can_resolve(lines:Vec<CanLine>,path:str,id:str,cap:i64)->i64 {
+    for line in lines {if line.level>1i64 {return resolve_lines(lines,path,id,cap)}}
+    0i64
+}
+// Workspace admission is determined independently of a grant's written rules:
+// an invited human is already a member; an installed app must also match a
+// named or group principal. An empty named grant can admit without permissions.
+pub struct BoardAccess {pub workspace_id:str,pub admitted:bool,pub lines:Vec<CanLine>}
+pub fn board_can_at(a:BoardAccess,ws:str,path:str)->i64 {
+    if !a.admitted||a.workspace_id!=ws {return 0i64}
+    resolve_lines(a.lines,path,"",CAN_ALL)
 }
 // A credential cannot acquire an operation from an implied read: scopes are
 // still checked verbatim at the OAuth and policy boundaries.
@@ -113,7 +123,25 @@ fn operation_mask(op:str)->i64 {
         "reaction.write"=>CAN_REACT, "label.write"|"task.claim"|"task.renew"|"task.release"|"task.complete"|"task.fail"|
         "task.block_claimed"|"task.observe_expiry"|"task.assign"|"task.dependency.edit"|"task.cancel"|"task.block"|
         "task.unblock"|"task.reopen"=>CAN_LABEL,
-        "channel.update"|"channel.delete"|"channel.access.update"|"message.moderate"=>CAN_MANAGE,
+        "channel.update"|"channel.delete"|"channel.access.update"|"message.moderate"|"membership.change_role"|"membership.remove"|"grant.create"|"grant.revoke"|"credential.issue"|"credential.revoke"=>CAN_MANAGE,
         _=>-1i64,
     }
+}
+
+// Authority at a rule pattern, not simply at its stem: "a/" deliberately
+// ignores an exact override at "a" but retains rules on ancestor subtrees.
+pub fn board_at_pattern(a:BoardAccess,pattern:str)->i64 {
+    if !a.admitted||!can_valid_pattern(pattern) {return 0i64}
+    if pattern=="*" {
+        let root:Vec<CanLine>=[]
+        for r in a.lines {if r.pattern=="*" {root.push(r.clone())}}
+        return resolve_lines(root,"*","",CAN_ALL)
+    }
+    if pattern.ends_with("/") {
+        let stem=std.text.strip_suffix(pattern,"/")??""
+        let tree:Vec<CanLine>=[]
+        for r in a.lines {if r.pattern=="*"||r.pattern.ends_with("/") {tree.push(r.clone())}}
+        return resolve_lines(tree,stem,"",CAN_ALL)
+    }
+    resolve_lines(a.lines,pattern,"",CAN_ALL)
 }

@@ -202,6 +202,108 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.post_json("/api/grants/revoke",dict(workspaceId=self.ws,grantId=e["grantId"]))["status"],204)
         after=self.json_response(self.get(prefix,origin=ORIGIN))
         self.assertTrue(any(g["grantId"]==e["grantId"] and g["state"]=="revoked" for g in after["grants"]))
+    def test_board_governance_owner_and_oauth_intersection(self):
+        path="/workspaces/"+self.ws+"/grants"
+        listed=lambda:self.json_response(self.get(path,origin=ORIGIN))["grants"]
+        seed,=listed()
+        self.assertEqual(seed["can"],{"*":"all"})
+        self.assertIsNone(seed["by"]);self.assertIsNone(seed["at"])
+        child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
+        other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
+        q,v=self.query(scope="board:read message:write");code=self.code(self.authorize(q),q)["code"][0]
+        token=self.json_response(self.exchange(q,code,v))["access_token"]
+        def permits(ch,op,scope):
+            r=self.call("mcp_auth",access="Bearer "+token,workspace=self.ws,channel=ch,operation=op,scopes=[scope])
+            return r["error"] is None and r["actor"]==self.agent
+        self.assertTrue(permits(self.channel,"message.create","message:write"))
+        grant=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{"general/":["react"],"general":["post"]}}))["grant"]
+        self.assertEqual(grant["principals"],[{"kind":"app","clientId":self.client,"name":None}])
+        self.assertEqual(grant["can"],{"general/":["react"],"general":["post"]});self.assertTrue(grant["by"]);self.assertTrue(grant["at"])
+        self.assertFalse(permits(self.channel,"channel.read","board:read"));self.assertTrue(permits(self.channel,"message.create","message:write"))
+        self.assertTrue(permits(child,"channel.read","board:read"));self.assertFalse(permits(child,"message.create","message:write"))
+        self.assertTrue(permits(other,"channel.read","board:read"))
+        self.json_response(self.post_json(path+"/"+seed["id"]+"/revoke",{}))
+        self.assertFalse(permits(other,"channel.read","board:read"));self.assertTrue(permits(child,"channel.read","board:read"))
+        # No grant picked back up on reopen; the actual human owner still governs.
+        self.assertEqual([x["id"] for x in listed()],[grant["id"]])
+        self.json_response(self.post_json(path+"/"+grant["id"]+"/revoke",{}))
+        everyone=self.json_response(self.post_json(path,{"principals":[{"kind":"everyone"}],"can":{"*":"all"}}))["grant"]
+        self.assertFalse(permits(other,"channel.read","board:read")) # everyone does not admit apps
+        admitted=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{}}))["grant"]
+        self.assertTrue(permits(other,"channel.read","board:read"))
+        self.json_response(self.post_json(path+"/"+everyone["id"]+"/update",{"can":{"*":[]}}))
+        self.assertFalse(permits(other,"channel.read","board:read"))
+        self.assertEqual(self.get(path,auth=False,origin=ORIGIN)["status"],401)
+        self.assertEqual(self.post_json(path,{"principals":[{"kind":"app","app":"uninstalled"}],"can":{"*":"all"}})["status"],400)
+        self.assertEqual(len(listed()),2)
+    def test_governed_rename_carries_only_deciding_rules_or_refuses_atomically(self):
+        base="/workspaces/"+self.ws+"/grants"
+        paths=lambda:self.json_response(self.get(base,origin=ORIGIN))["grants"]
+        old=self.ok(self.admin("create_channel",path="alpha/team/x"))["channel_id"]
+        grant=self.json_response(self.post_json(base,{"principals":[{"kind":"app","app":self.client}],"can":{"alpha/":["label"],"alpha/team/x":["post"]}}))["grant"]
+        q,v=self.query(scope="board:read message:write");code=self.code(self.authorize(q),q)["code"][0];token=self.json_response(self.exchange(q,code,v))["access_token"]
+        def permits(ch,op,sc):
+            return self.call("mcp_auth",access="Bearer "+token,workspace=self.ws,channel=ch,operation=op,scopes=[sc])["actor"]==self.agent
+        self.assertTrue(permits(old,"message.create","message:write"));self.assertFalse(permits(old,"channel.read","board:read"))
+        self.ok(self.admin("rename_channel",path="alpha/team/x",new_path="beta/x"))
+        current=next(g["can"] for g in paths() if g["id"]==grant["id"])
+        self.assertEqual(current,{"alpha/":["label"],"beta/x":["post"],"beta/x/":["label"]})
+        self.assertTrue(permits(old,"message.create","message:write"));self.assertFalse(permits(old,"channel.read","board:read"))
+        child=self.ok(self.admin("create_channel",path="beta/x/deep"))["channel_id"]
+        self.assertTrue(permits(child,"channel.read","board:read"));self.assertFalse(permits(child,"message.create","message:write"))
+        self.ok(self.admin("create_channel",path="blocked/deep"))
+        self.assertIsNotNone(self.admin("rename_channel",path="beta/x",new_path="blocked")["error"])
+        self.assertEqual(next(g["can"] for g in paths() if g["id"]==grant["id"]),current)
+    def test_rename_rejects_colliding_grants_and_copies_shared_tree_for_remaining_channels(self):
+        path="/workspaces/"+self.ws+"/grants"
+        new=lambda p:self.ok(self.admin("create_channel",path=p))["channel_id"]
+        move=lambda old,new:self.admin("rename_channel",path=old,new_path=new)
+        grant=lambda can:self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":can}))["grant"]["id"]
+        lookup=lambda gid:next(x["can"] for x in self.json_response(self.get(path,origin=ORIGIN))["grants"] if x["id"]==gid)
+        new("a/x/y");first=grant({"a/":["read"],"a/x/":["post"]})
+        self.assertIsNotNone(move("a/x/y","unrelated")["error"]) # two deciding folders, not everyone
+        self.assertEqual(lookup(first),{"a/":["read"],"a/x/":["post"]})
+        self.json_response(self.post_json(path+"/"+first+"/update",{"can":{"a/x/":["post"],"unrelated/":["read"]}}))
+        self.assertIsNotNone(move("a/x/y","unrelated")["error"])
+        self.json_response(self.post_json(path+"/"+first+"/update",{"can":{"a/x/":["post"]}}))
+        new("a/x");self.ok(move("a/x","folder"))
+        self.assertEqual(lookup(first),{"a/x/":["post"],"folder/":["post"]})
+        self.ok(move("a/x/y","folder/y"))
+        self.assertEqual(lookup(first),{"a/x/":["post"],"folder/":["post"]})
+    def test_admin_requires_explicit_lockout_and_cannot_recover_as_owner(self):
+        path="/workspaces/"+self.ws+"/grants"
+        initial=self.json_response(self.get(path,origin=ORIGIN))["grants"][0]
+        invite=self.ok(self.admin("invite",role="admin",email="member@example.invalid"))["token"]
+        oc,ot=self.cookies.copy(),self.csrf
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="invite",workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN))["grants"][0]["id"],initial["id"])
+        target=path+"/"+initial["id"]+"/revoke"
+        conflict=self.post_json(target,{})
+        self.assertEqual(self.json_response(conflict,409)["error"]["code"],"grant_lockout")
+        self.assertEqual(self.json_response(self.post_json(target,{"lockMeOut":True})),{"revoked":True})
+        self.assertEqual(self.get(path,origin=ORIGIN)["status"],403)
+        self.assertEqual(self.post_json(path,{"principals":[{"kind":"all-users"}],"can":{"*":"all"},"lockMeOut":True})["status"],403)
+        self.cookies,self.csrf=oc,ot
+        self.assertEqual(self.json_response(self.post_json(target,{})),{"revoked":False})
+        recovered=self.json_response(self.post_json(path,{"principals":[{"kind":"all-users"}],"can":{"*":"all"}}))
+        self.assertEqual(recovered["grant"]["can"],{"*":"all"})
+    def test_human_channel_list_filters_governance_before_limit_and_keeps_private_acl(self):
+        path="/workspaces/"+self.ws
+        for c in ["a-hidden","z-kept","z-private"]:
+            self.ok(self.admin("create_channel",path=c))
+        new=self.json_response(self.post_json(path+"/grants",{"principals":[{"kind":"user","userId":self.uid}],"can":{"*":[],"z-kept":["read"],"z-private":["read"]}}))["grant"]
+        # A board grant is not a private-channel membership, even for an owner.
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path=?",(self.ws,"z-private"))
+        page=self.json_response(self.get(path+"/channels?limit=1",origin=ORIGIN))
+        self.assertEqual([x["path"] for x in page["channels"]],["z-kept"]);self.assertIsNone(page["next"])
+        self.assertEqual(self.post_json(path+"/channels",{"path":"not-mine"})["status"],403)
+        self.json_response(self.post_json(path+"/grants/"+new["id"]+"/revoke",{}))
+        after=self.json_response(self.get(path+"/channels?limit=10",origin=ORIGIN))
+        self.assertEqual([x["path"] for x in after["channels"]],["a-hidden","general","z-kept"])
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

@@ -21,6 +21,7 @@ from fixture import cluster
 sys.path.insert(0,str(ROOT/"tests/d3"))
 from provider_fixture import before_v4, after_v4
 from can_fixture import before_v5, after_v5
+from board_grant_fixture import before_v6, after_v6
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -223,22 +224,46 @@ def suite(binary, cfg):
         after_v4(c, psycopg.IntegrityError)
         before_v5(c)
         c.execute("INSERT INTO delegation_channels VALUES('w5','open','old')")
-    invoke(real,"production")
+    invoke(real,"v5")
     invoke(real,"v4-check","ok 4 0")
     with connect(real) as c:
         assert c.execute("SELECT to_regclass('public.grant_can_rules')").fetchone()==(None,)
         c.execute("DELETE FROM delegation_channels WHERE workspace_id='w5' AND grant_id='open'")
-    invoke(real,"production-check")
-    invoke(real,"production","ok 5 1")
-    invoke(real,"v4-check") # the old binary must reject v5
-    invoke(real,"production-check","ok 5 0")
-    invoke(real,"production","ok 5 0")
+    invoke(real,"v5-check")
+    invoke(real,"v5","ok 5 1")
+    invoke(real,"v4-check")
+    invoke(real,"v5-check","ok 5 0")
     assert history(real)[-1]==(5,"postgres","ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb")
     with connect(real) as c:
         after_v5(c)
-        c.execute("DROP INDEX mcp_oauth_code_client")
+        before_v6(c)
+    invoke(real,"production")
+    invoke(real,"v5-check","ok 5 0")
+    with connect(real) as c:
+        assert c.execute("SELECT to_regclass('public.board_grants')").fetchone()==(None,)
+        c.execute("UPDATE stream_heads SET auth_epoch=9 WHERE workspace_id='w5'")
+    invoke(real,"production-check")
+    invoke(real,"production","ok 6 1")
+    invoke(real,"v5-check")
+    invoke(real,"production-check","ok 6 0")
+    assert history(real)[-1]==(6,"postgres","297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9")
+    with connect(real) as c:
+        after_v6(c)
+    before=history(real)
+    invoke(real,"production","ok 6 0")
+    assert history(real)==before
+    with connect(real) as c:
+        assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
+        c.execute("DROP INDEX board_principal_matching")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5 upgrade, live guard exclusion, crash rollback, preserved data/frozen history, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+
+    fresh="d3fresh6";create_db(fresh)
+    invoke(fresh,"production-check")
+    invoke(fresh,"production","ok 6 6")
+    invoke(fresh,"production-check","ok 6 0")
+    with connect(fresh) as c:
+        assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 
     # Independent reference, a fresh actual PG DB installed using the frozen
     # SQL rather than native runner. Check both script and catalog separately.

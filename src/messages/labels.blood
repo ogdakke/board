@@ -23,7 +23,7 @@ pub fn valid_label_key(key:str) -> bool {
     true
 }
 // At most 256 UTF-16 units, with no control character to break a line.
-priv fn valid_label_value(value:str) -> bool {
+pub fn valid_label_value(value:str) -> bool {
     let bs:[u8]=value
     let units=0u64
     let last=0u8

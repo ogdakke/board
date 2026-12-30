@@ -203,6 +203,63 @@ class NativeTools(a5.DurableOAuth):
         self.ok(tok,"message_delete",dict(id=b,revision=2));self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(b,)),[("canceled",)])
         self.denied(tok,"message_edit",dict(id=b,text="back",revision=3),"message_deleted");self.denied(tok,"react",dict(id=b,emoji="eyes"),"message_deleted")
         self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
+    def test_inbox_recipient_governance_denial_does_not_backfill(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        inv=self.invite(h,ws,email="member@example.invalid")
+        member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
+        agent=self.agent;human=member["actor"]
+        # A distinct admitted DCR caller can query the channel while the
+        # recipient app itself is governance-denied there.
+        peer_client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=peer_client["token"],peer_client["actor"]
+        self.assertNotEqual(self.agent,agent)
+        peer_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        peer=self.issue_scope(h,ws,peer_grant,SCOPES)
+        def participants(token):return {a["id"] for a in self.ok(token,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(agent,participants(peer))
+        def make(who=h):return self.assert_ok(self.admin("fixture_create_task",who,ws,path="general"))["message_id"]
+        def reply(root,text):return self.ok(tok,"reply",{"parent":root,"text":text})["message_id"]
+        def deny(grant,kind,key):
+            # Privileged fixture changes only the V6 rule, retaining the
+            # original active membership, OAuth consent and channel ACL.
+            self.sql("INSERT INTO board_grants(workspace_id,grant_id) VALUES(?,?)",(ws,grant))
+            self.sql("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES(?,?,?,?)",(ws,grant,kind,key))
+            self.sql("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES(?,?,?,0,0)",(ws,grant,"general"))
+        def restore(grant):
+            self.sql("DELETE FROM board_grant_can WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grant_principals WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grants WHERE workspace_id=? AND grant_id=?",(ws,grant))
+        def notified(actor,root):
+            return self.sql("SELECT unread_count,unread_task FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(ws,actor,root))
+        self.ok(tok,"follow",{"channel":"general"})
+        before=make();self.assertEqual(notified(agent,before),[(1,None)])
+        deny("app-inbox-denied","app",agent)
+        self.assertNotIn(agent,participants(peer))
+        missed=make();self.assertEqual(notified(agent,missed),[])
+        restore("app-inbox-denied")
+        self.assertIn(agent,participants(peer))
+        after=make();self.assertEqual(notified(agent,after),[(1,None)])
+        self.assertEqual({i["id"] for i in self.ok(tok,"inbox_list")["items"]},{before,after})
+        self.assertEqual(notified(agent,missed),[])
+        # Human reader follows their own task through the real native write.
+        root=make(member);reply(root,"before a governance denial")
+        self.assertEqual(notified(human,root),[(1,None)])
+        deny("user-inbox-denied","user",member["user"])
+        reply(root,"while this reader has no read permission")
+        self.assertEqual(notified(human,root),[(1,None)])
+        # Both the human-only browser directory and MCP channel directory
+        # filter the denied actual user despite intact membership and ACL.
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertNotIn(human,ids);self.assertIn(h["actor"],ids)
+        page=self.assert_ok(self.admin("fixture_human_directory",h,ws,path="general",limit=1))["oauth"]
+        self.assertEqual([a["id"] for a in page["actors"]],[h["actor"]]);self.assertIsNone(page["next"])
+        restore("user-inbox-denied")
+        reply(root,"after read permission was restored")
+        self.assertEqual(notified(human,root),[(2,None)])
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(human,ids)
+        self.assertEqual(notified(agent,missed),[])
+
     def test_follow_snooze_and_inbox_actions(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
         reader=self.issue_scope(h,ws,g,["board:read","inbox:read"])
@@ -293,6 +350,105 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.rpc(tok,"tools/call",name="board_task_create_many",arguments=dict(args,tasks=[{"text":"x"}]*101))["error"]["code"],-32602)
         full=self.ok(tok,"task_create_many",dict(channel="general",tasks=[{"text":f"t{i}","key":str(i),**({"needs":[{"key":str(i-1)}]} if i else {})} for i in range(100)],idempotencyKey="full"));self.assertEqual(len(full["tasks"]),100)
         self.assertEqual([t["state"] for t in full["tasks"]],["ready"]+["waiting"]*99)
+    def test_claim_ready_owner_subtree_labels_and_eligible_order(self):
+        h,ws,g,ch,other=self.setup_m4()
+        inv=self.invite(h,ws,email="member@example.invalid")
+        member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
+        a=self.assert_ok(self.admin("create_channel",h,ws,path="general/a"))["channel_id"]
+        b=self.assert_ok(self.admin("create_channel",h,ws,path="general/b"))["channel_id"]
+        governed_ch=self.assert_ok(self.admin("create_channel",h,ws,path="general/governed"))["channel_id"]
+        lookalike=self.assert_ok(self.admin("create_channel",h,ws,path="general-other"))["channel_id"]
+        # Exact grant of existing channels: an older read-only sibling must
+        # never block a later label-authorized candidate. Hidden remains hidden.
+        self.sql("UPDATE grant_can_rules SET permissions=1 WHERE grant_id=? AND anchor_id=?",(g,ch))
+        for channel in (a,b,governed_ch,lookalike):
+            self.sql("INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES (?,?,'id',?,?,63,3)",(ws,g,channel,channel))
+        tok=self.issue_scope(h,ws,g,SCOPES)
+        def task(owner,path,assigned=None):
+            return self.assert_ok(self.admin("fixture_create_task",owner,ws,path=path,agent=assigned))["message_id"]
+        inaccessible=task(h,"general")
+        governed=task(h,"general/governed",self.agent)
+        governed_human=task(h,"general/governed")
+        foreign=task(member,"general/a")
+        foreign_assigned=task(member,"general/a",self.agent)
+        wrong_label=task(h,"general/a")
+        pool=task(h,"general/a")
+        assigned=task(h,"general/b",self.agent)
+        hidden=task(h,"hidden")
+        neighbor=task(h,"general-other")
+        for mid in (inaccessible,governed,governed_human,foreign,foreign_assigned,pool,assigned,hidden,neighbor):
+            self.sql("INSERT INTO labels(workspace_id,message_id,key,value) VALUES (?,?,?,?)",(ws,mid,"lane","ci"))
+        # Independently restrict board-wide policy after issuing the
+        # credential. Exact named rules override the default group's full
+        # grant. Per-consent can still grants label in general/governed.
+        for grantid,kind,who,paths in (
+            ("fixture-app-narrow","app",self.agent,["general/governed"]),
+            ("fixture-human-narrow","user",h["user"],["general","general/governed"]),
+        ):
+            self.sql("INSERT INTO board_grants(workspace_id,grant_id) VALUES (?,?)",(ws,grantid))
+            self.sql("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES (?,?,?,?)",(ws,grantid,kind,who))
+            for path in paths:
+                self.sql("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES (?,?,?,1,1)",(ws,grantid,path))
+        self.assertEqual(self.ok(tok,"task_get",{"id":governed})["task"]["state"],"ready")
+        self.denied(tok,"task_claim_ready",{"channel":"general/governed"},"forbidden")
+        self.denied(tok,"task_claim_ready",{"channel":"general"},"forbidden")
+        q={"channel":"general/","label":"lane=ci","lease":30}
+        before=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        proof=self.ok(tok,"task_claim_ready",q)["claim"]
+        after=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        self.assertTrue(before+30000<=proof["task"]["claim"]["until_ms"]<=after+30000)
+        self.assertEqual(proof["task"]["id"],assigned)
+        self.assertEqual(proof["task"]["claim"]["actor"],self.agent)
+        self.assertEqual(self.ok(tok,"task_claim_ready",dict(q,token=proof["token"]))["claim"],proof)
+        before=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        second=self.ok(tok,"task_claim_ready",dict(q,lease=600))["claim"]
+        after=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        self.assertTrue(before+600000<=second["task"]["claim"]["until_ms"]<=after+600000)
+        self.assertEqual(second["task"]["id"],pool)
+        # Foreign pool excluded unless explicitly named, despite being older.
+        self.assertIsNone(self.ok(tok,"task_claim_ready",q)["claim"])
+        before=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        third=self.ok(tok,"task_claim_ready",dict(q,lease=3600,**{"from":[member["user"]]}))["claim"]
+        after=self.sql("SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?",(ws,))[0][0]
+        self.assertTrue(before+3600000<=third["task"]["claim"]["until_ms"]<=after+3600000)
+        self.assertEqual(third["task"]["id"],foreign)
+        self.assertEqual(third["task"]["claim"]["actor"],self.agent)
+        self.assertIsNone(self.ok(tok,"task_claim_ready",dict(q,**{"from":[member["user"]]}))["claim"])
+        self.assertIsNone(self.ok(tok,"task_claim_ready",dict(q,channel="hidden/"))["claim"])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(foreign_assigned,)),[("ready",)])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(wrong_label,)),[("ready",)])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(inaccessible,)),[("ready",)])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(neighbor,)),[("ready",)])
+        self.assertEqual(self.ok(tok,"task_claim_ready",dict(q,channel="general-other"))["claim"]["task"]["id"],neighbor)
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(governed,)),[("ready",)])
+        # Human work shares the exact pre-limit governance gate, but not the
+        # app's per-consent rules. Both older read-only channels must be skipped.
+        self.assert_error(self.admin("fixture_owner_queue",h,ws,path="general"),"FORBIDDEN")
+        human=self.assert_ok(self.admin("fixture_owner_queue",h,ws,path="general/"))["oauth"]
+        self.assertEqual(human["task"]["id"],wrong_label)
+        self.assertEqual(human["task"]["claim"]["actor"],h["actor"])
+        self.assertIsNone(self.assert_ok(self.admin("fixture_owner_queue",h,ws,path="general/"))["oauth"])
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(governed_human,)),[("ready",)])
+        # A stale epoch/token cannot settle a new claimant or leak to task view.
+        self.denied(tok,"task_complete",{"id":assigned,"epoch":proof["epoch"]+1,"token":proof["token"]},"claim_lost")
+        self.assertNotIn(proof["token"],json.dumps(self.ok(tok,"task_get",{"id":assigned})))
+    def test_task_blocker_repeated_hold_and_unblock(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        first=self.ok(tok,"task_create",{"channel":"general","text":"prerequisite","idempotencyKey":"prerequisite"})["task"]["id"]
+        dependent=self.ok(tok,"task_create",{"channel":"general","text":"dependent","idempotencyKey":"dependent","needs":[first]})["task"]["id"]
+        def hold(op):
+            return self.admin("fixture_owner_hold",h,ws,task_id=dependent,operation=op)
+        self.assertEqual(self.assert_ok(hold("block"))["oauth"]["state"],"blocked")
+        before=self.sql("SELECT state,epoch FROM tasks WHERE root_message_id=?",(dependent,))
+        self.assert_error(hold("block"),"TASK_BLOCKED")
+        self.assertEqual(self.sql("SELECT state,epoch FROM tasks WHERE root_message_id=?",(dependent,)),before)
+        self.assertEqual(self.assert_ok(hold("unblock"))["oauth"]["state"],"waiting")
+        self.assertEqual(self.assert_ok(hold("unblock"))["oauth"]["state"],"waiting")
+        proof=self.ok(tok,"task_claim",{"id":first})
+        self.assertEqual(self.ok(tok,"task_complete",{"id":first,"epoch":proof["epoch"],"token":proof["token"],"result":"done"})["task"]["state"],"completed")
+        self.assertEqual(self.ok(tok,"task_get",{"id":dependent})["task"]["state"],"ready")
+        self.assertEqual(self.assert_ok(hold("block"))["oauth"]["state"],"blocked")
+        self.assertEqual(self.assert_ok(hold("unblock"))["oauth"]["state"],"ready")
     def test_actual_delegated_task_claim_proof_and_revoke(self):
         h,ws,g,ch,other=self.setup_m4()
         tok=self.issue_scope(h,ws,g,SCOPES)

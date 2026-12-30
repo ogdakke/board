@@ -41,6 +41,7 @@ priv struct Input {
     audience:Option<str>,
     access:Option<str>,
     operation:Option<str>,
+    task_id:Option<str>,
     credential_id:Option<str>,
     channel:Option<str>,
     transport:Option<str>,
@@ -217,6 +218,33 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
                 o.oauth=try {.Some(std.json.Value.parse(body)?)} catch {_=>return error_output("RPC_PARSE")}
             }
             o
+        },
+        "fixture_owner_queue"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let claim=try {board.tasks.claim_ready(h,board.auth.trust.new_token()?,need(input.workspace)?,input.path,30000i64,.None)?} catch {
+                board.auth.policy.AuthError.Forbidden=>return error_output("FORBIDDEN"),
+                _=>return error_output("OWNER_QUEUE"),
+            }
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(claim))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
+        "fixture_owner_hold"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let action:board.tasks.Manage=if input.operation==.Some("unblock") {.Unblock} else {.Block{reason:"Fixture human review",kind:.None}}
+            let t=try {board.tasks.manage(h,board.auth.trust.new_token()?,need(input.workspace)?,need(input.task_id)?,action)?} catch {
+                board.tasks.Error.TaskBlocked=>return error_output("TASK_BLOCKED"),
+                _=>return error_output("OWNER_HOLD"),
+            }
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(t))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
+        "fixture_human_directory"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let page=try {board.interactions.list_actors(h,"fixture-directory",need(input.workspace)?,need(input.path)?,"",.None,input.limit??50i64)?} catch {_=>return error_output("ACTOR_LIST")}
+            let value=std.json.decode<std.json.Value>(std.json.encode(page)) ?? return error_output("ACTOR_LIST")
+            let o=empty();o.oauth=.Some(value);o
         },
         "fixture_create_task"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?

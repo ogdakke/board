@@ -5,7 +5,7 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -183,6 +183,62 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } 
     })?
 }
 
+fn verify_board_grants() needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.write("alpha",|scope:board.db.sqlite.Scope|->() {
+        let baseline=board.db.sqlite.list_board_grants(scope)?
+        assert baseline.len()==1u64 && baseline[0].grant_id=="default" && baseline[0].principals.len()==2u64 && baseline[0].can.len()==1u64 && baseline[0].can[0].permissions==63i64&&baseline[0].can[0].written==64i64&&baseline[0].updated_by_actor_id.is_none()&&baseline[0].updated_ms.is_none()
+        let epoch=board.db.sqlite.authorization_epoch(scope)?
+        let anyone=board.db.sqlite.BoardGrantPrincipal{kind:"everyone",principal_key:""}
+        let alice=board.db.sqlite.BoardGrantPrincipal{kind:"user",principal_key:"alice"}
+        let no_public=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:0i64,written:0i64}
+        let can_read=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:1i64,written:1i64}
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"lock",principals:[anyone],can:[no_public],updated_by_actor_id:.None,updated_ms:.None},true,"a")?
+        assert board.db.sqlite.list_visible_human_channels(scope,"alice","a","public","",1i64)?.len()==0u64
+        let saved=board.db.sqlite.list_board_grants(scope)?
+        for g in saved {if g.grant_id=="lock" {assert g.updated_by_actor_id==.Some("a")&&g.updated_ms==.Some(board.db.sqlite.clock_ms(scope))}}
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"open",principals:[alice.clone()],can:[can_read.clone()],updated_by_actor_id:.None,updated_ms:.None},true,"a")?
+        assert board.db.sqlite.list_visible_human_channels(scope,"alice","a","public","",1i64)?.len()==1u64
+        assert board.db.sqlite.list_visible_human_channels(scope,"bob","b","public","",1i64)?.len()==0u64
+        // Keep the written react verb distinct from its implied read.
+        let react=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:5i64,written:4i64}
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"open",principals:[alice.clone()],can:[react],updated_by_actor_id:.None,updated_ms:.None},false,"a")?
+        let stored=board.db.sqlite.list_board_grants(scope)?
+        for g in stored {if g.grant_id=="open" {assert g.can[0].permissions==5i64&&g.can[0].written==4i64&&g.updated_by_actor_id==.Some("a")}}
+        let invalid=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:1i64,written:64i64}
+        let denied:Option<()>=try board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"open",principals:[alice],can:[invalid],updated_by_actor_id:.None,updated_ms:.None},false,"a")
+        assert denied.is_none()
+        // Search and task list must omit denied candidates before LIMIT.
+        assert board.db.sqlite.search_human_threads(scope,"alice","a","","t6368616e676564",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==1u64
+        assert board.db.sqlite.search_human_threads(scope,"bob","b","","t6368616e676564",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1i64)?.len()==0u64
+        assert board.db.sqlite.visible_human_task_ids(scope,"alice","a","","all","","","",board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==1u64
+        assert board.db.sqlite.visible_human_task_ids(scope,"bob","b","","all","","","",board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==0u64
+        let agent=board.db.sqlite.BoardGrantPrincipal{kind:"app",principal_key:"agent"}
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"app",principals:[agent.clone()],can:[can_read.clone()],updated_by_actor_id:.None,updated_ms:.None},true,"a")?
+        let tick=board.db.sqlite.clock_ms(scope)
+        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:"governance-probe",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:false,expires_ms:tick+60000,revoked_ms:.None})?
+        assert board.db.sqlite.delegated_tasks(scope,"governance-probe","","all",.None,board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==1u64
+        // Narrow named app to write-only: no delegated list/read candidates.
+        let post=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:2i64,written:2i64}
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"app",principals:[agent.clone()],can:[post],updated_by_actor_id:.None,updated_ms:.None},false,"a")?
+        assert board.db.sqlite.delegated_tasks(scope,"governance-probe","public","all",.None,board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==0u64
+        // App admitted by named grant but cannot read "public" with empty can
+        // and everyone deny at that path. Removing ordinary settings is exact.
+        board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"app",principals:[agent.clone()],can:[],updated_by_actor_id:.None,updated_ms:.None},false,"a")?
+        assert board.db.sqlite.delegated_tasks(scope,"governance-probe","public","all",.None,board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==0u64
+        assert board.db.sqlite.revoke_grant(scope,"governance-probe")?
+        assert board.db.sqlite.remove_board_grant(scope,"app")?
+        assert board.db.sqlite.remove_board_grant(scope,"open")?
+        assert board.db.sqlite.remove_board_grant(scope,"lock")?
+        assert !board.db.sqlite.remove_board_grant(scope,"absent")?
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+11i64
+        assert board.db.sqlite.list_board_grants(scope)?.len()==1u64
+    })?
+    board.db.sqlite.read("beta",|scope:board.db.sqlite.Scope|->() {
+        let rows=board.db.sqlite.list_board_grants(scope)?
+        assert rows.len()==1u64 && rows[0].grant_id=="default"
+    })?
+}
+
 fn claim_once(actor:str,digest:str) -> bool needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> bool {
         let .Some(proof)=board.db.sqlite.lease_proof(scope,"task")? else { fail sql.Error.NotFound }
@@ -238,6 +294,7 @@ pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error } {
                     setup()?
                     verify_base()?
                     verify_extended()?
+                    verify_board_grants()?
                     expiry()?
                 }
             }
@@ -248,6 +305,7 @@ pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error } {
                     setup()?
                     verify_base()?
                     verify_extended()?
+                    verify_board_grants()?
                 } else if args[0]=="claim-a" || args[0]=="claim-b" {
                     let won=if args[0]=="claim-a" {claim_once("a",D1)?} else {claim_once("b",D2)?}
                     if won { std.sys.Stdio.eprintln("won") } else { std.sys.Stdio.eprintln("lost") }

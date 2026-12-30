@@ -7,7 +7,7 @@ pub struct Config {
     pub cursor_key:str,
 }
 
-priv enum Error { InvalidRequest, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
+priv enum Error { InvalidRequest, GrantLockout, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
 priv enum Header { Missing, Invalid, Value{value:str} }
 priv fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
@@ -275,6 +275,20 @@ priv fn task_needs(v:std.json.Value,required:bool) -> Vec<str> fails {Error} {
     let .Some(x)=(try v.get("needs")).ok() else {if required {fail Error.InvalidRequest};return []}
     try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
 }
+priv fn claim_from(v:std.json.Value)->Vec<str> fails {Error} {
+    let .Some(x)=(try v.get("from")).ok() else {return []}
+    try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
+}
+priv fn claim_labels(v:std.json.Value)->Vec<board.db.sqlite.LabelMatch> fails {Error} {
+    let labels:Vec<board.db.sqlite.LabelMatch>=[]
+    let seen:Vec<str>=[]
+    for l in label_map(v,"label")? {
+        if labels.len()>=32u64||contains(seen,l.key)||!board.messages.valid_label_key(l.key)||!board.messages.valid_label_value(l.value) {fail Error.InvalidRequest}
+        seen.push(l.key.clone())
+        labels.push(board.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]})
+    }
+    labels
+}
 priv fn task_assignment(v:std.json.Value,required:bool) -> Option<str> fails {Error} {
     let .Some(x)=(try v.get("for")).ok() else {if required {fail Error.InvalidRequest};return .None}
     if x.is_null() {return .None}
@@ -348,6 +362,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
     match req.route_id {
+        LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT=>board_grants_response(p,ws,rid,req)?,
         LIST_CHANNELS=>{
             let qs=query(req,["prefix","limit","after"],[])?
             let filter=q(qs,"prefix") ?? ""
@@ -496,9 +511,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         CLAIM_READY_TASK | CLAIM_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token"]} else {["lease","token"]},["label","from","wait"],8192u64)?
+            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token","label","from"]} else {["lease","token"]},["wait"],8192u64)?
             let result:Option<board.tasks.ClaimResult>=if req.route_id==CLAIM_READY_TASK {
-                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?)?
+                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?,claim_from(v)?,claim_labels(v)?)?
             } else {.Some(board.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
             let .Some(r)=result else {return reply(200u16,"{\"task\":null}")}
             task_response(board.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
@@ -581,6 +596,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
         board.tasks.Error.Corrupt=>err(500u16,"internal"),
         Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.GrantLockout=>err(409u16,"grant_lockout"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),

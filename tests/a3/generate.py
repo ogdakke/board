@@ -67,7 +67,8 @@ def context(d,op):
         s=d.get("service",{"actorId":p["actorId"],"workspaceId":g["workspaceId"],"role":"member","active":True})
         service=obj("ServiceIdentity",dict(actor_id=q(s["actorId"]),workspace_id=q(s["workspaceId"]),role=q(s["role"]),active=b(s["active"])))
     grant=None if kind=="human" or d.get("noGrant") else obj("Grant",dict(id=q(g.get("id",p["grantId"])),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId") if kind=="agent" else None),service_actor_id=opt(g.get("serviceActorId",p["actorId"]) if kind=="service" else None),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(not g["active"])))
-    return obj("AuthContext",dict(available=b(d.get("available",True)),transaction_id=q(d.get("transactionId","tx-A")),request_id=q("req-A"),now=str(d["now"])+"i64",expected_audience=q(d.get("expectedAudience",base["credential"]["audience"])),transport="Transport."+d.get("transport","McpHttp"),principal=some(None if d.get("noPrincipal") else principal),credential=some(None if d.get("noCredential") else cred),user=some(user),membership=some(member),service=some(service),grant=some(grant),allow_workspace_create=b(d.get("allowWorkspaceCreate",False))))
+    board_access=obj("BoardAccess",dict(workspace_id=q(d.get("boardWorkspace",d["target"].get("workspaceId") or m["workspaceId"])),admitted=b(d.get("boardAdmitted",True)),lines="["+",".join(obj("CanLine",dict(pattern=q(p),anchor_id=".None",permissions=str(mask)+"i64",level=str(level)+"i64")) for p,mask,level in d.get("boardRules",[("*",63,3)]))+"]"))
+    return obj("AuthContext",dict(available=b(d.get("available",True)),transaction_id=q(d.get("transactionId","tx-A")),request_id=q("req-A"),now=str(d["now"])+"i64",expected_audience=q(d.get("expectedAudience",base["credential"]["audience"])),transport="Transport."+d.get("transport","McpHttp"),principal=some(None if d.get("noPrincipal") else principal),credential=some(None if d.get("noCredential") else cred),user=some(user),membership=some(member),service=some(service),grant=some(grant),board_access=board_access,allow_workspace_create=b(d.get("allowWorkspaceCreate",False))))
 # Extra independently declared cases are not a policy-derived expected-value oracle.
 cases=list(data["policyCases"])
 def add(case,op,expected,ovr):
@@ -217,6 +218,13 @@ add("N089","message.read","REVOKED_CREDENTIAL",merge(service,{"service":{"active
 add("N090","message.read","NOT_FOUND",merge(human,{"membership":{"role":"unknown"}}))
 
 
+# Current workspace governance intersects (never unions with) the credential cap.
+add("V6-1","message.read","NOT_FOUND",{"boardRules":[("*",0,3)]})
+add("V6-2","message.read","NOT_FOUND",{"boardAdmitted":False})
+add("V6-3","message.read","NOT_FOUND",{"boardWorkspace":"wk-other"})
+add("V6-4","message.read","NOT_FOUND",merge(human,{"boardRules":[("*",2,3)]}))
+add("V6-5","message.read","PERMIT",merge(human,{"boardRules":[("*",63,2),("ch-A",1,3)]}))
+add("V6-6","message.read","NOT_FOUND",merge(human,{"boardRules":[("*",63,2),("ch-A",0,3)]}))
 lines=["namespace board.auth.policy", "", "fn result(d: Decision) -> str { match d { .Allowed(_) => \"PERMIT\", .Denied(e) => error_code(e) } }", "fn binding(c:AuthContext,op:str,t:Target)->PermitBinding { request_binding(c,op,t) ?? PermitBinding {transaction_id:\"\",request_id:\"\",actor_id:\"\",operation:\"\",workspace_id:.None,channel_id:.None,object_id:.None,references:[]} }"]
 for case in cases:
     d=merge(base,case.get("override",{}))

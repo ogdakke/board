@@ -99,10 +99,12 @@ priv layer Probe(c:board.api.mcp_auth.Config):http.App needs {std.sys.Process,sq
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.mcp_auth.routes(mut b)?
+        board.api.board.routes(mut b)?
     }
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
         if board.api.mcp_auth.owns(req.route_id) {board.api.mcp_auth.handle(c,req)}
+        else if board.api.board.owns(req.route_id) {board.api.board.handle(board.api.board.Config{admin:c.admin.clone(),cursor_key:c.review_key.clone()},req)}
         else {board.api.admin.handle(c.admin,req)}
     }
 }
