@@ -213,24 +213,26 @@ priv fn link_staged(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
     }
 }
 
-// Resolve actual root and exact parent in the current write Scope. A3 binds
-// both references, not just a user-supplied parent or channel string.
-priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+// Resolve actual root and exact parent in the current Scope. This reply
+// lookup cannot create a channel or use randomness and is also used by
+// read-only typing authorization.
+priv fn bind_reply(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,parent_id:str) -> PostBinding needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    let ctx=board.workspaces.browser_context(scope,p,request_id)?
+    let parent=find_message(scope,parent_id)?
+    let root=root_of(scope,parent)?
+    let t=message_target(scope,ctx,parent)?
+    t.references.push(ref_of(scope,ctx,root)?)
+    if parent.message_id!=root.message_id { t.references.push(ref_of(scope,ctx,parent)?) }
+    let a=board.workspaces.consume(ctx,"message.reply",t)?
+    PostBinding {channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
+}
+priv fn bind_post(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     match target {
         .Channel(path)=>{
-            let a=board.workspaces.authorize_channel(scope,p,request_id,path,"message.create")?
+            let a=board.workspaces.authorize_or_create_channel(scope,p,request_id,board.auth.trust.new_token()?,path,"message.create")?
             PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
         },
-        .Reply{parent_id,after:_}=>{
-            let ctx=board.workspaces.browser_context(scope,p,request_id)?
-            let parent=find_message(scope,parent_id)?
-            let root=root_of(scope,parent)?
-            let t=message_target(scope,ctx,parent)?
-            t.references.push(ref_of(scope,ctx,root)?)
-            if parent.message_id!=root.message_id { t.references.push(ref_of(scope,ctx,parent)?) }
-            let a=board.workspaces.consume(ctx,"message.reply",t)?
-            PostBinding {channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
-        },
+        .Reply{parent_id,after:_}=>bind_reply(scope,p,request_id,parent_id)?,
     }
 }
 
@@ -278,6 +280,9 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
+            // A retry after rename/reuse must not materialize an empty
+            // channel or return a post from a different channel identity.
+            if m.channel_id!=b.channel_id {fail board.events.log.Error.DuplicateId}
             let a=authorize_message(scope,p,request_id,m,"message.read")?
             if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
             result
@@ -629,7 +634,7 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path
 // nested parent). Typing is allowed by the same permission as a real reply.
 pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->board.typing.Entry {
-        let b=bind_post(scope,p,rid,.Reply{parent_id:id.clone(),after:.None},"")?
+        let b=bind_reply(scope,p,rid,id)?
         let root=b.root_id ?? fail Error.Corrupt
         board.typing.Entry{workspace:ws.clone(),thread:root,actor:b.actor.actor_id.clone(),posted:board.db.sqlite.typing_post_count(scope,b.thread_id,b.actor.actor_id)?,status:status.clone(),until}
     })?

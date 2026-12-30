@@ -33,10 +33,10 @@ class NativeWorkspaces(fixture.NativeAccounts):
         self.assert_error(self.req("memberships",member,ws),"FORBIDDEN")
         self.assertEqual(self.assert_ok(self.req("channels",owner,ws))["paths"],[])
         self.assert_error(self.req("read_channel",owner,ws,path="general"),"NOT_FOUND")
-        self.assert_error(self.req("create_channel",member,ws,path="general"),"FORBIDDEN")
-        created=self.assert_ok(self.req("create_channel",owner,ws,path="general"))
+        # Upstream explicit creation needs read + post, not manage.
+        created=self.assert_ok(self.req("create_channel",member,ws,path="general"))
         self.assertEqual(self.assert_ok(self.req("read_channel",member,ws,path="general"))["channel_id"],created["channel_id"])
-        self.assert_error(self.req("create_channel",owner,ws,path="general"),"CHANNEL_EXISTS")
+        self.assertEqual(self.assert_ok(self.req("create_channel",owner,ws,path="general"))["channel_id"],created["channel_id"])
         self.assert_error(self.req("rename_channel",member,ws,path="general",new_path="other"),"FORBIDDEN")
         renamed=self.assert_ok(self.req("rename_channel",owner,ws,path="general",new_path="other"))
         self.assertEqual(renamed["channel_id"],created["channel_id"])
@@ -88,8 +88,8 @@ class NativeWorkspaces(fixture.NativeAccounts):
         owner,ws=self.bootstrap()
         with concurrent.futures.ThreadPoolExecutor(2) as ex:
             results=list(ex.map(lambda _:self.req("create_channel",owner,ws,path="race"),range(2)))
-        self.assertEqual(sum(r["error"] is None for r in results),1)
-        self.assertEqual(sum(r["error"]=="CHANNEL_EXISTS" for r in results),1)
+        self.assertEqual(sum(r["error"] is None for r in results),2)
+        self.assertEqual(results[0]["channel_id"],results[1]["channel_id"])
         self.assertEqual(self.sql("SELECT count(*) FROM channels WHERE path='race'"),[(1,)])
 
 if __name__=="__main__":

@@ -50,11 +50,21 @@ priv fn delegated_view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) ->
     }
     DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?}
 }
-priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     match target {
         .Channel(path)=>{
-            let a=delegated_channel(scope,ctx,path,"message.create")?
-            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
+            if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
+            let row=if board.db.sqlite.channel_path(scope,path)? is .Some(ch) {ch.clone()} else {
+                let id=board.auth.trust.new_token()?
+                board.db.sqlite.insert_channel(scope,id,path,"workspace")?
+                board.db.sqlite.channel(scope,id)? ?? fail Error.Corrupt
+            }
+            // Same revalidated token, path can, actual row, and exact
+            // message:write scope as an existing post. Post-only grants may
+            // create their future paths without gaining read access. Denial
+            // or any later error rolls back the new row with the post.
+            let actor=board.workspaces.consume(ctx,"message.create",board.auth.agents.channel_target(scope,ctx,row.channel_id)?)?
+            PostBinding{channel_id:row.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor}
         },
         .Reply{parent_id,after:_}=>{
             let parent=find_message(scope,parent_id)?
@@ -94,6 +104,7 @@ pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
     match board.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
+            if m.channel_id!=b.channel_id {fail board.events.log.Error.DuplicateId}
             let a=delegated_allow(scope,ctx,m,"message.read")?
             if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
             DelegatedPost{message_id:m.message_id.clone(),replayed:true}

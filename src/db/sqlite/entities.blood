@@ -121,9 +121,12 @@ pub fn insert_channel(scope:Scope,id:str,path:str,visibility:str) needs { sql.Db
     bump_authorization_epoch(scope)?
 }
 
-pub fn rename_channel(scope:Scope,id:str,old_path:str,new_path:str) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn rename_channel(scope:Scope,id:str,old_path:str,new_path:str,invalidate:bool=true) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    execute(scope,sql"UPDATE channels SET path=$new_path WHERE workspace_id=$ws AND channel_id=$id AND path=$old_path")? == 1
+    let changed=execute(scope,sql"UPDATE channels SET path=$new_path WHERE workspace_id=$ws AND channel_id=$id AND path=$old_path AND path<>$new_path")? == 1
+    // Path-based authorization can change even when no grant row moves.
+    if changed && invalidate {bump_authorization_epoch(scope)?}
+    changed
 }
 
 pub fn membership(scope:Scope,user_id:str) -> Option<Membership> needs { sql.Db } fails { sql.Error } {

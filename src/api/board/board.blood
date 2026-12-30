@@ -379,7 +379,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         CREATE_CHANNEL=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["path"],[],8192u64)?
-            single_channel(board.workspaces.create_channel(p,rid,ws,board.auth.trust.new_token()?,required(v,"path")?)?)?
+            let made=board.workspaces.create_channel_result(p,rid,ws,board.auth.trust.new_token()?,required(v,"path")?)?
+            w.begin_object();w.key("channel");channel(mut w,made.channel)?;w.field_bool("created",made.created);w.end_object()
+            reply(if made.created {201u16} else {200u16},w.finish())
         },
         RENAME_CHANNEL=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
