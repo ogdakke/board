@@ -1,0 +1,139 @@
+namespace board.messages
+
+// Backward windows must stay inside the thread or channel their cursor names.
+// A cursor is only a position: the query filters by thread root or channel, so
+// a position taken from another thread or channel can never widen the page.
+priv fn scope_seed_statements() -> Vec<str> {
+    [
+        "PRAGMA foreign_keys=OFF;",
+        "INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('ws','ws-slug','WS',0);",
+        "INSERT INTO stream_heads(workspace_id,last_seq,retention_floor,last_wall_ms) VALUES('ws',0,0,0);",
+        "INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES('ws','ch','general',0,'workspace');",
+        "INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES('ws','ch2','other',0,'workspace');",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','root','ch','th',NULL,NULL,'a','c',NULL,NULL,'root',1,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','r-1','ch','th','root',NULL,'a','c',NULL,NULL,'r-1',2,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','r-2','ch','th','root',NULL,'a','c',NULL,NULL,'r-2',3,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','r-3','ch','th','root',NULL,'a','c',NULL,NULL,'r-3',4,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','root2','ch','th2',NULL,NULL,'a','c',NULL,NULL,'root2',5,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','s-1','ch','th2','root2',NULL,'a','c',NULL,NULL,'s-1',6,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','c2root','ch2','th3',NULL,NULL,'a','c',NULL,NULL,'c2root',2,NULL,0,1,1);",
+        "INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES('ws','c2-1','ch2','th3','c2root',NULL,'a','c',NULL,NULL,'c2-1',7,NULL,0,1,1);",
+    ]
+}
+
+priv fn scope_seed() needs {sql.Db} fails {sql.Error} {
+    for s in board.db.sqlite.initial_schema() {sql.exec_script(s)?}
+    for s in scope_seed_statements() {sql.exec_script(s)?}
+}
+
+priv fn enc(xs:Vec<str>) -> str {std.json.encode(xs)}
+priv fn scope_ids(rows:Vec<board.db.sqlite.Message>) -> Vec<str> {
+    let out:Vec<str>=[]
+    for r in rows {out.push(r.message_id.clone())}
+    out
+}
+
+// Walks backward one window at a time until a window is empty, then returns
+// every ID once in ascending display order.
+priv fn walk_scope_thread(scope:board.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let windows:Vec<Vec<str>>=[]
+    let rows=board.db.sqlite.latest_thread_replies(scope,root,limit)?
+    loop {
+        if rows.len()==0u64 {break}
+        windows.push(scope_ids(rows.clone()))
+        let oldest_ms=rows[0u64].created_ms
+        let oldest_id=rows[0u64].message_id.clone()
+        rows=board.db.sqlite.list_thread_replies_before(scope,root,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+    }
+    let out:Vec<str>=[]
+    let i=windows.len()
+    while i>0u64 {
+        i-=1u64
+        for id in windows[i].clone() {out.push(id.clone())}
+    }
+    out
+}
+
+priv fn walk_scope_channel(scope:board.db.sqlite.Scope,channel:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let windows:Vec<Vec<str>>=[]
+    let rows=board.db.sqlite.latest_channel_messages(scope,channel,.None,limit)?
+    loop {
+        if rows.len()==0u64 {break}
+        windows.push(scope_ids(rows.clone()))
+        let oldest_ms=rows[0u64].created_ms
+        let oldest_id=rows[0u64].message_id.clone()
+        rows=board.db.sqlite.list_channel_messages_before(scope,channel,.None,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+    }
+    let out:Vec<str>=[]
+    let i=windows.len()
+    while i>0u64 {
+        i-=1u64
+        for id in windows[i].clone() {out.push(id.clone())}
+    }
+    out
+}
+
+// A small page walks back to the first reply in the thread, one reply at a time.
+test "thread walk with a page smaller than the thread reaches the first reply" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        scope_seed()?
+        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            walk_scope_thread(scope,"root",1i64)?
+        })?
+        assert enc(walked) == enc(["r-1","r-2","r-3"])
+    }
+}
+
+// A cursor taken from a reply in another thread must not pull that thread in.
+test "thread window with a cursor from another thread stays in its own thread" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        scope_seed()?
+        let from_root2 = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:6i64,id:"s-1"},10i64)?)
+        })?
+        assert enc(from_root2) == enc(["r-1","r-2","r-3"])
+        // A cursor on the other thread's root is also not a reply of this thread.
+        let from_root = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:5i64,id:"root2"},10i64)?)
+        })?
+        assert enc(from_root) == enc(["r-1","r-2","r-3"])
+    }
+}
+
+// A cursor taken from a message in another channel must not pull that channel in.
+test "channel window with a cursor from another channel stays in its own channel" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        scope_seed()?
+        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(board.db.sqlite.list_channel_messages_before(scope,"ch",.None,board.db.sqlite.TimelineKey{ms:7i64,id:"c2-1"},10i64)?)
+        })?
+        assert enc(walked) == enc(["root","r-1","r-2","r-3","root2","s-1"])
+        let other = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(board.db.sqlite.list_channel_messages_before(scope,"ch2",.None,board.db.sqlite.TimelineKey{ms:9i64,id:"root2"},10i64)?)
+        })?
+        assert enc(other) == enc(["c2root","c2-1"])
+    }
+}
+
+// Walking a channel in small windows yields every message of that channel once
+// and never a message from the other channel.
+test "channel walk in small windows covers only its own channel" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        scope_seed()?
+        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+            walk_scope_channel(scope,"ch",2i64)?
+        })?
+        assert enc(walked) == enc(["root","r-1","r-2","r-3","root2","s-1"])
+    }
+}
+
+// Nothing precedes the oldest reply, so the older probe must report none.
+test "thread window at the first reply reports nothing older" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        scope_seed()?
+        let older = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> u64 {
+            board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:2i64,id:"r-1"},1i64)?.len()
+        })?
+        assert older == 0u64
+    }
+}
