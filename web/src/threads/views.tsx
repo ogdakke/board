@@ -10,6 +10,7 @@ import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
 import { BoardApi,ApiError,requiresReview,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useView,type View } from "../lib/hooks"
+import { touches,useLiveListener } from "../lib/live"
 import { MessageBody } from "./message-body"
 import {useMentionLabels,renderMentionText} from "./mention-labels"
 import {loadMarkdown,warmTechnical} from "./technical/loaders"
@@ -145,11 +146,12 @@ export function ChannelCreator({ctx,open,onOpenChange,onCreated,returnFocus}:{ct
   </Dialog.Popup></Dialog.Portal></Dialog.Root>
 }
 export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannels,onCreateChannel}:{ctx:Context;path?:string;channelsView:View<Channels>;channelCount:number;onRefreshChannels:()=>void;onCreateChannel?:(trigger:HTMLElement)=>void}){
-  const {view,reload,accept}=useView("channel:"+(path??""),s=>path?ctx.api.threads(s,{channel:path}):Promise.resolve({threads:[],older:null}),ctx.onSessionEnd)
+  const {view,epoch,reload,refresh,accept}=useView("channel:"+(path??""),s=>path?ctx.api.threads(s,{channel:path}):Promise.resolve({threads:[],older:null}),ctx.onSessionEnd)
   const [extra,setExtra]=useState<Summary[]>([]),[cursor,setCursor]=useState<string|null|undefined>()
   const load=useAction(ctx.onSessionEnd)
+  useLiveListener(b=>{if(touches(b,path))refresh()})
   useEffect(()=>{if(!path||view.kind!=="value"||!ctx.api.canWrite("post")||!("requestIdleCallback" in window))return;const idle=window.requestIdleCallback(()=>{void editorLoad().catch(()=>{})},{timeout:1200});return()=>window.cancelIdleCallback(idle)},[path,view.kind,ctx.api])
-  useEffect(()=>{setExtra([]);setCursor(undefined)},[path,view.kind,view.kind==="value"?view.data.cursor:undefined])
+  useEffect(()=>{setExtra([]);setCursor(undefined)},[path,epoch])
   return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.threads(s,{channel:path});if(!s.aborted)accept(fresh)}}/>}{path&&<FollowButton ctx={ctx} what={{channel:path}} label="this channel"/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
@@ -214,8 +216,9 @@ export function ThreadConversation({ctx,data,reload,accept}:{ctx:Context;data:Th
   return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{data.replies.length>0&&<div className="section-head thread-divider"><h2>{data.replies.length} {data.replies.length===1?"reply":"replies"} shown</h2></div>}{data.replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...data.replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onReconciled={accept} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
-  const {view,reload,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
+  const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
   const actualChannel=view.kind==="value"?view.data.message.channel:undefined
+  useLiveListener(b=>{if(touches(b,actualChannel))refresh()})
   useEffect(()=>{if(actualChannel)onChannel?.(id,actualChannel)},[id,actualChannel,onChannel])
   return <ViewState view={view} retry={reload}>{data=><><header className="page-header detail-header"><div><RouteLink className="breadcrumb-back" to={{page:"channel",workspace:ctx.api.workspace.id,path:data.message.channel}}><IconArrowLeft size={12} aria-hidden="true"/>{data.message.channel}</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1></div><div className="button-row detail-actions"><FollowButton ctx={ctx} what={{thread:data.message.id}} label="this thread"/><Button variant="ghost" onClick={reload} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></div></header><ThreadConversation ctx={ctx} data={data} reload={reload} accept={accept}/></>}</ViewState>
 }
@@ -236,7 +239,8 @@ export function snoozeChoices(now=new Date()):[string,Date][]{
 }
 export function InboxView({ctx}:{ctx:Context}){
   const [state,setState]=useState<InboxState>("all")
-  const {view,reload,accept}=useView("inbox:"+state,s=>ctx.api.inbox(s,state),ctx.onSessionEnd)
+  const {view,reload,refresh:quiet,accept}=useView("inbox:"+state,s=>ctx.api.inbox(s,state),ctx.onSessionEnd)
+  useLiveListener(b=>{if(b.inbox||b.reset)quiet()})
   const action=useAction(ctx.onSessionEnd),refreshAction=useAction(ctx.onSessionEnd)
   const blocked=requiresReview(action.error)
   const busy=action.busy||blocked||refreshAction.busy

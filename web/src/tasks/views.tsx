@@ -7,22 +7,26 @@ import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
 import { ApiError,requiresReview,type ClaimProof,type Summary,type TaskState } from "../lib/api"
 import { useAction,useView } from "../lib/hooks"
+import { touches,useLiveListener } from "../lib/live"
 import { Composer,ThreadConversation,ThreadList,MessageTitle,type Context } from "../threads/views"
 const filters=["open","ready","waiting","claimed","blocked","completed","failed","canceled","all"] as const
 export function TasksView({ctx,state="open",channels}:{ctx:Context;state?:string;channels:string[]}){
   const filter=filters.includes(state as typeof filters[number])?state:"open"
-  const {view,reload,accept}=useView("tasks:"+filter,s=>ctx.api.tasks(s,filter),ctx.onSessionEnd)
+  const {view,epoch,reload,refresh,accept}=useView("tasks:"+filter,s=>ctx.api.tasks(s,filter),ctx.onSessionEnd)
   const [extra,setExtra]=useState<Summary[]>([]),[cursor,setCursor]=useState<string|undefined>()
   const [channel,setChannel]=useState(""),[creating,setCreating]=useState(false)
   const load=useAction(ctx.onSessionEnd)
-  useEffect(()=>{setExtra([]);setCursor(undefined)},[filter,view.kind,view.kind==="value"?view.data.cursor:undefined])
+  useLiveListener(b=>{if(b.tasks||b.reset)refresh()})
+  useEffect(()=>{setExtra([]);setCursor(undefined)},[filter,epoch])
   return <><header className="tasks-toolbar"><h1>Tasks</h1><label className="task-state-select"><span className="sr-only">Task state</span><select aria-label="Task state" value={filter} onChange={e=>navigate({page:"tasks",workspace:ctx.api.workspace.id,state:e.target.value})}>{filters.map(f=><option key={f} value={f}>{f[0].toUpperCase()+f.slice(1)}</option>)}</select></label>{ctx.api.canWrite("createTask")&&channels.length>0&&<Button className="compose-trigger" onClick={()=>setCreating(true)} disabled={creating} aria-expanded={creating}><IconPlus aria-hidden="true"/><span>New task</span></Button>}<Button className="toolbar-refresh" variant="ghost" onClick={reload} aria-label="Refresh tasks"><IconArrowsClockwise aria-hidden="true"/></Button></header>
   {creating&&<div className="task-new"><label htmlFor="task-channel">Channel</label><select id="task-channel" disabled={!!channel} value={channel} onChange={e=>setChannel(e.target.value)}><option value="">Select a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select>{!channel&&<Button variant="ghost" onClick={()=>setCreating(false)}>Cancel</Button>}{channel&&<Composer key={channel} ctx={ctx} task initialOpen channel={channel} onSent={reload} refreshCollection={async s=>{const fresh=await ctx.api.tasks(s,filter);if(!s.aborted)accept(fresh)}} onClose={()=>{setCreating(false);setChannel("")}}/>}</div>}
   <ViewState view={view} retry={reload}>{d=>{const rows=[...d.tasks,...extra.filter(e=>!d.tasks.some(x=>x.message.id===e.message.id))];const next=cursor??(d.tasks.length>=30?d.cursor:undefined);return <><div className="section-head list-heading"><h2>Work queue</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} compact/>:<Empty title={filter==="open"?"No open tasks":"No tasks in this state"} description="Tasks will appear when created or when their state changes." icon={<IconListCheck size={24} aria-hidden="true"/>}/>}
   {next&&d.tasks.length>0&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.tasks(s,filter,next),r=>{setExtra(e=>[...e,...r.tasks]);setCursor(r.tasks.length>=30?r.cursor:"")})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState></>
 }
 export function TaskView({ctx,id}:{ctx:Context;id:string}){
-  const {view,reload,accept}=useView("task:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
+  const {view,reload,refresh:quiet,accept}=useView("task:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
+  const taskChannel=view.kind==="value"?view.data.message.channel:undefined
+  useLiveListener(b=>{if(touches(b,taskChannel))quiet()})
   // Claims are secret and scoped to the live mounted detail. A refresh/navigation
   // intentionally loses proof rather than attempting to retrieve it from a read.
   const [proof,setProof]=useState<ClaimProof|null>(null),[result,setResult]=useState(""),[now,setNow]=useState(Date.now)

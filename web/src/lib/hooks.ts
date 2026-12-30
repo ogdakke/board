@@ -1,26 +1,49 @@
 import { useEffect, useRef, useState } from "react"
 import { ApiError } from "./api"
 export type View<T> = {kind:"loading"}|{kind:"value";data:T}|{kind:"error";error:unknown}
+type Stored<T> = {generation:string;epoch:number;view:View<T>}
+/**
+ * `reload` is a full load: the view shows loading and `epoch` advances.
+ * `refresh` is quiet: the current value stays on screen and is replaced when
+ * the newer response arrives. `accept` sets a value from a user action and
+ * cancels any refresh still in flight, so an older response cannot replace it.
+ * `epoch` changes only on full loads, so pagination state keyed on it survives
+ * quiet refreshes.
+ */
 export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSessionEnd?:()=>void){
   const [revision,setRevision]=useState(0)
+  const [quiet,setQuiet]=useState(0)
   const generation=key+"|"+revision
-  const [stored,setStored]=useState<{generation:string;view:View<T>}>({generation,view:{kind:"loading"}})
+  const [stored,setStored]=useState<Stored<T>>({generation,epoch:0,view:{kind:"loading"}})
   const controller=useRef<AbortController|null>(null)
+  const loaded=useRef<string|null>(null)
   const loader=useRef(load);loader.current=load
   const end=useRef(onSessionEnd);end.current=onSessionEnd
   useEffect(()=>{
-    const c=new AbortController();controller.current=c
-    setStored({generation,view:{kind:"loading"}})
+    const full=loaded.current!==generation
+    loaded.current=generation
+    const c=new AbortController()
+    controller.current?.abort()
+    controller.current=c
+    if(full)setStored(s=>({generation,epoch:s.epoch+1,view:{kind:"loading"}}))
     Promise.resolve().then(()=>loader.current(c.signal)).then(data=>{
-      if(!c.signal.aborted)setStored({generation,view:{kind:"value",data}})
+      if(!c.signal.aborted)setStored(s=>({generation,epoch:s.epoch,view:{kind:"value",data}}))
     }).catch(error=>{
       if(c.signal.aborted)return
       if(error instanceof ApiError&&error.kind==="signedOut")end.current?.()
-      setStored({generation,view:{kind:"error",error}})
+      // A quiet refresh that fails keeps the data already on screen.
+      setStored(s=>!full&&s.generation===generation&&s.view.kind==="value"?s:{generation,epoch:s.epoch,view:{kind:"error",error}})
     })
     return()=>c.abort()
-  },[generation])
-  return {view:stored.generation===generation?stored.view:{kind:"loading"} as View<T>,reload:()=>setRevision(v=>v+1),accept:(data:T)=>{controller.current?.abort();setStored({generation,view:{kind:"value",data}})}}
+  },[generation,quiet])
+  const current=stored.generation===generation?stored:{generation,epoch:stored.epoch,view:{kind:"loading"} as View<T>}
+  return {
+    view:current.view,
+    epoch:current.epoch,
+    reload:()=>setRevision(v=>v+1),
+    refresh:()=>setQuiet(v=>v+1),
+    accept:(data:T)=>{controller.current?.abort();setStored(s=>({generation,epoch:s.epoch,view:{kind:"value",data}}))},
+  }
 }
 export function useAction(onSessionEnd?:()=>void){
   const active=useRef<AbortController|null>(null)

@@ -3,6 +3,7 @@ import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSideb
 import { BoardApi,ApiError,getSession,signOut,type Session,type Workspace,type Channels } from "./lib/api"
 import { href,navigate,useRoute,type Route } from "./lib/routes"
 import { useAction,useView } from "./lib/hooks"
+import { useLiveListener,useLiveStream } from "./lib/live"
 import { useTheme,type Theme } from "./lib/theme"
 import { Button,buttonVariants } from "./components/ui/button"
 import { Popover } from "@base-ui/react/popover"
@@ -49,6 +50,9 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const [extra,setExtra]=useState<Channels["channels"]>([]),[next,setNext]=useState<string|null|undefined>()
   const pagination=useAction(onSessionEnd)
   const signout=useAction(onSessionEnd)
+  // One stream per open workspace. Remounting on workspace change or sign-out closes it.
+  useLiveStream(workspace.apiBase,onSessionEnd)
+  useLiveListener(b=>{if(b.channelList||b.reset)chan.refresh()})
   const [collapsed,setCollapsed]=useState(false)
   const [creatingChannel,setCreatingChannel]=useState(false)
   const channelCreatorTrigger=useRef<HTMLElement|null>(null)
