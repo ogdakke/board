@@ -40,10 +40,10 @@ priv const CREATE_TASK_BATCH: u32 = 22036u32
 priv const TYPING_START: u32 = 22037u32
 priv const TYPING_LIST: u32 = 22038u32
 
-priv const LIST_BOARD_GRANTS:u32=22111u32
-priv const CREATE_BOARD_GRANT:u32=22112u32
-priv const UPDATE_BOARD_GRANT:u32=22113u32
-priv const REVOKE_BOARD_GRANT:u32=22114u32
+priv const LIST_BOARD_GRANTS: u32 = 22111u32
+priv const CREATE_BOARD_GRANT: u32 = 22112u32
+priv const UPDATE_BOARD_GRANT: u32 = 22113u32
+priv const REVOKE_BOARD_GRANT: u32 = 22114u32
 
 pub fn owns(route_id: u32) -> bool {
     (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||(route_id>=LIST_BOARD_GRANTS&&route_id<=REVOKE_BOARD_GRANT)
