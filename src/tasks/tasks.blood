@@ -57,6 +57,8 @@ pub enum Work { Renew(i64), Release, Complete(Option<str>), Fail(str), Block {re
 pub enum Manage { Assign(Option<str>), Needs(Vec<str>), Cancel(str), Block {reason:str,kind:Option<str>}, Unblock, Reopen }
 pub struct Filter {pub channel:Option<str>,pub state:str,pub owner:Option<str>,pub by:Option<str>,pub assigned:Option<str>}
 
+priv const MAX_DEPENDENCIES: u64 = 20u64
+
 priv fn open(state:str) -> bool {state=="waiting" || state=="ready" || state=="claimed" || state=="blocked"}
 priv fn valid_id(s:str) -> bool {
     let bs:[u8]=s
@@ -65,7 +67,7 @@ priv fn valid_id(s:str) -> bool {
     true
 }
 priv fn normalized_needs(ids:Vec<str>) -> Vec<str> fails {Error} {
-    if ids.len()>20u64 {fail Error.InvalidNeeds}
+    if ids.len()>MAX_DEPENDENCIES {fail Error.InvalidNeeds}
     let sorted=ids.clone()
     sorted.sort()
     let last=""
@@ -383,10 +385,7 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
         check_assignment(scope,m,assigned)?
         board.db.sqlite.insert_task(scope,id,p.user_id,a.actor_id,"waiting",assigned)?
         let _=set_edges(scope,id,deps)?
-        if board.db.sqlite.dependencies_complete(scope,id)? {
-            if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {fail Error.Corrupt}
-        }
-        emit(scope,.Created,id,a.actor_id,which is .Existing(_))?
+        finish_creation(scope,id,a.actor_id,which is .Existing(_))?
         if initial is .Some(i) {
             let token=initial_token??fail Error.Corrupt
             let proof=prepare_claim(scope,ctx,id,token,board.auth.trust.token_digest(token)?,i.lease_ms)?
@@ -394,6 +393,15 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
         }
         CreateResult {task:view(scope,ctx,id)?,replayed:false,claim:.None}
     })?
+}
+
+priv fn finish_creation(scope: board.db.sqlite.Scope, id: str, actor: str, touch: bool) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error} {
+    if board.db.sqlite.dependencies_complete(scope,id)? {
+        if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {
+            fail Error.Corrupt
+        }
+    }
+    emit(scope,.Created,id,actor,touch)?
 }
 
 priv fn prepare_claim(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,id:str,token:str,digest:str,lease_ms:i64) -> ClaimResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
@@ -893,10 +901,7 @@ pub fn create_delegated(v:board.auth.agents.VerifiedAccess,rid:str,channel:str,t
         check_assignment(scope,m,assigned)?
         board.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",assigned)?
         let _=set_edges(scope,id,deps)?
-        if board.db.sqlite.dependencies_complete(scope,id)? {
-            if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {fail Error.Corrupt}
-        }
-        emit(scope,.Created,id,a.actor_id,false)?
+        finish_creation(scope,id,a.actor_id,false)?
         CreateResult{task:view(scope,ctx,id)?,replayed:false,claim:.None}
     })?
 }

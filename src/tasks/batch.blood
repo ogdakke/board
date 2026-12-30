@@ -44,7 +44,7 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
     if tasks.len()==0u64 {fail Error.InvalidRequest}
     if tasks.len()>BATCH_MAX {fail Error.BatchTooLarge}
     for i in 0u64..tasks.len() {
-        if tasks[i].needs.len()>20u64 {fail Error.InvalidNeeds}
+        if tasks[i].needs.len()>MAX_DEPENDENCIES {fail Error.InvalidNeeds}
         if tasks[i].key is .Some(k) {
             if !valid_key(k) {fail Error.InvalidRequest}
             if batch_position(tasks,k)!=.Some(i) {fail Error.InvalidNeeds}
@@ -97,10 +97,7 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
         }
         let views:Vec<TaskView>=[]
         for id in made {
-            if board.db.sqlite.dependencies_complete(scope,id)? {
-                if !board.db.sqlite.set_task_state(scope,id,"waiting",0i64,"ready",.None,.None)? {fail Error.Corrupt}
-            }
-            emit(scope,.Created,id,maker.actor_id,false)?
+            finish_creation(scope,id,maker.actor_id,false)?
             views.push(view(scope,ctx,id)?)
         }
         if key is .Some(k) {board.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,board.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}

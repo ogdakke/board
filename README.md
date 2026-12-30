@@ -10,10 +10,12 @@ See [swarm.md](swarm.md) for lane ownership and integration gates.
 
 Blood compiler: v0.0.26, upstream commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d`. HTTP library and transitive dependencies are pinned in `package.lock`.
 
-Run from the root with a matching Blood toolchain, maintained libpq >=17 and headers (prepare with `sh toolchain/prepare-libpq.sh`), then:
+Run from the root with the pinned Blood toolchain, Clang 16+, Python 3, and maintained libpq >=17 with headers. Install Blood into a new directory with `sh toolchain/install.sh NEW_INSTALL_DIR` and add it to your PATH. Prepare libpq with `sh toolchain/prepare-libpq.sh`.
 
+    blood pkg fetch
     blood --frozen check
     blood --frozen test --engine native
+    python3 tests/coordinator/lint_gate.py
     blood --frozen build -o board
 
 Every production module belongs to the single root package, under `src/<swarm path>/`, with namespace `board.<path dot-separated>`. Use separate standalone packages for feasibility probes in `tests/<id>/`. The coordinator owns the root entry point, manifests, lockfile, global routing and CI.

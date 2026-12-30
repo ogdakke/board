@@ -9,6 +9,14 @@ from pathlib import Path
 import subprocess
 import sys
 
+from source_lint import source_findings
+
+findings = list(source_findings(Path(__file__).resolve().parents[2]))
+for path, line, rule, message in findings:
+    print(f"{path}:{line}: error {rule}: {message}", file=sys.stderr)
+if findings:
+    raise SystemExit(1)
+
 allowed = set(json.loads((Path(__file__).parent / "pending-wiring.json").read_text()))
 result = subprocess.run(["blood", "--frozen", "--json", "lint"], capture_output=True, text=True)
 sys.stderr.write(result.stderr)

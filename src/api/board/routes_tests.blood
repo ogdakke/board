@@ -1,0 +1,15 @@
+namespace board.api.board
+
+test "board owns exactly the routes it registers" {
+    let builder = http.RouterBuilder.new()
+    routes(mut builder)?
+    let router = builder.compile()?
+
+    assert router.len() == (CREATE_TASK_BATCH - LIST_CHANNELS + 1u32).to_u64()
+    for route_id in LIST_CHANNELS..CREATE_TASK_BATCH + 1u32 {
+        assert owns(route_id)
+        assert router.policy(route_id).is_some()
+    }
+    assert !owns(LIST_CHANNELS - 1u32)
+    assert !owns(CREATE_TASK_BATCH + 1u32)
+}

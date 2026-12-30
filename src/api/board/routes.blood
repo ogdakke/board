@@ -1,0 +1,85 @@
+namespace board.api.board
+
+priv const LIST_CHANNELS: u32 = 22001u32
+priv const CREATE_CHANNEL: u32 = 22002u32
+priv const RENAME_CHANNEL: u32 = 22003u32
+priv const LIST_MESSAGES: u32 = 22004u32
+priv const CREATE_MESSAGE: u32 = 22005u32
+priv const GET_MESSAGE: u32 = 22006u32
+priv const EDIT_MESSAGE: u32 = 22007u32
+priv const DELETE_MESSAGE: u32 = 22008u32
+priv const GET_POST: u32 = 22009u32
+priv const LIST_THREADS: u32 = 22010u32
+priv const LIST_ACTORS: u32 = 22011u32
+priv const REACT: u32 = 22012u32
+priv const LIST_TASKS: u32 = 22013u32
+priv const CREATE_TASK: u32 = 22014u32
+priv const CLAIM_READY_TASK: u32 = 22015u32
+priv const CLAIM_TASK: u32 = 22016u32
+priv const RENEW_TASK: u32 = 22017u32
+priv const RELEASE_TASK: u32 = 22018u32
+priv const COMPLETE_TASK: u32 = 22019u32
+priv const FAIL_TASK: u32 = 22020u32
+priv const BLOCK_TASK: u32 = 22021u32
+priv const UNBLOCK_TASK: u32 = 22022u32
+priv const REOPEN_TASK: u32 = 22023u32
+priv const ASSIGN_TASK: u32 = 22024u32
+priv const SET_TASK_NEEDS: u32 = 22025u32
+priv const CANCEL_TASK: u32 = 22026u32
+priv const LIST_INBOX: u32 = 22027u32
+priv const ADD_INBOX_ITEM: u32 = 22028u32
+priv const REMOVE_INBOX_ITEM: u32 = 22029u32
+priv const MARK_INBOX_ITEM: u32 = 22030u32
+priv const SNOOZE_INBOX_ITEM: u32 = 22031u32
+priv const FOLLOW: u32 = 22032u32
+priv const UNFOLLOW: u32 = 22033u32
+priv const LIST_FOLLOWS: u32 = 22034u32
+priv const WRITE_LABELS: u32 = 22035u32
+priv const CREATE_TASK_BATCH: u32 = 22036u32
+
+pub fn owns(route_id: u32) -> bool {
+    route_id >= LIST_CHANNELS && route_id <= CREATE_TASK_BATCH
+}
+
+pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
+    add_route(mut b, .Get, "/workspaces/{workspace}/channels", LIST_CHANNELS, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/channels", CREATE_CHANNEL, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/channels/rename", RENAME_CHANNEL, 16384u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/messages", LIST_MESSAGES, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/messages", CREATE_MESSAGE, 131072u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/messages/{id}", GET_MESSAGE, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/edit", EDIT_MESSAGE, 131072u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/delete", DELETE_MESSAGE, 8192u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/posts/{id}", GET_POST, 0u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/threads", LIST_THREADS, 0u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/actors", LIST_ACTORS, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/reactions", REACT, 8192u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/tasks", LIST_TASKS, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks", CREATE_TASK, 131072u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/claim", CLAIM_READY_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/claim", CLAIM_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/renew", RENEW_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/release", RELEASE_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/complete", COMPLETE_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/fail", FAIL_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/block", BLOCK_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/unblock", UNBLOCK_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/reopen", REOPEN_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/assign", ASSIGN_TASK, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/needs", SET_TASK_NEEDS, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/{id}/cancel", CANCEL_TASK, 8192u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/me/inbox", LIST_INBOX, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox", ADD_INBOX_ITEM, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox/remove", REMOVE_INBOX_ITEM, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox/read", MARK_INBOX_ITEM, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox/snooze", SNOOZE_INBOX_ITEM, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox/follow", FOLLOW, 8192u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/me/inbox/unfollow", UNFOLLOW, 8192u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/me/inbox/follows", LIST_FOLLOWS, 0u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/labels", WRITE_LABELS, 131072u64)?
+    add_route(mut b, .Post, "/workspaces/{workspace}/tasks/batch", CREATE_TASK_BATCH, 1048576u64)?
+}
+
+priv fn add_route(mut b: http.RouterBuilder, method: http.Method, path: str, route_id: u32, max_bytes: u64) fails {http.RouteConflict} {
+    b.add_with_plan(method, path, route_id, http.BodyPlan.Worker{max_bytes: .Some(max_bytes)})?
+}

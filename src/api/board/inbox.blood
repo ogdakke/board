@@ -2,20 +2,6 @@ namespace board.api.board
 
 // The signed-in person's own inbox and follows, labels, and batch task
 // creation. Same session, origin and CSRF checks as every other board route.
-priv fn inbox_routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
-    b.add_with_plan(.Get,"/workspaces/{workspace}/me/inbox",22027u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox",22028u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/remove",22029u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/read",22030u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/snooze",22031u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/follow",22032u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/me/inbox/unfollow",22033u32,http.BodyPlan.Worker{max_bytes:.Some(8192u64)})?
-    b.add_with_plan(.Get,"/workspaces/{workspace}/me/inbox/follows",22034u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/messages/{id}/labels",22035u32,http.BodyPlan.Worker{max_bytes:.Some(131072u64)})?
-    b.add_with_plan(.Post,"/workspaces/{workspace}/tasks/batch",22036u32,http.BodyPlan.Worker{max_bytes:.Some(1048576u64)})?
-}
-priv const LAST_ROUTE:u32=22036u32
-pub fn owns(route_id:u32) -> bool {route_id>=22001u32 && route_id<=LAST_ROUTE}
 
 priv fn label_map(v:std.json.Value,name:str) -> Vec<board.messages.LabelView> fails {Error} {
     let out:Vec<board.messages.LabelView>=[]
@@ -94,11 +80,11 @@ priv fn batch_task(v:std.json.Value) -> board.tasks.BatchTask fails {Error} {
 priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.interactions.MentionError,board.events.log.Error,board.auth.trust.Error,board.db.sqlite.Error,sql.Error} {
     let who=board.events.delivery.Access.Browser(p.clone())
     let w=std.json.Writer.new()
-    if req.route_id!=22036u32 && req.route_id!=22027u32 && req.route_id!=22034u32 {
+    if req.route_id!=CREATE_TASK_BATCH && req.route_id!=LIST_INBOX && req.route_id!=LIST_FOLLOWS {
         if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
     }
     match req.route_id {
-        22027u32=>{
+        LIST_INBOX=>{
             let qs=query(req,["unread","read","snoozed","label","limit","before"],[])?
             let unread=flag(qs,"unread")?
             let read=flag(qs,"read")?
@@ -116,30 +102,30 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             w.end_array();w.field_i64("unread",page.unread);w.field("older",seal_before(c,b,page.next)?);w.end_object()
             reply(200u16,w.finish())
         },
-        22028u32=>{
+        ADD_INBOX_ITEM=>{
             let v=body(req,["id"],[],8192u64)?
             single_item(board.messages.inbox_add(who,rid,ws,required(v,"id")?)?,p.actor_id)?
         },
-        22029u32=>{
+        REMOVE_INBOX_ITEM=>{
             let v=body(req,["id"],[],8192u64)?
             w.begin_object();w.field_bool("removed",board.messages.inbox_remove(who,rid,ws,required(v,"id")?)?);w.end_object()
             reply(200u16,w.finish())
         },
-        22030u32=>{
+        MARK_INBOX_ITEM=>{
             let v=body(req,["id","unread"],[],8192u64)?
             let unread=if (try v.get("unread")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
             single_item(board.messages.inbox_mark(who,rid,ws,required(v,"id")?,unread)?,p.actor_id)?
         },
-        22031u32=>{
+        SNOOZE_INBOX_ITEM=>{
             let v=body(req,["id","until"],[],8192u64)?
             let x=(try v.get("until")).ok() ?? fail Error.InvalidRequest
             let until:Option<i64>=if x.is_null() {.None} else {.Some(instant(x.as_str() ?? fail Error.InvalidRequest)?)}
             single_item(board.messages.inbox_snooze(who,rid,ws,required(v,"id")?,until)?,p.actor_id)?
         },
-        22032u32 | 22033u32=>{
+        FOLLOW | UNFOLLOW=>{
             let v=body(req,["channel","thread"],[],8192u64)?
             let what=named_follow(optional(v,"channel")?,optional(v,"thread")?)?
-            let on=req.route_id==22032u32
+            let on=req.route_id==FOLLOW
             let changed=board.messages.set_following(who,rid,ws,what,on)?
             w.begin_object()
             if on {
@@ -149,7 +135,7 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             } else {w.field_bool("unfollowed",changed)}
             w.end_object();reply(200u16,w.finish())
         },
-        22034u32=>{
+        LIST_FOLLOWS=>{
             let qs=query(req,["limit","before","channel","thread"],[])?
             let b=binding(p,ws,"follows","")?
             let limit=page_limit(qs,50i64)?
@@ -167,12 +153,12 @@ priv fn handle_inbox(c:Config,req:http.Request,p:board.auth.accounts.Principal,w
             w.end_array();w.field("older",seal_before(c,b,page.next)?);w.end_object()
             reply(200u16,w.finish())
         },
-        22035u32=>{
+        WRITE_LABELS=>{
             let v=body(req,["set","unset","if"],[],131072u64)?
             let _=board.messages.write_labels(who,rid,ws,path_arg(req,1u64,128u64)?,board.messages.LabelWrite{set:label_map(v,"set")?,unset:text_list(v,"unset",64u64)?,expect:label_expect(v)?})?
             reply(200u16,"{\"ok\":true}")
         },
-        22036u32=>{
+        CREATE_TASK_BATCH=>{
             let v=body(req,["channel","tasks","id"],["request"],1048576u64)?
             let x=(try v.get("tasks")).ok() ?? fail Error.InvalidRequest
             let .List{items}=x else {fail Error.InvalidRequest}
