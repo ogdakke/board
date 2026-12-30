@@ -12,7 +12,7 @@ mkdir -p "$out/src/auth" "$out/src/db" "$out/src/events"
 cp "$here/package.blood" "$here/package.lock" "$out/"
 cp "$here/main.blood" "$out/src/"
 # Inbox delivery checks the recipient against live agent grants.
-cp -R "$root/src/auth/google" "$root/src/auth/accounts" "$root/src/auth/policy" "$root/src/auth/trust" "$root/src/auth/agents" "$out/src/auth/"
+cp -R "$root/src/auth/google" "$root/src/auth/accounts" "$root/src/auth/policy" "$root/src/auth/trust" "$root/src/auth/agents" "$root/src/auth/governance" "$out/src/auth/"
 cp -R "$root/src/workspaces" "$out/src/"
 cp -R "$root/src/db/sqlite" "$out/src/db/"
 cp -R "$root/src/events/log" "$out/src/events/"

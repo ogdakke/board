@@ -16,8 +16,8 @@ def run(args,env,seconds=60,inp=None):
     return p.stdout
 def google_fixture(root,dest):
     src=g.under(root,'tests/a2/helper_fixture.py').read_text()
-    old='        if (method, url) == ("GET", h.JWKS) and self.key is not None:\n            return {"keys": [self.key.as_dict(private=False)]}'
-    new='        if (method, url) == ("GET", h.JWKS):\n            if self.key is not None:\n                return {"keys": [self.key.as_dict(private=False)]}\n            return {"keys": [json.loads((root / "ready-jwk.json").read_text())]}'
+    old='        if (method, url) == ("GET", self.jwks) and self.key is not None:\n            return {"keys": [self.key.as_dict(private=False)]}'
+    new='        if (method, url) == ("GET", self.jwks):\n            if self.key is not None:\n                return {"keys": [self.key.as_dict(private=False)]}\n            return {"keys": [json.loads((root / "ready-jwk.json").read_text())]}'
     log='(root / "exchanges.log")'
     g.require(src.count(old)==1 and src.count(log)==1,'signed Google fixture source changed; review synthetic patch')
     dest.write_text(src.replace(old,new).replace(log,'Path("/tmp/plasma-oci-fixture-exchanges.log")'));dest.chmod(0o644)
