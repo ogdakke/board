@@ -26,6 +26,8 @@ pub fn pg_fixture_acquire(action:str) -> (PostgresGuard,ResultInfo) needs {Nativ
         provide {PgPaused} {pg_gate(.Auto,pg_manifest())?}
     } else if action=="production-check" {
         provide {PgDiagnostic} {pg_gate(.Check,pg_manifest())?}
+    } else if action=="v11" || action=="v11-check" {
+        provide {PgDiagnostic} {pg_gate(if action=="v11-check" {.Check} else {.Auto},pg_manifest_v11())?}
     } else if action=="v9" || action=="v9-check" {
         provide {PgDiagnostic} {pg_gate(if action=="v9-check" {.Check} else {.Auto},pg_manifest_v9())?}
     } else if action=="v8" || action=="v8-check" {

@@ -1,0 +1,195 @@
+namespace board.db.sqlite
+
+// Test-only adapter permits synthesized from pre-authored fixtures. Never
+// compiled into product. Does not use capture_inbox_source or append_event.
+priv fn synthetic_source(s:Scope,pos:i64)->InboxSourceCapture needs {sql.Db} fails {sql.Error,Error} {
+    let source=inbox_source(s,pos)? ?? fail Error.InvalidInput
+    InboxSourceCapture{tx:s.transaction_id,workspace_id:s.workspace_id.clone(),source}
+}
+priv fn fixture_reader(s:Scope,actor:str,writable:bool=true)->InboxReader needs {sql.Db} fails {sql.Error,Error} {
+    checked_inbox_reader(s,.Grant("grant-r"),actor,writable)?
+}
+priv fn fixture_inbox(s:Scope,r:InboxReader,id:str)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    read_inbox_ledger(s,r,id)? ?? fail Error.Corrupt
+}
+priv fn fixture_pos(s:Scope,pos:i64,kind:str,id:str) needs {sql.Db} fails {sql.Error,Error} {
+    let m=message(s,id)? ?? fail Error.Corrupt
+    let ws=s.workspace_id;let root=m.root_id??m.message_id.clone()
+    require_one(execute(s,sql"INSERT INTO inbox_source_positions(workspace_id,position,kind,source_actor,source_ms,channel_id,root_id,message_id) VALUES($ws,$pos,$kind,${m.actor_id},${m.created_ms},${m.channel_id},$root,$id)")?)?
+}
+pub fn fixture_inbox_storage() needs {sql.Db} fails {sql.Error,Error} {
+    let ws="inbox-w"
+    write_maintenance(ws,|s:Scope| -> () {
+        let r=fixture_reader(s,"reader")?
+        let profile=fixture_reader(s,"reader+bot")?
+        assert (try {let _=checked_inbox_reader(s,.Grant("grant-r"),"writer",false)?;false} catch {sql.Error.NotFound=>true,_=>?})
+        // Migration kept exactly known singleton, preserved ambiguous
+        // legacy unread aggregate and did not add quiet reply edges.
+        let old=fixture_inbox(s,r,"root")?
+        assert old.row.unread_count==2i64&&old.edges.len()==0u64&&old.ledger.legacy_task==.Some("assigned")&&old.ledger.reader_version==0i64
+        let single=fixture_inbox(s,r,"single")?
+        assert single.edges.len()==1u64&&single.edges[0].position==6i64&&single.ledger.legacy_unread_count==0i64
+        let pruned=fixture_inbox(s,r,"pruned")?
+        assert pruned.row.unread_count==1i64&&pruned.edges.len()==0u64&&pruned.ledger.legacy_unread_count==1i64
+        assert (try {let _=read_inbox_through(s,r,"root",0i64,"a")?;false} catch {Error.Conflict=>true,_=>?})
+        let same=fixture_inbox(s,r,"root")?
+        assert same.row.unread_count==2i64&&same.ledger.reader_version==0i64
+        let read=read_inbox_all(s,r,"root",0i64)?
+        assert read.row.unread_count==0i64&&read.row.unread_task.is_none()&&read.ledger.legacy_task.is_none()
+        assert fixture_inbox(s,profile,"root")?.row.unread_count==0i64
+        assert inbox_path_follow(s,r,"ci/")?.is_some()
+        let legacy=inbox_thread_follow(s,r,"root")? ?? fail Error.Corrupt
+        assert legacy.provenance==.Some("historical")
+        let excl=inbox_thread_follow(s,profile,"root")? ?? fail Error.Corrupt
+        assert excl.left_thread
+        // Synthetic exact source positions are not board event runtime.
+        fixture_pos(s,9i64,"message","live")?
+        fixture_pos(s,10i64,"message","live-a")?
+        fixture_pos(s,11i64,"message","live-quiet")?
+        fixture_pos(s,12i64,"message","live-b")?
+        fixture_pos(s,13i64,"ready","live")?
+        fixture_pos(s,14i64,"message","other-live")?
+        fixture_pos(s,15i64,"message","secret-live")?
+        fixture_pos(s,16i64,"message","self-live")?
+        fixture_pos(s,17i64,"ready","self-live")?
+        require_one(execute(s,sql"UPDATE stream_heads SET last_seq=17 WHERE workspace_id=$ws")?)?
+        let first=record_inbox_arrival(s,r,synthetic_source(s,10i64)?,["thread","mention"])? ?? fail Error.Corrupt
+        assert first.row.unread_count==1i64&&first.row.reasons_json=="[\"mention\",\"thread\"]"&&first.edges[0].message_id=="live-a"
+        assert record_inbox_arrival(s,r,synthetic_source(s,10i64)?,["thread"])?.is_none()
+        let second=record_inbox_arrival(s,r,synthetic_source(s,12i64)?,["channel"])? ?? fail Error.Corrupt
+        assert second.row.unread_count==2i64&&second.edges[1].message_id=="live-b"
+        let after=read_inbox_through(s,r,"live",second.ledger.reader_version,"live-quiet")?
+        assert after.row.unread_count==1i64&&after.edges[0].message_id=="live-b"
+        let news=record_inbox_arrival(s,r,synthetic_source(s,13i64)?,["task","thread"])? ?? fail Error.Corrupt
+        assert news.row.unread_count==1i64&&news.row.unread_task==.Some("ready")&&news.ledger.task_position==.Some(13i64)
+        let mark=read_inbox_through(s,r,"live",news.ledger.reader_version,"live-b")?
+        assert mark.row.unread_count==0i64&&mark.row.unread_task==.Some("ready")
+        assert record_inbox_arrival(s,r,synthetic_source(s,12i64)?,["thread"])?.is_none()
+        assert record_inbox_arrival(s,r,synthetic_source(s,16i64)?,["mention"])?.is_none()
+        assert (try {let _=record_inbox_arrival(s,r,synthetic_source(s,15i64)?,["thread"])?;false} catch {sql.Error.NotFound=>true,_=>?})
+        assert read_inbox_ledger(s,profile,"live")?.is_none()
+        let page=coalesced_inbox_changes(s,r,0i64)?
+        assert page.events.len()==2u64
+        let live=page.events[1].clone()
+        assert live.item_id=="live"&&live.change==.Some("arrived")&&live.cursor==(news.ledger.passive_index??fail Error.Corrupt)&&live.version==mark.ledger.reader_version
+        let own=read_inbox_all(s,r,"live",mark.ledger.reader_version)?
+        assert own.row.unread_count==0i64&&own.row.unread_task.is_none()
+        let undone=mark_inbox_unread(s,r,"live",own.ledger.reader_version,"live-a",[10i64,12i64])?
+        assert undone.row.unread_count==2i64&&undone.edges[0].position==10i64&&undone.edges[1].position==12i64
+        assert (try {let _=mark_inbox_unread(s,r,"live",undone.ledger.reader_version,"live-a",[14i64])?;false} catch {Error.InvalidInput=>true,_=>?})
+        // Actual dependency-readiness may notify the same actor; its own
+        // direct readiness change cannot. No task/message source crossover.
+        assert record_inbox_arrival(s,r,synthetic_source(s,17i64)?,["task"],true)?.is_none()
+        let self_ready=record_inbox_arrival(s,r,synthetic_source(s,17i64)?,["task"],false)? ?? fail Error.Corrupt
+        assert self_ready.row.unread_task==.Some("ready")&&self_ready.row.unread_count==0i64
+        // The root actor's own post is not its own unread news, but its
+        // explicitly mentioned different selected profile has its own row.
+        let profile_news=record_inbox_arrival(s,profile,synthetic_source(s,16i64)?,["mention"])? ?? fail Error.Corrupt
+        assert profile_news.row.unread_count==1i64&&profile_news.row.unread_task.is_none()
+        assert fixture_inbox(s,r,"self-live")?.row.unread_count==0i64
+        assert fixture_inbox(s,profile,"self-live")?.row.unread_count==1i64
+
+        // Version-guarded manual snooze and unsnooze do not reorder.
+        let until=s.now_ms+20000i64
+        let snoozed=snooze_inbox_exact(s,r,"live",undone.ledger.reader_version,.Some(until))?
+        let restored=snooze_inbox_exact(s,r,"live",snoozed.ledger.reader_version,.None)?
+        assert restored.ledger.arrival_index==snoozed.ledger.arrival_index&&restored.row.at_ms==snoozed.row.at_ms
+        let same_deadline=snooze_inbox_exact(s,r,"live",restored.ledger.reader_version,.Some(until))?
+        assert same_deadline.ledger.reader_version>snoozed.ledger.reader_version
+        // Advance only this disposable fixture's monotone wall floor.
+        require_one(execute(s,sql"UPDATE stream_heads SET last_wall_ms=${until+1i64} WHERE workspace_id=$ws")?)?
+        let channel_news=candidate_inbox_news(s,r,"live","writer",false,false,false,false)?
+        assert channel_news.len()==1u64&&channel_news[0]=="channel"
+        assert candidate_inbox_news(s,r,"other-live","writer",false,false,false,false)?.len()==0u64
+        let left=set_inbox_thread_follow(s,r,"live",false)?
+        assert left.left_thread
+        assert candidate_inbox_news(s,r,"live","writer",false,false,false,false)?.len()==0u64
+        let asked=set_inbox_thread_follow(s,r,"live",true)?
+        assert asked.provenance==.Some("asked")
+        let m=follow_inbox_mention(s,profile,synthetic_source(s,12i64)?)?
+        assert m.provenance==.Some("mentioned")&&m.root_id=="live"
+        let p=follow_inbox_post(s,r,synthetic_source(s,16i64)?)?
+        assert p.provenance==.Some("posted")&&p.posted_position==.Some(16i64)
+        assert set_inbox_path_follow(s,profile,"ci/future/",true)?
+        assert inbox_path_follow(s,r,"ci/future/")?.is_none()
+        assert (try {let _=set_inbox_path_follow(s,r,"ci/*",true)?;false} catch {Error.InvalidInput=>true,_=>?})
+        assert (try {let _=set_inbox_path_follow(s,r,"ci/secret",true)?;false} catch {sql.Error.NotFound=>true,_=>?})
+        assert inbox_follows_page(s,profile,.None,10i64)?.items.len()==2u64
+        let candidates=inbox_follow_candidates(s,"live","",20i64)?
+        assert candidates.len()==2u64&&candidates[0].actor_id=="reader"&&candidates[1].actor_id=="reader+bot"
+    })?
+    write_maintenance(ws,|s:Scope| -> () {
+        let r=fixture_reader(s,"reader")?
+        let live=fixture_inbox(s,r,"live")?
+        let due=due_inbox_wakes(s,r,20i64)?
+        let found=false
+        for w in due {if w.item_id=="live" {
+            found=true
+            let stale=w.clone();stale.reader_version-=2i64
+            assert settle_inbox_wake(s,r,stale)?.is_none()
+            let wake=settle_inbox_wake(s,r,w)? ?? fail Error.Corrupt
+            assert wake.row.snoozed_until_ms.is_none()&&wake.ledger.arrival_index>live.ledger.arrival_index&&wake.ledger.passive_kind==.Some("woke")
+            assert wake.ledger.reader_version>live.ledger.reader_version
+            assert settle_inbox_wake(s,r,w)?.is_none()
+        }}
+        assert found
+        let list=inbox_ledger_page(s,r,"all",.None,.None,10i64)?
+        assert list.items.len()>=3u64&&list.items[0].row.item_id=="live"
+        let a=fixture_inbox(s,r,"live")?
+        let removed=remove_inbox_exact(s,r,"live",a.ledger.reader_version)?
+        assert read_inbox_ledger(s,r,"live")?.is_none()
+        let result=coalesced_inbox_changes(s,r,removed-1i64)?
+        assert result.events.len()==1u64&&result.events[0].item_id=="live"&&result.events[0].current.is_none()&&result.events[0].change.is_none()
+        // Board can denial hides even removal and future path follow; this
+        // is the current actor/channel policy, not a path string heuristic.
+        store_board_grant(s,BoardGrant{grant_id:"deny",principals:[BoardGrantPrincipal{kind:"app",principal_key:"reader"}],can:[BoardGrantRule{pattern:"ci/",permissions:0i64,written:0i64}],updated_by_actor_id:.None,updated_ms:.None},true,"owner-a")?
+        let hidden=coalesced_inbox_changes(s,r,0i64)?
+        assert hidden.events.len()==0u64&&hidden.cursor==inbox_change_head(s,r)?
+        assert inbox_path_follow(s,r,"ci/")?.is_none()
+        assert (try {let _=set_inbox_path_follow(s,r,"ci/new/",true)?;false} catch {sql.Error.NotFound=>true,_=>?})
+        assert remove_board_grant(s,"deny")?
+        // Rename actual channel, not the persisted subscription.
+        require_one(execute(s,sql"UPDATE channels SET path='renamed' WHERE workspace_id=$ws AND channel_id='c'")?)?
+        let reasons=candidate_inbox_news(s,r,"live","writer",false,false,false,false)?
+        assert reasons.len()==1u64&&reasons[0]=="thread"
+        assert inbox_path_follow(s,r,"ci/")?.is_some()
+        // A final removal remains projectable after soft delete if the
+        // actual renamed channel is still readable. Deleted content cannot
+        // be loaded through the normal live-item read.
+        require_one(execute(s,sql"UPDATE messages SET deleted=${db_bool(true)},text='' WHERE workspace_id=$ws AND message_id='live'")?)?
+        assert read_inbox_ledger(s,r,"live")?.is_none()
+        let tombstone=coalesced_inbox_changes(s,r,removed-1i64)?
+        assert tombstone.events.len()==1u64&&tombstone.events[0].item_id=="live"&&tombstone.events[0].current.is_none()&&tombstone.events[0].change.is_none()
+    })?
+    // Actual reader log page boundary, ordinary storage operations only.
+    // 205 committed manual changes to the same visible item must coalesce
+    // into one current item per page and report exactly 200+5 positions.
+    let before=read(ws,|s:Scope| -> i64 {
+        inbox_change_head(s,fixture_reader(s,"reader",false)?)?
+    })?
+    for batch in 0i64..5i64 {
+        write_maintenance(ws,|s:Scope| -> () {
+            let r=fixture_reader(s,"reader")?
+            let version=fixture_inbox(s,r,"self-live")?.ledger.reader_version
+            for offset in 0i64..41i64 {
+                let until:Option<i64>=if ((batch*41i64+offset)%2i64)==0i64 {.Some(s.now_ms+20000i64)} else {.None}
+                let state=snooze_inbox_exact(s,r,"self-live",version,until)?
+                version=state.ledger.reader_version
+            }
+        })?
+    }
+    read(ws,|s:Scope| -> () {
+        let r=fixture_reader(s,"reader",false)?
+        let first=coalesced_inbox_changes(s,r,before)?
+        assert first.full&&first.cursor==before+200i64&&first.events.len()==1u64
+        assert first.events[0].item_id=="self-live"&&first.events[0].version==before+205i64
+        let last=coalesced_inbox_changes(s,r,first.cursor)?
+        assert !last.full&&last.cursor==before+205i64&&last.events.len()==1u64
+        assert last.events[0].item_id=="self-live"&&last.events[0].version==before+205i64
+        let empty=coalesced_inbox_changes(s,r,last.cursor)?
+        assert empty.events.len()==0u64&&empty.cursor==last.cursor&&!empty.full
+    })?
+    read("inbox-other",|s:Scope| -> () {
+        assert (try {let _=checked_inbox_reader(s,.Grant("grant-r"),"reader",false)?;false} catch {sql.Error.NotFound=>true,_=>?})
+    })?
+}

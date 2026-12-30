@@ -184,6 +184,18 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     plan
 }
 
+// Candidate only. Production continues to call sqlite_manifest() (V10)
+// until the old inbox/follow writers have a reviewed atomic V11 cutover.
+priv fn sqlite_manifest_v11() -> Vec<Migration> {
+    let plan=sqlite_manifest()
+    plan.push(Migration {
+        version: 11,
+        checksum: "fffffa68f4f14052c42146e0d9a5a431bf52d5c8cac409413112edc1eb0a8ed1",
+        catalog_hash: "5fc8ffaefce6065c2b5734749501eb3cbb543d226c8a67fd030aad7b999f2f5e",
+        statements:board.db.sqlite.inbox_migration(),
+    })
+    plan
+}
 
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
     let out: [u8;32] = [0;32]

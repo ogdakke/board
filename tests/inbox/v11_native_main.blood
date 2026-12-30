@@ -1,0 +1,38 @@
+namespace board
+@derive(std.Json)
+priv struct Input {
+    engine:str,path:Option<str>,host:Option<str>,hostaddr:Option<str>,port:Option<u32>,database:Option<str>,user:Option<str>,password:Option<str>,ca:Option<str>,
+    statement_ms:Option<u32>,lock_ms:Option<u32>,transaction_ms:Option<u32>,
+}
+fn exercise(pg:bool) needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.sqlite.Error,std.sys.IoError} {
+    let tx=sql.Db.begin(.Immediate)?
+    let closed=false
+    defer {if !closed {let _=(try sql.Db.rollback(tx)).ok()}}
+    let step=0i64
+    for ddl in (if pg {board.db.postgres.inbox_migration()} else {board.db.sqlite.inbox_migration()}) {
+        // Execute actual V11 SQL through the shipped driver, on this private
+        // synthetic pre-V11 database only. No migration manifest installed.
+        step+=1i64
+        std.sys.Stdio.write_err_bytes("V11 DDL ${step}\n")?
+        let _=sql.Db.run(sql.TxScope.In(tx),.Exec,ddl,[],0u64)?
+    }
+    sql.Db.commit(tx)?;closed=true
+    std.sys.Stdio.write_err_bytes("V11 DDL committed; private native repository controls\n")?
+    board.db.sqlite.fixture_inbox_storage()?
+    std.sys.Stdio.write_out("native V11 private storage controls passed\n")?
+}
+pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error} {
+    provide {std.sys.Host,board.db.postgres.Native} {
+        let i=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(8192u64)?.view_of())?
+        if i.engine=="sqlite" {
+            provide {sql.sqlite.Open(i.path??fail sql.Error.Usage,busy_ms:3000u64)} {
+                board.db.sqlite.configure()?
+                exercise(false)?
+            }
+        } else if i.engine=="postgres" {
+            let c=board.db.postgres.Config{host:i.host??fail sql.Error.Usage,hostaddr:i.hostaddr??fail sql.Error.Usage,port:i.port??fail sql.Error.Usage,database:i.database??fail sql.Error.Usage,user:i.user??fail sql.Error.Usage,password:i.password??fail sql.Error.Usage,tls_ca_file:i.ca??fail sql.Error.Usage,connect_ms:3000u32,statement_ms:i.statement_ms??3000u32,lock_ms:i.lock_ms??3000u32,transaction_ms:i.transaction_ms??10000u32}
+            provide {board.db.postgres.Open(c)} {exercise(true)?}
+        } else {return 64u8}
+        0u8
+    }
+}

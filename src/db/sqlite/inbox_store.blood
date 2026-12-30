@@ -1,0 +1,471 @@
+namespace board.db.sqlite
+
+// V11 private repository. No endpoint or event worker uses this yet.
+// Source permits and selected reader keys are bound to a single Scope. The
+// service must first consume the real credential/operation and exact profile
+// permit; these repository checks are an additional row and current-can fence.
+priv const INBOX_INDEX_MAX:i64=9007199254740991i64
+priv const INBOX_CHANGE_PAGE:i64=200i64
+
+@derive(sql.Row)
+pub struct InboxSource {
+    pub position:i64,pub kind:str,pub source_actor:str,pub source_ms:i64,
+    pub channel_id:str,pub root_id:str,pub message_id:str,
+}
+pub struct InboxSourceCapture {priv tx:u64,priv workspace_id:str,priv source:InboxSource}
+priv fn inbox_index(value:i64)->bool {value>0i64&&value<=INBOX_INDEX_MAX}
+priv fn inbox_tick(value:i64)->bool {value>=0i64&&value<=INBOX_INDEX_MAX}
+pub fn inbox_source(s:Scope,position:i64)->Option<InboxSource> needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    one<InboxSource>(s,sql"SELECT position,kind,source_actor,source_ms,channel_id,root_id,message_id FROM inbox_source_positions WHERE workspace_id=$ws AND position=$position")?
+}
+pub fn inbox_message_position(s:Scope,id:str)->Option<InboxSource> needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    one<InboxSource>(s,sql"SELECT position,kind,source_actor,source_ms,channel_id,root_id,message_id FROM inbox_source_positions WHERE workspace_id=$ws AND kind='message' AND message_id=$id")?
+}
+fn inbox_capture_fields()->sql.Query {sql"e.seq AS position,CASE e.kind WHEN 'message.created' THEN 'message' WHEN 'task.assigned' THEN 'assigned' WHEN 'task.ready' THEN 'ready' ELSE '' END AS kind,e.actor_id AS source_actor,CASE WHEN e.kind='message.created' THEN m.created_ms ELSE e.occurred_ms END AS source_ms,m.channel_id,COALESCE(m.root_id,m.message_id) AS root_id,m.message_id"}
+// Only a just-appended actual board source can be captured for a new passive
+// arrival. Internal producer calls immediately after append_event, in its same
+// writer transaction, before additional board events. This is not a replay API.
+// A prior captured/migrated source can be used to resolve explicit reads, but
+// it cannot mint another passive-delivery permit (including after a regrant).
+priv fn capture_inbox_source(s:Scope,position:i64)->InboxSourceCapture needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||!inbox_index(position)||head(s)?.last_seq!=position {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    let floor=scalar<i64>(s.transaction_id,sql"SELECT COALESCE(MAX(through_position),0) FROM inbox_source_floors WHERE workspace_id=$ws")?
+    if position<=floor||inbox_source(s,position)?.is_some() {fail Error.Conflict}
+    let source=one<InboxSource>(s,sql"SELECT ${inbox_capture_fields()} FROM events e JOIN messages m ON m.workspace_id=e.workspace_id AND m.channel_id=e.channel_id AND m.message_id=e.subject_id JOIN messages r ON r.workspace_id=m.workspace_id AND r.channel_id=m.channel_id AND r.thread_id=m.thread_id AND r.message_id=COALESCE(m.root_id,m.message_id) AND r.root_id IS NULL WHERE e.workspace_id=$ws AND e.seq=$position AND e.policy_ref=m.channel_id AND m.deleted=${db_bool(false)} AND r.deleted=${db_bool(false)} AND ((e.kind='message.created' AND e.subject_type='message' AND e.actor_id=m.actor_id) OR (e.kind IN ('task.assigned','task.ready') AND e.subject_type='task' AND m.root_id IS NULL AND m.message_id IN (SELECT root_message_id FROM tasks WHERE workspace_id=$ws)))")? ?? fail Error.InvalidInput
+    if !inbox_tick(source.source_ms) {fail Error.InvalidInput}
+    require_one(execute(s,sql"INSERT INTO inbox_source_positions(workspace_id,position,kind,source_actor,source_ms,channel_id,root_id,message_id) VALUES($ws,$position,${source.kind},${source.source_actor},${source.source_ms},${source.channel_id},${source.root_id},${source.message_id})")?)?
+    InboxSourceCapture{tx:s.transaction_id,workspace_id:s.workspace_id.clone(),source}
+}
+pub fn captured_inbox_source(s:Scope,c:InboxSourceCapture)->InboxSource fails {Error} {
+    if c.tx!=s.transaction_id||c.workspace_id!=s.workspace_id {fail Error.InvalidInput};c.source.clone()
+}
+
+pub struct InboxReader {priv tx:u64,priv workspace_id:str,priv actor:str,priv who:Viewer,priv self_write:bool}
+fn inbox_scope_has(raw:str,key:str)->bool fails {Error} {
+    let scopes=try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail Error.Corrupt}
+    for scope in scopes {if scope==key {return true}}
+    false
+}
+pub fn checked_inbox_reader(s:Scope,who:Viewer,actor:str,self_write:bool)->InboxReader needs {sql.Db} fails {sql.Error,Error} {
+    let a=auth_actor(s,actor)? ?? fail sql.Error.NotFound
+    if !a.active {fail sql.Error.NotFound}
+    let root=match who {
+        .Human{user_id,actor_id}=>{
+            let r=auth_actor(s,actor_id)? ?? fail sql.Error.NotFound
+            let m=membership(s,user_id)? ?? fail sql.Error.NotFound
+            if !r.active||r.kind!="human"||r.user_id!=.Some(user_id.clone())||!m.active||!auth_user_active(s,user_id)? {fail sql.Error.NotFound}
+            actor_id.clone()
+        },
+        .Grant(id)=>{
+            let g=auth_grant(s,id)? ?? fail sql.Error.NotFound
+            let r=auth_actor(s,g.actor_id)? ?? fail sql.Error.NotFound
+            if !r.active||g.revoked_ms.is_some()||g.expires_ms<=s.now_ms||!inbox_scope_has(g.scopes_json,"inbox:read")?||(self_write&&!inbox_scope_has(g.scopes_json,"inbox:write")?) {fail sql.Error.NotFound}
+            let (_,matching)=delegated_actor_binding(s,g.actor_id,g.owner_user_id,g.service_actor_id)?
+            if !matching {fail sql.Error.NotFound}
+            if g.owner_user_id is .Some(uid) {
+                let m=membership(s,uid)? ?? fail sql.Error.NotFound
+                if !m.active||!auth_user_active(s,uid)? {fail sql.Error.NotFound}
+                let h=delegated_human_actor(s,uid)? ?? fail sql.Error.NotFound
+                if !h.active {fail sql.Error.NotFound}
+            } else {
+                let service=g.service_actor_id ?? fail sql.Error.NotFound
+                let sv=service_identity(s,service)? ?? fail sql.Error.NotFound
+                if !sv.active {fail sql.Error.NotFound}
+            }
+            g.actor_id.clone()
+        },
+    }
+    if actor!=root {
+        let p=stored_profile(s,actor)? ?? fail sql.Error.NotFound
+        let ws=s.workspace_id
+        if p.principal_actor_id!=root||scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM workspace_profiles WHERE workspace_id=$ws AND profile_actor_id=$actor")?!=1i64 {fail sql.Error.NotFound}
+    }
+    // A profile may be selected ONLY by the operation's already verified
+    // profile permit above this repository, not by accepting an arbitrary ID
+    // supplied by HTTP. Each operation thereafter uses this exact actor.
+    if self_write&&!s.writable {fail Error.InvalidInput}
+    InboxReader{tx:s.transaction_id,workspace_id:s.workspace_id.clone(),actor:actor.clone(),who:who.clone(),self_write}
+}
+priv fn inbox_reader_ok(s:Scope,r:InboxReader,write:bool) fails {Error} {
+    if r.tx!=s.transaction_id||r.workspace_id!=s.workspace_id||(write&&(!s.writable||!r.self_write)) {fail Error.InvalidInput}
+}
+priv fn inbox_can_channel(s:Scope,r:InboxReader,channel:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let ws=s.workspace_id
+    scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM channels WHERE workspace_id=$ws AND channel_id=$channel AND channel_id IN (${viewer_channels(s,r.who)?})")?==1i64
+}
+priv struct InboxAddress {item_id:str,root_id:str,reply_id:Option<str>,channel_id:str}
+priv fn inbox_address(s:Scope,id:str,include_deleted:bool=false)->Option<InboxAddress> needs {sql.Db} fails {sql.Error} {
+    let .Some(m)=message(s,id)? else {return .None}
+    let root=m.root_id??m.message_id.clone()
+    let .Some(base)=message(s,root)? else {return .None}
+    if (!include_deleted&&(m.deleted||base.deleted))||base.root_id.is_some()||m.thread_id!=base.thread_id||m.channel_id!=base.channel_id {return .None}
+    .Some(InboxAddress{item_id:id.clone(),root_id:root.clone(),reply_id:if root==id {.None} else {.Some(id.clone())},channel_id:m.channel_id.clone()})
+}
+priv fn inbox_visible(s:Scope,r:InboxReader,id:str,include_deleted:bool=false)->Option<InboxAddress> needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(a)=inbox_address(s,id,include_deleted)? else {return .None}
+    if inbox_can_channel(s,r,a.channel_id)? {.Some(a)} else {.None}
+}
+@derive(sql.Row)
+pub struct InboxLedgerRow {
+    pub actor_id:str,pub item_id:str,pub root_id:str,pub reader_version:i64,pub arrival_index:i64,
+    pub read_position:i64,pub change_kind:str,pub passive_index:Option<i64>,pub passive_kind:Option<str>,
+    pub task_position:Option<i64>,pub task_kind:Option<str>,pub legacy_unread_count:i64,
+    pub legacy_unread_from:Option<str>,pub legacy_task:Option<str>,
+}
+@derive(sql.Row)
+pub struct InboxEdge {pub position:i64,pub message_id:str}
+pub struct InboxStored {pub row:InboxItem,pub ledger:InboxLedgerRow,pub edges:Vec<InboxEdge>}
+priv fn inbox_ledger_raw(s:Scope,actor:str,id:str)->Option<InboxLedgerRow> needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    one<InboxLedgerRow>(s,sql"SELECT actor_id,item_id,root_id,reader_version,arrival_index,read_position,change_kind,passive_index,passive_kind,task_position,task_kind,legacy_unread_count,legacy_unread_from,legacy_task FROM inbox_ledger_items WHERE workspace_id=$ws AND actor_id=$actor AND item_id=$id")?
+}
+priv fn inbox_edges_raw(s:Scope,actor:str,id:str)->Vec<InboxEdge> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=s.workspace_id
+    let edges=select<InboxEdge>(s,sql"SELECT position,message_id FROM inbox_unread_edges WHERE workspace_id=$ws AND actor_id=$actor AND item_id=$id ORDER BY position LIMIT 1001")?
+    if edges.len()>1000u64 {fail Error.Corrupt}
+    edges
+}
+priv fn inbox_load(s:Scope,r:InboxReader,a:InboxAddress)->Option<InboxStored> needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let old=inbox_item(s,r.actor,a.item_id)?
+    let meta=inbox_ledger_raw(s,r.actor,a.item_id)?
+    if old.is_none()&&meta.is_none() {return .None}
+    let row=old ?? fail Error.Corrupt
+    let ledger=meta ?? fail Error.Corrupt
+    if row.root_id!=a.root_id||row.reply_id!=a.reply_id||ledger.root_id!=a.root_id {fail Error.Corrupt}
+    let edges=inbox_edges_raw(s,r.actor,a.item_id)?
+    // One authority: the existing row is only the exact materialized
+    // projection + preserved unresolved summary. Refuse mismatched legacy
+    // writers or broken references instead of quietly repairing counts.
+    let count=edges.len().to_i64()
+    if ledger.legacy_unread_count<0i64||ledger.legacy_unread_count>9223372036854775807i64-count||row.unread_count!=ledger.legacy_unread_count+count {fail Error.Corrupt}
+    let first:Option<str>=if ledger.legacy_unread_count>0i64 {ledger.legacy_unread_from.clone()} else if count>0i64 {.Some(edges[0].message_id.clone())} else {.None}
+    let task=if ledger.task_kind.is_some() {ledger.task_kind.clone()} else {ledger.legacy_task.clone()}
+    if row.unread_from!=first||row.unread_task!=task {fail Error.Corrupt}
+    for edge in edges {if edge.position<=ledger.read_position {fail Error.Corrupt}}
+    .Some(InboxStored{row,ledger,edges})
+}
+pub fn read_inbox_ledger(s:Scope,r:InboxReader,id:str)->Option<InboxStored> needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(a)=inbox_visible(s,r,id)? else {return .None}
+    let .Some(old)=inbox_load(s,r,a)? else {return .None}
+    if inbox_removed(old.row) {.None} else {.Some(old)}
+}
+priv fn inbox_blank(s:Scope,r:InboxReader,a:InboxAddress)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    let ws=s.workspace_id
+    let row=InboxItem{actor_id:r.actor.clone(),item_id:a.item_id.clone(),root_id:a.root_id.clone(),reply_id:a.reply_id.clone(),reasons_json:"[]",unread_from:.None,unread_count:0i64,unread_task:.None,snoozed_until_ms:.None,at_ms:s.now_ms,version:1i64}
+    insert_inbox(s,row)?
+    require_one(execute(s,sql"INSERT INTO inbox_ledger_items(workspace_id,actor_id,item_id,root_id) VALUES($ws,${r.actor},${a.item_id},${a.root_id})")?)?
+    inbox_load(s,r,a)? ?? fail Error.Corrupt
+}
+priv fn inbox_head(s:Scope,r:InboxReader)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let ws=s.workspace_id
+    scalar<i64>(s.transaction_id,sql"SELECT COALESCE(MAX(last_index),0) FROM inbox_reader_heads WHERE workspace_id=$ws AND actor_id=${r.actor}")?
+}
+priv fn inbox_next(s:Scope,r:InboxReader)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    let ws=s.workspace_id
+    let _=execute(s,sql"INSERT INTO inbox_reader_heads(workspace_id,actor_id,last_index) VALUES($ws,${r.actor},0) ON CONFLICT DO NOTHING")?
+    let old=inbox_head(s,r)?
+    if old<0i64||old>=INBOX_INDEX_MAX {fail Error.Corrupt}
+    require_one(execute(s,sql"UPDATE inbox_reader_heads SET last_index=last_index+1 WHERE workspace_id=$ws AND actor_id=${r.actor} AND last_index=$old")?)?
+    old+1i64
+}
+priv fn inbox_reason(values:Vec<str>,more:Vec<str>)->str fails {Error} {
+    let order:Vec<str>=["mention","task","thread","channel","added"]
+    let seen:Vec<str>=[]
+    for reason in values {if !work_has(order,reason) {fail Error.Corrupt};seen.push(reason.clone())}
+    for reason in more {if !work_has(order,reason) {fail Error.InvalidInput};seen.push(reason.clone())}
+    let out:Vec<str>=[]
+    for reason in order {if work_has(seen,reason) {out.push(reason.clone())}}
+    std.json.encode(out)
+}
+priv fn inbox_reason_decode(raw:str)->Vec<str> fails {Error} {
+    try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail Error.Corrupt}
+}
+priv fn inbox_clear_edges(s:Scope,r:InboxReader,id:str) needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    let _=execute(s,sql"DELETE FROM inbox_unread_edges WHERE workspace_id=$ws AND actor_id=${r.actor} AND item_id=$id")?
+}
+priv fn inbox_insert_edge(s:Scope,r:InboxReader,a:InboxAddress,e:InboxSource) needs {sql.Db} fails {sql.Error,Error} {
+    if e.kind!="message"||e.root_id!=a.root_id||e.channel_id!=a.channel_id||(a.reply_id.is_some()&&a.reply_id!=.Some(e.message_id.clone())) {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    let _=execute(s,sql"INSERT INTO inbox_unread_edges(workspace_id,actor_id,item_id,root_id,position,message_id) VALUES($ws,${r.actor},${a.item_id},${a.root_id},${e.position},${e.message_id}) ON CONFLICT DO NOTHING")?
+    }
+priv fn trim_inbox_edges(s:Scope,r:InboxReader,a:InboxAddress) needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    let newest=select<InboxEdge>(s,sql"SELECT position,message_id FROM inbox_unread_edges WHERE workspace_id=$ws AND actor_id=${r.actor} AND item_id=${a.item_id} ORDER BY position DESC LIMIT 1001")?
+    if newest.len()>1000u64 {
+        let keep=newest[999u64].position
+        let _=execute(s,sql"DELETE FROM inbox_unread_edges WHERE workspace_id=$ws AND actor_id=${r.actor} AND item_id=${a.item_id} AND position<$keep")?
+    }
+}
+priv fn inbox_store(s:Scope,r:InboxReader,a:InboxAddress,x:InboxStored,change:str,passive:bool,reorder:bool,at:i64)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    if !s.writable||!inbox_tick(at)||x.row.actor_id!=r.actor||x.ledger.actor_id!=r.actor||x.ledger.item_id!=a.item_id||x.ledger.root_id!=a.root_id {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    let index=inbox_next(s,r)?
+    let next=x.ledger.clone()
+    next.reader_version=index;next.change_kind=change.clone()
+    if reorder {next.arrival_index=index}
+    if passive {next.passive_index=.Some(index);next.passive_kind=.Some(change.clone())}
+    let old=x.ledger.reader_version
+    require_one(execute(s,sql"UPDATE inbox_ledger_items SET reader_version=$index,arrival_index=${next.arrival_index},read_position=${next.read_position},change_kind=$change,passive_index=${next.passive_index},passive_kind=${next.passive_kind},task_position=${next.task_position},task_kind=${next.task_kind},legacy_unread_count=${next.legacy_unread_count},legacy_unread_from=${next.legacy_unread_from},legacy_task=${next.legacy_task} WHERE workspace_id=$ws AND actor_id=${r.actor} AND item_id=${a.item_id} AND reader_version=$old")?)?
+    let edges=inbox_edges_raw(s,r.actor,a.item_id)?
+    if next.legacy_unread_count<0i64||next.legacy_unread_count>9223372036854775807i64-edges.len().to_i64() {fail Error.Corrupt}
+    let row=x.row.clone()
+    row.at_ms=at;row.unread_count=next.legacy_unread_count+edges.len().to_i64()
+    row.unread_from=if next.legacy_unread_count>0i64 {next.legacy_unread_from.clone()} else if edges.len()>0u64 {.Some(edges[0].message_id.clone())} else {.None}
+    row.unread_task=if next.task_kind.is_some() {next.task_kind.clone()} else {next.legacy_task.clone()}
+    if !update_inbox(s,row)? {fail Error.Conflict}
+    require_one(execute(s,sql"INSERT INTO inbox_reader_changes(workspace_id,actor_id,reader_index,item_id,root_id,reply_id,change_kind,at_ms) VALUES($ws,${r.actor},$index,${a.item_id},${a.root_id},${a.reply_id},$change,$at)")?)?
+    inbox_load(s,r,a)? ?? fail Error.Corrupt
+}
+priv fn clear_inbox_value(x:InboxStored)->InboxStored {
+    let next=x.clone()
+    next.row.reasons_json="[]";next.row.snoozed_until_ms=.None
+    next.ledger.read_position=0i64;next.ledger.passive_index=.None;next.ledger.passive_kind=.None
+    next.ledger.task_kind=.None;next.ledger.task_position=.None
+    next.ledger.legacy_unread_count=0i64;next.ledger.legacy_unread_from=.None;next.ledger.legacy_task=.None
+    next
+}
+// Recipient resolution and exact reasons must have been checked by the
+// producer in this same writer. Read-only grant can receive news but cannot
+// invoke self mutations. Never infer recipient from principal/profile paths.
+pub fn record_inbox_arrival(s:Scope,r:InboxReader,c:InboxSourceCapture,reasons:Vec<str>,own_change:bool=false)->Option<InboxStored> needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if !s.writable {fail Error.InvalidInput}
+    let source=captured_inbox_source(s,c)?
+    // Completing a different prerequisite can make a previously waiting
+    // assigned/followed task ready for this same actor. Suppress only the
+    // actor's own direct ready/needs mutation, not that legitimate news.
+    if (source.kind!="ready"&&source.source_actor==r.actor)||(source.kind=="ready"&&own_change) {return .None}
+    if reasons.len()==0u64 {fail Error.InvalidInput}
+    let allowed:Vec<str>=if source.kind=="message" {["mention","thread","channel"]} else {["task","thread","channel"]}
+    for why in reasons {if !work_has(allowed,why) {fail Error.InvalidInput}}
+    let a=inbox_visible(s,r,source.root_id)? ?? fail sql.Error.NotFound
+    if a.root_id!=source.root_id||a.channel_id!=source.channel_id||a.reply_id.is_some() {fail Error.Corrupt}
+    let ws=s.workspace_id
+    let count=execute(s,sql"INSERT INTO inbox_arrival_receipts(workspace_id,actor_id,position) VALUES($ws,${r.actor},${source.position}) ON CONFLICT DO NOTHING")?
+    if count==0i64 {return .None}
+    require_one(count)?
+    let prior=inbox_load(s,r,a)?
+    let x=if prior is .Some(p) {p.clone()} else {inbox_blank(s,r,a)?}
+    let out=if inbox_removed(x.row) {
+        inbox_clear_edges(s,r,x.row.item_id)?
+        let fresh=clear_inbox_value(x);fresh.ledger.read_position=source.position-1i64;fresh
+    } else {x.clone()}
+    if source.position>out.ledger.read_position {
+        if source.kind=="message" {inbox_insert_edge(s,r,a,source)?;trim_inbox_edges(s,r,a)?}
+        else {out.ledger.task_position=.Some(source.position);out.ledger.task_kind=.Some(source.kind.clone())}
+    }
+    out.row.reasons_json=inbox_reason(inbox_reason_decode(out.row.reasons_json)?,reasons)?
+    out.row.snoozed_until_ms=.None
+    .Some(inbox_store(s,r,a,out,"arrived",true,true,source.source_ms)?)
+}
+
+priv fn writable_item(s:Scope,r:InboxReader,id:str,expected:i64)->(InboxAddress,InboxStored) needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,true)?
+    let a=inbox_visible(s,r,id)? ?? fail sql.Error.NotFound
+    let x=inbox_load(s,r,a)? ?? fail sql.Error.NotFound
+    if inbox_removed(x.row) {fail sql.Error.NotFound}
+    if x.ledger.reader_version!=expected {fail Error.Conflict}
+    (a,x)
+}
+// Manual add is not passive news and never increments an existing unread
+// count. 'last' is an exact durable message position chosen from the visible
+// thread by the caller, not an arbitrary timestamp or general thread count.
+pub fn add_inbox_exact(s:Scope,r:InboxReader,id:str,last:i64)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,true)?
+    let a=inbox_visible(s,r,id)? ?? fail sql.Error.NotFound
+    let old=inbox_load(s,r,a)?
+    let x=if old is .Some(before) {before.clone()} else {inbox_blank(s,r,a)?}
+    let fresh=inbox_removed(x.row)
+    let out=if fresh {
+        let source=inbox_source(s,last)? ?? fail Error.InvalidInput
+        let actual=inbox_address(s,source.message_id)? ?? fail sql.Error.NotFound
+        if actual.root_id!=a.root_id||source.kind!="message"||source.root_id!=a.root_id||source.channel_id!=a.channel_id||(a.reply_id.is_some()&&a.reply_id!=.Some(source.message_id.clone())) {fail Error.InvalidInput}
+        inbox_clear_edges(s,r,a.item_id)?
+        let n=clear_inbox_value(x)
+        n.ledger.read_position=last-1i64
+        inbox_insert_edge(s,r,a,source)?
+        n
+    } else {x.clone()}
+    out.row.reasons_json=inbox_reason(inbox_reason_decode(out.row.reasons_json)?,["added"])?
+    inbox_store(s,r,a,out,"added",false,fresh,if fresh {s.now_ms} else {out.row.at_ms})?
+}
+// Partial read operates on exact arrived edges, not every message in the
+// thread. An ambiguous pre-V11 aggregate cannot be safely partially read.
+pub fn read_inbox_through(s:Scope,r:InboxReader,id:str,expected:i64,through_message:str)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    let (a,x)=writable_item(s,r,id,expected)?
+    if x.ledger.legacy_unread_count>0i64||x.ledger.legacy_task.is_some() {fail Error.Conflict}
+    let source=inbox_message_position(s,through_message)? ?? fail Error.InvalidInput
+    let actual=inbox_visible(s,r,through_message)? ?? fail sql.Error.NotFound
+    if source.root_id!=a.root_id||actual.root_id!=a.root_id||(a.reply_id.is_some()&&a.reply_id!=.Some(through_message.clone())) {fail Error.InvalidInput}
+    let pos=source.position
+    if pos<=x.ledger.read_position {return x}
+    let ws=s.workspace_id
+    let _=execute(s,sql"DELETE FROM inbox_unread_edges WHERE workspace_id=$ws AND actor_id=${r.actor} AND item_id=$id AND position<=$pos")?
+    let n=x.clone();n.ledger.read_position=pos
+    if n.ledger.task_position is .Some(task) {if task<=pos {n.ledger.task_position=.None;n.ledger.task_kind=.None}}
+    inbox_store(s,r,a,n,"read",false,false,n.row.at_ms)?
+}
+// Explicit read-all is an intentional resolution of historical aggregates;
+// unlike partial reads it does not pretend to know old edge positions.
+pub fn read_inbox_all(s:Scope,r:InboxReader,id:str,expected:i64)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    let (a,x)=writable_item(s,r,id,expected)?
+    let pos=head(s)?.last_seq
+    if !inbox_tick(pos) {fail Error.Corrupt}
+    if x.ledger.read_position>=pos&&x.row.unread_count==0i64&&x.row.unread_task.is_none() {return x}
+    inbox_clear_edges(s,r,id)?
+    let n=x.clone()
+    if pos>n.ledger.read_position {n.ledger.read_position=pos}
+    n.ledger.legacy_unread_count=0i64;n.ledger.legacy_unread_from=.None;n.ledger.legacy_task=.None
+    n.ledger.task_position=.None;n.ledger.task_kind=.None
+    inbox_store(s,r,a,n,"read",false,false,n.row.at_ms)?
+}
+// An explicit mark-unread replaces unread messages with a checked list of
+// actual positions. This is the only intentional reconstruction, supplied by
+// the reader's explicit requested mark operation, never from passive history.
+// Preserve separate unresolved historical task news until explicit read-all.
+pub fn mark_inbox_unread(s:Scope,r:InboxReader,id:str,expected:i64,from_message:str,positions:Vec<i64>)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    let (a,x)=writable_item(s,r,id,expected)?
+    if positions.len()>1000u64 {fail Error.InvalidInput}
+    let from=inbox_message_position(s,from_message)? ?? fail Error.InvalidInput
+    let actual=inbox_visible(s,r,from_message)? ?? fail sql.Error.NotFound
+    if actual.root_id!=a.root_id||from.root_id!=a.root_id||(a.reply_id.is_some()&&a.reply_id!=.Some(from_message.clone())) {fail Error.InvalidInput}
+    let sources:Vec<InboxSource>=[]
+    let previous=from.position-1i64
+    for pos in positions {
+        if pos<=previous {fail Error.InvalidInput}
+        let source=inbox_source(s,pos)? ?? fail Error.InvalidInput
+        let live=inbox_visible(s,r,source.message_id)? ?? fail sql.Error.NotFound
+        if source.kind!="message"||source.root_id!=a.root_id||live.root_id!=a.root_id||(a.reply_id.is_some()&&a.reply_id!=.Some(source.message_id.clone())) {fail Error.InvalidInput}
+        sources.push(source.clone());previous=pos
+    }
+    inbox_clear_edges(s,r,id)?
+    for source in sources {inbox_insert_edge(s,r,a,source)?}
+    let n=x.clone();n.ledger.read_position=from.position-1i64
+    n.ledger.legacy_unread_count=0i64;n.ledger.legacy_unread_from=.None
+    inbox_store(s,r,a,n,"unread",false,false,n.row.at_ms)?
+}
+pub fn remove_inbox_exact(s:Scope,r:InboxReader,id:str,expected:i64)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    let (a,x)=writable_item(s,r,id,expected)?
+    inbox_clear_edges(s,r,id)?
+    let n=clear_inbox_value(x)
+    inbox_store(s,r,a,n,"removed",false,false,n.row.at_ms)?.ledger.reader_version
+}
+// Manual unsnooze is a state/version change, not a passive wake or reorder.
+pub fn snooze_inbox_exact(s:Scope,r:InboxReader,id:str,expected:i64,until:Option<i64>)->InboxStored needs {sql.Db} fails {sql.Error,Error} {
+    let (a,x)=writable_item(s,r,id,expected)?
+    if until is .Some(ending) {if !inbox_tick(ending)||ending<=s.now_ms {fail Error.InvalidInput}}
+    let n=x.clone();n.row.snoozed_until_ms=until
+    inbox_store(s,r,a,n,if until.is_none() {"woke"} else {"snoozed"},false,false,n.row.at_ms)?
+}
+@derive(sql.Row)
+pub struct InboxWake {pub item_id:str,pub until_ms:i64,pub reader_version:i64,pub projection_version:i64}
+// Pure bounded candidate read. No timer, scheduler, public worker or mutation.
+pub fn due_inbox_wakes(s:Scope,r:InboxReader,limit:i64)->Vec<InboxWake> needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    check_limit(limit)?
+    let ws=s.workspace_id;let now=s.now_ms
+    select<InboxWake>(s,sql"SELECT i.item_id,i.snoozed_until_ms AS until_ms,l.reader_version,i.version AS projection_version FROM inbox i JOIN inbox_ledger_items l ON l.workspace_id=i.workspace_id AND l.actor_id=i.actor_id AND l.item_id=i.item_id JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages p ON p.workspace_id=i.workspace_id AND p.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=${r.actor} AND i.reasons_json<>'[]' AND i.snoozed_until_ms<=$now AND m.deleted=${db_bool(false)} AND (p.message_id IS NULL OR p.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(s,r.who)?}) ORDER BY i.snoozed_until_ms,i.item_id LIMIT $limit")?
+}
+// Internal due-wake settlement for later reviewed worker. Requires selected
+// current reader visibility and exact candidate reader + projection version,
+// deadline still due, same transaction. A replacement identical timestamp
+// cannot be cleared by a stale wake. No external runtime currently calls it.
+pub fn settle_inbox_wake(s:Scope,r:InboxReader,w:InboxWake)->Option<InboxStored> needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if !s.writable {fail Error.InvalidInput}
+    let .Some(a)=inbox_visible(s,r,w.item_id)? else {return .None}
+    let .Some(x)=inbox_load(s,r,a)? else {return .None}
+    if inbox_removed(x.row)||x.ledger.reader_version!=w.reader_version||x.row.version!=w.projection_version||x.row.snoozed_until_ms!=.Some(w.until_ms)||w.until_ms>s.now_ms {return .None}
+    let n=x.clone();n.row.snoozed_until_ms=.None
+    .Some(inbox_store(s,r,a,n,"woke",true,true,s.now_ms)?)
+}
+
+@derive(sql.Row)
+priv struct InboxMarker {reader_index:i64,item_id:str,root_id:str,reply_id:Option<str>,change_kind:str}
+pub struct InboxNotice {pub cursor:i64,pub actor_id:str,pub item_id:str,pub root_id:str,pub reply_id:Option<str>,pub version:i64,pub change:Option<str>,pub current:Option<InboxStored>}
+pub struct InboxChanges {pub events:Vec<InboxNotice>,pub cursor:i64,pub full:bool}
+pub fn inbox_change_head(s:Scope,r:InboxReader)->i64 needs {sql.Db} fails {Error,sql.Error} {inbox_head(s,r)?}
+// Exact reader-session scan, bounded 200 positions even when none currently
+// visible. Current readable channel/root check precedes projection of both
+// real item and removal. Never return another actor's log or a hidden ID.
+pub fn coalesced_inbox_changes(s:Scope,r:InboxReader,from:i64)->InboxChanges needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let h=inbox_head(s,r)?
+    if !inbox_tick(from)||from>h {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    let end=if from>INBOX_INDEX_MAX-INBOX_CHANGE_PAGE {INBOX_INDEX_MAX} else {from+INBOX_CHANGE_PAGE}
+    let scanned=select<InboxMarker>(s,sql"SELECT reader_index,item_id,root_id,reply_id,change_kind FROM inbox_reader_changes WHERE workspace_id=$ws AND actor_id=${r.actor} AND reader_index>$from AND reader_index<=$end ORDER BY reader_index LIMIT 200")?
+    let cursor=from
+    let changed:Vec<InboxMarker>=[]
+    for mark in scanned {
+        if mark.reader_index!=cursor+1i64 {fail Error.Corrupt}
+        cursor=mark.reader_index
+        let later:Vec<InboxMarker>=[]
+        for old in changed {if old.item_id!=mark.item_id {later.push(old.clone())}}
+        later.push(mark.clone());changed=later
+    }
+    if cursor<(if h<end {h} else {end}) {fail Error.Corrupt}
+    let out:Vec<InboxNotice>=[]
+    for mark in changed {
+        // A final removal of an already soft-deleted message/root is
+        // still visible through its actual currently readable channel.
+        // Never project a live item or deleted content via this exception.
+        let .Some(a)=inbox_visible(s,r,mark.item_id,mark.change_kind=="removed")? else {continue}
+        if a.root_id!=mark.root_id||a.reply_id!=mark.reply_id {fail Error.Corrupt}
+        let x=inbox_load(s,r,a)? ?? fail Error.Corrupt
+        let notice:Option<InboxNotice>=if inbox_removed(x.row) {
+            if mark.change_kind=="removed" {.Some(InboxNotice{cursor:mark.reader_index,actor_id:r.actor.clone(),item_id:a.item_id.clone(),root_id:a.root_id.clone(),reply_id:a.reply_id.clone(),version:mark.reader_index,change:.None,current:.None})}
+            else {.None}
+        } else if inbox_address(s,mark.item_id)?.is_none() {
+            .None
+        } else {
+            let at=x.ledger.passive_index??0i64
+            let passive=at>from&&at<=cursor
+            let kind=if passive {x.ledger.passive_kind.clone()??fail Error.Corrupt} else {x.ledger.change_kind.clone()}
+            .Some(InboxNotice{cursor:if passive {at} else {mark.reader_index},actor_id:r.actor.clone(),item_id:a.item_id.clone(),root_id:a.root_id.clone(),reply_id:a.reply_id.clone(),version:x.ledger.reader_version,change:.Some(kind),current:.Some(x.clone())})
+        }
+        if notice is .Some(n) {
+            let ordered:Vec<InboxNotice>=[];let added=false
+            for old in out {if !added&&n.cursor<old.cursor {ordered.push(n.clone());added=true};ordered.push(old.clone())}
+            if !added {ordered.push(n.clone())};out=ordered
+        }
+    }
+    InboxChanges{events:out,cursor,full:scanned.len()==200u64}
+}
+
+@derive(sql.Row)
+priv struct InboxPageKey {item_id:str,arrival_index:i64,at_ms:i64}
+pub struct InboxLedgerCursor {pub arrival_index:i64,pub at_ms:i64,pub item_id:str}
+pub struct InboxLedgerPage {pub items:Vec<InboxStored>,pub next:Option<InboxLedgerCursor>}
+// Canonical committed reader-arrival order, not wall-clock collisions. V10
+// migrated items have order zero and stable old time/ID fallback only. An
+// expired deadline is still a stored snooze until a real checked wake occurs.
+pub fn inbox_ledger_page(s:Scope,r:InboxReader,state:str,want:Option<LabelMatch>,before:Option<InboxLedgerCursor>,limit:i64)->InboxLedgerPage needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    check_limit(limit)?
+    if state!="all"&&state!="unread"&&state!="read"&&state!="snoozed" {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    let k=before??InboxLedgerCursor{arrival_index:INBOX_INDEX_MAX+1i64,at_ms:9223372036854775807i64,item_id:""}
+    let rows=select<InboxPageKey>(s,sql"SELECT i.item_id,l.arrival_index,i.at_ms FROM inbox i JOIN inbox_ledger_items l ON l.workspace_id=i.workspace_id AND l.actor_id=i.actor_id AND l.item_id=i.item_id JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages p ON p.workspace_id=i.workspace_id AND p.message_id=i.reply_id CROSS JOIN (SELECT CAST($state AS TEXT) AS st) f WHERE i.workspace_id=$ws AND i.actor_id=${r.actor} AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (p.message_id IS NULL OR p.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(s,r.who)?}) AND ((f.st='snoozed' AND i.snoozed_until_ms IS NOT NULL) OR (f.st<>'snoozed' AND i.snoozed_until_ms IS NULL)) AND (f.st='all' OR f.st='snoozed' OR (f.st='unread' AND (i.unread_count>0 OR i.unread_task IS NOT NULL)) OR (f.st='read' AND i.unread_count=0 AND i.unread_task IS NULL)) AND ${labeled(s,sql"i.root_id",want)} AND (l.arrival_index<${k.arrival_index} OR (l.arrival_index=${k.arrival_index} AND (i.at_ms<${k.at_ms} OR (i.at_ms=${k.at_ms} AND i.item_id<${k.item_id})))) ORDER BY l.arrival_index DESC,i.at_ms DESC,i.item_id DESC LIMIT ${limit+1i64}")?
+    let items:Vec<InboxStored>=[]
+    let cursor:Option<InboxLedgerCursor>=.None
+    for row in rows {
+        if items.len()>=limit.to_u64() {return InboxLedgerPage{items,next:cursor}}
+        let x=read_inbox_ledger(s,r,row.item_id)? ?? fail Error.Corrupt
+        items.push(x.clone())
+        cursor=.Some(InboxLedgerCursor{arrival_index:row.arrival_index,at_ms:row.at_ms,item_id:row.item_id.clone()})
+    }
+    InboxLedgerPage{items,next:.None}
+}
+pub fn inbox_ledger_unread(s:Scope,r:InboxReader)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let ws=s.workspace_id
+    scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM inbox i JOIN inbox_ledger_items l ON l.workspace_id=i.workspace_id AND l.actor_id=i.actor_id AND l.item_id=i.item_id JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages p ON p.workspace_id=i.workspace_id AND p.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=${r.actor} AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (p.message_id IS NULL OR p.deleted=${db_bool(false)}) AND i.snoozed_until_ms IS NULL AND (i.unread_count>0 OR i.unread_task IS NOT NULL) AND m.channel_id IN (${viewer_channels(s,r.who)?})")?
+}

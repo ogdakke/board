@@ -1,0 +1,207 @@
+namespace board.db.sqlite
+
+// V11 path following is one exact selected actor's state. No channel ID
+// follows are written here; channel rename cannot retarget a path subscription.
+@derive(sql.Row)
+pub struct InboxPathFollow {pub path:str,pub followed_ms:i64,pub follow_index:i64}
+@derive(sql.Row)
+pub struct InboxThreadFollow {pub root_id:str,pub left_thread:bool,pub provenance:Option<str>,pub followed_ms:i64,pub follow_index:i64,pub posted_position:Option<i64>}
+@derive(sql.Row)
+pub struct InboxFollowHead {pub last_index:i64,pub taken_position:i64}
+priv fn follow_path_valid(path:str)->bool {path!="*"&&board_grant_pattern(path)}
+priv fn follow_stem(path:str)->str {std.text.strip_suffix(path,"/")??path.clone()}
+// Future path evaluation uses only canonical matched database rules. No
+// dependency on the service/auth namespace (standalone repository closure).
+// Existing channel selection remains the shared viewer_channels query.
+priv fn future_weight(pattern:str,stem:str)->i64 {
+    if pattern==stem {return 4096i64}
+    if pattern=="*" {return 0i64}
+    if pattern.ends_with("/")&&(stem.starts_with(pattern)||pattern=="${stem}/") {return pattern.len().to_i64()}
+    -1i64
+}
+priv struct FutureRead {weight:i64,level:i64,mask:i64}
+priv fn future_merge(old:FutureRead,pattern:str,level:i64,permissions:i64,stem:str)->FutureRead fails {Error} {
+    if !board_grant_pattern(pattern)||level<1i64||level>3i64||permissions<0i64||permissions>63i64 {fail Error.Corrupt}
+    let w=future_weight(pattern,stem)
+    let out=old.clone()
+    if w<0i64 {return out}
+    if w>out.weight||(w==out.weight&&level>out.level) {out.weight=w;out.level=level;out.mask=permissions}
+    else if w==out.weight&&level==out.level {out.mask=out.mask | permissions}
+    out
+}
+priv fn future_board_read(s:Scope,kind:str,key:str,stem:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    let admitted=kind=="user"
+    let best=FutureRead{weight:-1i64,level:0i64,mask:0i64}
+    for r in matched_board_rules(s,kind,key)? {
+        if r.level>1i64 {admitted=true}
+        if r.pattern is .Some(pattern) {
+            best=future_merge(best,pattern,r.level,r.permissions??fail Error.Corrupt,stem)?
+        } else if r.permissions.is_some() {fail Error.Corrupt}
+    }
+    admitted&&(best.mask & 1i64)==1i64
+}
+priv fn follow_allowed(s:Scope,r:InboxReader,path:str)->bool needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if !follow_path_valid(path) {return false}
+    let stem=follow_stem(path)
+    // Existing restricted channels always use the current actual ACL as
+    // well as board governance and consent. A nonexistent path instead uses
+    // its signed-in participant's path rule; never invent a channel identity.
+    if channel_path(s,stem)? is .Some(c) {return inbox_can_channel(s,r,c.channel_id)?}
+    match r.who {
+        .Human{user_id,actor_id:_}=>future_board_read(s,"user",user_id,stem)?,
+        .Grant(id)=>{
+            let g=auth_grant(s,id)? ?? fail sql.Error.NotFound
+            if !future_board_read(s,"app",g.actor_id,stem)? {return false}
+            let best=FutureRead{weight:-1i64,level:0i64,mask:0i64}
+            let admitted=false
+            for row in grant_can(s,id)? {
+                if row.level>1i64 {admitted=true}
+                if row.anchor_id.is_none() {best=future_merge(best,row.pattern,row.level,row.permissions,stem)?}
+            }
+            admitted&&(best.mask & 1i64)==1i64
+        },
+    }
+}
+pub fn inbox_follow_head(s:Scope,r:InboxReader)->InboxFollowHead needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    let ws=s.workspace_id
+    one<InboxFollowHead>(s,sql"SELECT last_index,taken_position FROM inbox_follow_heads WHERE workspace_id=$ws AND actor_id=${r.actor}")? ?? InboxFollowHead{last_index:0i64,taken_position:0i64}
+}
+priv fn ensure_follow_head(s:Scope,r:InboxReader) needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    let _=execute(s,sql"INSERT INTO inbox_follow_heads(workspace_id,actor_id,last_index,taken_position) VALUES($ws,${r.actor},0,0) ON CONFLICT DO NOTHING")?
+}
+priv fn inbox_follow_next(s:Scope,r:InboxReader)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    ensure_follow_head(s,r)?
+    let old=inbox_follow_head(s,r)?.last_index
+    if old<0i64||old>=INBOX_INDEX_MAX {fail Error.Corrupt}
+    let ws=s.workspace_id
+    require_one(execute(s,sql"UPDATE inbox_follow_heads SET last_index=last_index+1 WHERE workspace_id=$ws AND actor_id=${r.actor} AND last_index=$old")?)?
+    old+1i64
+}
+// Internal checkpoint only (no worker is active). Monotone board source
+// position independent of reader/follow order.
+pub fn take_inbox_follow_log(s:Scope,r:InboxReader,through:i64)->i64 needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if !s.writable||!inbox_tick(through)||through>head(s)?.last_seq {fail Error.InvalidInput}
+    let old=inbox_follow_head(s,r)?.taken_position
+    if through<=old {return old}
+    let _=inbox_follow_next(s,r)?
+    let ws=s.workspace_id
+    require_one(execute(s,sql"UPDATE inbox_follow_heads SET taken_position=$through WHERE workspace_id=$ws AND actor_id=${r.actor} AND taken_position=$old")?)?
+    through
+}
+priv fn raw_path_follow(s:Scope,r:InboxReader,path:str)->Option<InboxPathFollow> needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    one<InboxPathFollow>(s,sql"SELECT path,followed_ms,follow_index FROM inbox_path_follows WHERE workspace_id=$ws AND actor_id=${r.actor} AND path=$path")?
+}
+pub fn inbox_path_follow(s:Scope,r:InboxReader,path:str)->Option<InboxPathFollow> needs {sql.Db} fails {sql.Error,Error} {
+    if !follow_allowed(s,r,path)? {return .None}
+    raw_path_follow(s,r,path)?
+}
+pub fn set_inbox_path_follow(s:Scope,r:InboxReader,path:str,on:bool)->bool needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,true)?
+    if !follow_path_valid(path) {fail Error.InvalidInput}
+    if !follow_allowed(s,r,path)? {fail sql.Error.NotFound}
+    let index=inbox_follow_next(s,r)?
+    let ws=s.workspace_id;let now=s.now_ms
+    if on {
+        require_one(execute(s,sql"INSERT INTO inbox_path_follows(workspace_id,actor_id,path,followed_ms,follow_index) VALUES($ws,${r.actor},$path,$now,$index) ON CONFLICT(workspace_id,actor_id,path) DO UPDATE SET followed_ms=excluded.followed_ms,follow_index=excluded.follow_index")?)?
+        true
+    } else {
+        execute(s,sql"DELETE FROM inbox_path_follows WHERE workspace_id=$ws AND actor_id=${r.actor} AND path=$path")?==1i64
+    }
+}
+priv fn raw_thread_follow(s:Scope,r:InboxReader,root:str)->Option<InboxThreadFollow> needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    one<InboxThreadFollow>(s,sql"SELECT root_id,left_thread,provenance,followed_ms,follow_index,posted_position FROM inbox_thread_follows WHERE workspace_id=$ws AND actor_id=${r.actor} AND root_id=$root")?
+}
+pub fn inbox_thread_follow(s:Scope,r:InboxReader,root:str)->Option<InboxThreadFollow> needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(a)=inbox_visible(s,r,root)? else {return .None}
+    if a.root_id!=root {return .None}
+    raw_thread_follow(s,r,root)?
+}
+priv fn store_thread_follow(s:Scope,r:InboxReader,root:str,left:bool,why:Option<str>,posted:Option<i64>,when:i64)->InboxThreadFollow needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if !s.writable||!inbox_tick(when) {fail Error.InvalidInput}
+    let a=inbox_visible(s,r,root)? ?? fail sql.Error.NotFound
+    if a.root_id!=root {fail Error.InvalidInput}
+    let index=inbox_follow_next(s,r)?
+    let ws=s.workspace_id
+    require_one(execute(s,sql"INSERT INTO inbox_thread_follows(workspace_id,actor_id,root_id,left_thread,provenance,followed_ms,follow_index,posted_position) VALUES($ws,${r.actor},$root,$left,$why,$when,$index,$posted) ON CONFLICT(workspace_id,actor_id,root_id) DO UPDATE SET left_thread=excluded.left_thread,provenance=excluded.provenance,followed_ms=excluded.followed_ms,follow_index=excluded.follow_index,posted_position=excluded.posted_position")?)?
+    raw_thread_follow(s,r,root)? ?? fail Error.Corrupt
+}
+pub fn set_inbox_thread_follow(s:Scope,r:InboxReader,root:str,on:bool)->InboxThreadFollow needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,true)?
+    store_thread_follow(s,r,root,!on,if on {.Some("asked")} else {.None},.None,s.now_ms)?
+}
+// These two checked producer entry points do not require the recipient's
+// self-write scope. Actual mention resolution and visibility precede calls;
+// capture binds the exact newly committed message in the writer Scope.
+pub fn follow_inbox_mention(s:Scope,r:InboxReader,c:InboxSourceCapture)->InboxThreadFollow needs {sql.Db} fails {sql.Error,Error} {
+    let source=captured_inbox_source(s,c)?
+    if source.kind!="message"||source.source_actor==r.actor {fail Error.InvalidInput}
+    let ws=s.workspace_id
+    if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM mentions WHERE workspace_id=$ws AND message_id=${source.message_id} AND actor_id=${r.actor}")?!=1i64 {fail Error.InvalidInput}
+    store_thread_follow(s,r,source.root_id,false,.Some("mentioned"),.None,source.source_ms)?
+}
+pub fn follow_inbox_post(s:Scope,r:InboxReader,c:InboxSourceCapture)->InboxThreadFollow needs {sql.Db} fails {sql.Error,Error} {
+    let source=captured_inbox_source(s,c)?
+    if source.kind!="message"||source.source_actor!=r.actor {fail Error.InvalidInput}
+    store_thread_follow(s,r,source.root_id,false,.Some("posted"),.Some(source.position),source.source_ms)?
+}
+priv fn follow_channel_covered(s:Scope,r:InboxReader,root:str,path:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=s.workspace_id
+    // Exact channel or slash stem/subtree; literal '_' never becomes LIKE.
+    scalar<i64>(s.transaction_id,sql"SELECT COUNT(*) FROM inbox_path_follows WHERE workspace_id=$ws AND actor_id=${r.actor} AND (inbox_path_follows.path=$path OR (substr(inbox_path_follows.path,length(inbox_path_follows.path),1)='/' AND (substr(inbox_path_follows.path,1,length(inbox_path_follows.path)-1)=$path OR substr($path,1,length(inbox_path_follows.path))=inbox_path_follows.path))) AND actor_id NOT IN (SELECT actor_id FROM inbox_thread_follows WHERE workspace_id=$ws AND root_id=$root AND left_thread=${db_bool(true)})")?>0i64
+}
+pub fn candidate_inbox_news(s:Scope,r:InboxReader,root:str,writer:str,mentioned:bool,assigned:bool,task:bool,own_change:bool)->Vec<str> needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    if (!task&&writer==r.actor)||(task&&own_change) {return []}
+    let .Some(a)=inbox_visible(s,r,root)? else {return []}
+    if a.root_id!=root {fail Error.InvalidInput}
+    let ch=channel(s,a.channel_id)? ?? fail Error.Corrupt
+    let out:Vec<str>=[]
+    if !task&&mentioned {out.push("mention")}
+    if task&&assigned {out.push("task")}
+    if raw_thread_follow(s,r,root)? is .Some(f) {if !f.left_thread {out.push("thread")}}
+    if follow_channel_covered(s,r,root,ch.path)? {out.push("channel")}
+    out
+}
+@derive(sql.Row)
+pub struct InboxFollowCandidate {pub actor_id:str}
+// Producer-only candidate enumeration from actual subscriptions, never the
+// workspace's whole actor directory. Each candidate MUST revalidate current
+// identity, exact profile and channel/operation before any news is stored.
+pub fn inbox_follow_candidates(s:Scope,root:str,after:str,limit:i64)->Vec<InboxFollowCandidate> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let a=inbox_address(s,root)? ?? fail sql.Error.NotFound
+    if a.root_id!=root {fail Error.InvalidInput}
+    let ch=channel(s,a.channel_id)? ?? fail Error.Corrupt
+    let path=ch.path;let ws=s.workspace_id
+    select<InboxFollowCandidate>(s,sql"SELECT q.actor_id FROM (SELECT actor_id FROM inbox_thread_follows WHERE workspace_id=$ws AND root_id=$root AND left_thread=${db_bool(false)} UNION SELECT actor_id FROM inbox_path_follows f WHERE f.workspace_id=$ws AND (f.path=$path OR (substr(f.path,length(f.path),1)='/' AND (substr(f.path,1,length(f.path)-1)=$path OR substr($path,1,length(f.path))=f.path)))) q WHERE q.actor_id>$after AND q.actor_id NOT IN (SELECT actor_id FROM inbox_thread_follows WHERE workspace_id=$ws AND root_id=$root AND left_thread=${db_bool(true)}) ORDER BY q.actor_id LIMIT $limit")?
+}
+@derive(sql.Row)
+pub struct InboxFollowEntry {pub key:str,pub path:str,pub root_id:Option<str>,pub provenance:Option<str>,pub followed_ms:i64,pub follow_index:i64}
+pub struct InboxFollowCursor {pub index:i64,pub at_ms:i64,pub key:str}
+pub struct InboxFollowsPage {pub items:Vec<InboxFollowEntry>,pub scanned:Option<InboxFollowCursor>}
+// Only own selected actor's stored follows. For future paths current path
+// authority is evaluated without inventing a channel; filter after bounded
+// keyset candidate scan. Caller signs/encrypts internal scanned cursor, never
+// expose hidden path/keys or treat an empty filtered page as end-of-history.
+pub fn inbox_follows_page(s:Scope,r:InboxReader,before:Option<InboxFollowCursor>,limit:i64)->InboxFollowsPage needs {sql.Db} fails {sql.Error,Error} {
+    inbox_reader_ok(s,r,false)?
+    check_limit(limit)?
+    let ws=s.workspace_id
+    let k=before??InboxFollowCursor{index:INBOX_INDEX_MAX+1i64,at_ms:9223372036854775807i64,key:""}
+    let rows=select<InboxFollowEntry>(s,sql"SELECT q.key,q.path,q.root_id,q.provenance,q.followed_ms,q.follow_index FROM (SELECT 'p:'||f.path AS key,f.path,CAST(NULL AS TEXT) AS root_id,CAST(NULL AS TEXT) AS provenance,f.followed_ms,f.follow_index FROM inbox_path_follows f WHERE f.workspace_id=$ws AND f.actor_id=${r.actor} UNION ALL SELECT 't:'||f.root_id AS key,c.path,f.root_id,f.provenance,f.followed_ms,f.follow_index FROM inbox_thread_follows f JOIN messages m ON m.workspace_id=f.workspace_id AND m.message_id=f.root_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE f.workspace_id=$ws AND f.actor_id=${r.actor} AND f.left_thread=${db_bool(false)} AND m.deleted=${db_bool(false)} AND m.channel_id IN (${viewer_channels(s,r.who)?})) q WHERE q.follow_index<${k.index} OR (q.follow_index=${k.index} AND (q.followed_ms<${k.at_ms} OR (q.followed_ms=${k.at_ms} AND q.key<${k.key}))) ORDER BY q.follow_index DESC,q.followed_ms DESC,q.key DESC LIMIT 500")?
+    let items:Vec<InboxFollowEntry>=[]
+    let cursor:Option<InboxFollowCursor>=.None
+    for row in rows {
+        if items.len()>=limit.to_u64() {return InboxFollowsPage{items,scanned:cursor}}
+        cursor=.Some(InboxFollowCursor{index:row.follow_index,at_ms:row.followed_ms,key:row.key.clone()})
+        if row.root_id.is_some()||follow_allowed(s,r,row.path)? {items.push(row.clone())}
+    }
+    InboxFollowsPage{items,scanned:if rows.len()==500u64 {cursor} else {.None}}
+}

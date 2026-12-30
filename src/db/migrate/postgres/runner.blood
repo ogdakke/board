@@ -114,6 +114,18 @@ priv fn pg_manifest() -> Vec<Migration> {
     plan
 }
 
+// Candidate only. The production gate stays V10 until reviewed inbox
+// service cutover. No old writer can accidentally install this version.
+priv fn pg_manifest_v11() -> Vec<Migration> {
+    let plan=pg_manifest()
+    plan.push(Migration {
+        version: 11,
+        checksum: "afce9e15af0038ad7bf18d7eb85841b169b04ca31f3aeaca2030dd4ce92f22ef",
+        catalog_hash: "9971e27af5fc5d83cf4d432af219a9d4cfdd2bb8ff47f377f280ed5d4115ab64",
+        statements:board.db.postgres.inbox_migration(),
+    })
+    plan
+}
 
 priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {
     let buf=std.bytes.Bytes.with_capacity(32768)
@@ -164,7 +176,9 @@ priv fn pg_verify_connection(id:u64,checking:bool) needs {sql.Db} fails {sql.Err
 }
 priv fn pg_catalog(id:u64) -> (str,u64) needs {sql.Db,Native} fails {sql.Error,Error} {
     let rr=pg_rows(id,PG_CATALOG_SQL,[])?
-    if rr.items.len()>2048u64 {fail Error.SchemaMismatch}
+    // V11 candidate has a verified 2049 catalog rows. Match the native
+    // driver row bound; retain exact schema digest and 2 MiB hash input cap.
+    if rr.items.len()>4096u64 {fail Error.SchemaMismatch}
     let buf=std.bytes.Bytes.with_capacity(32768)
     buf.push_str("board-postgres18-catalog/v1")
     buf.push_byte(0)
