@@ -1,0 +1,248 @@
+namespace board.auth.profile
+
+// Typed profile facts, never derived by splitting an opaque actor ID. The
+// caller supplies the principal already established by the credential verifier;
+// the profile label is attribution under that principal, NOT a new identity,
+// token, channel grant, lease proof, or entitlement.
+@derive(std.Eq,Copy)
+pub enum Error {InvalidHeader,InvalidName,InvalidIdentity}
+
+// The wire grammar is pinned Vercel Board's isProfileName. In particular a
+// first segment may end in '-', while a later segment must end alphanumeric.
+priv fn letter(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}
+priv fn digit(c:u8)->bool {c>=48u8&&c<=57u8}
+priv fn alnum(c:u8)->bool {letter(c)||digit(c)}
+pub fn valid_name(name:str)->bool {
+    let b:[u8]=name
+    if b.len()==0u64||b.len()>128u64 {return false}
+    let first=true
+    let at_start=true
+    let prev=0u8
+    for ch in b {
+        if at_start {
+            if (first&&!letter(ch))||(!first&&!alnum(ch)) {return false}
+            at_start=false
+        } else if ch==47u8 {
+            if !first&&!alnum(prev) {return false}
+            first=false
+            at_start=true
+        } else if !alnum(ch)&&ch!=45u8&&(first||ch!=95u8) {return false}
+        prev=ch
+    }
+    !at_start&&(first||alnum(prev))
+}
+priv fn ascii_lower(s:str)->str {
+    let bytes=std.bytes.Bytes.new()
+    let b:[u8]=s
+    for ch in b {bytes.push_byte(if ch>=65u8&&ch<=90u8 {ch+32u8} else {ch})}
+    bytes.into_str()??""
+}
+pub fn canonical_name(name:str)->str fails {Error} {
+    if !valid_name(name) {fail Error.InvalidName}
+    ascii_lower(name)
+}
+pub fn shown_name(name:str)->str fails {Error} {
+    if !valid_name(name) {fail Error.InvalidName}
+    let b:[u8]=name
+    for i in 0u64..b.len() {
+        if b[i]==47u8 {return std.text.from_utf8_slice(b[0u64..i])??fail Error.InvalidName}
+    }
+    name
+}
+pub fn profile_above(canonical:str)->Option<str> fails {Error} {
+    if canonical_name(canonical)?!=canonical {fail Error.InvalidName}
+    let b:[u8]=canonical
+    let i=b.len()
+    while i>0u64 {
+        i-=1u64
+        if b[i]==47u8 {return .Some(std.text.from_utf8_slice(b[0u64..i])??fail Error.InvalidName)}
+    }
+    .None
+}
+
+pub struct Identity {
+    priv principal_id:str,
+    priv profile:Option<str>,
+}
+// Bound identities represent an explicit relation, not evidence that a
+// request is authenticated. Resolve a stored actor's principal/profile pair
+// from authoritative rows and reject malformed noncanonical stored paths.
+pub fn identity(principal_id:str,profile:Option<str>)->Identity fails {Error} {
+    if principal_id=="" {fail Error.InvalidIdentity}
+    if profile is .Some(path) {
+        if canonical_name(path)?!=path {fail Error.InvalidIdentity}
+    }
+    Identity{principal_id:principal_id.clone(),profile:profile.clone()}
+}
+pub fn principal(i:Identity)->str {i.principal_id.clone()}
+pub fn path(i:Identity)->Option<str> {i.profile.clone()}
+
+// Ownership is scoped to the very same verified principal. A selected
+// profile may edit/delete its own and descendant-authored objects, never
+// its parent or siblings. Unprofiled can change its own principal's objects.
+// This is an ownership predicate ONLY: callers still need the exact domain
+// operation's permissions. Inbox readers and lease proofs stay exact actors.
+pub fn wrote_as(caller:Identity,author:Identity)->bool {
+    if caller.principal_id!=author.principal_id {return false}
+    let .Some(above)=caller.profile else {return true}
+    let .Some(below)=author.profile else {return false}
+    below==above||below.starts_with("${above}/")
+}
+pub fn same_actor(left:Identity,right:Identity)->bool {
+    left.principal_id==right.principal_id&&left.profile==right.profile
+}
+pub struct NameFilter {pub name:str,pub under:bool}
+pub fn name_or_under(value:str)->NameFilter {
+    let b:[u8]=value
+    if b.len()>1u64&&b[b.len()-1u64]==47u8 {
+        return NameFilter{name:std.text.from_utf8_slice(b[0u64..b.len()-1u64])??"",under:true}
+    }
+    NameFilter{name:value.clone(),under:false}
+}
+pub fn matches_named_actor(selected:Identity,actual:Identity,under:bool)->bool {
+    if under {wrote_as(selected,actual)} else {same_actor(selected,actual)}
+}
+
+// The directory's case-normalized handle/prefix keys are furnished by its
+// established search layer (not a credential or parsed actor ID). Depth
+// filtering is separate from authorization: named searches omit only the
+// depth restriction, not the verified reader's actual visibility.
+pub fn listed(i:Identity,handle_key:str,prefix_key:Option<str>,named:bool,shown:bool)->bool {
+    if !shown {return false}
+    if prefix_key is .Some(prefix) {
+        if !handle_key.starts_with(prefix) {return false}
+    }
+    if named {return true}
+    let .Some(profile)=i.profile else {return true}
+    let nested=false
+    let profile_bytes:[u8]=profile
+    for ch in profile_bytes {if ch==47u8 {nested=true}}
+    if !nested {return true}
+    let .Some(prefix)=prefix_key else {return false}
+    let h:[u8]=handle_key
+    let n=h.len()
+    while n>0u64 {
+        n-=1u64
+        if h[n]==47u8 {return prefix.len()>n}
+    }
+    true
+}
+
+// RFC8941 structured-field Item used by x-board-profile. Its avatar is an
+// untrusted string at this layer: the transport must separately validate URL
+// shape before persistence or display. Nothing here resolves/fetches it.
+pub struct Header {pub name:str,pub avatar:Option<str>}
+priv struct Bare {kind:str,value:str,end:u64}
+priv fn spaces(b:[u8],at:u64)->u64 {
+    let i=at
+    while i<b.len()&&b[i]==32u8 {i+=1u64}
+    i
+}
+priv fn token_start(c:u8)->bool {letter(c)||c==42u8}
+priv fn token_char(c:u8)->bool {
+    alnum(c)||c==33u8||c==35u8||c==36u8||c==37u8||c==38u8||c==39u8||c==42u8||c==43u8||c==45u8||c==46u8||c==94u8||c==95u8||c==96u8||c==124u8||c==126u8||c==58u8||c==47u8
+}
+priv fn key_start(c:u8)->bool {(c>=97u8&&c<=122u8)||c==42u8}
+priv fn key_char(c:u8)->bool {key_start(c)||digit(c)||c==95u8||c==45u8||c==46u8}
+
+priv fn other_item(item:[u8])->bool {
+    if item.len()==0u64 {return false}
+    if item[0]==63u8 {return item.len()==2u64&&(item[1]==48u8||item[1]==49u8)}
+    if item[0]==58u8 {
+        if item.len()<2u64||item[item.len()-1u64]!=58u8 {return false}
+        for c in item[1u64..item.len()-1u64] {
+            if !alnum(c)&&c!=43u8&&c!=47u8&&c!=61u8 {return false}
+        }
+        return true
+    }
+    let at=if item[0]==45u8 {1u64} else {0u64}
+    let start=at
+    while at<item.len()&&digit(item[at]) {at+=1u64}
+    let whole=at-start
+    if whole==0u64 {return false}
+    if at==item.len() {return whole<=15u64}
+    if item[at]!=46u8||whole>12u64 {return false}
+    at+=1u64
+    let fraction=at
+    while at<item.len()&&digit(item[at]) {at+=1u64}
+    at==item.len()&&at>fraction&&at-fraction<=3u64
+}
+priv fn read_bare(b:[u8],start:u64)->Bare fails {Error} {
+    if start==b.len() {fail Error.InvalidHeader}
+    let at=start
+    if b[at]==34u8 {
+        at+=1u64
+        let out=std.bytes.Bytes.new()
+        while at<b.len() {
+            let c=b[at]
+            at+=1u64
+            if c==34u8 {return Bare{kind:"string",value:out.into_str()??fail Error.InvalidHeader,end:at}}
+            if c==92u8 {
+                if at==b.len()||(b[at]!=34u8&&b[at]!=92u8) {fail Error.InvalidHeader}
+                out.push_byte(b[at]);at+=1u64
+            } else {
+                if c<32u8||c>126u8 {fail Error.InvalidHeader}
+                out.push_byte(c)
+            }
+        }
+        fail Error.InvalidHeader
+    }
+    if token_start(b[at]) {
+        while at<b.len()&&token_char(b[at]) {at+=1u64}
+        return Bare{kind:"token",value:std.text.from_utf8_slice(b[start..at])??fail Error.InvalidHeader,end:at}
+    }
+    while at<b.len()&&b[at]!=59u8&&b[at]!=32u8 {at+=1u64}
+    if !other_item(b[start..at]) {fail Error.InvalidHeader}
+    Bare{kind:"other",value:std.text.from_utf8_slice(b[start..at])??fail Error.InvalidHeader,end:at}
+}
+pub fn parse_header(raw:str)->Header fails {Error} {
+    let b:[u8]=raw
+    let name=read_bare(b,spaces(b,0u64))?
+    if name.kind=="other" {fail Error.InvalidHeader}
+    let at=name.end
+    let avatar:Option<str>=.None
+    while at<b.len()&&b[at]==59u8 {
+        at=spaces(b,at+1u64)
+        if at==b.len()||!key_start(b[at]) {fail Error.InvalidHeader}
+        let start=at
+        while at<b.len()&&key_char(b[at]) {at+=1u64}
+        let key=std.text.from_utf8_slice(b[start..at])??fail Error.InvalidHeader
+        if at<b.len()&&b[at]==61u8 {
+            let param=read_bare(b,at+1u64)?
+            at=param.end
+            if key=="avatar" {
+                if param.kind!="string" {fail Error.InvalidHeader}
+                avatar=.Some(param.value.clone())
+            }
+        } else if key=="avatar" {fail Error.InvalidHeader}
+    }
+    if spaces(b,at)!=b.len() {fail Error.InvalidHeader}
+    Header{name:name.value.clone(),avatar}
+}
+
+pub struct Claim {pub canonical:str,pub name:str,pub avatar:Option<str>}
+pub fn checked_claim(header:Option<str>)->Option<Claim> fails {Error} {
+    let .Some(raw)=header else {return .None}
+    if std.text.trim(raw)=="" {return .None}
+    let h=parse_header(raw)?
+    .Some(Claim{canonical:canonical_name(h.name)?,name:shown_name(h.name)?,avatar:h.avatar.clone()})
+}
+priv fn utf16_units(s:str)->u64 {
+    let b:[u8]=s
+    let units=0u64
+    for c in b {
+        if c<128u8||c>=192u8 {units+=if c>=240u8 {2u64} else {1u64}}
+    }
+    units
+}
+pub struct Selection {pub identity:Identity,pub handle:str,pub name:str,pub avatar:Option<str>}
+// The principal/handle are the verifier's immutable facts. This does not
+// register an actor, change the credential, or trust a client-supplied actor
+// ID. Preserve the upstream 256 UTF-16 actor identifier budget for a profile.
+pub fn select_profile(principal_id:str,principal_handle:str,profile:Option<Claim>)->Selection fails {Error} {
+    let .Some(claim)=profile else {
+        return Selection{identity:identity(principal_id,.None)?,handle:principal_handle.clone(),name:principal_handle.clone(),avatar:.None}
+    }
+    if utf16_units(principal_id)+1u64+utf16_units(claim.canonical)>256u64 {fail Error.InvalidName}
+    Selection{identity:identity(principal_id,.Some(claim.canonical.clone()))?,handle:"${principal_handle}/${claim.canonical}",name:claim.name.clone(),avatar:claim.avatar.clone()}
+}
