@@ -37,6 +37,7 @@ priv struct Input {
     result:Option<str>,
     kind:Option<str>,
     task_state:Option<str>,
+    from_owners:Option<Vec<str>>,
     task_after:Option<board.tasks.TaskCursor>,
     agent:Option<str>,
     owner:Option<str>,
@@ -218,7 +219,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
                 let r=board.tasks.create(p,req,ws,t,input.needs_ids??[],input.assigned,input.key)?
                 o.task=.Some(r.task);o.replayed=r.replayed
             } else if input.action=="claim_ready" {
-                o.claim=board.tasks.claim_ready(p,req,ws,input.path,input.lease_ms??900000i64,input.claim_token)?
+                o.claim=board.tasks.claim_ready(p,req,ws,input.path,input.lease_ms??900000i64,input.claim_token,input.from_owners??[])?
             } else if input.action=="claim" || input.action=="stale_claim" {
                 o.claim=.Some(board.tasks.claim(p,req,ws,need(input.id)?,input.lease_ms??900000i64,input.claim_token)?)
             } else if input.action=="renew" || input.action=="release" || input.action=="complete" || input.action=="fail" || input.action=="block_claimed" {
