@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState,useId} from "react"
-import {EditorState,TextSelection,type SelectionBookmark} from "prosemirror-state"
+import {EditorState,TextSelection,type SelectionBookmark,type Transaction} from "prosemirror-state"
 import {Slice,Fragment} from "prosemirror-model"
 import {EditorView} from "prosemirror-view"
 import {history,undo,redo} from "prosemirror-history"
@@ -17,6 +17,14 @@ import {syntaxPlugin} from "./highlights"
 import type {BoardApi,MentionActor} from "../lib/api"
 import "prosemirror-view/style/prosemirror.css"
 import "./editor.css"
+// Enter over a selected range replaces it with a new paragraph. ProseMirror's splitBlock
+// returns false for a range here, so Enter used to do nothing after selecting text.
+function enterOverRange(state:EditorState,dispatch?:(tr:Transaction)=>void){
+  const {selection}=state
+  if(selection.empty||selection.$from.parent.type.spec.code)return splitListItem(schema.nodes.list_item)(state,dispatch)
+  if(dispatch){const tr=state.tr.deleteSelection();tr.split(tr.selection.from);dispatch(tr.scrollIntoView())}
+  return true
+}
 export type EditorProps={id:string;label:string;value:string;onChange:(text:string)=>void;onSubmit:()=>void;readOnly:boolean;disabled:boolean;autoFocus:boolean;dark:boolean;placeholder:string;api:BoardApi;channel?:string}
 type Mention={from:number;to:number;query:string;rect:DOMRect}
 const mentionKey=(m:Mention)=>`${m.from}:${m.query}`
@@ -53,7 +61,7 @@ export default function ComposerEditor(props:EditorProps){
   function cycle(n:number){const count=resultsRef.current.length;if(!count)return;selectedRef.current=(selectedRef.current+n+count)%count;setSelected(selectedRef.current)}
   useLayoutEffect(()=>{
     const host=mount.current;if(!host)return
-    const plugins=[history(),syntaxPlugin(()=>latest.current.dark),inputRules({rules:[textblockTypeInputRule(/^```([a-z0-9_-]*)\s$/,schema.nodes.code_block,m=>({params:m[1]||"ts"})),wrappingInputRule(/^\s*([-+*])\s$/,schema.nodes.bullet_list)]}),keymap({"Mod-z":undo,"Mod-y":redo,"Mod-Shift-z":redo,"Mod-b":toggleMark(schema.marks.strong),"Mod-i":toggleMark(schema.marks.em),"Mod-`":toggleMark(schema.marks.code),"Mod-Alt-c":(s,d,v)=>(active(s,"code_block")?setBlockType(schema.nodes.paragraph):setBlockType(schema.nodes.code_block,{params:"ts"}))(s,d,v),"Mod-Alt-l":(s,d,v)=>(insideList(s)?liftListItem(schema.nodes.list_item):wrapInList(schema.nodes.bullet_list))(s,d,v),"Shift-Enter":(s,d)=>{if(!d)return true;if(s.selection.$from.parent.type.spec.code){d(s.tr.insertText("\n"));return true}d(s.tr.replaceSelectionWith(schema.nodes.hard_break.create()).scrollIntoView());return true},"Mod-Shift-Enter":exitCode,Enter:splitListItem(schema.nodes.list_item),Tab:sinkListItem(schema.nodes.list_item),"Shift-Tab":liftListItem(schema.nodes.list_item)}),keymap(baseKeymap)]
+    const plugins=[history(),syntaxPlugin(()=>latest.current.dark),inputRules({rules:[textblockTypeInputRule(/^```([a-z0-9_-]*)\s$/,schema.nodes.code_block,m=>({params:m[1]||"ts"})),wrappingInputRule(/^\s*([-+*])\s$/,schema.nodes.bullet_list)]}),keymap({"Mod-z":undo,"Mod-y":redo,"Mod-Shift-z":redo,"Mod-b":toggleMark(schema.marks.strong),"Mod-i":toggleMark(schema.marks.em),"Mod-`":toggleMark(schema.marks.code),"Mod-Alt-c":(s,d,v)=>(active(s,"code_block")?setBlockType(schema.nodes.paragraph):setBlockType(schema.nodes.code_block,{params:"ts"}))(s,d,v),"Mod-Alt-l":(s,d,v)=>(insideList(s)?liftListItem(schema.nodes.list_item):wrapInList(schema.nodes.bullet_list))(s,d,v),"Shift-Enter":(s,d)=>{if(!d)return true;if(s.selection.$from.parent.type.spec.code){d(s.tr.insertText("\n"));return true}d(s.tr.replaceSelectionWith(schema.nodes.hard_break.create()).scrollIntoView());return true},"Mod-Shift-Enter":exitCode,Enter:enterOverRange,Tab:sinkListItem(schema.nodes.list_item),"Shift-Tab":liftListItem(schema.nodes.list_item)}),keymap(baseKeymap)]
     const view=new EditorView(host,{state:EditorState.create({schema,doc:parse(latest.current.value),plugins}),editable:()=>!latest.current.readOnly&&!latest.current.disabled,attributes:{id:latest.current.id,role:"textbox","aria-label":latest.current.label,"aria-keyshortcuts":"Control+B Meta+B Control+I Meta+I Control+Alt+C Meta+Alt+C Control+Alt+L Meta+Alt+L Control+K Meta+K Control+Enter Meta+Enter","aria-multiline":"true","aria-placeholder":latest.current.placeholder,"data-placeholder":latest.current.placeholder,"aria-readonly":String(latest.current.readOnly),spellcheck:"true"},// The composer around this editor takes the files; here they only must not become text.
       handlePaste:(_v,e)=>incomingFiles(e.clipboardData).length>0,handleDrop:(_v,e)=>!!e.dataTransfer?.files.length,transformPastedHTML:sanitizePaste,clipboardTextParser(text){return Slice.maxOpen(parse(text).content)},handleDOMEvents:{click(_v,event){if((event.target as HTMLElement)?.closest?.("a")){event.preventDefault();return true}return false},blur(){setTimeout(()=>{if(!viewRef.current?.hasFocus()&&!document.activeElement?.closest(".mention-popup"))closeMention()},0);return false}},handleKeyDown(v,e){
       if(e.isComposing||v.composing||e.keyCode===229)return false
