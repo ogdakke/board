@@ -47,7 +47,7 @@ pub fn shown_name(name:str)->str fails {Error} {
     for i in 0u64..b.len() {
         if b[i]==47u8 {return std.text.from_utf8_slice(b[0u64..i])??fail Error.InvalidName}
     }
-    name
+    name.clone()
 }
 pub fn profile_above(canonical:str)->Option<str> fails {Error} {
     if canonical_name(canonical)?!=canonical {fail Error.InvalidName}
@@ -220,7 +220,7 @@ pub fn parse_header(raw:str)->Header fails {Error} {
     Header{name:name.value.clone(),avatar}
 }
 
-pub struct Claim {pub canonical:str,pub name:str,pub avatar:Option<str>}
+pub struct Claim {priv canonical:str,priv name:str,priv avatar:Option<str>}
 pub fn checked_claim(header:Option<str>)->Option<Claim> fails {Error} {
     let .Some(raw)=header else {return .None}
     if std.text.trim(raw)=="" {return .None}
@@ -245,4 +245,18 @@ pub fn select_profile(principal_id:str,principal_handle:str,profile:Option<Claim
     }
     if utf16_units(principal_id)+1u64+utf16_units(claim.canonical)>256u64 {fail Error.InvalidName}
     Selection{identity:identity(principal_id,.Some(claim.canonical.clone()))?,handle:"${principal_handle}/${claim.canonical}",name:claim.name.clone(),avatar:claim.avatar.clone()}
+}
+
+// Upstream authorizeOwn: read controls nonexistence disclosure; post controls
+// editing/deleting. A write-only token may change its own originally blind
+// post, never infer blind status from today's access. No admin/role fallback
+// is part of this standard author operation.
+@derive(std.Eq,Copy)
+pub enum ChangeDecision {Permit,Forbidden,NotFound}
+pub fn author_change(caller:Identity,author:Identity,exists:bool,readable:bool,was_blind:bool,post:bool)->ChangeDecision {
+    if !exists {return .NotFound}
+    if !wrote_as(caller,author)||(!readable&&!was_blind) {
+        return if readable {.Forbidden} else {.NotFound}
+    }
+    if post {.Permit} else {.Forbidden}
 }

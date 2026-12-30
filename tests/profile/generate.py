@@ -17,7 +17,7 @@ priv fn expect_name(raw:str,valid:bool,canon:Option<str>,above:Option<str>,shown
     assert got==canon
     if got is .Some(path) {
         assert profile_above(path)?==above
-        assert .Some(shown_name(raw)?)==shown
+        assert Option.Some(shown_name(raw)?)==shown
     }
 }
 priv fn expect_header(raw:str,name:Option<str>,avatar:Option<str>) {
@@ -45,6 +45,9 @@ priv fn expect_ownership(a:str,ap:Option<str>,b:str,bp:Option<str>,owns:bool,exa
     assert matches_named_actor(left.clone(),right.clone(),true)==owns
     assert matches_named_actor(left,right,false)==exact
 }
+priv fn expect_change(a:str,ap:Option<str>,b:str,bp:Option<str>,exists:bool,readable:bool,blind:bool,post:bool,want:ChangeDecision) fails {Error} {
+    assert author_change(identity(a,ap)?,identity(b,bp)?,exists,readable,blind,post)==want
+}
 priv fn expect_listed(principal_id:str,profile:Option<str>,handle_key:str,prefix_key:Option<str>,named:bool,shown:bool,want:bool) fails {Error} {
     assert listed(identity(principal_id,profile)?,handle_key,prefix_key,named,shown)==want
 }
@@ -68,6 +71,10 @@ group("upstream profile selection",[
 rows=data['rows']
 group("upstream profile ownership",[
     f"expect_ownership({q(rows[i]['principal'])},{opt(rows[i]['profile'])},{q(rows[j]['principal'])},{opt(rows[j]['profile'])},{b(owns)},{b(i==j)})?" for i,j,owns in data['owned']
+])
+decisions={200:'Permit',403:'Forbidden',404:'NotFound'}
+group("upstream standard author edit and delete",[
+    f"expect_change({q(rows[x['i']]['principal'])},{opt(rows[x['i']]['profile'])},{q(rows[x['j']]['principal'])},{opt(rows[x['j']]['profile'])},{b(x['exists'])},{b(x['read'])},{b(x['blind'])},{b(x['post'])},ChangeDecision.{decisions[x['status']]})?" for x in data['changes']
 ])
 directory=[]
 for x in data['directory']:
@@ -108,4 +115,4 @@ test "depth bypass never bypasses visibility" {
 }
 ''')
 dest.write_text('\n'.join(out)+'\n')
-print(f"fixture assertions: names={len(data['names'])} header_items={len(data['headers'])} selections={len(data['claims'])} ownership={len(data['owned'])} directory_rows={len(directory)} filters={len(data['filters'])}")
+print(f"fixture assertions: names={len(data['names'])} header_items={len(data['headers'])} selections={len(data['claims'])} ownership={len(data['owned'])} author_changes={len(data['changes'])} directory_rows={len(directory)} filters={len(data['filters'])}")

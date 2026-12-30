@@ -2,7 +2,7 @@
 // reimplementation. Run with a verified checkout and its installed modules
 // (or a directory containing the pinned Zod dependency).
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdtempSync, symlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, symlinkSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -22,6 +22,25 @@ try {
   const {resolveActor}=await load('server/actors.ts')
   const {wroteAs}=await load('server/auth.ts')
   const {actorDirectory,actorsPage}=await load('server/actors-page.ts')
+  // The actual upstream author operation imports unrelated store/sync
+  // runtime packages. Extract its exact function and exact error factory
+  // text into this disposable module; wire only its real pure dependencies.
+  // This executes unchanged upstream code, not a local semantic oracle.
+  const writes=readFileSync(join(tmp,'src/server/writes.ts'),'utf8')
+  const factoryStart=writes.indexOf('const messageNotFound = ')
+  const factoryEnd=writes.indexOf('\n\n/**',factoryStart)
+  const ownStart=writes.indexOf('export async function authorizeOwn(')
+  const ownEnd=writes.indexOf('\n\n/**',ownStart)
+  if([factoryStart,factoryEnd,ownStart,ownEnd].some(n=>n<0))throw Error('pinned source layout')
+  writeFileSync(join(tmp,'src/server/profile-own-oracle.ts'),[
+    "import { wroteAs } from './auth.ts'",
+    "import { authorize } from './access.ts'",
+    "import { forbidden, notFound } from './errors.ts'",
+    writes.slice(factoryStart,factoryEnd),
+    writes.slice(ownStart,ownEnd),
+  ].join('\n'))
+  const {authorizeOwn}=await load('server/profile-own-oracle.ts')
+  const {compileAccess}=await load('server/access.ts')
   const names=[
     '', 'a','A','claude','Claude/W-7K','claude/812','claude/812/sub',
     'ink/w-7k3p2q/msg_0e6d3fc9-1565-4293-8ba9-f3bea4d3f4d4_1',
@@ -94,6 +113,19 @@ try {
     const a=rows[i],b=rows[j]
     owned.push([i,j,wroteAs({principal:{id:a.principal},actor:{id:a.id}},{principal:b.principal,actor:b.id})])
   }
+
+  const changes=[]
+  for(const [i,j] of [[0,3],[1,3],[3,1],[2,4],[7,2],[5,2],[2,2],[1,12],[0,11]]) {
+    const caller=rows[i],author=rows[j]
+    for(const exists of [false,true])for(const read of [false,true])for(const blind of [false,true])for(const post of [false,true])for(const verb of ['edit','delete']){
+      const access=compileAccess({'*':[...(read?['read']:[]),...(post?['post']:[])]})
+      const identity={principal:{id:caller.principal,access},actor:{id:caller.id}}
+      const ctx={reads:{message:async()=>exists?{id:1,channel:'dev',by:{actor:author.id,principal:author.principal,profile:author.profile},blind}:undefined}}
+      let status
+      try{await authorizeOwn(ctx,identity,1,verb);status=200}catch(error){status=error.status;if(![403,404].includes(status))throw error}
+      changes.push({i,j,exists,read,blind,post,verb,status})
+    }
+  }
   const dir=actorDirectory(rows)
   const directory=[]
   for(const prefix of [undefined,'','A','ADA','Ada/','ada/c','ada/claude','ada/claude/','ada/claude/8','ada/claude/812','ada/claude/812/','ada/claude/812/s','bob/claud','worker/','missing/'])
@@ -103,6 +135,6 @@ try {
       directory.push({prefix:prefix??null,named,hide,ids:actual.map(a=>a.id)})
     }
   const filters=['','/','a/','claude/','claude/812/','claude','julian/claude//',' x/','💡/'].map(value=>({value,...nameOrUnder(value)}))
-  writeFileSync(new URL('./vectors.json',import.meta.url),JSON.stringify({rev,names:nameTests,headers,claims,rows,owned,directory,filters})+'\n')
-  console.log(JSON.stringify({names:nameTests.length,headers:headers.length,claims:claims.length,ownership:owned.length,directory:directory.length,filters:filters.length}))
+  writeFileSync(new URL('./vectors.json',import.meta.url),JSON.stringify({rev,names:nameTests,headers,claims,rows,owned,changes,directory,filters})+'\n')
+  console.log(JSON.stringify({names:nameTests.length,headers:headers.length,claims:claims.length,ownership:owned.length,changes:changes.length,directory:directory.length,filters:filters.length}))
 } finally {rmSync(tmp,{recursive:true,force:true})}
