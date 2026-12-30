@@ -6,7 +6,7 @@ priv layer Fixture: board.auth.mcp.Store {
         let answer = match operation {
             "begin" | "commit" | "rollback" => "null",
             "clock" => "2000000000",
-            "client" => "{\"client_id\":\"fixture-client\",\"display_name\":\"Fixture\",\"redirect_uris\":[\"http://127.0.0.1:8765/callback\"],\"scopes\":[\"board:read\"],\"active\":true}",
+            "client" => "{\"client_id\":\"dcr1-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"display_name\":\"Fixture\",\"redirect_uris\":[\"http://127.0.0.1:8765/callback\"],\"scopes\":[\"board:read\"],\"active\":true}",
             _ => return .None,
         }
         try { .Some(std.json.Value.parse(answer)?) } catch { _ => .None }
