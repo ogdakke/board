@@ -93,13 +93,23 @@ priv fn pg_manifest_v8() -> Vec<Migration> {
     })
     plan
 }
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v9() -> Vec<Migration> {
     let plan=pg_manifest_v8()
     plan.push(Migration {
         version: 9,
         checksum: "b4155451a644aa6161b557cd711a1aa671d10fb88e00ec5b8cde656605e50561",
         catalog_hash: "111af6db4005eac413b25991eff1973260cf8466707ff34eaf3722df971e3ae5",
         statements:board.db.postgres.watch_schedule_migration(),
+    })
+    plan
+}
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v9()
+    plan.push(Migration {
+        version: 10,
+        checksum: "52afef1a15e9acfac19c4c003d020bc1a89f3576d9bd0058c5b63b7183f50ebd",
+        catalog_hash: "9b43f425740bfe2dd59166c6a06ce2c4ba672cddab0324b8c1dfeffcafd5ef3c",
+        statements:board.db.postgres.profile_migration(),
     })
     plan
 }

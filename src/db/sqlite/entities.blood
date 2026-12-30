@@ -241,6 +241,12 @@ pub fn list_thread_replies(scope:Scope,root_id:str,after:TimelineKey,limit:i64) 
 }
 
 pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Error,Error } {
+    insert_message_with_blind(scope,m,false)?
+}
+
+// The caller binds the original blind fact from the actual post decision.
+// No message update API can modify it.
+pub fn insert_message_with_blind(scope:Scope,m:NewMessage,blind:bool) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     // Separate logical message order from the DB wall-clock used for leases.
     // The workspace writer transaction serializes this read and insertion.
@@ -259,7 +265,12 @@ pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Err
         if m.reply_to_id is .Some(_) { fail Error.InvalidInput }
         if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=${m.thread_id} AND root_id IS NULL")? != 0 { fail Error.Conflict }
     }
-    require_one(execute(scope,sql"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms) VALUES($ws,${m.message_id},${m.channel_id},${m.thread_id},${m.root_id},${m.reply_to_id},${m.actor_id},${m.credential_id},${m.grant_id},${m.on_behalf_of_user_id},${m.text},$now)")?)?
+    require_one(execute(scope,sql"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,blind) VALUES($ws,${m.message_id},${m.channel_id},${m.thread_id},${m.root_id},${m.reply_to_id},${m.actor_id},${m.credential_id},${m.grant_id},${m.on_behalf_of_user_id},${m.text},$now,$blind)")?)?
+}
+
+pub fn message_posted_blind(scope:Scope,id:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<bool>(scope.transaction_id,sql"SELECT blind FROM messages WHERE workspace_id=$ws AND message_id=$id")?
 }
 
 pub fn update_message(scope:Scope,id:str,revision:i64,text:str) -> bool needs { sql.Db } fails { sql.Error } {

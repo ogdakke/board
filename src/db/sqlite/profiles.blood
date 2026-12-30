@@ -1,0 +1,47 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct ProfileRow {
+    pub profile_actor_id:str,
+    pub principal_actor_id:str,
+    pub profile_path:str,
+    pub parent_path:Option<str>,
+}
+
+// Internal attribution lookups. Not a directory route or a credential lookup.
+pub fn stored_profile(scope:Scope,actor_id:str)->Option<ProfileRow> needs {sql.Db} fails {sql.Error} {
+    one<ProfileRow>(scope,sql"SELECT profile_actor_id,principal_actor_id,profile_path,parent_path FROM actor_profiles WHERE profile_actor_id=$actor_id")?
+}
+pub fn profile_at(scope:Scope,principal_actor_id:str,profile_path:str)->Option<ProfileRow> needs {sql.Db} fails {sql.Error} {
+    one<ProfileRow>(scope,sql"SELECT profile_actor_id,principal_actor_id,profile_path,parent_path FROM actor_profiles WHERE principal_actor_id=$principal_actor_id AND profile_path=$profile_path")?
+}
+// Global identity writers take this lock before the workspace lock. A second
+// writer cannot race an opaque actor insertion or profile metadata update.
+pub fn profile_write_scope(scope:Scope)->bool {scope.writable}
+pub fn remember_profile(scope:Scope,a:Actor,p:ProfileRow)->Actor needs {sql.Db} fails {sql.Error,Error} {
+    require_global_write(scope)?
+    if a.actor_id!=p.profile_actor_id||a.kind!="agent"||a.user_id.is_some()||!a.active||p.principal_actor_id==p.profile_actor_id||stored_profile(scope,p.principal_actor_id)?.is_some() {fail Error.InvalidInput}
+    let root=auth_actor(scope,p.principal_actor_id)? ?? fail sql.Error.NotFound
+    if !root.active {fail Error.InvalidInput}
+    if profile_at(scope,p.principal_actor_id,p.profile_path)? is .Some(old) {
+        if old.profile_actor_id!=a.actor_id||old.parent_path!=p.parent_path {fail Error.Corrupt}
+        let saved=auth_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+        if saved.kind!="agent"||saved.user_id.is_some()||!saved.active {fail Error.Corrupt}
+    } else {
+        // Never reinterpret an old root actor as a profile, even if its opaque
+        // ID happens to be the same as the newly selected presentation ID.
+        if auth_actor(scope,a.actor_id)?.is_some() {fail Error.Conflict}
+        insert_actor(scope,a)?
+        require_one(execute(scope,sql"INSERT INTO actor_profiles(profile_actor_id,principal_actor_id,profile_path,parent_path) VALUES(${p.profile_actor_id},${p.principal_actor_id},${p.profile_path},${p.parent_path})")?)?
+    }
+    let ws=scope.workspace_id
+    let n=execute(scope,sql"INSERT INTO workspace_profiles(workspace_id,profile_actor_id) VALUES($ws,${p.profile_actor_id}) ON CONFLICT DO NOTHING")?
+    if n<0i64||n>1i64 {fail Error.Corrupt}
+    auth_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+}
+pub fn refresh_profile(scope:Scope,a:Actor)->Actor needs {sql.Db} fails {sql.Error,Error} {
+    require_global_write(scope)?
+    if a.kind!="agent"||a.user_id.is_some()||!a.active||stored_profile(scope,a.actor_id)?.is_none() {fail Error.InvalidInput}
+    require_one(execute(scope,sql"UPDATE actors SET handle=${a.handle},display_name=${a.display_name},avatar=${a.avatar} WHERE actor_id=${a.actor_id} AND kind='agent' AND user_id IS NULL AND active=${db_bool(true)}")?)?
+    auth_actor(scope,a.actor_id)? ?? fail Error.Corrupt
+}

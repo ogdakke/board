@@ -163,13 +163,23 @@ priv fn sqlite_manifest_v8() -> Vec<Migration> {
     })
     plan
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v9() -> Vec<Migration> {
     let plan=sqlite_manifest_v8()
     plan.push(Migration {
         version: 9,
         checksum: "8d05b37b1523c46b9fca948f076aeacc706c69329631ebc62831f5eaaef87b4f",
         catalog_hash: "17977f65e48dbabfbbb6d03263e8fa81408aa35b6bfdf1372ce0fd72c4f83e83",
         statements:board.db.sqlite.watch_schedule_migration(),
+    })
+    plan
+}
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v9()
+    plan.push(Migration {
+        version: 10,
+        checksum: "1216c7b9e6cffaa9a1e35686916fc3200a03c01b0a667a54706d01e0f5506af6",
+        catalog_hash: "b316de7d94c3c0fce11f8956842b938182f8999841e81962326df6881a3a1257",
+        statements:board.db.sqlite.profile_migration(),
     })
     plan
 }

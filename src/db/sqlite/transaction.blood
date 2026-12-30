@@ -159,6 +159,7 @@ pub struct AuthLocks {
     pub credential_ids:Vec<str>,
     pub actor_ids:Vec<str>,
     pub user_ids:Vec<str>,
+    pub profile_write:bool=false,
 }
 priv enum WriteMode {Legacy,Authorized {locks:AuthLocks,identity_barrier:bool},Enrollment,Maintenance}
 priv fn lock_auth(id:u64,locks:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
@@ -221,7 +222,8 @@ priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fail
     if pg {
         match mode {
             .Authorized {locks,identity_barrier}=>{
-                if identity_barrier {lock_global_identity_read(id)?;global_identity_stable=true}
+                if locks.profile_write {lock_global_clock(id)?;global_writable=true;global_identity_stable=true}
+                else if identity_barrier {lock_global_identity_read(id)?;global_identity_stable=true}
                 lock_auth(id,locks)?
             },
             .Enrollment=>{lock_global_clock(id)?;global_writable=true;global_identity_stable=true},

@@ -1,0 +1,67 @@
+namespace board.auth.profile
+
+// Avatars are decoration only. A conservative URL parser rejects malformed
+// or non-web URLs; the server does not resolve or fetch these addresses.
+pub fn validated_claim(raw:Option<str>)->Option<Claim> fails {Error} {
+    let claim=checked_claim(raw)?
+    if claim is .Some(c) {
+        if c.avatar is .Some(a) {
+            let u=try {std.url.parse(a)?} catch {_=>fail Error.InvalidHeader}
+            if u.host==""||u.userinfo!=""||(u.scheme!="https"&&(u.scheme!="http"||(u.host!="localhost"&&u.host!="127.0.0.1"))) {fail Error.InvalidHeader}
+        }
+    }
+    claim
+}
+pub struct BoundActor {pub actor:board.db.sqlite.Actor,pub identity:Identity}
+// Actual typed author facts from the explicit relation. Legacy root IDs may
+// contain arbitrary '+' characters; never decode them as profile separators.
+pub fn stored_identity(scope:board.db.sqlite.Scope,actor_id:str)->Identity needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let a=board.db.sqlite.auth_actor(scope,actor_id)? ?? fail sql.Error.NotFound
+    if board.db.sqlite.stored_profile(scope,actor_id)? is .Some(p) {
+        if p.profile_actor_id!=actor_id||a.kind!="agent"||a.user_id.is_some()||board.db.sqlite.stored_profile(scope,p.principal_actor_id)?.is_some() {fail board.db.sqlite.Error.Corrupt}
+        let root=board.db.sqlite.auth_actor(scope,p.principal_actor_id)? ?? fail board.db.sqlite.Error.Corrupt
+        let i=try {identity(root.actor_id,.Some(p.profile_path.clone()))?} catch {_=>fail board.db.sqlite.Error.Corrupt}
+        if p.parent_path!=(try {profile_above(p.profile_path)?} catch {_=>fail board.db.sqlite.Error.Corrupt}) {fail board.db.sqlite.Error.Corrupt}
+        return i
+    }
+    try {identity(a.actor_id,.None)?} catch {_=>fail board.db.sqlite.Error.Corrupt}
+}
+// The only source of principal is the revalidated credential. A read projects
+// a new self without changing state; successful writers install any missing
+// ancestors and exact actor presence in their current workspace atomically.
+pub fn bound_actor(scope:board.db.sqlite.Scope,principal_id:str,claim:Option<Claim>)->BoundActor needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let root=board.db.sqlite.auth_actor(scope,principal_id)? ?? fail sql.Error.NotFound
+    if !root.active||board.db.sqlite.stored_profile(scope,principal_id)?.is_some() {fail board.db.sqlite.Error.InvalidInput}
+    let s=try {select_profile(principal_id,root.handle,claim)?} catch {_=>fail board.db.sqlite.Error.InvalidInput}
+    let .Some(profile)=path(s.identity) else {return BoundActor{actor:root,identity:s.identity}}
+    let names:Vec<str>=[]
+    let current=profile.clone()
+    loop {
+        names.push(current.clone())
+        let parent=try {profile_above(current)?} catch {_=>fail board.db.sqlite.Error.Corrupt}
+        let .Some(above)=parent else {break}
+        current=above.clone()
+    }
+    let inherited:Option<str>=.None
+    let selected:Option<board.db.sqlite.Actor>=.None
+    let at=names.len()
+    while at>0u64 {
+        at-=1u64
+        let name=names[at]
+        let parent=try {profile_above(name)?} catch {_=>fail board.db.sqlite.Error.Corrupt}
+        let old=board.db.sqlite.profile_at(scope,principal_id,name)?
+        let id=if old is .Some(p) {p.profile_actor_id.clone()} else {"${principal_id}+${name}"}
+        let existing=board.db.sqlite.auth_actor(scope,id)?
+        if old.is_none()&&existing.is_some() {fail board.db.sqlite.Error.Conflict}
+        let is_selected=at==0u64
+        let a=board.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:"${root.handle}/${name}",display_name:s.name.clone(),avatar:if is_selected&&s.avatar.is_some() {s.avatar.clone()} else {inherited.clone()},active:true}
+        if !is_selected && existing is .Some(saved) {a=saved.clone()}
+        if board.db.sqlite.profile_write_scope(scope) {
+            let _=board.db.sqlite.remember_profile(scope,a,board.db.sqlite.ProfileRow{profile_actor_id:id.clone(),principal_actor_id:principal_id.clone(),profile_path:name.clone(),parent_path:parent.clone()})?
+            if is_selected&&existing.is_some() {let _=board.db.sqlite.refresh_profile(scope,a)?}
+        }
+        if a.avatar.is_some() {inherited=a.avatar.clone()}
+        if is_selected {selected=.Some(a)}
+    }
+    BoundActor{actor:selected??fail board.db.sqlite.Error.Corrupt,identity:s.identity}
+}
