@@ -67,14 +67,28 @@ priv fn authority(b:[u8])->bool {
     }
     let colon=host.len();for i in 0u64..host.len() {if host[i]==58u8 {colon=i;break}};if !uri_chars(host[0u64..colon],"",true) {return false};colon==host.len()||digits(host[colon+1u64..host.len()])
 }
+// The pinned full-mode URI grammar also accepts a single-slash authority
+// (including bracketed IP literals), and a double-slash sequence parsed as
+// a path rather than as an invalid authority. Preserve those observable
+// reference behaviors without invoking a URL resolver.
+priv fn uri_hierarchy(h:[u8])->bool {
+    if h.len()==0u64 {return false}
+    if uri_chars(h,":@/",true) {return true}
+    if h[0u64]!=47u8 {return false}
+    for prefix in [1u64,2u64] {
+        if prefix>h.len()||(prefix==2u64&&h[1u64]!=47u8) {continue}
+        let at=prefix;while at<h.len()&&h[at]!=47u8 {at+=1u64}
+        if authority(h[prefix..at])&&uri_chars(h[at..h.len()],":@/",true) {return true}
+    };false
+}
 priv fn is_uri(s:str)->bool {
     let b:[u8]=s;if b.len()==0u64||!alpha(b[0u64]) {return false};let i=1u64
     while i<b.len()&&b[i]!=58u8 {if !alnum(b[i])&&!in_bytes("+.-",b[i]) {return false};i+=1u64};if i==b.len() {return false};i+=1u64
-    if i+1u64<b.len()&&b[i]==47u8&&b[i+1u64]==47u8 {i+=2u64;let start=i;while i<b.len()&&b[i]!=47u8&&b[i]!=63u8&&b[i]!=35u8 {i+=1u64};if !authority(b[start..i]) {return false}}
-    let path=i;while i<b.len()&&b[i]!=63u8&&b[i]!=35u8 {i+=1u64};if !uri_chars(b[path..i],":@/",true) {return false}
+    let path=i;while i<b.len()&&b[i]!=63u8&&b[i]!=35u8 {i+=1u64};if !uri_hierarchy(b[path..i]) {return false}
     if i<b.len()&&b[i]==63u8 {i+=1u64;let q=i;while i<b.len()&&b[i]!=35u8 {i+=1u64};if !uri_chars(b[q..i],":@/?",true) {return false}}
     if i<b.len()&&b[i]==35u8 {i+=1u64;return uri_chars(b[i..b.len()],":@/?",true)};i==b.len()
 }
+
 pub fn matches_format(kind:str,s:str)->bool {
     match kind {"date"=>is_date(s),"time"=>is_time(s),"date-time"=>is_datetime(s),"email"=>is_email(s),"uri"=>is_uri(s),"uuid"=>is_uuid(s),"hostname"=>is_hostname(s),"ipv4"=>is_ipv4(s,true),"ipv6"=>is_ipv6(s),_=>false}
 }
