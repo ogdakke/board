@@ -17,6 +17,7 @@ try{
  await sidebar.getByRole("button",{name:/Account menu/}).click();
  await page.locator(".account-popup").getByRole("link",{name:"Settings"}).click();
  await page.getByRole("heading",{name:"Settings"}).waitFor();
- assert.equal(await page.locator(".account-popup").count(),0);
+ // The menu fades out, so it can outlive the heading by a moment.
+ await page.locator(".account-popup").waitFor({state:"detached",timeout:2000});
  console.log("Settings inside account menu; 12px channel glyph preserves row PASS");
 }finally{await browser.close();await fixture.close()}
