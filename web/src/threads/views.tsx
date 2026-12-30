@@ -5,7 +5,7 @@ import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
 import { Textarea } from "../components/ui/textarea"
 import { Badge } from "../components/ui/badge"
-import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,StateBadge,Time,ViewState } from "../components/common"
+import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,isSubagent,StateBadge,subagentName,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
@@ -50,7 +50,7 @@ export function ThreadList({items,workspace,channelContext=false,compact=false}:
       <div className="thread-summary">
         <div className="row-title"><strong>{title}</strong>{m.task&&<StateBadge state={m.task.state}/>}</div>
         {!compact&&remainder&&<p>{remainder}</p>}
-        <div className="row-meta">{!channelContext&&<span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span>}<span>{authorName(m)}</span>{row.replies>0&&<span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>}{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}<Time value={last.createdAt}/></div>
+        <div className="row-meta">{!channelContext&&<span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span>}<span>{isSubagent(m)&&<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{authorName(m)}</span>{row.replies>0&&<span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>}{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}<Time value={last.createdAt}/></div>
       </div>
     </RouteLink></li>
   })}</ul>
@@ -220,11 +220,12 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
   useEffect(()=>{if(!edit)setDraft(m.text)},[m.text,edit])
   // The authoritative text is what was sent: the lost answer was a success, so leave the form.
   useEffect(()=>{if(sent!==null&&m.text===sent){setEdit(false);setSent(null)}},[m.text,sent])
+  const subagent=isSubagent(m)
   const firstLine=m.text.split("\n")[0]
   const sameTitle=root&&firstLine.length<=120&&firstLine===titleOf(m)
   const displayText=sameTitle?m.text.split("\n").slice(1).join("\n").trimStart():m.text
-  return <article className="message-card" id={"message-"+m.id} tabIndex={-1}>
-    <ActorAvatar message={m}/><div className="message-content"><div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>
+  return <article className={"message-card"+(subagent?" subagent-message":"")} id={"message-"+m.id} tabIndex={-1}>
+    <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><span className="subagent-sep" aria-hidden="true">|</span><Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>}
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {edit&&sent!==null&&m.text!==base&&<div className="notice" role="status"><strong>Changed while you were editing.</strong><p>Current version:</p><blockquote className="muted">{m.text}</blockquote></div>}
     {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
@@ -293,7 +294,7 @@ export function InboxView({ctx}:{ctx:Context}){
     const rows=[...d.items,...extra],older=cursor===undefined?d.older:cursor
     return <><div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>{rows.length?<ul className="thread-list inbox-list">{rows.map(item=>{
       const id=item.message??item.thread,title=titleOf(item.first),unread=item.unread>0||!!item.unreadTask
-      return <li key={id}><div className="inbox-row"><RouteLink className="thread-row" to={rootRoute(ctx.api.workspace.id,item.thread,!!item.first.task)}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={unread?"default":"outline"}>{unread?"Unread":"Read"}</Badge>{item.snoozed&&<span>Snoozed until <Time value={item.snoozed}/></span>}<Time value={item.at}/></div><strong>{title}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>
+      return <li key={id}><div className="inbox-row"><RouteLink className="thread-row" to={rootRoute(ctx.api.workspace.id,item.thread,!!item.first.task)}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={unread?"default":"outline"}>{unread?"Unread":"Read"}</Badge>{isSubagent(item.last)&&<span>{<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{subagentName(item.last)}</span>}{item.snoozed&&<span>Snoozed until <Time value={item.snoozed}/></span>}<Time value={item.at}/></div><strong>{title}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>
         <div className="inbox-actions">
           {ctx.api.canWrite("markInboxItem")&&<Button variant="ghost" title={unread?"Mark read":"Mark unread"} aria-label={(unread?"Mark read: ":"Mark unread: ")+title} disabled={busy} onClick={()=>change(s=>ctx.api.markInbox(s,id,!unread))}>{unread?<IconCheck aria-hidden="true"/>:<IconEnvelope aria-hidden="true"/>}</Button>}
           {ctx.api.canWrite("snoozeInboxItem")&&(item.snoozed?<Button variant="ghost" title="End snooze" aria-label={"End snooze: "+title} disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,null))}><IconInbox aria-hidden="true"/></Button>:<Button variant="ghost" title="Snooze" aria-label={"Snooze: "+title} aria-expanded={snoozing===id} disabled={busy} onClick={()=>setSnoozing(v=>v===id?undefined:id)}><IconCircleClock aria-hidden="true"/></Button>)}

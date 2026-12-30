@@ -151,5 +151,35 @@ try {
   } finally {await lb?.close();await long.close()}
 }
 
+// Subagent messages: a profile's own header and bar on the thread, and the mark in lists; light and dark.
+{
+  const sub=await makeFixture();
+  let sb;
+  try {
+    sb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
+    sub.addRoot("sub-root","engineering","Subagent check finished\n\nThe config parser passes every case.",{author:{name:"Hooke",kind:"profile",verified:true},by:{actor:"agent-1"}});
+    for(const scheme of ["light","dark"]){
+      const context=await sb.newContext({viewport:{width:1280,height:850},colorScheme:scheme});
+      const page=await context.newPage();
+      const errors=[];page.on("pageerror",e=>errors.push(e.message));
+      await page.goto(sub.origin+"/board/thread?workspace=w1&root=sub-root");
+      const card=page.locator("#message-sub-root");
+      await card.waitFor();
+      assert(await card.evaluate(e=>e.classList.contains("subagent-message")),scheme+" card is styled as a subagent message");
+      assert.equal(await card.getByText("Subagent “Hooke”",{exact:true}).count(),1,scheme+" header names the profile");
+      await axe(page,"subagent thread "+scheme);
+      if(output)await card.screenshot({path:`${output}/subagent-${scheme}.png`});
+      await page.goto(sub.origin+"/board/channel?workspace=w1&path=engineering");
+      const row=page.locator(".thread-list li").filter({hasText:"Subagent check finished"});
+      await row.waitFor();
+      assert.equal(await row.locator(".subagent-mark").count(),1,scheme+" thread list row carries the mark");
+      await axe(page,"subagent list "+scheme);
+      assert.deepEqual(errors,[],scheme+" no page errors");
+      await context.close();
+    }
+    console.log("PASS: subagent messages: own header and bar on the thread, mark in the thread list, light and dark, passing axe.");
+  } finally {await sb?.close();await sub.close()}
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
