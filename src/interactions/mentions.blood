@@ -172,6 +172,17 @@ pub fn resolve_tokens(scope:board.db.sqlite.Scope,channel_id:str,text:str,prepar
     ResolvedMentions{text:result,recipients:recipients,unresolved}
 }
 
+// The upstream reader fold always projects this canonical reason union,
+// regardless of which reason arrived first. Reject corrupt persisted names.
+pub fn inbox_reasons(old:Vec<str>,more:Vec<str>)->Vec<str> fails {MentionError} {
+    let order:Vec<str>=["mention","task","thread","channel","added"]
+    for r in old {if !has_actor(order,r) {fail MentionError.Corrupt}}
+    for r in more {if !has_actor(order,r) {fail MentionError.Corrupt}}
+    let out:Vec<str>=[]
+    for r in order {if has_actor(old,r)||has_actor(more,r) {out.push(r.clone())}}
+    out
+}
+
 // One message reaches one reader's item for its thread: count it unread, add
 // why it arrived and end a snooze. One item per recipient and root. Removing
 // a mention from the text later does not take back what was delivered.
@@ -182,11 +193,8 @@ priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:s
     let version=1i64
     if board.db.sqlite.inbox_item(scope,recipient,root)? is .Some(item) {
         if item.root_id!=root || item.reply_id is .Some(_) || item.unread_count<0 || item.unread_count==9223372036854775807 || item.version>=9223372036854775807 {fail MentionError.Corrupt}
-        let reasons=try {std.json.decode<Vec<str>>(item.reasons_json)?} catch {_=>fail MentionError.Corrupt}
-        for reason in reasons {
-            if reason!="mention" && reason!="task" && reason!="channel" && reason!="thread" && reason!="added" {fail MentionError.Corrupt}
-        }
-        for reason in why {if !has_actor(reasons,reason) {reasons.push(reason.clone())}}
+        let previous=try {std.json.decode<Vec<str>>(item.reasons_json)?} catch {_=>fail MentionError.Corrupt}
+        let reasons=inbox_reasons(previous,why)?
         if item.unread_count==0 {item.unread_from=.Some(m.message_id.clone())}
         else if item.unread_from is .None {fail MentionError.Corrupt}
         item.unread_count+=1
@@ -198,7 +206,7 @@ priv fn notify(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,recipient:s
     } else {
         board.db.sqlite.insert_inbox(scope,board.db.sqlite.InboxItem {
             actor_id:recipient.clone(),item_id:root.clone(),root_id:root.clone(),reply_id:.None,
-            reasons_json:std.json.encode(why),unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
+            reasons_json:std.json.encode(inbox_reasons([],why)?),unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
             snoozed_until_ms:.None,at_ms:at,version:1,
         })?
     }
@@ -236,9 +244,10 @@ pub fn apply_mentions(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
     let a=board.workspaces.consume(ctx,"mention.write",t)?
     apply_resolved(scope,m,resolved,a.actor_id)?
 }
-// Everyone a written message reaches. A new one also reaches those who follow
-// its thread or channel, except its author. An edit reaches only people it
-// newly mentions. Each recipient must still be able to read the channel.
+// A new post reaches its visible mentions and followers, except its author.
+// An edit changes the current mention relation (used by rendering/search),
+// not the historical delivery or following state. Like the upstream board
+// log fold, only a new post may passively arrive in another reader's inbox.
 pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,resolved:ResolvedMentions,actor:str)->Vec<InboxChange> needs {sql.Db} fails {MentionError,board.db.sqlite.Error,sql.Error} {
     let changes:Vec<InboxChange>=[]
     let id=m.message_id
@@ -251,18 +260,19 @@ pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,reso
         }
     }
     if posted || resolved.recipients.len()>0u64 {board.db.sqlite.require_global_identity_stability(scope)?}
-    // Work out followers first: a mention below starts a follow of its own.
-    let path=if posted {(board.db.sqlite.channel(scope,m.channel_id)? ?? fail MentionError.Corrupt).path.clone()} else {""}
     let mentioned:Vec<str>=[]
     for recipient in resolved.recipients {
         // Recheck exact recipient visibility under the same authoritative
         // writer lock (no caller-fabricated target or cross-tenant relation).
         if !board.auth.agents.inbox_recipient(scope,m.channel_id,recipient)? {fail MentionError.Corrupt}
-        if board.db.sqlite.add_mention(scope,id,recipient)? && recipient!=actor {mentioned.push(recipient.clone())}
+        if board.db.sqlite.add_mention(scope,id,recipient)? && posted && recipient!=actor {mentioned.push(recipient.clone())}
     }
+    if !posted {return changes}
+    // Work out followers first: a mention below starts a follow of its own.
+    let path=(board.db.sqlite.channel(scope,m.channel_id)? ?? fail MentionError.Corrupt).path.clone()
     let following:Vec<str>=[]
     let after=""
-    while posted {
+    while true {
         let rows=board.db.sqlite.followers(scope,m.channel_id,path,m.thread_id,after,200i64)?
         for f in rows {
             after=f.actor_id.clone()
@@ -282,7 +292,7 @@ pub fn apply_resolved(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message,reso
         if !has_actor(following,recipient) {changes.push(notify(scope,m,recipient,["mention"])?)}
         let _=board.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false)?
     }
-    if posted {if author_posted(scope,m)? is .Some(own) {changes.push(own.clone())}}
+    if author_posted(scope,m)? is .Some(own) {changes.push(own.clone())}
     changes
 }
 

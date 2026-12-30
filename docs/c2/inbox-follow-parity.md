@@ -144,3 +144,38 @@ handled explicitly, not broaden to wildcard.
   prove product polling, cross-process wake, cancellation or restart behavior.
   Actual focused native bSQLite + PostgreSQL domain/API tests are required;
   no F0 native event/restart rerun or substitute is implied here.
+
+## Initial V6 recipient governance correction (verified)
+
+The audit found a concrete V6 authorization bug independent of any inbox
+migration: the exact recipient predicate checked live consent and channel
+ACL but not the new board-wide `can` ceiling. A recipient denied at write
+time could receive a durable hidden item which a later access expansion
+would reveal. The same predicate fed the MCP actor directory, while the
+human-only browser directory and browser mention resolution still used the
+older candidate permission filter.
+
+Product commit `093897a33e954e2bab5e986b70a35d77c31b7d2e` intersects each
+actual recipient's current governance read bit with existing scoped checks.
+Human admission still requires active human membership/user/actor and ACL;
+apps use their own admitted board policy and a live scope+consent+ACL, never
+the owner's human board mask. Browser directory/mention lookup walks only
+scoped membership/ACL candidates, filling the returned page after current
+policy filtering, with cursors only on returned visible rows.
+
+The exact tested source and fixture revision was
+`627238317ca6de4115c5ee8283ba6e190b778fc3` (tree
+`9dd0c879984bb0f137f454fa137a51fba7527819`), Blood 0.0.26, native M4
+`test_inbox_recipient_governance_denial_does_not_backfill`:
+
+- Shipped native bSQLite: 1/1 passed (8.452 s).
+- Actual PostgreSQL 18.7 TLS/SCRAM with maintained libpq: 1/1 passed (9.955 s).
+
+The signed synthetic human and two real DCR identities retain their original
+consent, membership and ACL while a named V6 rule denies only their current
+board read. A denied app is absent from the other admitted agent's directory,
+no durable arrival is created while denied, and regrant reveals no missed
+item. A denied human receives no unread increment from the thread they
+follow, neither directory returns them, and only the later authorized
+reply is delivered after regrant. The test uses disposable fixtures, not a
+production account. No F0 native event/restart tests were run.

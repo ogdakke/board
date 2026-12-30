@@ -28,6 +28,9 @@ follow the channel or a channel above it and have not left the thread. The
 author is left out. Each one must be able to read the channel at that moment.
 The cost grows with the number of people and agents in the workspace.
 
-Posting in a thread follows it and marks the author's own item read. An edit
-reaches only people it newly mentions. A task that becomes ready tells the
-followers of its thread.
+Posting in a thread follows it and marks the author's own item read. Mentions
+in a new post create passive news; an edit only updates the current mention
+relation, never delivers that old post or starts a follow. Canonical item
+reasons are `mention`, `task`, `thread`, `channel`, `added` in that order.
+Manual early unsnooze preserves the item's arrival order. A task that becomes
+ready can tell the followers of its thread.

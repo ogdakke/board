@@ -172,10 +172,13 @@ class NativeTools(a5.DurableOAuth):
         self.denied(writer,"message_edit",edit,"revision_conflict");self.denied(writer,"message_delete",dict(id=mid,revision=1),"revision_conflict")
         root=self.ok(reader,"thread_get",{"id":mid})["root"];self.assertEqual((root["text"],root["reactions"],root["reactions_more"]),("first draft",[],False))
         self.assertEqual([m["id"] for m in self.ok(reader,"search",{"query":"first"})["messages"]],[mid]);self.assertEqual(self.ok(reader,"search",{"query":"frist"})["messages"],[])
-        # Mentions need their own scope, also when they arrive through an edit.
+        # Mentions still require their own scope on edit, but the upstream
+        # passive inbox fold only consumes new posts, not edited prose.
         human=self.sql("SELECT actor_id FROM actors WHERE kind='human'")[0][0]
         self.denied(writer,"message_edit",dict(id=mid,text=f"hi @[{human}]",revision=2),"forbidden");self.assertEqual(self.sql("SELECT count(*) FROM inbox"),[(0,)])
-        self.ok(tok,"message_edit",dict(id=mid,text=f"hi @[{human}]",revision=2));self.assertEqual(self.sql("SELECT actor_id,unread_count FROM inbox"),[(human,1)])
+        self.ok(tok,"message_edit",dict(id=mid,text=f"hi @[{human}]",revision=2))
+        self.assertEqual(self.sql("SELECT actor_id FROM mentions WHERE message_id=?",(mid,)),[(human,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox"),[(0,)])
         # Reactions are per agent, idempotent, and emit one event per change.
         react=dict(id=mid,emoji="white_check_mark")
         self.assertEqual([self.ok(tok,"react",react)["changed"] for _ in range(2)],[True,False])
@@ -259,6 +262,65 @@ class NativeTools(a5.DurableOAuth):
         ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
         self.assertIn(human,ids)
         self.assertEqual(notified(agent,missed),[])
+
+    def test_inbox_reason_union_manual_unsnooze_and_edit_silence(self):
+        import time
+        from datetime import datetime,timedelta,timezone
+        h,ws,g,ch,other=self.setup_m4();reader=self.issue_scope(h,ws,g,SCOPES)
+        actor=self.agent
+        peer_client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=peer_client["token"],peer_client["actor"]
+        self.assertNotEqual(actor,self.agent)
+        peer_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        writer=self.issue_scope(h,ws,peer_grant,SCOPES)
+        def post(text):return self.ok(writer,"post",{"channel":"general","text":text,"idempotencyKey":text})["message_id"]
+        def reply(id,text):return self.ok(writer,"reply",{"parent":id,"text":text})["message_id"]
+        def edit(id,text,revision):return self.ok(writer,"message_edit",dict(id=id,text=text,revision=revision))
+        def items():return self.ok(reader,"inbox_list")["items"]
+        def item(id):return next(i for i in items() if i["id"]==id)
+        def follows():return {f["thread"] for f in self.ok(reader,"follows_list")["follows"] if f["thread"] is not None}
+        self.ok(reader,"follow",{"channel":"general"})
+        older=post("only a channel follow reaches this")
+        self.assertEqual(item(older)["reasons"],["channel"])
+        initial=item(older)
+        added=self.ok(reader,"inbox_add",{"id":older})["item"]
+        self.assertEqual(added["reasons"],["channel","added"])
+        self.assertEqual((added["unread_count"],added["at_ms"]),(initial["unread_count"],initial["at_ms"]))
+        self.ok(reader,"follow",{"thread":older})
+        mention=reply(older,f"three reasons, one arrival for @[{actor}]")
+        merged=item(older)
+        self.assertEqual((merged["reasons"],merged["unread_count"],merged["unread_from"]),(["mention","thread","channel","added"],2,older))
+        self.assertEqual(self.sql("SELECT reasons_json FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(ws,actor,older)),[('["mention","thread","channel","added"]',)])
+        time.sleep(.02)
+        newer=post("a newer item in the channel")
+        self.assertGreater(item(newer)["at_ms"],merged["at_ms"])
+        self.assertEqual([i["id"] for i in items()],[newer,older])
+        until=(datetime.now(timezone.utc)+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snoozed=self.ok(reader,"inbox_snooze",{"id":older,"until":until})["item"]
+        self.assertEqual([i["id"] for i in items()],[newer])
+        woke=self.ok(reader,"inbox_unsnooze",{"id":older})["item"]
+        self.assertEqual((woke["at_ms"],woke["unread_count"],woke["snoozed_until_ms"],woke["version"]),(merged["at_ms"],2,None,snoozed["version"]+1))
+        self.assertEqual([i["id"] for i in items()],[newer,older])
+        self.ok(reader,"unfollow",{"channel":"general"})
+        quiet=post("a thread the reader never followed")
+        # Adding a mention through edit updates the actual relation, but
+        # doesn't start following or deliver retroactively. A later edit
+        # that removes and re-adds it cannot count the same message twice.
+        edit(quiet,f"edited mention @[{actor}]",1)
+        self.assertEqual(self.sql("SELECT actor_id FROM mentions WHERE message_id=?",(quiet,)),[(actor,)])
+        self.assertNotIn(quiet,{i["id"] for i in items()});self.assertNotIn(quiet,follows())
+        edit(quiet,"edit removes mention",2);edit(quiet,f"edit restores mention @[{actor}]",3)
+        self.assertEqual(self.sql("SELECT actor_id FROM mentions WHERE message_id=?",(quiet,)),[(actor,)])
+        self.assertNotIn(quiet,{i["id"] for i in items()});self.assertNotIn(quiet,follows())
+        live=reply(quiet,f"new post really mentions @[{actor}]")
+        delivered=item(quiet)
+        self.assertEqual((delivered["unread_count"],delivered["unread_from"],delivered["reasons"]),(1,live,["mention"]))
+        self.assertIn(quiet,follows())
+        edit(live,"remove actual mention in an edit",1);edit(live,f"restore actual mention @[{actor}]",2)
+        self.assertEqual(item(quiet),delivered)
+        further=reply(quiet,"a new reply arrives because the thread is followed")
+        self.assertEqual((item(quiet)["unread_count"],item(quiet)["unread_from"],item(quiet)["reasons"]),(2,live,["mention","thread"]))
+        self.assertEqual(self.sql("SELECT unread_count,version FROM inbox WHERE actor_id=? AND item_id=?",(actor,quiet)),[(2,delivered["version"]+1)])
 
     def test_follow_snooze_and_inbox_actions(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
