@@ -452,7 +452,10 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
         },
         TOKEN_ROUTE|REVOKE_ROUTE=>{
             request_origin(c,req)?
-            if req.query().len()!=0u64 {fail Error.InvalidRequest}
+            // DCR registers only public PKCE clients with auth method none.
+            // Authlib receives the form's client_id, never contradictory or
+            // duplicate HTTP client-auth credentials discarded by transport.
+            if req.query().len()!=0u64||!(header(req,"authorization") is .Missing) {fail Error.InvalidRequest}
             let raw=form_body(req,16384u64)?
             let response=try {
                 if req.route_id==TOKEN_ROUTE {board.auth.mcp.token_durable(c.installation,c.oauth,raw)?}

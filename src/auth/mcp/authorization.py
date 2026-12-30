@@ -395,9 +395,11 @@ def _params(raw: str, allowed: set[str], *, ignore_unknown=False) -> dict[str, s
     data = {}
     unknown = set()
     for key, value in items:
-        if ignore_unknown and key not in allowed and key != "client_secret":
+        if ignore_unknown and key not in allowed and key not in {"client_secret", "client_assertion", "client_assertion_type"}:
             # RFC 6749 section 3.1: ignore unrecognized parameters (for example
-            # OIDC prompt), but a repeated parameter is still an error.
+            # OIDC prompt), but a repeated parameter is still an error. RFC
+            # 7523 client assertions are recognized authentication fields, not
+            # harmless extensions; our registered client auth method is none.
             if key in unknown:
                 raise InvalidRequestError()
             unknown.add(key)
@@ -757,7 +759,9 @@ class McpAuthorization:
 
     def revoke(self, raw_form: str) -> Response:
         try:
-            p = _params(raw_form, REVOKE_FIELDS)
+            # RFC 7009 revocation inherits OAuth extension-parameter handling.
+            # Public-client secret assertions and duplicate fields remain invalid.
+            p = _params(raw_form, REVOKE_FIELDS, ignore_unknown=True)
             if not {"client_id", "token"} <= p.keys() or not ID.fullmatch(p["client_id"]):
                 raise InvalidRequestError()
             with self._transaction() as tx:

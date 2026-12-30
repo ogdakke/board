@@ -78,6 +78,7 @@ pub enum Auth {
 pub enum Invocation {
     Result { value: std.json.Value },
     Failure { reason: board.mcp.protocol.HandlerFailure },
+    InsufficientScope { required_scope: str },
     Stream { producer_ref: str },
 }
 pub enum StreamItem {
@@ -647,6 +648,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
                     .Reply(reply_decision(c,origin,result))
                 },
                 .Failure { reason } => .Reply(reply_decision(c,origin,board.mcp.protocol.handler_failure(request,reason))),
+                .InsufficientScope { required_scope } => .Reply(challenge(c,origin,403u16,"insufficient_scope",required_scope)),
                 .Stream { producer_ref } => {
                     if request.method != "events/stream" || producer_ref.is_empty() || producer_ref.len() > 256u64 {
                         Backend.close(producer_ref)
