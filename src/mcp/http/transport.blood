@@ -585,18 +585,32 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
     let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
     if !bounded_nesting(raw) { return .Reply(parse_failure(c,origin)) }
-    let parsed = board.mcp.protocol.decode(raw)
+    // Only the explicit legacy HTTP version or an initial initialize
+    // without version/header metadata selects legacy framing. No fallback
+    // from a rejected modern request; contradictory eras are rejected.
+    let version = headers(req,"mcp-protocol-version")
+    let envelope = std.json.decode<std.json.Value>(raw) ?? .Null
+    let indic = field(field(envelope,"params") ?? .Null,"_meta") ?? .Null
+    let modern_markers = !(headers(req,"mcp-method") is .Missing) || !(headers(req,"mcp-name") is .Missing) ||
+        field(indic,"io.modelcontextprotocol/protocolVersion").is_some() ||
+        field(indic,"io.modelcontextprotocol/clientCapabilities").is_some() ||
+        field(indic,"io.modelcontextprotocol/clientInfo").is_some()
+    let bare_initialize = version is .Missing && member(envelope,"method")==.Some("initialize")
+    let legacy = !modern_markers && (bare_initialize || value(version)==.Some(board.mcp.protocol.LEGACY_HTTP_VERSION))
+    if legacy && custom_headers(req) { return .Reply(plain_status(400u16,origin)) }
+    let parsed = if legacy { board.mcp.protocol.decode_legacy_http(raw,bare_initialize) } else { board.mcp.protocol.decode(raw,true) }
     match parsed {
         .Call { request } => {
-            if !mirror(req,raw) { return .Reply(mismatch(c,origin,.Some(request.id.clone()))) }
+            if !legacy && !mirror(req,raw) { return .Reply(mismatch(c,origin,.Some(request.id.clone()))) }
         },
         .Reject { error } => {
             // Unsupported version still must mirror the exact supplied version.
             if error.code == -32022 && !mirror(req,raw) { return .Reply(mismatch(c,origin,error.id)) }
             return .Reply(reply_decision(c,origin,.Reply { body:board.mcp.protocol.encode_error(error), http_status:error.http_status }))
         },
-        // Modern HTTP defines no client-to-server notifications. In particular
-        // notifications/cancelled can never cancel another HTTP connection.
+        // Only valid legacy notifications are accepted (no body); they never
+        // dispatch and do not cancel another HTTP connection. Revalidate below.
+        .Ignore => { if !legacy { return .Reply(plain_status(400u16,origin)) } },
         _ => return .Reply(plain_status(400u16,origin)),
     }
     let fresh = Backend.revalidate(principal,c.resource(),deadline)
@@ -606,8 +620,9 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
     }
     if !same_principal(principal,verified) { return .Reply(challenge(c,origin,401u16,"invalid_token")) }
     if std.sys.Clock.now() >= deadline { return .Reply(plain_status(408u16,origin)) }
+    if legacy && parsed is .Ignore { return .Reply(plain_status(202u16,origin)) }
     let reg = Backend.registry() ?? return .Reply(plain_status(503u16,origin))
-    let decision = board.mcp.protocol.route(parsed,reg,verified.access,active_ids(s,verified.access.principal_key))
+    let decision = board.mcp.protocol.route(parsed,reg,verified.access,active_ids(s,verified.access.principal_key),true)
     match decision {
         .Invoke { request,method } => {
             if request.method == "events/stream" && !stream_room(s,c,verified.access.principal_key) {
