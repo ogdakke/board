@@ -100,16 +100,15 @@ pub fn due_schedules(s:Scope,limit:i64)->Vec<DueSchedule> needs {sql.Db} fails {
 // authority, which the domain consumes per returned row. No unseen
 // reader's rows enter a blind-only result.
 pub fn human_scheduled_posts(s:Scope,user_id:str,actor_id:str,channel_id:str,root_id:str,include_all:bool,limit:i64)->Vec<ScheduledPost> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
-    let ws=workspace(s)
-    select<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p JOIN channels c ON c.workspace_id=p.workspace_id AND c.channel_id=p.channel_id LEFT JOIN channel_access a ON a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id WHERE p.workspace_id=$ws AND (p.next_ms IS NOT NULL OR ${db_bool(include_all)}=${db_bool(true)}) AND ($channel_id='' OR p.channel_id=$channel_id) AND ($root_id='' OR p.root_id=$root_id) AND (c.visibility='workspace' OR a.actor_id IS NOT NULL) AND (p.channel_id IN (${board_human_read_channels(s,user_id)}) OR (p.creator_actor_id=$actor_id AND p.blind=${db_bool(true)} AND p.channel_id IN (${board_channels_for(s,"user",user_id,2i64)}))) ORDER BY p.created_ms,p.schedule_id LIMIT $limit")?
+    // Existing fixture port delegates to the same candidate implementation.
+    human_schedule_page(s,user_id,actor_id,true,true,ScheduleFilter{channel_id:channel_id.clone(),root_id:root_id.clone(),by:"",by_actor_only:false,include_all,after_ms:-1i64,after_id:"",limit})?
 }
 // Internal page key, never a transport cursor. Role/scope booleans come from
 // the revalidated caller, actual board rules, grant masks and private ACLs
 // are applied before LIMIT. No hidden or disallowed own schedule can consume
 // a page position. Each returned row is checked again by the domain permit.
 pub struct ScheduleFilter {pub channel_id:str,pub root_id:str,pub by:str,pub by_actor_only:bool,pub include_all:bool,pub after_ms:i64,pub after_id:str,pub limit:i64}
-priv fn schedule_filter(s:Scope,f:ScheduleFilter)->sql.Query {
+priv fn schedule_filter(s:Scope,f:ScheduleFilter)->sql.Query needs {sql.Db} {
     let ws=workspace(s)
     sql"p.workspace_id=$ws AND (p.next_ms IS NOT NULL OR ${db_bool(f.include_all)}=${db_bool(true)}) AND (${f.channel_id}='' OR p.channel_id=${f.channel_id}) AND (${f.root_id}='' OR p.root_id=${f.root_id}) AND (${f.by}='' OR p.creator_actor_id=${f.by} OR (${db_bool(f.by_actor_only)}=${db_bool(false)} AND EXISTS(SELECT 1 FROM actors x WHERE x.actor_id=p.creator_actor_id AND lower(x.handle)=lower(${f.by})))) AND (p.created_ms>${f.after_ms} OR (p.created_ms=${f.after_ms} AND p.schedule_id>${f.after_id}))"
 }

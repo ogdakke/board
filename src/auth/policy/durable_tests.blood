@@ -6,27 +6,27 @@ namespace board.auth.policy
 // identity/expiry/revocation is independently tested on both real DBs.
 priv fn durable_case(kind:PrincipalKind,role:str,board_bits:i64,grant_bits:i64,scopes:Vec<str>,vis:i64,verb:DurableVerb)->bool {
     let ws="test-workspace";let actor="test-actor";let uid="test-user"
-    let owner:Option<str>=if kind==PrincipalKind.Service {.None} else {.Some(uid)}
-    let grant:Option<Grant>=if kind==PrincipalKind.Human {.None} else {.Some(Grant{id:"test-grant",actor_id:actor,workspace_id:ws,owner_user_id:owner.clone(),service_actor_id:if kind==PrincipalKind.Service {.Some(actor)} else {.None},scopes:["board:read","actor:read","message:write","interaction:write"],can:[CanLine{pattern:"*",anchor_id:.None,permissions:can_expand(grant_bits),level:3i64}],expires_at:1000i64,revoked:false})}
+    let owner:Option<str>=if kind==PrincipalKind.Service {.None} else { .Some(uid.clone())}
+    let grant:Option<Grant>=if kind==PrincipalKind.Human {.None} else {.Some(Grant{id:"test-grant",actor_id:actor.clone(),workspace_id:ws.clone(),owner_user_id:owner.clone(),service_actor_id:if kind==PrincipalKind.Service { .Some(actor.clone())} else {.None},scopes:["board:read","actor:read","message:write","interaction:write"],can:[CanLine{pattern:"*",anchor_id:.None,permissions:can_expand(grant_bits),level:3i64}],expires_at:1000i64,revoked:false})}
     let gid:Option<str>=if kind==PrincipalKind.Human {.None} else {.Some("test-grant")}
-    let human_uid:Option<str>=if kind==PrincipalKind.Human {.Some(uid)} else {.None}
-    let on_behalf:Option<str>=if kind==PrincipalKind.Agent {.Some(uid)} else {.None}
+    let human_uid:Option<str>=if kind==PrincipalKind.Human { .Some(uid.clone())} else {.None}
+    let on_behalf:Option<str>=if kind==PrincipalKind.Agent { .Some(uid.clone())} else {.None}
     let cred_kind=if kind==PrincipalKind.Human {CredentialKind.BrowserSession} else {CredentialKind.BoardAccess}
     let transport=if kind==PrincipalKind.Human {Transport.Browser} else {Transport.McpHttp}
-    let principal=Principal{actor_id:actor,kind,user_id:human_uid,on_behalf_of_user_id:on_behalf,grant_id:gid,credential_id:"credential",credential_kind:cred_kind,audience:"test-audience",scopes:scopes.clone(),expires_at:1000i64}
-    let user:Option<User>=if kind==PrincipalKind.Service {.None} else {.Some(User{id:uid,active:true})}
-    let membership:Option<Membership>=if kind==PrincipalKind.Service {.None} else {.Some(Membership{id:"member",user_id:uid,workspace_id:ws,role,active:true})}
-    let service:Option<ServiceIdentity>=if kind==PrincipalKind.Service {.Some(ServiceIdentity{actor_id:actor,workspace_id:ws,role,active:true})} else {.None}
-    let access=BoardAccess{workspace_id:ws,admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:can_expand(board_bits),level:3i64}]}
-    let c=AuthContext{available:true,transaction_id:"test-transaction",request_id:"test-request",now:10i64,expected_audience:"test-audience",transport,principal:.Some(principal),credential:.Some(Credential{id:"credential",actor_id:actor,kind:cred_kind,audience:"test-audience",scopes:scopes.clone(),expires_at:1000i64,revoked:false}),user,membership,service,grant:grant.clone(),board_access:access.clone(),allow_workspace_create:false}
-    let ch=Channel{workspace_id:ws,id:"channel",path:"sample",visibility:if vis==0i64 {"workspace"} else {"restricted"},explicit_users:if vis==1i64 {[uid]} else {[]},explicit_services:if vis==1i64 {[actor]} else {[]}}
-    let t=Target{workspace_id:.Some(ws),resolved_workspace_id:.Some(ws),channel_id:.Some(ch.id.clone()),channel:.Some(ch.clone()),object_id:.Some("root"),exists:true,visible:true,owner_actor_id:.Some(actor),owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,session_credential_id:.None,delegation_request:.None,current_grant:.None}
+    let principal=Principal{actor_id:actor.clone(),kind,user_id:human_uid,on_behalf_of_user_id:on_behalf,grant_id:gid,credential_id:"credential",credential_kind:cred_kind,audience:"test-audience",scopes:scopes.clone(),expires_at:1000i64}
+    let user:Option<User>=if kind==PrincipalKind.Service {.None} else {.Some(User{id:uid.clone(),active:true})}
+    let membership:Option<Membership>=if kind==PrincipalKind.Service {.None} else {.Some(Membership{id:"member",user_id:uid.clone(),workspace_id:ws.clone(),role:role.clone(),active:true})}
+    let service:Option<ServiceIdentity>=if kind==PrincipalKind.Service {.Some(ServiceIdentity{actor_id:actor.clone(),workspace_id:ws.clone(),role:role.clone(),active:true})} else {.None}
+    let access=BoardAccess{workspace_id:ws.clone(),admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:can_expand(board_bits),level:3i64}]}
+    let c=AuthContext{available:true,transaction_id:"test-transaction",request_id:"test-request",now:10i64,expected_audience:"test-audience",transport,principal:.Some(principal),credential:.Some(Credential{id:"credential",actor_id:actor.clone(),kind:cred_kind,audience:"test-audience",scopes:scopes.clone(),expires_at:1000i64,revoked:false}),user,membership,service,grant:grant.clone(),board_access:access.clone(),allow_workspace_create:false}
+    let ch=Channel{workspace_id:ws.clone(),id:"channel",path:"sample",visibility:if vis==0i64 {"workspace"} else {"restricted"},explicit_users:if vis==1i64 {[uid.clone()]} else {[]},explicit_services:if vis==1i64 {[actor.clone()]} else {[]}}
+    let t=Target{workspace_id: .Some(ws.clone()),resolved_workspace_id: .Some(ws.clone()),channel_id:.Some(ch.id.clone()),channel:.Some(ch.clone()),object_id:.Some("root"),exists:true,visible:true,owner_actor_id: .Some(actor.clone()),owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,session_credential_id:.None,delegation_request:.None,current_grant:.None}
     let op=match verb {
-        .Read=>"channel.read",.Post=>"message.create",.Reply=>{t.references.push(ScopedReference{object_id:"root",exists:true,visible:true,workspace_id:ws,channel_id:.Some(ch.id.clone()),channel:.Some(ch.clone())});"message.reply"},
+        .Read=>"channel.read",.Post=>"message.create",.Reply=>{t.references.push(ScopedReference{object_id:"root",exists:true,visible:true,workspace_id:ws.clone(),channel_id:.Some(ch.id.clone()),channel:.Some(ch.clone())});"message.reply"},
         .Mention=>"mention.write",.Discover=>if kind==PrincipalKind.Human {"actor.list"} else {"actor.discover"},.Label(label)=>{t.label_kind=.Some(label);"label.write"},
     }
     let expected=authorize(c,op,t) is .Allowed(_)
-    let durable=DurableChannelFacts{workspace_id:ws,actor_id:actor,kind,user_id:owner,role,captured_scopes:scopes.clone(),grant,board_access:access}
+    let durable=DurableChannelFacts{workspace_id:ws.clone(),actor_id:actor.clone(),kind,user_id:owner,role:role.clone(),captured_scopes:scopes.clone(),grant,board_access:access}
     durable_channel_allowed(durable,ch,verb)==expected
 }
 test "durable channel rights equal ordinary valid-context rights across roles and masks" {
@@ -37,7 +37,8 @@ test "durable channel rights equal ordinary valid-context rights across roles an
             for board in [0i64,1i64,2i64,3i64,4i64,8i64,32i64] {
                 for grant in [0i64,1i64,2i64,3i64,4i64,8i64,32i64] {
                     if kind==PrincipalKind.Human&&grant!=32i64 {continue}
-                    for scopes in [["board:read"],["message:write"],["interaction:write"],["board:read","actor:read","message:write","interaction:write"]] {
+                    let sets:Vec<Vec<str>>=[["board:read"],["message:write"],["interaction:write"],["board:read","actor:read","message:write","interaction:write"]]
+                    for scopes in sets {
                         for vis in [0i64,1i64,2i64] {
                             for verb in [DurableVerb.Read,DurableVerb.Post,DurableVerb.Reply,DurableVerb.Mention,DurableVerb.Discover,DurableVerb.Label(LabelKind.Ordinary),DurableVerb.Label(LabelKind.AuthorOnly),DurableVerb.Label(LabelKind.SystemOwned)] {
                                 assert durable_case(kind,role,board,grant,scopes,vis,verb)

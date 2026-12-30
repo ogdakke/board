@@ -24,7 +24,7 @@ pub struct WatchMatchView {pub id:str,pub watcher:str,pub thread:str,pub lease:s
 // One bounded transaction, no sleep or worker. Future long-poll transport
 // may retry outside transactions for <=25s and revalidate each time.
 @derive(std.Json)
-pub struct WatchPull {pub matches:Vec<WatchMatchView>,pub stepped:bool}
+pub struct WatchPull {pub matches:Vec<WatchMatchView>}
 priv fn watch_request_error(e:board.watchers.Error)->WatchError {
     match e {
         .NoWakeByPath=>.NoWakeByPath,.NoWakeByUrl=>.NoWakeByUrl,.NoSync=>.NoSync,
@@ -178,13 +178,14 @@ pub fn pull_watchers_once(who:board.events.delivery.Access,rid:str,ws:str,limit:
                     .Failed=>{if !board.db.sqlite.update_watch_match(s,row,.None,.Some("failed"))? {fail WatchError.Unavailable}},
                     .Leased(next)=>{
                         let .Some(shown)=event else {fail WatchError.Unavailable}
+                        let attempts=next.attempts
                         if !board.db.sqlite.update_watch_match(s,row,.Some(next),.None)? {fail WatchError.Unavailable}
-                        matches.push(WatchMatchView{id:row.match_id.clone(),watcher:row.watcher_id.clone(),thread:row.thread_id.clone(),lease:proof.clone(),attempt:next.attempts,event:shown})
+                        matches.push(WatchMatchView{id:row.match_id.clone(),watcher:row.watcher_id.clone(),thread:row.thread_id.clone(),lease:proof.clone(),attempt:attempts,event:shown})
                     },
                 }
             }
         }
-        WatchPull{matches,stepped:processed>0i64}
+        WatchPull{matches}
     })?
 }
 pub fn ack_watcher(who:board.events.delivery.Access,rid:str,ws:str,id:str,proof:str,error:Option<str>,skip:bool,narrowed:bool)->bool needs {sql.Db,board.auth.trust.Native} fails {WatchError,ScheduleError,Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
@@ -195,7 +196,8 @@ pub fn ack_watcher(who:board.events.delivery.Access,rid:str,ws:str,id:str,proof:
         let ctx=schedule_ctx(s,who,rid)?;let b=watch_binding(s,ctx,narrowed)?
         try {let _=exact_registration(s,b)?} catch {WatchError.NoRegistration=>fail WatchError.NoMatch,_=>?}
         let .Some(row)=board.db.sqlite.watch_match(s,b.actor_id,id)? else {fail WatchError.NoMatch}
-        let result=try {board.watchers.ack(.Some(board.db.sqlite.watch_pending(row)?),board.db.sqlite.clock_ms(s),digest,error,skip)?} catch {e=>fail watch_request_error(e)}
+        let pending=board.db.sqlite.watch_pending(row)?
+        let result=try {board.watchers.ack(.Some(pending),board.db.sqlite.clock_ms(s),digest,error,skip)?} catch {e=>fail watch_request_error(e)}
         match result {
             .Gone=>fail WatchError.NoMatch,.Stale=>fail WatchError.StaleLease,
             .Done=>{if !board.db.sqlite.update_watch_match(s,row,.None,.Some(if skip {"skipped"} else {"acked"}))? {fail WatchError.Unavailable}},

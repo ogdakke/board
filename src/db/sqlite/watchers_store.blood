@@ -86,6 +86,16 @@ pub fn enqueue_watch_match(s:Scope,actor:str,watcher:str,hash:str,match_id:str,e
     // A real source event must still be in the same committed scope. The
     // producer may not invent sequence IDs or attach a foreign event body.
     if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM events WHERE workspace_id=$ws AND seq=$seq AND event_id=$event_id AND channel_id=${m.channel_id} AND subject_id=$message_id AND subject_type IN ('message','task')")?!=1i64 {fail Error.InvalidInput}
+    // A typed event's declared kind must be the actual source event kind
+    // before retention can prune its public log row. Older storage-only
+    // probes may use an opaque JSON body; the management decoder will skip
+    // those, never disclose them as a recognized event.
+    let payload=try {std.json.decode<std.json.Value>(event_json)?} catch {_=>fail Error.InvalidInput}
+    let kind=try {payload.get("kind")?} catch {_=>std.json.Value.Null}
+    if !(kind is std.json.Value.Null) {
+        let .Some(k)=kind.as_str() else {fail Error.InvalidInput}
+        if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM events WHERE workspace_id=$ws AND seq=$seq AND event_id=$event_id AND kind=$k")?!=1i64 {fail Error.InvalidInput}
+    }
     let .Some(reg)=watch_registration(s,actor)? else {return false}
     if reg.registration_hash!=hash||reg.activated_seq>=seq {return false}
     if scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM watch_specs WHERE workspace_id=$ws AND registrant_actor_id=$actor AND watcher_id=$watcher")?!=1i64 {return false}

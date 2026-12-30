@@ -433,13 +433,30 @@ class HttpOAuth(unittest.TestCase):
         other=pull(1)[0];self.assertEqual(other["id"],"match-other")
         self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"],narrowed=True)["error"],"WATCH_FORBIDDEN")
         self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=secrets.token_urlsafe(32))["error"],"STALE_LEASE")
-        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"]))["changed"])
-        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"])["error"],"NO_MATCH")
-        second_match=pull()[0];self.assertEqual(second_match["id"],"match-second")
-        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=second_match["id"],proof=second_match["lease"],skip=True))["changed"])
-        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=other["id"],proof=other["lease"]))["changed"])
+        sentinel="synthetic acknowledgment secret-like text must not be logged"
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"],ack_error=sentinel))["changed"])
+        self.assertNotIn(sentinel,self.last_stderr)
+        self.assertEqual(self.sql("SELECT attempts,lease_digest,retry_at_ms IS NOT NULL FROM watch_matches WHERE match_id='match-first'"),[(1,None,True)])
+        self.sql("UPDATE watch_matches SET retry_at_ms=9007199254740000 WHERE match_id='match-first'")
+        self.assertEqual(pull(),[])  # retrying lane blocks its younger item
+        # Simulate the passage of time in disposable queue storage only; no
+        # event delivery worker, clock loop, subscription, or restart runs.
+        self.sql("UPDATE watch_matches SET retry_at_ms=0 WHERE match_id='match-first'")
+        retry=pull()[0];self.assertEqual((retry["id"],retry["attempt"]),(a["id"],1));self.assertNotEqual(retry["lease"],a["lease"])
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=a["lease"])["error"],"STALE_LEASE")
+        self.sql("UPDATE watch_matches SET lease_until_ms=0 WHERE match_id='match-first'")
+        replaced=pull()[0];self.assertEqual((replaced["id"],replaced["attempt"]),(a["id"],2))
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=retry["lease"])["error"],"STALE_LEASE")
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=a["id"],proof=replaced["lease"]))["changed"])
+        self.assertEqual(self.admin("watch_manage_ack",channel=a["id"],proof=replaced["lease"])["error"],"NO_MATCH")
+        # Lose current private-channel read after a match was queued. The
+        # next item is scrubbed, not returned; another already-held lease can
+        # still be explicitly acknowledged by this exact registrant.
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,self.channel))
         self.assertEqual(pull(),[])
-        self.assertEqual(self.sql("SELECT terminal_reason,event_view_json FROM watch_matches WHERE match_id='match-bad'"),[("skipped",None)])
+        self.assertTrue(self.ok(self.admin("watch_manage_ack",channel=other["id"],proof=other["lease"],skip=True))["changed"])
+        self.assertEqual(pull(),[])
+        self.assertEqual(self.sql("SELECT match_id,terminal_reason,event_view_json FROM watch_matches WHERE match_id IN ('match-bad','match-second') ORDER BY match_id"),[("match-bad","skipped",None),("match-second","skipped",None)])
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
