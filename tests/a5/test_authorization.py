@@ -247,6 +247,15 @@ class TestWire(unittest.TestCase):
         self.store.execute("UPDATE clock SET now=?",(NOW,));self.store.execute("UPDATE grants SET active=0 WHERE id=?",(GRANT_ID,));self.bad(self.exchange(c),"invalid_grant")
     def test_revoke_owned_credential_and_cross_client_nonoracle(self):
         c,t=self.issue_token();self.assertEqual(self.asrv.revoke(urlencode({"client_id":OTHER,"token":t})).status,200);self.assertIsNotNone(self.auth(t).principal);self.assertEqual(self.asrv.revoke(urlencode({"client_id":CLIENT,"token":t,"token_type_hint":"access_token"})).status,200);self.assertEqual(self.auth(t).error.status,401);self.assertEqual(self.asrv.revoke(urlencode({"client_id":CLIENT,"token":t})).status,200)
+    def test_revoke_extension_parameters_and_reject_client_secret(self):
+        _,token=self.issue_token();base={"client_id":CLIENT,"token":token}
+        for key in ("client_secret", "client_assertion", "client_assertion_type"):
+            self.bad(self.asrv.revoke(urlencode(dict(base,**{key:"invalid"}))),"invalid_request")
+            self.bad(self.refresh(self.last_refresh,**{key:"invalid"}),"invalid_request")
+        self.bad(self.asrv.revoke(urlencode(dict(base,extension="x"))+"&extension=y"),"invalid_request")
+        self.assertIsNotNone(self.auth(token).principal)
+        self.assertEqual(self.asrv.revoke(urlencode(dict(base,extension="ignored"))).status,200)
+        self.assertEqual(self.auth(token).error.status,401)
     def test_replay_race_single_token_and_revoke_winner(self):
         c=self.issue_code();barrier=threading.Barrier(2)
         def exchange():barrier.wait();return self.exchange(c)

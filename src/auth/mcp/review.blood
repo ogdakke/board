@@ -106,14 +106,15 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
 // the private A4 proof again in its own transaction.
 pub struct TransportSession {
     pub proof:board.auth.agents.VerifiedAccess,pub credential_ref:str,
-    pub workspace_id:str,pub actor_id:str,pub scopes:Vec<str>,
+    pub workspace_id:str,pub actor_id:str,pub scopes:Vec<str>,pub client_scopes:Vec<str>,
 }
 priv fn reference_session(g:board.db.sqlite.GlobalScope,config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(row)=board.db.sqlite.oauth_access_ref(g,id)? else {fail Error.InvalidInput}
     let .Some(client)=board.db.sqlite.oauth_client(g,row.client_id)? else {fail Error.InvalidInput}
     let now=board.db.sqlite.global_now(g)
     let scopes=string_list(row.scopes_json)?
-    if row.credential_id!=id||row.audience!="${config.origin}/mcp"||row.issuer!=config.origin||row.revoked_ms is .Some(_)||row.issued_at>now/1000i64||row.expires_ms<=now||!client.active||client.actor_id!=row.actor_id||!subset(scopes,string_list(client.scopes_json)?) {fail Error.InvalidInput}
+    let client_scopes=string_list(client.scopes_json)?
+    if row.credential_id!=id||row.audience!="${config.origin}/mcp"||row.issuer!=config.origin||row.revoked_ms is .Some(_)||row.issued_at>now/1000i64||row.expires_ms<=now||!client.active||client.actor_id!=row.actor_id||!subset(scopes,client_scopes) {fail Error.InvalidInput}
     let .Some(grant)=get_live(g,row.workspace_id,row.grant_id)? else {fail Error.InvalidInput}
     if grant.actor_id!=row.actor_id||grant.kind!=row.kind||grant.on_behalf_of_user_id!=row.on_behalf_of_user_id||!subset(scopes,grant.scopes) {fail Error.InvalidInput}
     let proof=try {
@@ -121,7 +122,7 @@ priv fn reference_session(g:board.db.sqlite.GlobalScope,config:Config,id:str,rid
             board.auth.agents.verify_mcp_digest(s,row.digest,row.credential_id,row.audience,rid)?
         })?
     } catch {board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.AuthRequired=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
-    TransportSession{proof,credential_ref:id.clone(),workspace_id:row.workspace_id.clone(),actor_id:row.actor_id.clone(),scopes}
+    TransportSession{proof,credential_ref:id.clone(),workspace_id:row.workspace_id.clone(),actor_id:row.actor_id.clone(),scopes,client_scopes}
 }
 pub fn transport_reference(config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> TransportSession {reference_session(g,config,id,rid)?})?

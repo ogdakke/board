@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_scope_step_up_challenges","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -76,6 +76,13 @@ class NativeMcp(m4.NativeTools):
             schema={"server/discover":"DiscoverResultResponse","tools/list":"ListToolsResultResponse","tools/call":"CallToolResultResponse"}.get(method)
             if schema:self.wire.append((schema,wire,params.get("name")))
         return wire
+    def challenge(self,token,name,args,scopes):
+        st,h,body=self.request(token,"tools/call",dict(name="board_"+name,arguments=args))
+        self.assertEqual(st,403,(st,h,body))
+        self.assertEqual(body,b"")
+        self.assertEqual(h["www-authenticate"],f'Bearer resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="{scopes}"')
+        self.assertIn("no-store",h["cache-control"])
+        return h["www-authenticate"]
     def setup_live(self):
         h,ws,g,ch,other=self.setup_m4()
         self.tokens=[]
@@ -89,10 +96,10 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual({t["name"] for t in tools["tools"]},{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
-        self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
+        self.assertEqual({t["name"] for t in tools["tools"]},{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get","board_schemas_list","board_schema_get"})
+        self.challenge(read,"post",{"channel":"general","text":"read token"},"message:write")
         full=self.issue_scope(h,ws,g,SCOPES)
-        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),41) # same catalog as tests/m4, which has no file storage either
+        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),43) # same catalog as tests/m4, which has no file storage either
         self.denied(full,"post",{"channel":"hidden","text":"no access"},"not_found")
         self.assertEqual(self.ok(full,"workspace_get")["workspace"]["id"],ws)
         self.assertEqual([x["path"] for x in self.ok(full,"channels_list")["channels"]],["general"])
@@ -111,10 +118,10 @@ class NativeMcp(m4.NativeTools):
         tools=self.rpc(writer,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"]),("private",0))
         self.assertEqual({t["name"] for t in tools["tools"]},{"board_post","board_reply","board_message_edit","board_message_delete"})
-        self.denied(writer,"workspace_get",{},"forbidden")
+        self.challenge(writer,"workspace_get",{},"board:read")
         self.denied(writer,"post",{"channel":"hidden","text":"not allowed"},"not_found")
         created=self.ok(writer,"post",{"channel":"general","text":"write only","idempotencyKey":"write-only"})
-        self.denied(writer,"thread_get",{"id":created["message_id"]},"forbidden")
+        self.challenge(writer,"thread_get",{"id":created["message_id"]},"board:read")
         reader=self.issue_scope(h,ws,g,["task:read"])
         self.assertEqual(self.rpc(reader,"server/discover")["result"]["capabilities"],{"tools":{}})
         self.assertEqual({t["name"] for t in self.rpc(reader,"tools/list")["result"]["tools"]},{"board_tasks_list","board_task_get"})
@@ -122,8 +129,8 @@ class NativeMcp(m4.NativeTools):
         other=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
         self.assertEqual(self.ok(reader,"task_get",{"id":task})["task"]["id"],task)
         self.denied(reader,"task_get",{"id":other},"not_found")
-        self.denied(reader,"post",{"channel":"general","text":"read only"},"forbidden")
-        self.denied(reader,"workspace_get",{},"forbidden")
+        self.challenge(reader,"post",{"channel":"general","text":"read only"},"message:write")
+        self.challenge(reader,"workspace_get",{},"board:read")
         self.assertEqual(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=writer)))["status"],200)
         self.assertEqual(self.request(writer,"tools/list")[0],401)
     def test_exact_domain_scope_checks(self):
@@ -134,13 +141,13 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual([x["id"] for x in self.ok(reader,"tasks_list")["tasks"]],[own])
         self.assertEqual([x["id"] for x in self.ok(reader,"tasks_list",{"channel":"general"})["tasks"]],[own])
         self.denied(reader,"tasks_list",{"channel":"hidden"},"not_found")
-        self.denied(reader,"thread_get",{"id":own},"forbidden")
+        self.challenge(reader,"thread_get",{"id":own},"board:read")
         directory=self.issue_scope(h,ws,g,["actor:read"])
         names={x["name"] for x in self.rpc(directory,"tools/list")["result"]["tools"]}
         self.assertEqual(names,{"board_actors_list"})
         self.assertEqual({x["kind"] for x in self.ok(directory,"actors_list",{"channel":"general"})["actors"]},{"human","agent"})
         self.denied(directory,"actors_list",{"channel":"hidden"},"not_found")
-        self.denied(directory,"workspace_get",{},"forbidden")
+        self.challenge(directory,"workspace_get",{},"board:read")
         follower=self.issue_scope(h,ws,g,["inbox:read","inbox:write"])
         self.assertTrue(self.ok(follower,"follow",{"channel":"general"})["changed"])
         self.assertTrue(self.ok(follower,"follow",{"thread":own})["changed"])
@@ -148,7 +155,35 @@ class NativeMcp(m4.NativeTools):
         self.denied(follower,"follow",{"thread":other},"not_found")
         follows={(f["kind"],f["channel"],f["thread"]) for f in self.ok(follower,"follows_list")["follows"]}
         self.assertEqual(follows,{("channel","general",None),("thread","general",own)})
-        self.denied(follower,"thread_get",{"id":own},"forbidden")
+        self.challenge(follower,"thread_get",{"id":own},"board:read")
+    def test_scope_step_up_challenges(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        read=self.issue_scope(h,ws,g,["board:read"])
+        # Never inspect a hidden/missing target to decide the transport scope.
+        values={self.challenge(read,"post",{"channel":path,"text":"scope check"},"message:write") for path in ("general","hidden","missing")}
+        self.assertEqual(len(values),1)
+        self.challenge(read,"task_create",{"channel":"general","text":"new task","idempotencyKey":"scope-task"},"task:manage task:read message:write")
+        self.challenge(read,"inbox_mark",{"id":"unknown"},"inbox:write inbox:read")
+        self.challenge(read,"post",{"channel":"general","text":"Hello @[unknown]","labels":{"test":"scope"}},"message:write interaction:write actor:read")
+        self.challenge(read,"task_create_many",{"channel":"general","idempotencyKey":"scope-batch","tasks":[{"text":"one"},{"text":"Hello @unknown","labels":{"test":"scope"}}]},"task:manage task:read message:write interaction:write actor:read")
+        # Invalid RPC parameters are not an OAuth challenge. A known tool
+        # outside this runtime's configured file provider remains unavailable.
+        st,hdr,wire=self.request(read,"tools/call",dict(name="board_post",arguments={"channel":"general"}));self.assertEqual(wire["error"]["code"],-32602);self.assertNotIn("www-authenticate",hdr)
+        self.denied(read,"attachment_upload",{"channel":"general","name":"test.txt","data":"eA=="},"forbidden")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
+        # Actual new OAuth code and affirmative consent, same registered app.
+        upgraded=self.issue_scope(h,ws,g,["board:read","message:write"])
+        self.assertTrue(self.ok(upgraded,"post",{"channel":"general","text":"`@literal` is code","idempotencyKey":"step-up-post"})["message_id"])
+        self.denied(upgraded,"post",{"channel":"hidden","text":"still hidden"},"not_found")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(1,)])
+        # A narrow DCR client must not receive impossible same-client scope
+        # upgrades. Its registered ceiling is not silently raised by the MCP.
+        narrow=self.assert_ok(self.call("fixture_dcr",cursor_key=m4.CURSOR,redirect=a5.REDIRECT,scopes=["board:read"]))
+        self.client,self.agent=narrow["token"],narrow["actor"]
+        grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=["board:read"],channels=[ch]))["grant_id"]
+        narrow_token=self.issue_scope(h,ws,grant,["board:read"])
+        self.denied(narrow_token,"post",{"channel":"general","text":"no registered scope"},"forbidden")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(1,)])
     def test_inbox_explicit_actions_and_scope(self):
         h,ws,g,ch,hidden=self.setup_live()
         writer=self.issue_scope(h,ws,g,SCOPES)
