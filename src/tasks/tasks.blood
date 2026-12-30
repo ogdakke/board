@@ -377,7 +377,7 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
         match which {
             .New{channel,text}=>{
                 validate_text(text)?
-                let ch=board.workspaces.authorize_channel(scope,p,request_id,channel,"task.create")?
+                let ch=board.workspaces.authorize_or_create_channel(scope,p,request_id,board.auth.trust.new_token()?,channel,"task.create")?
                 let _=board.workspaces.consume(ctx,"message.create",board.workspaces.channel_target(scope,ctx,ch.channel)?)?
                 let .Proceed(plan)=board.events.log.begin_message(scope,.Created,id,idem,ch.actor.actor_id)? else {fail Error.Corrupt}
                 let prepared=board.interactions.prepare_mentions(text)?

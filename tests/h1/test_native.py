@@ -47,7 +47,11 @@ class H1(unittest.TestCase):
             self.assertNotIn("Access-Control-Allow-Origin",r["headers"])
         return r
     def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],200,r["body"][:250]);return json.loads(r["body"])
+        r=self.raw(target,body,**kwargs)
+        if target.endswith("/channels") and body is not None:
+            data=json.loads(r["body"]);self.assertIsInstance(data.get("created"),bool)
+            self.assertEqual(r["status"],201 if data["created"] else 200,r["body"][:250]);return data
+        self.assertEqual(r["status"],200,r["body"][:250]);return json.loads(r["body"])
     def error(self,target,status,code,body=None,**kwargs):
         r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);self.assertEqual(json.loads(r["body"])["error"]["code"],code)
     def route(self,path):return self.base+path
@@ -110,7 +114,8 @@ class H1(unittest.TestCase):
         me=self.req("/api/session");self.assertEqual(me["state"],"signedIn");self.csrf=me["csrf"]
         self.assertEqual([x["path"] for x in self.req(ch)["channels"]],["alpha","beta"])
         self.error(ch+"?after="+quote(cursor),400,"invalid_cursor")
-        self.error(ch,403,"forbidden",{"path":"not-admin"})
+        self.assertTrue(self.req(ch,{"path":"member-created"})["created"])
+        self.assertFalse(self.req(ch,{"path":"member-created"})["created"])
         self.error(posts+"/"+hidden["id"],404,"message_not_found")
         self.error(posts+"/missing",404,"message_not_found")
         self.error(posts+"?channel=secret",404,"channel_not_found")
@@ -352,9 +357,10 @@ class H1(unittest.TestCase):
         self.assertIn(self.raw(ch,{"path":"x"},csrf=False)["status"],[400,403])
         self.error(ch,400,"invalid_request",literal='{"path":"a","path":"b"}')
         self.error(ch,400,"invalid_request",{"path":"a","actor":"spoof"})
-        # S3/B5 are now implemented: existing channel authorization still
-        # precedes attachment resolution; absent channel is not a feature error.
-        self.error(posts,404,"channel_not_found",{"channel":"x","text":"hey","attachments":[]})
+        # A first authorized post makes its channel in the same writer.
+        self.assertEqual(self.req(posts,{"channel":"x","text":"hey","attachments":[]})["message"]["channel"],"x")
+        self.error(posts,404,"attachment_not_found",{"channel":"rollback-new","text":"bad","attachments":["missing-attachment"]})
+        self.assertEqual(self.sql("SELECT count(*) FROM channels WHERE path='rollback-new'"),[(0,)])
         for path in ["abc","def","foo/bar"]:self.req(ch,{"path":path})
         visible=self.req(posts,{"channel":"abc","text":"needle visible","attachments":[]})["message"]
         self.assertEqual(visible["attachments"],[])

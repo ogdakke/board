@@ -168,47 +168,95 @@ pub fn read_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,path:s
     })?
 }
 
-// ID from trusted server crypto randomness. Only workspace-visible channel
-// creation currently supported (no unimplemented access-control UI).
-pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if !valid_path(path) { fail Error.InvalidPath }
-    if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
-    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
-        let ctx=browser_context(scope,p,request_id)?
-        let _=consume(ctx,"channel.create",workspace_target(scope)?)?
-        if (board.auth.policy.board_can_at(ctx.board_access,ws,path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
-        if board.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
+// A new channel may be materialized only inside the caller's authorized
+// workspace writer. The actual row is consumed through A3 before reporting
+// success; any denial or later message/task failure rolls the row back.
+pub struct ChannelCreation {
+    pub channel:board.db.sqlite.Channel,
+    pub actor:board.auth.policy.ActorAttribution,
+    pub created:bool,
+}
+pub fn authorize_or_create_channel(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,request_id:str,id:str,path:str,op:str,explicit:bool=false) -> ChannelCreation needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    if !valid_path(path) {fail Error.InvalidPath}
+    if id=="" || id.len>128u64 {fail Error.AuthUnavailable}
+    let ctx=browser_context(scope,p,request_id)?
+    let _=consume(ctx,"workspace.read",workspace_target(scope)?)?
+    // Explicit creation reports existence, so require both path permissions
+    // before resolving either an existing or absent channel.
+    let ws=board.db.sqlite.workspace(scope)
+    let both=board.auth.policy.CAN_READ|board.auth.policy.CAN_POST
+    if explicit && (board.auth.policy.board_can_at(ctx.board_access,ws,path)&both)!=both {fail Error.Forbidden}
+    let found=board.db.sqlite.channel_path(scope,path)?
+    let row=if found is .Some(ch) {ch.clone()} else {
         board.db.sqlite.insert_channel(scope,id,path,"workspace")?
-        let .Some(row)=board.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
-        row
+        board.db.sqlite.channel(scope,id)? ?? fail Error.AuthUnavailable
+    }
+    let t=channel_target(scope,ctx,row)?
+    // Browser post responses currently read the full message; until the
+    // separately reviewed blind-write projection, require that read here
+    // before committing rather than write successfully and report a 404.
+    let _=consume(ctx,"channel.read",t)?
+    let actor=consume(ctx,op,t)?
+    ChannelCreation{channel:row,actor,created:found.is_none()}
+}
+
+// Idempotent explicit creation, with the same stable channel identity.
+// Read and post are the two upstream channel verbs; the actual OAuth/role
+// checks stay in the normal A3 operation permits (no management bypass).
+pub fn create_channel_result(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> ChannelCreation needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> ChannelCreation {
+        authorize_or_create_channel(scope,p,request_id,id,path,"message.create",true)?
     })?
+}
+pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    create_channel_result(p,request_id,ws,id,path)?.channel
 }
 
 pub fn rename_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,old_path:str,new_path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if !valid_path(new_path) { fail Error.InvalidPath }
+    if !valid_path(old_path) || !valid_path(new_path) { fail Error.InvalidPath }
     board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
-        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
-        if old_path==new_path { return a.channel }
-        if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
+        // Both path permissions and the existing workspace management
+        // scope/role are checked before either path's existence is revealed.
         let ctx=browser_context(scope,p,request_id)?
+        let _=consume(ctx,"workspace.update",workspace_target(scope)?)?
         let .Some(member)=ctx.membership else {fail Error.Forbidden}
-        if (board.auth.policy.board_can_at(ctx.board_access,ws,new_path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        if (board.auth.policy.board_can_at(ctx.board_access,ws,old_path)&board.auth.policy.CAN_MANAGE)==0i64 || (board.auth.policy.board_can_at(ctx.board_access,ws,new_path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        if old_path==new_path {fail Error.InvalidPath}
+        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
+        if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
+        let epoch=board.db.sqlite.authorization_epoch(scope)?
         try {board.auth.governance.carry_rename(scope,p.user_id,p.actor_id,member.role,old_path,new_path)?} catch {
             board.auth.governance.RenameFailure.Reach=>fail Error.Forbidden,
             board.auth.governance.RenameFailure.Nested|board.auth.governance.RenameFailure.Destination|board.auth.governance.RenameFailure.Occupied|board.auth.governance.RenameFailure.Full=>fail board.db.sqlite.Error.Conflict,
             _=>?,
         }
-        if !board.db.sqlite.rename_channel(scope,a.channel.channel_id,old_path,new_path)? { fail Error.AuthUnavailable }
+        // Grant carry may already have invalidated path authorization in
+        // this transaction. Otherwise the rename itself must invalidate it.
+        let invalidate=board.db.sqlite.authorization_epoch(scope)?==epoch
+        if !board.db.sqlite.rename_channel(scope,a.channel.channel_id,old_path,new_path,invalidate)? { fail Error.AuthUnavailable }
         let .Some(row)=board.db.sqlite.channel(scope,a.channel.channel_id)? else { fail Error.AuthUnavailable }
         row
     })?
+}
+
+// Channel discovery is a literal startsWith prefix, not a can/tree selector.
+// Keep typing/filter grammar separate. The pinned upstream bound is 501 JS
+// string units, with NUL refused before the shared SQLite/Postgres text adapter.
+priv fn valid_channel_prefix(prefix:str)->bool {
+    let units=0u64
+    let bytes:[u8]=prefix
+    for b in bytes {
+        if b==0u8 {return false}
+        if b<128u8 || b>=192u8 {units+=if b>=240u8 {2u64} else {1u64}}
+    }
+    units<=501u64
 }
 
 // D1 filters visibility and prefix before applying LIMIT; verify each returned
 // record through A3 as a consistency check. Fetch one additional visible row
 // to detect pagination without leaking hidden rows or storage counts.
 pub fn list_channels(p:board.auth.accounts.Principal,request_id:str,ws:str,prefix:str,after_path:str,limit:i64) -> ChannelPage needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if !valid_filter(prefix) || (after_path!="" && !valid_path(after_path)) || limit<1 || limit>500 { fail Error.InvalidPage }
+    if !valid_channel_prefix(prefix) || (after_path!="" && !valid_path(after_path)) || limit<1 || limit>500 { fail Error.InvalidPage }
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ChannelPage {
         let ctx=browser_context(scope,p,request_id)?
         let _=consume(ctx,"channel.list",workspace_target(scope)?)?

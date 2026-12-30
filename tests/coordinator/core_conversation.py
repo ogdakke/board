@@ -125,7 +125,7 @@ def suite(browser,base,root,pg):
     return {'postIdempotency':'pass','replyAfterRace':'pass','threadAnchors':'pass','repeatedLabels':'pass','labelReactionRevisionTombstone':'pass','dcrMcpAnchors':'pass'}
 
 
-def main():
+def main(probe=suite):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--revision',required=True);p.add_argument('--auth-venv',type=Path,required=True);p.add_argument('--pg-native',type=Path,required=True);p.add_argument('--scratch',type=Path,required=True);a=p.parse_args()
     assert subprocess.check_output(['git','-C',repo,'rev-parse','HEAD'],text=True).strip()==a.revision
     assert not subprocess.check_output(['git','-C',repo,'status','--porcelain'],text=True).strip()
@@ -145,7 +145,7 @@ def main():
                      'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single','BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8',**db_env}
                 bench.operator(a.binary.resolve(),'migrate',root,env,60);proof=bench.operator(a.binary.resolve(),'bootstrap-owner',root,env,60).decode().strip()
                 with bench.process([a.binary.resolve(),'serve'],root,env,port,60,grace=25) as (proc,*_):
-                    base,_=browser.login(proof,60);result=suite(browser,base,root,pg)
+                    base,_=browser.login(proof,60);result=probe(browser,base,root,pg)
                 assert proc.returncode==0
                 if postgres:assert not (root/'data'/'board.sqlite3').exists(),'unexpected SQLite fallback'
                 print(json.dumps({'productSha':a.revision,'database':'PG18 TLS/SCRAM' if postgres else 'SQLite',**result}),flush=True)
