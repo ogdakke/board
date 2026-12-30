@@ -600,6 +600,7 @@ priv fn manage_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCon
             if !valid_detail(reason) {fail Error.InvalidRequest}
             if kind is .Some(k) {if k=="edited" || !valid_detail(k) {fail Error.InvalidRequest}}
             if t.state=="claimed" {fail Error.TaskClaimed}
+            if t.state=="blocked" {fail Error.TaskBlocked}
             if t.state!="waiting" && t.state!="ready" {fail Error.TaskFinished}
             if !board.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"blocked",.Some(reason.clone()),kind.clone())? {fail Error.Corrupt}
             emit(scope,.Blocked,id,a.actor_id,true)?
@@ -666,49 +667,72 @@ pub fn list(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:Filter,
 // Claim polling: authorized exact channel or all visible channels. Search
 // assigned-to-self first; then oldest unassigned. A repeated caller token
 // recovers the single live current claim before picking any new work.
-pub fn claim_ready(p:board.auth.accounts.Principal,request_id:str,ws:str,channel:Option<str>,lease_ms:i64,caller_token:Option<str>) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
-    let token=caller_token ?? board.auth.trust.new_token()?
-    let digest=board.auth.trust.token_digest(token)?
-    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> Option<ClaimResult> {
-        let ctx=board.workspaces.browser_context(scope,p,request_id)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
-        require_task_scope(ctx,"task:work",true)?
-        let ch=if channel is .Some(path) {board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}
-        // Recovery uses authoritative visible task pages, not an unscoped
-        // credential/claim lookup. A distinct id with same token is rejected.
-        if caller_token is .Some(_) {
-            let after=board.db.sqlite.TimelineKey{ms:-1,id:""}
-            let found:Option<str>=.None
-            while true {
-                let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"claimed","","","",after,100i64)?
-                for row in rows {
-                    let .Some(old)=board.db.sqlite.lease_proof(scope,row.root_message_id)? else {fail Error.Corrupt}
-                    if old.claim_actor_id==.Some(p.actor_id.clone()) && board.auth.trust.same_digest(old.claim_token_digest??"",digest) {
-                        if found is .Some(_) {fail Error.ClaimLost}
-                        found=.Some(row.root_message_id.clone())
-                    }
-                    after=board.db.sqlite.TimelineKey{ms:row.created_ms,id:row.root_message_id.clone()}
-                }
-                if rows.len()<100u64 {break}
-            }
-            if found is .Some(id) { return .Some(prepare_claim(scope,ctx,id,token,digest,lease_ms)?) }
-        }
-        let choices=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"ready","","",p.actor_id,board.db.sqlite.TimelineKey{ms:-1,id:""},1i64)?
-        if choices.len()>0u64 {return .Some(prepare_claim(scope,ctx,choices[0].root_message_id,token,digest,lease_ms)?)}
+// Explicit owners are opaque IDs as shown by TaskView.owner. No lookup of
+// an owner outside the already-authorized candidate set; a nonexistent or
+// inaccessible owner yields no work, not an identity oracle.
+priv fn queue_owners(ctx:board.auth.policy.AuthContext,from:Vec<str>)->(str,Vec<str>) fails {Error} {
+    let own=if ctx.user is .Some(u) {u.id.clone()} else {""}
+    if from.len()>20u64 {fail Error.InvalidRequest}
+    let owners:Vec<str>=[own.clone()]
+    for id in from {
+        let bytes:[u8]=id
+        if id.len()==0u64||id.len()>128u64 {fail Error.InvalidRequest}
+        for b in bytes {if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==95u8||b==46u8||b==126u8) {fail Error.InvalidRequest}}
+        let found=false
+        for existing in owners.view_of() {if existing==id {found=true;break}}
+        if !found {owners.push(id.clone())}
+    }
+    (own,owners)
+}
+priv fn queue_subtree(path:Option<str>)->str fails {Error} {
+    let .Some(s)=path else {return ""}
+    if !s.ends_with("/") {return ""}
+    let bytes:[u8]=s
+    if bytes.len<2u64 {fail Error.InvalidRequest}
+    let prefix=std.text.from_utf8_slice(bytes[0u64..bytes.len-1u64])??fail Error.InvalidRequest
+    if !board.workspaces.valid_path(prefix) {fail Error.InvalidRequest}
+    prefix
+}
+priv fn queue_claim(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,viewer:board.db.sqlite.Viewer,channel:str,subtree:str,labels:Vec<board.db.sqlite.LabelMatch>,from:Vec<str>,token:str,digest:str,lease_ms:i64,recover:bool)->Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    let .Some(p)=ctx.principal else {fail Error.Corrupt}
+    let (own,owners)=queue_owners(ctx,from)?
+    if recover {
         let after=board.db.sqlite.TimelineKey{ms:-1,id:""}
-        while true {
-            let rows=board.db.sqlite.visible_human_task_ids(scope,p.user_id,p.actor_id,ch,"ready","","","",after,100i64)?
+        let found:Option<str>=.None
+        loop {
+            let rows=board.db.sqlite.ready_queue(scope,viewer,p.actor_id,own,owners,channel,subtree,[],true,after,100i64)?
             for row in rows {
-                let t=task(scope,row.root_message_id)?
-                if t.assigned_actor_id.is_none() {
-                    return .Some(prepare_claim(scope,ctx,row.root_message_id,token,digest,lease_ms)?)
+                let .Some(old)=board.db.sqlite.lease_proof(scope,row.root_message_id)? else {fail Error.Corrupt}
+                if board.auth.trust.same_digest(old.claim_token_digest??"",digest) {
+                    if found.is_some() {fail Error.ClaimLost}
+                    found=.Some(row.root_message_id.clone())
                 }
                 after=board.db.sqlite.TimelineKey{ms:row.created_ms,id:row.root_message_id.clone()}
             }
             if rows.len()<100u64 {break}
         }
-        .None
+        if found is .Some(id) {return .Some(prepare_claim(scope,ctx,id,token,digest,lease_ms)?)}
+    }
+    let choices=board.db.sqlite.ready_queue(scope,viewer,p.actor_id,own,owners,channel,subtree,labels,false,board.db.sqlite.TimelineKey{ms:-1,id:""},1i64)?
+    if choices.len()>0u64 {return .Some(prepare_claim(scope,ctx,choices[0].root_message_id,token,digest,lease_ms)?)}
+    .None
+}
+
+pub fn claim_ready(p:board.auth.accounts.Principal,request_id:str,ws:str,channel:Option<str>,lease_ms:i64,caller_token:Option<str>,from:Vec<str>=[],labels:Vec<board.db.sqlite.LabelMatch>=[]) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+    if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
+    let token=caller_token ?? board.auth.trust.new_token()?
+    let digest=board.auth.trust.token_digest(token)?
+    let subtree=queue_subtree(channel)?
+    board.db.sqlite.write_authorized_mentions(ws,board.auth.accounts.auth_locks(p),true,|scope:board.db.sqlite.Scope| -> Option<ClaimResult> {
+        let ctx=board.workspaces.browser_context(scope,p,request_id)?
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        require_task_scope(ctx,"task:work",true)?
+        let ch=if channel is .Some(path) {if subtree=="" {
+            let access=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+            if (board.auth.policy.board_can_at(ctx.board_access,ws,access.channel.path)&9i64)!=9i64 {fail board.auth.policy.AuthError.Forbidden}
+            access.channel.channel_id.clone()
+        } else {""}} else {""}
+        queue_claim(scope,ctx,.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()},ch,subtree,labels,from,token,digest,lease_ms,caller_token.is_some())?
     })?
 }
 
@@ -828,45 +852,25 @@ pub fn list_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str
 
 // Never choose a second task before checking the live claimant's retry
 // token. Candidate selection and the lease CAS run under one workspace lock.
-pub fn claim_ready_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,want:Option<board.db.sqlite.LabelMatch>,lease_ms:i64,caller_token:Option<str>) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn claim_ready_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,want:Option<board.db.sqlite.LabelMatch>,lease_ms:i64,caller_token:Option<str>,from:Vec<str>=[]) -> Option<ClaimResult> needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
     let token=caller_token ?? board.auth.trust.new_token()?
     let digest=board.auth.trust.token_digest(token)?
+    let subtree=queue_subtree(path)?
     board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|s:board.db.sqlite.Scope| -> Option<ClaimResult> {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let ch=board.auth.agents.query_task_channel(s,ctx,path)?
+        let ch=board.auth.agents.query_task_channel(s,ctx,if subtree=="" {path} else {.None})?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
         require_task_scope(ctx,"task:read",false)?
         require_task_scope(ctx,"task:work",true)?
-        let candidate:Option<str>=.None
-        for state in ["claimed","ready"] {
-            if state=="claimed" && caller_token.is_none() {continue}
-            let start=board.db.sqlite.TimelineKey{ms:-1,id:""}
-            loop {
-                let rows=board.db.sqlite.delegated_tasks(s,g.id,ch,state,if state=="ready" {want} else {.None},start,100i64)?
-                for row in rows {
-                    let id=row.root_message_id
-                    let t=task(s,id)?
-                    if state=="claimed" {
-                        if t.claim_actor_id==.Some(g.actor_id.clone()) {
-                            let .Some(old)=board.db.sqlite.lease_proof(s,id)? else {fail Error.Corrupt}
-                            if board.auth.trust.same_digest(old.claim_token_digest??"",digest) {
-                                if candidate.is_some() {fail Error.ClaimLost}
-                                candidate=.Some(id.clone())
-                            }
-                        }
-                    } else if t.assigned_actor_id==.Some(g.actor_id.clone()) {
-                        return .Some(prepare_claim(s,ctx,id,token,digest,lease_ms)?)
-                    } else if t.assigned_actor_id.is_none() && candidate.is_none() {
-                        candidate=.Some(id.clone())
-                    }
-                    start=board.db.sqlite.TimelineKey{ms:row.created_ms,id:id.clone()}
-                }
-                if rows.len()<100u64 {break}
-            }
-            if candidate is .Some(id) {return .Some(prepare_claim(s,ctx,id,token,digest,lease_ms)?)}
+        if ch!="" {
+            let .Some(channel)=board.db.sqlite.channel(s,ch)? else {fail Error.Corrupt}
+            let cap=board.auth.policy.can_from_scopes(g.scopes)
+            let governed=board.auth.policy.board_can_at(ctx.board_access,board.db.sqlite.workspace(s),channel.path)
+            if ((governed & board.auth.policy.can_resolve(g.can,channel.path,ch,cap))&9i64)!=9i64 {fail board.auth.agents.Error.Forbidden}
         }
-        .None
+        let labels:Vec<board.db.sqlite.LabelMatch>=if want is .Some(label) {[label.clone()]} else {[]}
+        queue_claim(s,ctx,.Grant(g.id.clone()),ch,subtree,labels,from,token,digest,lease_ms,caller_token.is_some())?
     })?
 }
 

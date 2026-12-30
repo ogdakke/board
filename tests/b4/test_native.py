@@ -209,13 +209,14 @@ class NativeTasks(fixture.NativeAccounts):
     def test_claim_poll_prioritizes_assigned_and_recovery(self):
         owner,member,ws,_,_=self.setup_board()
         older=self.create(owner,ws)
-        assigned=self.create(owner,ws,assigned=member["actor"])
+        assigned=self.create(member,ws,assigned=member["actor"])
         proof=self.assert_ok(self.req("claim_ready",member,ws))["claim"]
         self.assertEqual(proof["task"]["id"],assigned["id"])
         replay=self.assert_ok(self.req("claim_ready",member,ws,claim_token=proof["token"]))["claim"]
         self.assertEqual(replay["task"]["id"],assigned["id"])
         self.assertEqual(replay["epoch"],proof["epoch"])
-        next_proof=self.assert_ok(self.req("claim_ready",member,ws))["claim"]
+        self.assertIsNone(self.assert_ok(self.req("claim_ready",member,ws))["claim"])
+        next_proof=self.assert_ok(self.req("claim_ready",member,ws,from_owners=[owner["user"]]))["claim"]
         self.assertEqual(next_proof["task"]["id"],older["id"])
         self.assertIsNone(self.assert_ok(self.req("claim_ready",member,ws))["claim"])
 

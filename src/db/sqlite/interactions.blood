@@ -66,11 +66,11 @@ priv fn labeled(scope:Scope,message:sql.Query,want:Option<LabelMatch>) -> sql.Qu
 // Whose channel access bounds a projection. A person's own membership and
 // ACL, or one live grant. The caller has revalidated either in this Scope.
 pub enum Viewer {Human{user_id:str,actor_id:str},Grant(str)}
-priv fn viewer_channels(scope:Scope,who:Viewer) -> sql.Query needs {sql.Db} fails {sql.Error} {
+priv fn viewer_channels(scope:Scope,who:Viewer,required:i64=1i64) -> sql.Query needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     match who {
-        .Human{user_id,actor_id}=>sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$actor_id AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=va.actor_id WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_human_read_channels(scope,user_id)})",
-        .Grant(grant)=>grant_channels(scope,grant,"")?,
+        .Human{user_id,actor_id}=>sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$actor_id AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=va.actor_id WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_channels_for(scope,"user",user_id,required)})",
+        .Grant(grant)=>grant_channels(scope,grant,"",required)?,
     }
 }
 

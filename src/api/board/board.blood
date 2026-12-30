@@ -275,6 +275,20 @@ priv fn task_needs(v:std.json.Value,required:bool) -> Vec<str> fails {Error} {
     let .Some(x)=(try v.get("needs")).ok() else {if required {fail Error.InvalidRequest};return []}
     try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
 }
+priv fn claim_from(v:std.json.Value)->Vec<str> fails {Error} {
+    let .Some(x)=(try v.get("from")).ok() else {return []}
+    try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
+}
+priv fn claim_labels(v:std.json.Value)->Vec<board.db.sqlite.LabelMatch> fails {Error} {
+    let labels:Vec<board.db.sqlite.LabelMatch>=[]
+    let seen:Vec<str>=[]
+    for l in label_map(v,"label")? {
+        if labels.len()>=32u64||contains(seen,l.key)||!board.messages.valid_label_key(l.key)||!board.messages.valid_label_value(l.value) {fail Error.InvalidRequest}
+        seen.push(l.key.clone())
+        labels.push(board.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]})
+    }
+    labels
+}
 priv fn task_assignment(v:std.json.Value,required:bool) -> Option<str> fails {Error} {
     let .Some(x)=(try v.get("for")).ok() else {if required {fail Error.InvalidRequest};return .None}
     if x.is_null() {return .None}
@@ -497,9 +511,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         CLAIM_READY_TASK | CLAIM_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token"]} else {["lease","token"]},["label","from","wait"],8192u64)?
+            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token","label","from"]} else {["lease","token"]},["wait"],8192u64)?
             let result:Option<board.tasks.ClaimResult>=if req.route_id==CLAIM_READY_TASK {
-                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?)?
+                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?,claim_from(v)?,claim_labels(v)?)?
             } else {.Some(board.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
             let .Some(r)=result else {return reply(200u16,"{\"task\":null}")}
             task_response(board.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
