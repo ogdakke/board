@@ -5,9 +5,30 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
+}
+
+fn legacy_doc(scope:board.db.sqlite.Scope,n:i64,channel:str,id:str) needs {sql.Db} fails {sql.Error} {
+    let ws=board.db.sqlite.workspace(scope)
+    let now=board.db.sqlite.clock_ms(scope)
+    let tx=sql.TxScope.In(board.db.sqlite.scope_transaction_id(scope))
+    // Deliberately irrelevant old FTS token. Backfill must use actual text.
+    let statements=[sql"INSERT INTO search_documents(doc_no,workspace_id,channel_id,message_id,terms,updated_ms) VALUES($n,$ws,$channel,$id,'t6f6c64',$now)",sql"INSERT INTO search_fts(rowid,terms) VALUES($n,'t6f6c64')"]
+    for q in statements {
+        let (statement,args)=q.build(.Sqlite)?
+        let _=sql.Db.run(tx,.Exec,statement,args.view_of(),0u64)?
+    }
+}
+fn upgrade_search() needs {sql.Db} fails {sql.Error} {
+    let id=sql.Db.begin(.Immediate)?
+    let committed=false
+    defer {if !committed {let _=(try sql.Db.rollback(id)).ok()}}
+    for ddl in board.db.searchnorm.migration(false) {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
+    board.db.searchnorm.backfill(id)?
+    sql.Db.commit(id)?
+    committed=true
 }
 
 fn add_person(scope:board.db.sqlite.Scope,user:str,actor:str,cred:str) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
@@ -40,20 +61,21 @@ fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
         board.db.sqlite.insert_channel(scope,"alpha-only","alpha-only","workspace")?
         add_message(scope,"task","public","thread","a","ca","Terve maailma")?
         add_message(scope,"dep","public","thread2","a","ca","dep")?
-        add_message(scope,"private-msg","private","hidden","a","ca","private")?
+        add_message(scope,"private-msg","private","hidden","a","ca","Crème @UnknownTyped @[profile/sub]")?
         board.db.sqlite.insert_task(scope,"task","alice","a","ready",.None)?
         board.db.sqlite.insert_task(scope,"dep","alice","a","ready",.None)?
-        board.db.sqlite.put_search(scope,"task")?
-        board.db.sqlite.put_search(scope,"private-msg")?
+        legacy_doc(scope,1i64,"public","task")?
+        legacy_doc(scope,2i64,"private","private-msg")?
         assert append(scope,"created","task.created","task","a")?==1
     })?
     board.db.sqlite.create_workspace("beta","beta","Beta", |scope:board.db.sqlite.Scope| -> () {
         add_person(scope,"eve","e","ce")?
         board.db.sqlite.insert_channel(scope,"public","public","workspace")?
         add_message(scope,"task","public","thread","e","ce","other tenant")?
-        board.db.sqlite.put_search(scope,"task")?
+        legacy_doc(scope,3i64,"public","task")?
         assert append(scope,"beta-created","message.created","task","e")?==1
     })?
+    upgrade_search()?
 }
 
 fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
@@ -69,6 +91,14 @@ fn verify_base() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
         assert literal.len()==0u64
         let partial=board.db.sqlite.search(scope,["public"],"ERve MAA",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1)?
         assert partial.len()==1u64 && partial[0].message_id=="task"
+        let legacy=board.db.sqlite.search(scope,["private"],"CRÈME",board.db.sqlite.TimelineKey{ms:9223372036854775807,id:"z"},1)?
+        assert legacy.len()==1u64 && legacy[0].message_id=="private-msg"
+        let tx=sql.TxScope.In(board.db.sqlite.scope_transaction_id(scope))
+        let q=sql"SELECT term FROM search_mentions WHERE workspace_id='alpha' AND message_id='private-msg' ORDER BY term"
+        let (statement,args)=q.build(.Sqlite)?
+        let actual=match sql.Db.run(tx,.Query,statement,args.view_of(),0u64)? {sql.BatchOut.Rows{rows}=>move rows,_=>fail sql.Error.Internal}
+        assert actual.items.len()==2u64
+
         // Read capability refuses writes before execution.
         let denied:Option<()>=try board.db.sqlite.insert_channel(scope,"bad","bad","workspace")
         assert denied is .None

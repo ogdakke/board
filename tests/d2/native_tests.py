@@ -54,10 +54,14 @@ def suite(binary,cfg,data,invoke):
     check("schema")
     # schema/index/constraints obtained from actual native static migration
     assert sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")[0][0]>=25
-    assert not sql("SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='search_fts_gin'")
+    assert sql("SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='search_fts_gin'")
     check("seed",workspace="alpha")
     check("seed",workspace="beta")
     check("seed","UNIQUE",workspace="alpha")
+    check("upgrade-search")
+    assert not sql("SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='search_fts_gin'")
+    assert sql("SELECT text_lower FROM search_documents WHERE workspace_id='alpha' AND message_id='private-doc'")==[("prefixfoosuffix crème @[old-profile/child] @unknowntyped",)]
+    assert sql("SELECT term,exact FROM search_mentions WHERE workspace_id='alpha' AND message_id='private-doc' ORDER BY term")==[("old-profile/child",True),("unknowntyped",False)]
     assert inspect("alpha")["head"]==1 and inspect("beta")["head"]==1
     print("verified native TLS, migration, typed values, constraint errors")
 

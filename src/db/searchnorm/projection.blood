@@ -34,7 +34,7 @@ priv fn execute(id:u64,q:sql.Query)->i64 needs {sql.Db} fails {sql.Error} {
 // are searchable but never recipients. Code spans are excluded by the existing
 // scanner, which bounds each document to 128 tokens; the PK deduplicates terms.
 pub fn replace_mentions(id:u64,ws:str,message_id:str,text:str) needs {sql.Db} fails {sql.Error} {
-    let tokens=try {board.interactions.mention_tokens(text)?} catch {_=>fail sql.Error.Decode}
+    let tokens=try {mention_tokens(text)?} catch {_=>fail sql.Error.Decode}
     let _=execute(id,sql"DELETE FROM search_mentions WHERE workspace_id=$ws AND message_id=$message_id")?
     for token in tokens {
         let term=if token.exact {token.value.clone()} else {try {folded(token.value)?} catch {_=>fail sql.Error.Decode}}

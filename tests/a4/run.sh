@@ -9,6 +9,7 @@ trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/fixture"
 cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$ROOT/src/auth/agents" "$TMP/src/auth/"
 cp -R "$ROOT/src/db/sqlite" "$TMP/src/db/"
+cp -R "$ROOT/src/db/searchnorm" "$TMP/src/db/"
 cp -R "$ROOT/src/workspaces" "$TMP/src/"
 cp "$ROOT/tests/a4/main.blood" "$TMP/src/main.blood"
 cp "$ROOT/tests/a4/package.blood" "$ROOT/tests/a4/package.lock" "$TMP/"

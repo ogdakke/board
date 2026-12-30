@@ -15,6 +15,7 @@ cp "$here/main.blood" "$out/src/"
 cp -R "$root/src/auth/google" "$root/src/auth/accounts" "$root/src/auth/policy" "$root/src/auth/trust" "$root/src/auth/agents" "$out/src/auth/"
 cp -R "$root/src/workspaces" "$out/src/"
 cp -R "$root/src/db/sqlite" "$out/src/db/"
+cp -R "$root/src/db/searchnorm" "$out/src/db/"
 cp -R "$root/src/events/log" "$out/src/events/"
 cd "$out"
 blood pkg fetch

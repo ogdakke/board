@@ -441,7 +441,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let path=q(qs,"channel")
             let text=q(qs,"text")
             let labels=q_values(qs,"label")
-            let filter=board.messages.SearchFilter{text,path,by:q(qs,"by"),mentions:q(qs,"mentions"),origin:q(qs,"from"),re:q(qs,"re"),labels:labels.clone()}
+            let filter=board.messages.SearchFilter{text:text.clone(),path:path.clone(),by:q(qs,"by"),mentions:q(qs,"mentions"),origin:q(qs,"from"),re:q(qs,"re"),labels:labels.clone()}
             let search=text.is_some() || filter.by.is_some() || filter.mentions.is_some() || filter.origin.is_some() || filter.re.is_some() || path.is_none() || (path is .Some(ch) && (std.text.strip_suffix(ch,"/") ?? ch)!=ch)
             let b=if search {binding(p,ws,"searchThreads",std.json.encode(filter))?} else {
                 let filters:Vec<str>=[(path ?? fail Error.InvalidRequest).clone()]
