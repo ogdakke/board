@@ -1,0 +1,150 @@
+namespace fixture
+
+// JSON is exact offline evidence produced by refresh-vectors.mjs. Parsing it
+// at runtime keeps the tiny native compiler job independent of fixture size.
+@derive(std.Json)
+priv struct ReaderWire {
+    i:i64,kind:str,at:i64,reader:str,thread:Option<i64>,msg:Option<i64>,ch:Option<str>,source:Option<i64>,
+    reasons:Option<Vec<str>>,news:Option<str>,written:Option<i64>,last:Option<i64>,through:Option<i64>,from:Option<i64>,
+    ids:Option<Vec<i64>>,until:Option<i64>,old_path:Option<str>,new_path:Option<str>,
+}
+@derive(std.Json)
+priv struct WakeCheck {now:i64,want:Vec<board.inbox.WakeCandidate>}
+@derive(std.Json)
+priv struct PollCheck {from:i64,visible:Vec<str>,want:board.inbox.ChangePage}
+@derive(std.Json)
+priv struct ReaderCase {
+    name:str,reader:str,events:Vec<ReaderWire>,head:i64,items:Vec<board.inbox.Item>,polls:Vec<PollCheck>,wakes:Vec<WakeCheck>,
+}
+@derive(std.Json)
+priv struct FollowWire {
+    i:i64,kind:str,at:i64,reader:str,path:Option<str>,thread:Option<i64>,by:Option<str>,when:Option<i64>,posted:Option<i64>,through:Option<i64>,
+}
+@derive(std.Json)
+priv struct CandidateCheck {
+    thread:i64,path:str,writer:str,mentioned:Vec<str>,assigned:Option<str>,@std.Json(rename:"ownChange") own_change:bool,
+    covers:bool,post:Vec<str>,ready:Vec<str>,
+}
+@derive(std.Json)
+priv struct FollowCase {name:str,reader:str,events:Vec<FollowWire>,want:board.inbox.FollowingSnapshot,checks:Vec<CandidateCheck>}
+@derive(std.Json)
+priv struct Coverage {followed:str,path:str,want:bool}
+@derive(std.Json)
+priv struct Vectors {rev:str,readers:Vec<ReaderCase>,following:Vec<FollowCase>,coverage:Vec<Coverage>}
+
+priv fn reader_event(w:ReaderWire)->board.inbox.ReaderEvent fails {board.inbox.Error} {
+    let op:board.inbox.ReaderOp=if w.kind=="channel.renamed" {
+        .Rename{from:(w.old_path??fail board.inbox.Error.InvalidEvent).clone(),to:(w.new_path??fail board.inbox.Error.InvalidEvent).clone()}
+    } else {
+        let key=board.inbox.ItemKey{thread:w.thread??fail board.inbox.Error.InvalidEvent,message:w.msg}
+        let kind:board.inbox.ItemOp=match w.kind {
+            "item.arrived"=>.Arrived{position:w.source??fail board.inbox.Error.InvalidEvent,reasons:(w.reasons??[]).clone(),task:w.news.clone(),written:w.written},
+            "item.added"=>.Added(w.last??fail board.inbox.Error.InvalidEvent),
+            "item.removed"=>.Removed,
+            "item.read"=>.Read(w.through??fail board.inbox.Error.InvalidEvent),
+            "item.unread"=>.Unread{from:w.from??fail board.inbox.Error.InvalidEvent,ids:(w.ids??fail board.inbox.Error.InvalidEvent).clone()},
+            "item.snoozed"=>.Snoozed(w.until),
+            "item.woke"=>.Woke(w.until??fail board.inbox.Error.InvalidEvent),
+            _=>fail board.inbox.Error.InvalidEvent,
+        }
+        .Item{key,channel:(w.ch??"").clone(),kind}
+    }
+    board.inbox.ReaderEvent{reader:w.reader.clone(),index:w.i,at:w.at,op}
+}
+priv fn follow_event(w:FollowWire)->board.inbox.FollowEvent fails {board.inbox.Error} {
+    let op:board.inbox.FollowOp=match w.kind {
+        "channel.followed"=> .ChannelFollowed((w.path??fail board.inbox.Error.InvalidEvent).clone()),
+        "channel.unfollowed"=> .ChannelUnfollowed((w.path??fail board.inbox.Error.InvalidEvent).clone()),
+        "thread.followed"=>.ThreadFollowed{thread:w.thread??fail board.inbox.Error.InvalidEvent,by:w.by.clone(),when:w.when},
+        "thread.unfollowed"=>.ThreadUnfollowed(w.thread??fail board.inbox.Error.InvalidEvent),
+        "thread.posted"=>.ThreadPosted{thread:w.thread??fail board.inbox.Error.InvalidEvent,at:w.posted??fail board.inbox.Error.InvalidEvent,when:w.when??fail board.inbox.Error.InvalidEvent},
+        "log.taken"=>.LogTaken(w.through??fail board.inbox.Error.InvalidEvent),
+        _=>fail board.inbox.Error.InvalidEvent,
+    }
+    board.inbox.FollowEvent{reader:w.reader.clone(),index:w.i,at:w.at,op}
+}
+priv fn check_reader(sample:ReaderCase)->Option<str> fails {board.inbox.Error} {
+    let state=board.inbox.new_reader(sample.reader)?
+    let history:Vec<board.inbox.ReaderEvent>=[]
+    for w in sample.events {
+        let e=reader_event(w)?;history.push(e.clone());state=board.inbox.apply_reader(state,e)?
+    }
+    if board.inbox.reader_head(state)!=sample.head {return .Some("head")}
+    if board.inbox.reader_items(state)!=sample.items {return .Some("folded items")}
+    for check in sample.polls {
+        let actual=board.inbox.coalesce(state,sample.reader,history,check.visible,check.from)?
+        if actual!=check.want {return .Some("coalescing from ${check.from}")}
+    }
+    for check in sample.wakes {
+        if board.inbox.due_wakes(state,sample.reader,check.now)?!=check.want {return .Some("wake candidates at ${check.now}")}
+    }
+    .None
+}
+priv fn check_follow(sample:FollowCase)->Option<str> fails {board.inbox.Error} {
+    let state=board.inbox.new_following(sample.reader)?
+    for w in sample.events {state=board.inbox.apply_follow(state,follow_event(w)?)?}
+    if board.inbox.following_snapshot(state,sample.reader)?!=sample.want {return .Some("folded follows")}
+    for c in sample.checks {
+        if board.inbox.channel_brings(state,sample.reader,c.thread,c.path)?!=c.covers {return .Some("channel coverage")}
+        if board.inbox.candidate_post_reasons(state,sample.reader,c.writer,c.thread,c.path,c.mentioned)?!=c.post {return .Some("candidate post reasons")}
+        if board.inbox.candidate_ready_reasons(state,sample.reader,c.thread,c.path,c.assigned,c.own_change)?!=c.ready {return .Some("candidate ready reasons")}
+    }
+    .None
+}
+// Deliberate local safety controls, NOT claimed to be upstream vectors:
+// malformed session identities/positions, historical unresolved aggregates,
+// and invalid path separators must not manufacture permissions or news.
+priv fn local_safety()->bool fails {board.inbox.Error} {
+    let me="owner/child"
+    let s=board.inbox.new_reader(me)?
+    let key=board.inbox.ItemKey{thread:10i64,message:.None}
+    let e=board.inbox.ReaderEvent{reader:me.clone(),index:1i64,at:1i64,op:.Item{key:key.clone(),channel:"ci",kind:.Arrived{position:10i64,reasons:["mention"],task:.None,written:.None}}}
+    let applied=board.inbox.apply_reader(s,e)?
+    let foreign=e.clone();foreign.reader="owner";foreign.index=2i64
+    let denied:Option<board.inbox.ReaderLedger>=try board.inbox.apply_reader(applied,foreign)
+    if denied.is_some() {return false}
+    let duplicate:Option<board.inbox.ReaderLedger>=try board.inbox.apply_reader(applied,e)
+    if duplicate.is_some() {return false}
+    let hidden:Option<board.inbox.ChangePage>=try board.inbox.coalesce(applied,"owner",[e.clone()],["ci"],0i64)
+    if hidden.is_some() {return false}
+    let bad_history:Option<board.inbox.ChangePage>=try board.inbox.coalesce(applied,me,[foreign],["ci"],0i64)
+    if bad_history.is_some() {return false}
+    let follow=board.inbox.new_following(me)?
+    let bad=board.inbox.FollowEvent{reader:"owner",index:1i64,at:1i64,op:.ChannelFollowed("ci/")}
+    let outside:Option<board.inbox.FollowingLedger>=try board.inbox.apply_follow(follow,bad)
+    if outside.is_some() {return false}
+    let malformed=board.inbox.FollowEvent{reader:me.clone(),index:1i64,at:1i64,op:.ChannelFollowed("ci/*")}
+    let invalid:Option<board.inbox.FollowingLedger>=try board.inbox.apply_follow(follow,malformed)
+    if invalid.is_some() {return false}
+    if board.inbox.valid_follow_path("ci//")||board.inbox.valid_follow_path("*")||board.inbox.covers("ci/","ci-other") {return false}
+    if !board.inbox.covers("future/path/","future/path/new") {return false}
+    let empty:Option<Vec<i64>>=.Some([])
+    let one:Option<Vec<i64>>=.Some([10i64])
+    if board.inbox.proven_legacy_edges(0i64,.None)?!=empty||board.inbox.proven_legacy_edges(1i64,.Some(10i64))?!=one {return false}
+    if board.inbox.proven_legacy_edges(2i64,.Some(10i64))?.is_some()||board.inbox.proven_legacy_edges(1i64,.None)?.is_some() {return false}
+    let corrupt:Option<Option<Vec<i64>>>=try board.inbox.proven_legacy_edges(0i64,.Some(10i64))
+    if corrupt.is_some() {return false}
+    true
+}
+
+pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,board.inbox.Error} {
+    provide {std.sys.Host} {
+        let raw=std.sys.Stdio.read_all_bytes(8388608u64)?
+        let vectors=std.json.decode_bytes<Vectors>(raw.view_of())?
+        if vectors.rev!="b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478" {return 2u8}
+        let reader_events=0u64;let polls=0u64;let wakes=0u64
+        for sample in vectors.readers {
+            if check_reader(sample)? is .Some(stage) {std.sys.Stdio.write_out("reader mismatch: ${sample.name}: ${stage}\n")?;return 1u8}
+            reader_events+=sample.events.len();polls+=sample.polls.len();wakes+=sample.wakes.len()
+        }
+        let following_events=0u64;let decisions=0u64
+        for sample in vectors.following {
+            if check_follow(sample)? is .Some(stage) {std.sys.Stdio.write_out("following mismatch: ${sample.name}: ${stage}\n")?;return 1u8}
+            following_events+=sample.events.len();decisions+=sample.checks.len()*3u64
+        }
+        for c in vectors.coverage {if board.inbox.covers(c.followed,c.path)!=c.want {std.sys.Stdio.write_out("path coverage mismatch\n")?;return 1u8}}
+        if !local_safety()? {std.sys.Stdio.write_out("local exact-reader/legacy safety mismatch\n")?;return 1u8}
+        std.sys.Stdio.write_out("ok: reader histories=${vectors.readers.len()} committed reader events=${reader_events} coalesced pages=${polls} wakes=${wakes}; follow histories=${vectors.following.len()} committed follow events=${following_events} candidate decisions=${decisions} path coverage=${vectors.coverage.len()}; local fail-closed controls passed\n")?
+        0u8
+    }
+}

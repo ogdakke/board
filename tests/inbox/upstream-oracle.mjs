@@ -28,25 +28,56 @@ const reducers = [
   part('const followingReducer = reducer(', '/** An item as the fold keeps it.'),
   part('const keyOf = ', '/** An append that holds an event ID'),
   part('  async function changes(identity:', '\n  return {\n    server,'),
+  part('  async function wake(identity:', '  /** Who the board knows of now:'),
 ].join('\n');
+// These exact source fragments are the candidate-reason decisions inside
+// takeIn. Its transaction/history/authorization remain outside this oracle.
+const followCoverage = part('      const follows = (root: number)', '      const brought =');
+const postStart = raw.indexOf('const reasons = withReasons(', raw.indexOf("if (event.type !== 'message.posted')"));
+const postEnd = raw.indexOf('if (reasons.length === 0) continue', postStart);
+const readyStart = raw.indexOf('const reasons = withReasons(', raw.indexOf("if (event.type === 'task.ready')"));
+const readyEnd = raw.indexOf('if (reasons.length === 0 ||', readyStart);
+assert(postStart>=0 && postEnd>postStart && readyStart>=0 && readyEnd>readyStart);
 const source = `
 const UNREAD_MAX = 1000, PAGE = 200, readersContract = null;
 const reducer = ({ initialState }) => ({ fold: (f) => ({ initialState, f }) });
 const own = (map, key) => Object.hasOwn(map,key) ? map[key] : undefined;
 const setOwn = (map,key,value) => {Object.defineProperty(map,key,{value,writable:true,enumerable:true,configurable:true});return value};
 const ref = String;
-let sessionHistory = [], readerState = null;
+let sessionHistory = [], readerState = null, wakeNow = 0, wakeEvents = [];
+class Date extends HostDate { static now() { return wakeNow } }
 const sessionOf = (actor) => ({ history: async ({gte,lte}) => sessionHistory.filter(e => e.index>=gte && e.index<=lte && e.payload.reader===actor) });
 const stateOf = async () => ({state:readerState});
 const shown = async (_identity,item) => ({view:item});
+const idempotentId = async (...parts) => JSON.stringify(parts);
+const once = async (_session,events) => wakeEvents.push(...events);
 ${reducers}
 ({ followingReducer, readerReducer, covers, named, withReasons, keyOf,
   changes: (history,state,actor,readable,from) => {
     sessionHistory=history;readerState=state;
     return changes({actor:{id:actor},principal:{access:{readable}}},from);
   },
+  due: async (state,actor,now) => {
+    readerState=state;wakeNow=now;wakeEvents=[];
+    await wake({actor:{id:actor}});return wakeEvents;
+  },
+  channelBrings: (state,root,channel) => {
+    const followed=new Map();${followCoverage};return channelBrings(root,channel);
+  },
+  candidatePost: (state,me,writer,root,channel,mentions) => {
+    if(writer===me)return [];
+    const followed=new Map();${followCoverage};
+    const payload={text:''}, mentionedActors = () => mentions;
+    ${raw.slice(postStart,postEnd)}return reasons;
+  },
+  candidateReady: (state,me,root,channel,assigned,ownChange) => {
+    if(ownChange)return [];
+    const followed=new Map();${followCoverage};
+    const payload={for:assigned},task={id:root};
+    ${raw.slice(readyStart,readyEnd)}return reasons;
+  },
 })`;
-const oracle = runInNewContext(stripTypeScriptTypes(source), {Date}, {timeout:1000});
+const oracle = runInNewContext(stripTypeScriptTypes(source), {HostDate: Date}, {timeout:1000});
 const plain = x => JSON.parse(JSON.stringify(x));
 const ms = n => new Date(1700000000000+n).toISOString();
 const E = (index,type,payload) => ({index,type,createdAt:ms(index),payload});
@@ -162,3 +193,5 @@ await test('narrow caller cannot learn hidden item or removal, another profile n
   assert.deepEqual(plain(await oracle.changes(a,{items:{}},'owner/child/under',()=>true,0)).events,[]);
 });
 console.log(`Pinned upstream inbox model: ${checks}/${checks} checks passed (${revision.slice(0,7)})`);
+
+export {oracle,plain,fold,E,itemEvent,arrived,state,revision};

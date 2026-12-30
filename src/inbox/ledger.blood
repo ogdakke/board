@@ -1,0 +1,288 @@
+namespace board.inbox
+
+// Pure recipient-session fold, pinned to upstream board.reader.v7. No DB,
+// clocks, authorizer, event writer or worker. An adapter must supply checked
+// exact recipient identity, committed session indices and board positions.
+// A board position is NOT a wall-clock timestamp or opaque message ID.
+@derive(Copy,Eq)
+pub enum Error {WrongReader,InvalidIndex,InvalidEvent,InvalidPath,InvalidLegacy}
+pub const UNREAD_MAX:u64=1000u64
+pub const PAGE:i64=200i64
+priv const MAX_INDEX:i64=9007199254740991i64
+
+priv fn position(value:i64)->bool {value>0i64&&value<=MAX_INDEX}
+priv fn tick(value:i64)->bool {value>=0i64&&value<=MAX_INDEX}
+priv fn exact(values:Vec<str>,want:str)->bool {for value in values {if value==want {return true}};false}
+priv fn number_in(values:Vec<i64>,want:i64)->bool {for value in values {if value==want {return true}};false}
+
+// The current Plasma path grammar, not channel identity. No '*' expansion
+// and no accidental sibling-prefix match such as ci-other for ci/.
+pub fn valid_path(path:str)->bool {
+    let b:[u8]=path
+    if b.len()==0u64||b.len()>2048u64 {return false}
+    let first=true
+    for c in b {
+        let alnum=(c>=97u8&&c<=122u8)||(c>=48u8&&c<=57u8)
+        if first {if !alnum {return false};first=false}
+        else if c==47u8 {first=true}
+        else if !alnum&&c!=45u8&&c!=95u8 {return false}
+    }
+    !first
+}
+pub fn named_path(path:str)->str {std.text.strip_suffix(path,"/")??path.clone()}
+pub fn valid_follow_path(path:str)->bool {valid_path(named_path(path))}
+pub fn covers(followed:str,path:str)->bool {
+    if !valid_follow_path(followed)||!valid_path(path) {return false}
+    if followed.ends_with("/") {path==named_path(followed)||path.starts_with(followed)} else {path==followed}
+}
+priv fn reason_union(old:Vec<str>,more:Vec<str>)->Vec<str> fails {Error} {
+    let order:Vec<str>=["mention","task","thread","channel","added"]
+    for r in old {if !exact(order,r) {fail Error.InvalidEvent}}
+    for r in more {if !exact(order,r) {fail Error.InvalidEvent}}
+    let out:Vec<str>=[]
+    for r in order {if exact(old,r)||exact(more,r) {out.push(r.clone())}}
+    out
+}
+
+@derive(Eq,std.Json)
+pub struct ItemKey {pub thread:i64,pub message:Option<i64>}
+@derive(Eq,std.Json)
+pub struct TaskNews {pub news:str,pub at:i64}
+@derive(Eq,std.Json)
+pub struct Passive {pub version:i64,pub change:str}
+@derive(Eq,std.Json)
+pub struct Item {
+    pub reader:str,pub thread:i64,pub message:Option<i64>,pub channel:str,pub reasons:Vec<str>,
+    pub read:i64,pub unread:Vec<i64>,pub task:Option<TaskNews>,pub snoozed:Option<i64>,
+    pub at:i64,pub order:i64,pub version:i64,pub change:str,pub came:Option<Passive>,
+}
+@derive(Eq)
+pub enum ItemOp {
+    Arrived {position:i64,reasons:Vec<str>,task:Option<str>,written:Option<i64>},
+    Added(i64), Removed, Read(i64), Unread {from:i64,ids:Vec<i64>},
+    Snoozed(Option<i64>), Woke(i64),
+}
+@derive(Eq)
+pub enum ReaderOp {Item {key:ItemKey,channel:str,kind:ItemOp},Rename {from:str,to:str}}
+@derive(Eq)
+pub struct ReaderEvent {pub reader:str,pub index:i64,pub at:i64,pub op:ReaderOp}
+pub struct ReaderLedger {priv reader:str,priv head:i64,priv items:Vec<Item>}
+pub fn new_reader(reader:str)->ReaderLedger fails {Error} {
+    if reader=="" {fail Error.WrongReader}
+    ReaderLedger{reader:reader.clone(),head:0i64,items:[]}
+}
+pub fn reader_items(s:ReaderLedger)->Vec<Item> {s.items.clone()}
+pub fn reader_head(s:ReaderLedger)->i64 {s.head}
+pub fn item_key(item:Item)->ItemKey {ItemKey{thread:item.thread,message:item.message}}
+priv fn valid_key(key:ItemKey)->bool {
+    if !position(key.thread) {return false}
+    if key.message is .Some(id) {if !position(id)||id<=key.thread {return false}}
+    true
+}
+priv fn values_valid(values:Vec<i64>,from:i64)->bool {
+    if values.len()>UNREAD_MAX||!position(from) {return false}
+    let previous=from-1i64
+    for value in values {if !position(value)||value<=previous {return false};previous=value}
+    true
+}
+priv fn validate(e:ReaderEvent) fails {Error} {
+    if !position(e.index)||!tick(e.at) {fail Error.InvalidIndex}
+    match e.op {
+        .Rename{from,to}=>{if !valid_path(from)||!valid_path(to) {fail Error.InvalidPath}},
+        .Item{key,channel,kind}=>{
+            if !valid_key(key) {fail Error.InvalidEvent}
+            match kind {
+                .Arrived{position:at,reasons,task,written}=>{
+                    if key.message.is_some()||!position(at)||at<key.thread||reasons.len()==0u64 {fail Error.InvalidEvent}
+                    if !valid_path(channel) {fail Error.InvalidPath}
+                    let _=reason_union([],reasons)?
+                    if task is .Some(news) {if news!="assigned"&&news!="ready" {fail Error.InvalidEvent}}
+                    if written is .Some(ms) {if !tick(ms) {fail Error.InvalidEvent}}
+                },
+                .Added(last)=>{
+                    if !position(last)||last<key.thread||!valid_path(channel) {fail Error.InvalidEvent}
+                    if key.message is .Some(id) {if id!=last {fail Error.InvalidEvent}}
+                },
+                .Removed=>{if !valid_path(channel) {fail Error.InvalidPath}},
+                .Read(through)=>{if !position(through) {fail Error.InvalidEvent}},
+                .Unread{from,ids}=>{if !values_valid(ids,from) {fail Error.InvalidEvent}},
+                .Snoozed(until)=>{if until is .Some(ms) {if !tick(ms) {fail Error.InvalidEvent}}},
+                .Woke(until)=>{if !tick(until) {fail Error.InvalidEvent}},
+            }
+        },
+    }
+}
+priv fn blank(reader:str,key:ItemKey,channel:str,at:i64,index:i64,read:i64,change:str)->Item {
+    Item{reader:reader.clone(),thread:key.thread,message:key.message,channel:channel.clone(),reasons:[],read,unread:[],task:.None,snoozed:.None,at,order:index,version:index,change:change.clone(),came:.None}
+}
+priv fn mark(item:Item,index:i64,change:str)->Item {
+    let out=item.clone();out.version=index;out.change=change.clone();out
+}
+// Reducer is given an already committed event. Deduplicating event IDs is
+// the durable producer's responsibility; even an already-read replayed
+// message can never increment its unread count. Latest 1000 edges only.
+priv fn apply_item(old:Option<Item>,key:ItemKey,channel:str,kind:ItemOp,e:ReaderEvent)->Option<Item> fails {Error} {
+    match kind {
+        .Arrived{position:source,reasons,task,written}=>{
+            let at=written??e.at
+            let item=old??blank(e.reader,key,channel,at,e.index,source-1i64,"arrived")
+            if source>item.read {
+                if task is .Some(news) {item.task=.Some(TaskNews{news:news.clone(),at:source})}
+                else if !number_in(item.unread,source) {
+                    let edges:Vec<i64>=[]
+                    let start=if item.unread.len()>=UNREAD_MAX {item.unread.len()-UNREAD_MAX+1u64} else {0u64}
+                    for i in start..item.unread.len() {edges.push(item.unread[i])}
+                    edges.push(source);item.unread=edges
+                }
+            }
+            item.reasons=reason_union(item.reasons,reasons)?
+            item.snoozed=.None;item.at=at;item.order=e.index
+            item.came=.Some(Passive{version:e.index,change:"arrived"})
+            .Some(mark(item,e.index,"arrived"))
+        },
+        .Added(last)=>{
+            if old is .Some(found) {
+                let item=found.clone();item.reasons=reason_union(item.reasons,["added"])?
+                return .Some(mark(item,e.index,"added"))
+            }
+            let item=blank(e.reader,key,channel,e.at,e.index,last-1i64,"added")
+            item.reasons=["added"];item.unread=[last]
+            .Some(item)
+        },
+        .Removed=>.None,
+        .Read(through)=>{
+            let .Some(found)=old else {return .None}
+            if through<=found.read {return old.clone()}
+            let item=found.clone();item.read=through
+            let edges:Vec<i64>=[]
+            for id in item.unread {if id>through {edges.push(id)}}
+            item.unread=edges
+            if item.task is .Some(news) {if news.at<=through {item.task=.None}}
+            .Some(mark(item,e.index,"read"))
+        },
+        .Unread{from,ids}=>{
+            let .Some(found)=old else {return .None}
+            let item=found.clone();item.read=from-1i64;item.unread=ids.clone()
+            .Some(mark(item,e.index,"unread"))
+        },
+        .Snoozed(until)=>{
+            let .Some(found)=old else {return .None}
+            let item=found.clone();item.snoozed=until
+            .Some(mark(item,e.index,if until.is_none() {"woke"} else {"snoozed"}))
+        },
+        .Woke(until)=>{
+            let .Some(found)=old else {return .None}
+            if found.snoozed!=.Some(until) {return old.clone()}
+            let item=found.clone();item.snoozed=.None;item.at=e.at;item.order=e.index
+            item.came=.Some(Passive{version:e.index,change:"woke"})
+            .Some(mark(item,e.index,"woke"))
+        },
+    }
+}
+pub fn apply_reader(s:ReaderLedger,e:ReaderEvent)->ReaderLedger fails {Error} {
+    if s.reader!=e.reader {fail Error.WrongReader}
+    if e.index<=s.head {fail Error.InvalidIndex}
+    validate(e)?
+    let out:Vec<Item>=[]
+    match e.op {
+        .Rename{from,to}=>{
+            for row in s.items {let item=row.clone();if item.channel==from {item.channel=to.clone()};out.push(item)}
+        },
+        .Item{key,channel,kind}=>{
+            let matched=false
+            for row in s.items {
+                if item_key(row)==key {
+                    matched=true
+                    if apply_item(.Some(row.clone()),key,channel,kind,e)? is .Some(item) {out.push(item.clone())}
+                } else {out.push(row.clone())}
+            }
+            if !matched {if apply_item(.None,key,channel,kind,e)? is .Some(item) {out.push(item.clone())}}
+        },
+    }
+    ReaderLedger{reader:s.reader.clone(),head:e.index,items:out}
+}
+
+@derive(Eq,std.Json)
+pub struct WakeCandidate {pub key:ItemKey,pub channel:str,pub until:i64}
+// No timer or write. The repository must still compare the expected deadline
+// in its exact actor's locked state, append once, and apply the committed wake.
+pub fn due_wakes(s:ReaderLedger,reader:str,now:i64)->Vec<WakeCandidate> fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader};if !tick(now) {fail Error.InvalidIndex}
+    let out:Vec<WakeCandidate>=[]
+    for item in s.items {if item.snoozed is .Some(until) {if until<=now {
+        out.push(WakeCandidate{key:item_key(item),channel:item.channel.clone(),until})
+    }}}
+    out
+}
+
+@derive(Eq,std.Json)
+pub struct Notice {
+    pub cursor:i64,pub reader:str,pub thread:i64,pub message:Option<i64>,pub version:i64,
+    pub change:Option<str>,pub item:Option<Item>,
+}
+@derive(Eq,std.Json)
+pub struct ChangePage {pub events:Vec<Notice>,pub cursor:i64,pub full:bool}
+priv struct Marker {key:ItemKey,channel:str,index:i64,removed:bool}
+priv fn find_item(s:ReaderLedger,key:ItemKey)->Option<Item> {
+    for row in s.items {if item_key(row)==key {return .Some(row.clone())}}
+    .None
+}
+// A dedicated reader page uses committed session positions, not feed order.
+// `visible` is the current exact readable path set supplied by authorization,
+// NOT a permission grant. Coalesce each item once, including final removal;
+// preserve passive news/wake position and current state despite later reads.
+pub fn coalesce(s:ReaderLedger,reader:str,history:Vec<ReaderEvent>,visible:Vec<str>,from:i64)->ChangePage fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader};if !tick(from) {fail Error.InvalidIndex}
+    let end=if from>MAX_INDEX-PAGE {MAX_INDEX} else {from+PAGE}
+    let cursor=from
+    let looked=0i64
+    let previous=0i64
+    let changed:Vec<Marker>=[]
+    for e in history {
+        // Never accept another actor's history, even outside the requested
+        // page. This central fold is not a cross-user directory.
+        if e.reader!=reader {fail Error.WrongReader}
+        if e.index<=previous||e.index>s.head {fail Error.InvalidIndex}
+        previous=e.index
+        if e.index<=from||e.index>end {continue}
+        validate(e)?;cursor=e.index;looked+=1i64
+        if e.op is .Item{key,channel,kind} {
+            let next:Vec<Marker>=[]
+            for mark in changed {if mark.key!=key {next.push(mark.clone())}}
+            next.push(Marker{key:key.clone(),channel:channel.clone(),index:e.index,removed:kind==ItemOp.Removed})
+            changed=next
+        }
+    }
+    let out:Vec<Notice>=[]
+    for m in changed {
+        let visible_notice:Option<Notice>=if find_item(s,m.key) is .Some(item) {
+            if !exact(visible,item.channel) {.None} else {
+                let came:Option<Passive>=if item.came is .Some(p) {if p.version>from&&p.version<=cursor {.Some(p.clone())} else {.None}} else {.None}
+                .Some(Notice{cursor:if came is .Some(p) {p.version} else {m.index},reader:item.reader.clone(),thread:item.thread,message:item.message,version:item.version,change:.Some(if came is .Some(p) {p.change.clone()} else {item.change.clone()}),item:.Some(item.clone())})
+            }
+        } else if m.removed&&exact(visible,m.channel) {
+            .Some(Notice{cursor:m.index,reader:reader.clone(),thread:m.key.thread,message:m.key.message,version:m.index,change:.None,item:.None})
+        } else {.None}
+        if visible_notice is .Some(n) {
+            // Page size <= 200. Preserve upstream ascending event position,
+            // which can differ from the map's last-change insertion order.
+            let ordered:Vec<Notice>=[];let added=false
+            for old in out {if !added&&n.cursor<old.cursor {ordered.push(n.clone());added=true};ordered.push(old.clone())}
+            if !added {ordered.push(n.clone())};out=ordered
+        }
+    }
+    ChangePage{events:out,cursor,full:looked==PAGE}
+}
+
+// An old summary with count/from cannot establish later arrival positions.
+// Only a zero count or one independently mapped exact first message can be
+// rebuilt. None means preserve the aggregate but deny exact partial reads
+// until explicit read-all or mark-unread establishes canonical edges. Do not
+// infer quiet replies from the general thread history.
+pub fn proven_legacy_edges(count:i64,known_first:Option<i64>)->Option<Vec<i64>> fails {Error} {
+    if count<0i64 {fail Error.InvalidLegacy}
+    if known_first is .Some(first) {if !position(first)||count==0i64 {fail Error.InvalidLegacy}}
+    if count==0i64 {return .Some([])}
+    if count==1i64 {if known_first is .Some(first) {return .Some([first])}}
+    .None
+}

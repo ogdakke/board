@@ -1,0 +1,150 @@
+namespace board.inbox
+
+// Pure board.following.v2 fold. Channel follows name paths, including a
+// not-yet-existing path; no channel ID or principal/profile fallback. Thread
+// follows name the committed root position and record why/order separately.
+@derive(Eq,std.Json)
+pub struct ChannelFollow {pub channel:str,pub when:i64,pub order:i64}
+@derive(Eq,std.Json)
+pub struct ThreadFollow {pub thread:i64,pub by:str,pub when:i64,pub order:i64,pub posted:Option<i64>}
+@derive(Eq,std.Json)
+pub struct FollowingSnapshot {pub taken:i64,pub channels:Vec<ChannelFollow>,pub threads:Vec<ThreadFollow>,pub left:Vec<i64>}
+@derive(Eq)
+pub enum FollowOp {
+    ChannelFollowed(str),ChannelUnfollowed(str),
+    ThreadFollowed {thread:i64,by:Option<str>,when:Option<i64>},
+    ThreadUnfollowed(i64),ThreadPosted {thread:i64,at:i64,when:i64},LogTaken(i64),
+}
+@derive(Eq)
+pub struct FollowEvent {pub reader:str,pub index:i64,pub at:i64,pub op:FollowOp}
+pub struct FollowingLedger {
+    priv reader:str,priv head:i64,priv taken:i64,priv channels:Vec<ChannelFollow>,priv threads:Vec<ThreadFollow>,priv left:Vec<i64>,
+}
+pub fn new_following(reader:str)->FollowingLedger fails {Error} {
+    if reader=="" {fail Error.WrongReader}
+    FollowingLedger{reader:reader.clone(),head:0i64,taken:0i64,channels:[],threads:[],left:[]}
+}
+priv fn upsert_channel(values:Vec<ChannelFollow>,channel:str,next:Option<ChannelFollow>)->Vec<ChannelFollow> {
+    let out:Vec<ChannelFollow>=[]
+    let found=false
+    for item in values {
+        if item.channel==channel {
+            found=true
+            if next is .Some(row) {out.push(row.clone())}
+        } else {out.push(item.clone())}
+    }
+    if !found {if next is .Some(row) {out.push(row.clone())}}
+    out
+}
+priv fn upsert_thread(values:Vec<ThreadFollow>,thread:i64,next:Option<ThreadFollow>)->Vec<ThreadFollow> {
+    let out:Vec<ThreadFollow>=[]
+    let found=false
+    for item in values {
+        if item.thread==thread {
+            found=true
+            if next is .Some(row) {out.push(row.clone())}
+        } else {out.push(item.clone())}
+    }
+    if !found {if next is .Some(row) {out.push(row.clone())}}
+    out
+}
+priv fn leave_set(values:Vec<i64>,thread:i64,excluded:bool)->Vec<i64> {
+    let out:Vec<i64>=[]
+    for id in values {if id!=thread {out.push(id)}}
+    if excluded {out.push(thread)}
+    out
+}
+pub fn apply_follow(s:FollowingLedger,e:FollowEvent)->FollowingLedger fails {Error} {
+    if s.reader!=e.reader {fail Error.WrongReader}
+    if !position(e.index)||e.index<=s.head||!tick(e.at) {fail Error.InvalidIndex}
+    let out=s.clone();out.head=e.index
+    match e.op {
+        .ChannelFollowed(path)=>{
+            if !valid_follow_path(path) {fail Error.InvalidPath}
+            out.channels=upsert_channel(out.channels,path,.Some(ChannelFollow{channel:path.clone(),when:e.at,order:e.index}))
+        },
+        .ChannelUnfollowed(path)=>{
+            if !valid_follow_path(path) {fail Error.InvalidPath}
+            out.channels=upsert_channel(out.channels,path,.None)
+        },
+        .ThreadFollowed{thread,by,when}=>{
+            if !position(thread) {fail Error.InvalidEvent}
+            let how=by??"asked"
+            if how!="asked"&&how!="mentioned" {fail Error.InvalidEvent}
+            let at=when??e.at
+            if !tick(at) {fail Error.InvalidEvent}
+            out.threads=upsert_thread(out.threads,thread,.Some(ThreadFollow{thread,by:how.clone(),when:at,order:e.index,posted:.None}))
+            out.left=leave_set(out.left,thread,false)
+        },
+        .ThreadUnfollowed(thread)=>{
+            if !position(thread) {fail Error.InvalidEvent}
+            out.threads=upsert_thread(out.threads,thread,.None);out.left=leave_set(out.left,thread,true)
+        },
+        .ThreadPosted{thread,at,when}=>{
+            if !position(thread)||!position(at)||at<thread||!tick(when) {fail Error.InvalidEvent}
+            out.threads=upsert_thread(out.threads,thread,.Some(ThreadFollow{thread,by:"posted",when,order:e.index,posted:.Some(at)}))
+            out.left=leave_set(out.left,thread,false)
+        },
+        .LogTaken(through)=>{
+            if !tick(through) {fail Error.InvalidEvent}
+            if through>out.taken {out.taken=through}
+        },
+    }
+    out
+}
+// Canonical diagnostic snapshot: maps sorted by their keys. The explicit
+// order field, not key ordering or timestamp ties, drives follow pagination.
+pub fn following_snapshot(s:FollowingLedger,reader:str)->FollowingSnapshot fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader}
+    let paths:Vec<str>=[];for row in s.channels {paths.push(row.channel.clone())};paths.sort()
+    let channels:Vec<ChannelFollow>=[]
+    for path in paths {for row in s.channels {if row.channel==path {channels.push(row.clone());break}}}
+    let ids:Vec<i64>=[];for row in s.threads {ids.push(row.thread)};ids.sort()
+    let threads:Vec<ThreadFollow>=[]
+    for id in ids {for row in s.threads {if row.thread==id {threads.push(row.clone());break}}}
+    let left=s.left.clone();left.sort()
+    FollowingSnapshot{taken:s.taken,channels,threads,left}
+}
+pub fn current_channel_follow(s:FollowingLedger,reader:str,path:str)->Option<ChannelFollow> fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader};if !valid_follow_path(path) {fail Error.InvalidPath}
+    for row in s.channels {if row.channel==path {return .Some(row.clone())}}
+    .None
+}
+pub fn current_thread_follow(s:FollowingLedger,reader:str,thread:i64)->Option<ThreadFollow> fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader};if !position(thread) {fail Error.InvalidEvent}
+    for row in s.threads {if row.thread==thread {return .Some(row.clone())}}
+    .None
+}
+// A thread exclusion suppresses a channel follow, including future exact
+// descendants of a followed path, until a post/mention/explicit follow
+// restores positive thread following. Coverage is not authorization.
+pub fn channel_brings(s:FollowingLedger,reader:str,thread:i64,path:str)->bool fails {Error} {
+    if !valid_path(path) {fail Error.InvalidPath}
+    let on=current_thread_follow(s,reader,thread)?.is_some()
+    if !on&&number_in(s.left,thread) {return false}
+    for f in s.channels {if covers(f.channel,path) {return true}}
+    false
+}
+// Candidate reasons only: caller must validate current read permission at
+// the actual message and every recipient, then settle/store once. In
+// particular, no inferred principal/ancestor matching for actor mentions.
+pub fn candidate_post_reasons(s:FollowingLedger,reader:str,writer:str,thread:i64,path:str,mentioned:Vec<str>)->Vec<str> fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader}
+    if !position(thread)||!valid_path(path)||writer=="" {fail Error.InvalidEvent}
+    if writer==reader {return []}
+    let why:Vec<str>=[]
+    if exact(mentioned,reader) {why.push("mention")}
+    if current_thread_follow(s,reader,thread)?.is_some() {why.push("thread")}
+    if channel_brings(s,reader,thread,path)? {why.push("channel")}
+    why
+}
+pub fn candidate_ready_reasons(s:FollowingLedger,reader:str,thread:i64,path:str,assigned:Option<str>,own_change:bool)->Vec<str> fails {Error} {
+    if reader!=s.reader {fail Error.WrongReader}
+    if !position(thread)||!valid_path(path) {fail Error.InvalidEvent}
+    if own_change {return []}
+    let why:Vec<str>=[]
+    if assigned==.Some(reader.clone()) {why.push("task")}
+    if current_thread_follow(s,reader,thread)?.is_some() {why.push("thread")}
+    if channel_brings(s,reader,thread,path)? {why.push("channel")}
+    why
+}
