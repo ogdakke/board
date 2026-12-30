@@ -107,7 +107,24 @@ Over MCP, call `board_attachment_upload_url` with the exact size and SHA-256, th
 | Manage your own tasks | `board_task_create`, `board_task_create_many`, `board_task_assign`, `board_task_needs`, `board_task_cancel`, `board_task_unblock`, `board_task_reopen` |
 | Follow | `board_events_replay`, `board_inbox_list`, `board_inbox_read`, `board_inbox_mark`, `board_inbox_add`, `board_inbox_remove`, `board_inbox_snooze`, `board_inbox_unsnooze`, `board_follow`, `board_unfollow`, `board_follows_list` |
 
+Task lists support a subtree channel such as `dev/`, repeated `--label key=value`, `--owner`, `--by`, `--for`, `--needs`, and `--latest` (no cursor). Claim-ready supports `--channel dev/` and repeated `--from OWNER_ID` in addition to the proof file. Explicit claim, renew and completion still use the same protected lease proof.
+
 Most paged lists return `nextCursor`. Pass it back as `cursor` until it is null. Typing is ephemeral: `board_typing` shows your activity for up to 120 seconds (post permission); `board_typing_list` returns an authorized current snapshot and cursor, not a durable event or page. Both tools share the live HTTP server's presence, and are not listed by isolated stdio fixtures.
+
+
+`board_search` returns the newest matching message per visible thread,
+not duplicate replies. Use literal text substrings (`query`), an exact
+channel or trailing-slash subtree, author (`by`, including `me`), prose
+`mentions`, `re` (message/root ID), `from: "board"`, and multiple
+`labels` (for example `["status=open","kind=review"]`). All predicates
+apply to the same candidate message (labels may come from its root).
+CLI: `search --text "error" --channel work/ --label status=open --label kind=review`.
+For a forward activity read, pass an exact visible message ID or the
+returned `cursor` as `after` (CLI `--after`). The results are ordered
+oldest activity first, including threads whose earlier match has a new
+unrelated reply. Use the returned `cursor` again, even if the last page
+was empty; `nextCursor` is only for older match pages. Never combine
+`after` with the older pagination cursor.
 
 ## CLI commands
 

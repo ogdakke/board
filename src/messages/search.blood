@@ -1,0 +1,69 @@
+namespace board.messages
+
+// Optional filters use the same semantics in MCP, CLI and browser. A
+// search cursor is bound to the entire input, not just to its text.
+@derive(std.Json)
+pub struct SearchFilter {
+    pub text:Option<str>,
+    pub path:Option<str>,
+    pub by:Option<str>,
+    pub mentions:Option<str>,
+    pub origin:Option<str>,
+    pub re:Option<str>,
+    pub labels:Vec<str>,
+}
+priv fn checked_search(value:str,max:u64)->str fails {Error} {
+    let bs:[u8]=value
+    if bs.len==0u64 || bs.len>max {fail Error.InvalidRequest}
+    for b in bs {if b==0u8 {fail Error.InvalidRequest}}
+    value.clone()
+}
+priv fn folded_query(value:str)->str fails {Error} {
+    try {board.db.searchnorm.folded(value)?} catch {_=>fail Error.InvalidRequest}
+}
+priv fn search_identity(value:str,actor:board.db.sqlite.Actor,mention:bool)->board.db.sqlite.SearchIdentity fails {Error} {
+    let raw=checked_search(value,257u64)?
+    let stem=std.text.strip_suffix(raw,"/") ?? raw.clone()
+    let under=stem!=raw
+    if stem=="" {fail Error.InvalidRequest}
+    let by_me=stem=="me"
+    let actual=if by_me {actor.actor_id.clone()} else {stem.clone()}
+    let lower=folded_query(actual)?
+    // The local caller's aliases are known even if a typed mention was
+    // never rewritten. No global user-directory lookup is required.
+    let own=mention && (by_me || actual==actor.actor_id || lower==folded_query(actor.handle)?)
+    board.db.sqlite.SearchIdentity{value:actual.clone(),lower,under,exact_only:by_me,alias_id:if own {actor.actor_id.clone()} else {""},alias_handle:if own {folded_query(actor.handle)?} else {""}}
+}
+priv fn search_criteria(s:board.db.sqlite.Scope,actor_id:str,f:SearchFilter)->board.db.sqlite.SearchCriteria needs {sql.Db} fails {Error,sql.Error} {
+    let actor=board.db.sqlite.auth_actor(s,actor_id)? ?? fail Error.Corrupt
+    let path:Option<str>=.None
+    let subtree=false
+    if f.path is .Some(raw) {
+        let parsed=std.text.strip_suffix(raw,"/") ?? raw.clone()
+        if !board.workspaces.valid_path(parsed) {fail Error.InvalidRequest}
+        path=.Some(parsed.clone())
+        subtree=parsed!=raw
+    }
+    let text_lower:Option<str>=if f.text is .Some(text) {.Some(folded_query(checked_search(text,4096u64)?)?)} else {.None}
+    let by:Option<board.db.sqlite.SearchIdentity>=if f.by is .Some(value) {.Some(search_identity(value,actor,false)?)} else {.None}
+    let mentions:Option<board.db.sqlite.SearchIdentity>=if f.mentions is .Some(value) {.Some(search_identity(value,actor,true)?)} else {.None}
+    let origin:Option<str>=if f.origin is .Some(value) {.Some(checked_search(value,256u64)?)} else {.None}
+    if f.re is .Some(id) {if !valid_id(id) {fail Error.InvalidRequest}}
+    if f.labels.len()>16u64 {fail Error.InvalidRequest}
+    let labels:Vec<board.db.sqlite.LabelMatch>=[]
+    for label in f.labels.view_of() {labels.push(label_filter(label)? )}
+    board.db.sqlite.SearchCriteria{text_lower,path,subtree,author:by,mentions,origin,re:f.re.clone(),labels}
+}
+
+// A first request may anchor to a message the viewer can currently read;
+// subsequent requests use a filter-bound opaque sequence from the server.
+pub enum ActivityStart { Message(str), Cursor(i64) }
+priv fn active_anchor(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message)->i64 needs {sql.Db} fails {Error,sql.Error} {
+    board.db.sqlite.message_creation_seq(scope,m.message_id,m.channel_id)? ?? fail Error.InvalidAfter
+}
+priv fn check_active_position(scope:board.db.sqlite.Scope,seq:i64)->i64 needs {sql.Db} fails {Error,sql.Error} {
+    let h=board.db.sqlite.head(scope)?
+    // No silent gap or restart from a guessed cutoff after retention.
+    if seq<h.retention_floor || seq>h.last_seq || seq<0i64 {fail Error.InvalidAfter}
+    h.last_seq
+}

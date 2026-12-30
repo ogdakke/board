@@ -11,6 +11,7 @@ mkdir -p "$scratch/src/db/migrate/postgres" "$scratch/src/db/sqlite" "$scratch/s
 cp "$root/src/db/migrate/"{migrate.blood,native.c} "$scratch/src/db/migrate/"
 cp "$root/src/db/migrate/postgres/"*.blood "$scratch/src/db/migrate/postgres/"
 cp "$root/src/db/sqlite/schema.blood" "$root/src/db/sqlite/grant_schema.blood" "$root/src/db/sqlite/board_grant_schema.blood" "$root/src/db/sqlite/schema_registry_schema.blood" "$scratch/src/db/sqlite/"
+cp -R "$root/src/db/searchnorm" "$scratch/src/db/"
 cp "$root/src/db/postgres/"{driver.blood,schema.blood,grant_schema.blood,board_grant_schema.blood,schema_registry_schema.blood,libpq.c} "$scratch/src/db/postgres/"
 cp "$root/tests/d3/pg/"{package.blood,package.lock} "$scratch/"
 cp "$root/tests/d3/pg/main.blood" "$scratch/src/"

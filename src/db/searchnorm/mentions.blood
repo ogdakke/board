@@ -1,0 +1,106 @@
+namespace board.db.searchnorm
+
+// Lexical prose scanner shared by notifications and literal search. No
+// identity resolution or database authority is performed here.
+@derive(Copy,Eq,Show)
+pub enum ScanError { TooManyMentions, Corrupt }
+
+pub struct MentionToken {
+    pub start:u64,
+    pub end:u64,
+    pub exact:bool,
+    pub value:str,
+}
+
+priv fn alphanumeric(b:u8) -> bool {
+    (b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)
+}
+
+priv fn handle_byte(b:u8) -> bool {
+    alphanumeric(b)||b==95u8||b==45u8||b==46u8||b==47u8
+}
+
+priv fn boundary(b:u8) -> bool {
+    // Don't infer mentions within emails, path segments, longer words,
+    // escapes or an adjacent non-ASCII word.
+    !(handle_byte(b)||b==64u8||b==92u8||b>=128u8)
+}
+
+priv fn whitespace(b:u8) -> bool {
+    b==32u8 || b==9u8 || b==10u8 || b==13u8
+}
+
+// Native prose scanner. Exact selected atom is @[actor-id], as pinned
+// upstream mentions.ts. A typed @handle resolves uniquely inside the
+// authorized channel, case-insensitive ASCII. Skip inline/fenced code and
+// escaped @, emails or longer tokens. An unmatched fence is conservative:
+// treat remainder as code (never notify from uncertain code data).
+pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
+    let bs:[u8]=text
+    let tokens:Vec<MentionToken>=[]
+    let i=0u64
+    let fence=0u64
+    let marker=0u8
+    while i<bs.len {
+        let c=bs[i]
+        if c==96u8 || c==126u8 {
+            let at=i
+            while i<bs.len && bs[i]==c {i+=1u64}
+            let run=i-at
+            if fence==0u64 && (c==96u8 || run>=3u64) {
+                fence=run;marker=c
+            } else if marker==c && run>=fence {
+                fence=0u64;marker=0u8
+            }
+            continue
+        }
+        if fence!=0u64 {
+            // Inline code doesn't cross a newline. Triple-or-longer fence
+            // remains code until matching closing fence.
+            if c==10u8 && fence<3u64 {fence=0u64;marker=0u8}
+            i+=1u64
+            continue
+        }
+        if c!=64u8 || (i>0u64 && !boundary(bs[i-1u64])) {
+            i+=1u64
+            continue
+        }
+        let start=i
+        i+=1u64
+        if i>=bs.len {break}
+        if bs[i]==91u8 {
+            // Consume malformed/unclosed exact opener as text; don't
+            // interpret any embedded @ as a separate mention.
+            i+=1u64
+            let begin=i
+            let valid=true
+            while i<bs.len && bs[i]!=93u8 && !whitespace(bs[i]) {
+                let b=bs[i]
+                if b==64u8 || b==91u8 || b==0u8 || b>=128u8 {valid=false}
+                i+=1u64
+            }
+            if i<bs.len && bs[i]==93u8 {
+                if valid && i>begin && i-begin<=256u64 {
+                    let value=try {std.text.from_utf8_slice(bs[begin..i])?} catch {_=>fail ScanError.Corrupt}
+                    if tokens.len()>=128u64 {fail ScanError.TooManyMentions}
+                    tokens.push(MentionToken{start:start,end:i+1u64,exact:true,value:value.clone()})
+                }
+                i+=1u64
+            }
+            continue
+        }
+        if !handle_byte(bs[i]) || bs[i]==46u8 || bs[i]==47u8 {continue}
+        let begin=i
+        while i<bs.len && handle_byte(bs[i]) {i+=1u64}
+        let end=i
+        // Trailing sentence punctuation is not part of a handle.
+        while end>begin && bs[end-1u64]==46u8 {end-=1u64}
+        if end==begin || end-begin>256u64 {continue}
+        if i<bs.len && ((bs[i]==58u8 && i+1u64<bs.len && !whitespace(bs[i+1u64])) || bs[i]==64u8 || bs[i]>=128u8) {continue}
+        let value=try {std.text.from_utf8_slice(bs[begin..end])?} catch {_=>fail ScanError.Corrupt}
+        if tokens.len()>=128u64 {fail ScanError.TooManyMentions}
+        tokens.push(MentionToken{start:start,end:end,exact:false,value:value.clone()})
+    }
+    tokens
+}
+

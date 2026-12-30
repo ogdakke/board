@@ -14,6 +14,7 @@ mkdir -p "$out/src/db"
 cp "$here/package.blood" "$here/package.lock" "$out/"
 cp "$here/main.blood" "$here/auth_atomic.blood" "$out/src/"
 cp -R "$root/src/db/sqlite" "$out/src/db/"
+cp -R "$root/src/db/searchnorm" "$out/src/db/"
 cd "$out"
 blood pkg fetch
 blood --frozen check

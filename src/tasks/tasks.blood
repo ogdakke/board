@@ -362,7 +362,7 @@ pub fn create_with_claim(p:board.auth.accounts.Principal,request_id:str,ws:str,w
                 board.messages.validate_structured(scope,resolved.text)?
                 board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
                 board.messages.attach_new_task_root(scope,p,request_id,id,ch.actor.clone(),attachments)?
-                board.db.sqlite.put_search(scope,id,board.messages.literal_terms(resolved.text)?)?
+                board.db.sqlite.put_search(scope,id)?
                 let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
                 let _=board.events.log.finish_message(scope,plan,true,board.auth.trust.new_token()?)?
                 board.interactions.append_inbox_events(scope,ch.actor.actor_id,changes)?

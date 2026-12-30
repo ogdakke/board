@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse,contextlib,hashlib,importlib.util,json,os,pathlib,re,secrets,shlex,shutil,sqlite3,subprocess,sys,tempfile,uuid
 from types import SimpleNamespace
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
+from capture_projection import read_literal_projection
 P=pathlib.Path;sys.dont_write_bytecode=True
 REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class StdioSDK:
@@ -76,7 +77,7 @@ class Recorder:
    for aid,op,key,dg,ref in q('SELECT actor_id,operation,idempotency_key,request_digest,result_ref FROM idempotency WHERE workspace_id=? ORDER BY operation,idempotency_key'):
     assert key in self.maps['key'] and re.fullmatch('[a-f0-9]{64}',dg)
     receipts.append({'actor':self.sym('actor',aid),'operation':op,'key':self.sym('key',key),'digest':dg,'result':self.sym('message',ref)})
-   search=[{'message':self.sym('message',mid),'channel':self.sym('channel',ch),'terms':terms,'updatedMs':ms} for mid,ch,terms,ms in q('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id')]
+   search=read_literal_projection(db.execute,ws,self.sym,'postgres' if self.reader else 'sqlite')
    assert q('SELECT count(*) FROM tasks WHERE workspace_id=?')==[(0,)]
    migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
   return {'scope':'privileged independent delegated message snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'authority':{'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':False,'grantChannelsMatch':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'local-cli','credentialRevoked':False,'resourceMatches':True,'digestMatches':True,'noOAuthAccessLink':True,'scopes':sorted(SCOPES),'checkedAt':checked,'credentialUntil':cred_exp,'grantUntil':grant_exp},'channels':channels,'messages':messages,'eventLog':events,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'pgReadback':provenance} if self.reader else {})}

@@ -143,7 +143,7 @@ priv fn sqlite_manifest_v6() -> Vec<Migration> {
     })
     plan
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v7() -> Vec<Migration> {
     let plan=sqlite_manifest_v6()
     plan.push(Migration {
         version: 7,
@@ -153,6 +153,17 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v7()
+    plan.push(Migration {
+        version: 8,
+        checksum: "cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de",
+        catalog_hash: "f31203ee1975a961ae1f68d73970ade4c653acb4d414585a9dd9c8562aceb052",
+        statements:board.db.searchnorm.migration(false),
+    })
+    plan
+}
+
 
 
 
@@ -318,6 +329,7 @@ priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> Result
         let m=plan[i]
         let n=0u64
         for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
+        if m.version==8 {Observer.phase("native literal search backfill");board.db.searchnorm.backfill(id)?}
         Observer.phase("write marker")
         let version=m.version
         let checksum=m.checksum

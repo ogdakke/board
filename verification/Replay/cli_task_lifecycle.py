@@ -6,7 +6,7 @@ SQL CAS/event time; no deadline boundary/race/unknown commit claim.
 """
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
 from mcp_message_roundtrip import (AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
 from task_lifecycle import check_source_pins,EVENT_MAP
 P=pathlib.Path
@@ -46,6 +46,7 @@ def readback(s,db,epoch,channel,prior=None,*,authority=TASK_AUTH):
  a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated task authority')
  for k in ('messages','tasks','eventLog','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and len(s['tasks'])==len(s['messages'])==len(s['searchProjection'])==1 and len(s['eventLog'])>=2 and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'selected one-task/head/migrations invalid')
+ v8=current_projection(s['migrations'],db)
  if prior is not None:require(a['checkedAt']>=prior['authority']['checkedAt'] and same(a['credentialUntil'],prior['authority']['credentialUntil']) and same(a['grantUntil'],prior['authority']['grantUntil']) and s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'authority/clock/migration/event prefix reversed')
  t=fields(s['tasks'][0],{'message','ownerIsCurrent','byActor','assigned','state','epoch','claimActor','claimToken','untilMs','result','reason','blockedKind'},'task fields')
  require(same(t['message'],1) and same(t['ownerIsCurrent'],True) and same(t['byActor'],11) and t['assigned'] is None and t['state'] in ('ready','claimed','completed') and nat(t['epoch']) and t['reason'] is None and t['blockedKind'] is None and t['result']==('done' if t['state']=='completed' else None),'task identity/authority/state/result')
@@ -62,7 +63,7 @@ def readback(s,db,epoch,channel,prior=None,*,authority=TASK_AUTH):
    kinds={'task.created':'ready','task.claimed':'claimed','task.released':'ready','task.completed':'completed'}
    require(e['kind'] in kinds and e['subjectType']=='task' and same(e['data'],{'state':kinds[e['kind']],'version':i-1}) and (e['kind']=='task.created')==(i==2),'task event actor/payload/version')
  require(m['version']==len(es)-1 and es[-1]['data']['state']==t['state'],'task/message version or state/event mismatch')
- q=fields(s['searchProjection'][0],{'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and q['terms']==literal_terms(TEXT) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
+ q=fields(s['searchProjection'][0],V8_FIELDS if v8 else {'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and (current_projection_matches(q,TEXT) if v8 else q['terms']==literal_terms(TEXT)) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
  if prior:require(same(s['searchProjection'],prior['searchProjection']) and same(m['thread'],prior['messages'][0]['thread']),'search/thread changed')
  caller={'principal':1,'actor':22,'authEpoch':epoch};claim=None if t['state']!='claimed' else {'actor':22,'epoch':t['epoch'],'token':t['claimToken'],'until':t['untilMs']}
  return {'workspace':1,'task':t['message'],'status':t['state'],'epoch':t['epoch'],'claim':claim,'assigned':None,'workers':[caller],'managers':[],'deleters':[],'lastWall':s['lastWall']}

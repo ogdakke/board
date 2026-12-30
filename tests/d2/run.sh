@@ -15,6 +15,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/src/db" "$TMP/toolchain"
 cp -R "$ROOT/src/db/postgres" "$TMP/src/db/"
+cp -R "$ROOT/src/db/searchnorm" "$TMP/src/db/"
 cp "$ROOT/tests/d2/main.blood" "$TMP/src/main.blood"
 cp "$ROOT/tests/d2/package.blood" "$ROOT/tests/d2/package.lock" "$TMP/"
 cp "$ROOT/toolchain/prepare-libpq.sh" "$TMP/toolchain/"

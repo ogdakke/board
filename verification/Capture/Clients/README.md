@@ -86,3 +86,26 @@ paths remain distinct; no v2 release provenance for local diagnostics.
 The independent producer unit suite uses mocked provider metadata only,
 not a fake CI run or raw captures. Actual private same-run execution is
 still an external workflow obligation.
+
+### Literal-search readback (schema v8+, F14 adapter version 3)
+
+Current F14 producers independently read the immutable v8 per-driver migration
+marker, actual `search_documents.text_lower` and grouped `search_mentions`
+counts inside the existing read-only transaction. Each projection row carries
+`projectionFormat: unicode17-ecmascript-literal-v1`, `textLower`,
+`mentionCount`, symbolic message/channel and the observed update time. The
+selected synthetic corpus permits ASCII (including literal punctuation/spaces),
+tabs/newlines and the middle dot only, with no mention text; the checker
+independently folds ASCII and requires zero mention rows. This checks exact
+selected projection contents, not arbitrary Unicode or mention parsing.
+The native Unicode17 differential and dual-engine search tests are separate
+product evidence. Historical pre-v8 token rows remain supported by the
+historical replay grammar; they are rejected under the exact v8 marker, and
+literal rows are rejected without it. The outer raw envelope remains v1.
+Version 3 is a new current adapter contract, not evidence that a new capture
+or whole release has passed.
+
+The independent authored boundary controls run with:
+`python3 verification/tests/f14-message/projection_variant.py`.
+They use only synthetic SQL rows and pure snapshot validators; no service,
+restart, capture or Lean oracle execution.

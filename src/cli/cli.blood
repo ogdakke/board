@@ -79,7 +79,9 @@ pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.tru
             if dev {return usage(64u8,"Duplicate development flag.")?};dev=true
         } else if a=="--server" {
             if server_seen||i+1u64>=args.len(){return usage(64u8,"Invalid server selector.")?};server_seen=true;i+=1u64;server=args[i].clone()
-        } else if a=="--start"||a=="--attach"||a=="--name"||a=="--type"||a=="--output"||a=="--revision"||a=="--emoji"||a=="--version"||a=="--assigned"||a=="--needs"||a=="--credential-file"||a=="--workspace"||a=="--channel"||a=="--root"||a=="--parent"||a=="--after"||a=="--text"||a=="--file-text"||a=="--id"||a=="--limit"||a=="--cursor"||a=="--lease-seconds"||a=="--result"||a=="--reason"||a=="--kind"||a=="--client-id"||a=="--redirect-uri"||a=="--scope"||a=="--state"||a=="--query"||a=="--timeout"||a=="--proof-file"||a=="--label"||a=="--labels"||a=="--set"||a=="--unset"||a=="--if"||a=="--until"||a=="--thread"||a=="--file-tasks"||a=="--schema"||a=="--description" {if i+1u64>=args.len(){return usage(64u8,"Missing option value.")?};i+=1u64}
+        } else if a=="--latest" {
+            // Flag has no following value; the typed client checks its command.
+        } else if a=="--owner"||a=="--for"||a=="--start"||a=="--attach"||a=="--name"||a=="--type"||a=="--output"||a=="--revision"||a=="--emoji"||a=="--version"||a=="--assigned"||a=="--needs"||a=="--credential-file"||a=="--workspace"||a=="--channel"||a=="--root"||a=="--parent"||a=="--after"||a=="--text"||a=="--file-text"||a=="--id"||a=="--limit"||a=="--cursor"||a=="--lease-seconds"||a=="--result"||a=="--reason"||a=="--kind"||a=="--client-id"||a=="--redirect-uri"||a=="--scope"||a=="--state"||a=="--query"||a=="--by"||a=="--mentions"||a=="--from"||a=="--re"||a=="--timeout"||a=="--proof-file"||a=="--label"||a=="--labels"||a=="--set"||a=="--unset"||a=="--if"||a=="--until"||a=="--thread"||a=="--file-tasks"||a=="--schema"||a=="--description" {if i+1u64>=args.len(){return usage(64u8,"Missing option value.")?};i+=1u64}
         i+=1u64
     }
     if dev && !loopback(server) {return usage(78u8,"Development transport requires explicit literal HTTP loopback server.")?}

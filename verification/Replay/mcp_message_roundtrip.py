@@ -6,7 +6,7 @@ readback support the selected current-agent message model projection.
 """
 from __future__ import annotations
 import argparse,pathlib,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
 P=pathlib.Path
 CASES={f'f14.{b}.mcp-http.message-roundtrip':b for b in ('sqlite','postgres')}
 OPS=['board_post','board_post','board_post','board_reply','board_thread_get','board_thread_get']
@@ -47,6 +47,7 @@ def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH,reply_finge
  a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated authority')
  for k in ('messages','eventLog','receipts','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'head/migrations invalid')
+ v8=current_projection(s['migrations'],db)
  if prior is not None:
   require(a['checkedAt']>=prior['authority']['checkedAt'] and same(a['credentialUntil'],prior['authority']['credentialUntil']) and same(a['grantUntil'],prior['authority']['grantUntil']) and s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'authority/clock/migration/event prefix reversed')
  msgs=[];byid={};threads={}
@@ -64,7 +65,7 @@ def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH,reply_finge
   fields(r,{'actor','digest','key','operation','result'},'receipt fields');k=r['key'];mid=r['result'];require(same(r['actor'],22) and r['operation']=='post.create' and pos(k) and k not in keys and k in key_text and pos(mid) and mid in byid and ((byid[mid]['root'] is not None and hexsha(reply_fingerprints[k]) and r['digest']==reply_fingerprints[k]) if k in reply_fingerprints else (byid[mid]['root'] is None and r['digest']==receipt_digest(channel['path'],key_text[k]))),'wrong delegated receipt fingerprint/actor/result');keys.add(k);receipt.append({'actor':22,'key':k,'result':mid})
  require(len(receipt)<=1+len(reply_fingerprints),'duplicate receipt');receipt.sort(key=lambda r:r['key']);projection=[]
  for q in s['searchProjection']:
-  fields(q,{'message','channel','terms','updatedMs'},'search fields');mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and same(q['channel'],channel['id']) and same(q['updatedMs'],byid[mid]['createdMs']) and q['terms']==literal_terms(byid[mid]['text']),'invalid search projection');projection.append(mid)
+  fields(q,V8_FIELDS if v8 else {'message','channel','terms','updatedMs'},'search fields');mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and same(q['channel'],channel['id']) and same(q['updatedMs'],byid[mid]['createdMs']) and (current_projection_matches(q,byid[mid]['text']) if v8 else q['terms']==literal_terms(byid[mid]['text'])),'invalid search projection');projection.append(mid)
  require(set(projection)==set(byid),'projection completeness');return {'messages':msgs,'events':events,'receipts':receipt,'projection':sorted(projection)}
 
 def wire(v,s,channel):

@@ -68,11 +68,11 @@ def exercise(browser,base,root,pg):
     execute(root,pg,'UPDATE messages SET created_ms=100 WHERE workspace_id=? AND message_id IN (?,?)',(ws,last['id'],older['id']))
     execute(root,pg,'UPDATE messages SET created_ms=50 WHERE workspace_id=? AND message_id IN (?,?)',(ws,edge['id'],reply['id']))
     def search(text='needle',**q):
-        result=browser.json_call(base+'/threads?'+urlencode({'text':text,**q}));assert set(result)=={'threads','older'};return result
+        result=browser.json_call(base+'/threads?'+urlencode({'text':text,**q},doseq=True));assert set(result)==({'threads','cursor'} if 'after' in q else {'threads','older','cursor'});return result
     initial=search(limit=1);assert initial['threads'][0]['message']['id']==rev['id'] and initial['older']
     execute(root,pg,'DELETE FROM channel_access WHERE workspace_id=? AND actor_id=?',(ws,actor))
     p=search(limit=1,before=initial['older']);q=search(limit=1,before=p['older']);assert q['older'] is None
-    ids={p['threads'][0]['message']['id'],q['threads'][0]['message']['id']};assert ids=={edge['id'],older['id']}
+    ids={p['threads'][0]['message']['id'],q['threads'][0]['message']['id']};assert ids=={edge['id'],older['id']};assert p['threads'][0]['message']['id']==older['id']
     result=next(t for t in p['threads']+q['threads'] if t['message']['id']==edge['id']);assert result['last']['id']==last['id'] and result['replies']==2
     assert search(channel='bulk-0502')['threads'][0]['message']['id']==edge['id']
     def status(path,expected):
@@ -82,7 +82,52 @@ def exercise(browser,base,root,pg):
         return json.loads(raw)
     status(base+'/threads?'+urlencode({'text':'needle','channel':'secret'}),404)
     status(base+'/threads?'+urlencode({'text':'different','before':initial['older']}),400)
-    status(base+'/threads?'+urlencode({'text':'needle','label':'unsupported'}),501)
+    assert search(label='missing')['threads']==[]
+    # Actual root listener uses native Unicode literal and per-message filters.
+    for path in ('project/api','project/ui','projectish'):browser.json_call(base+'/channels','POST',{'path':path})
+    p1=browser.json_call(base+'/messages','POST',{'channel':'project/api','text':f'Crème Brûlée 100%_MATCH @[unresolved/sub] @[{actor}/unknown] @UnknownTyped `@notprose`','labels':{'kind':'issue'}})['message']
+    p2=browser.json_call(base+'/messages','POST',{'re':p1['id'],'text':'more match','labels':{'status':'done'}})['message']
+    p3=browser.json_call(base+'/messages','POST',{'channel':'project/ui','text':'100%_MATCH','labels':{'kind':'issue','status':'done'}})['message']
+    post('projectish','100%_MATCH','outside-subtree')
+    mids=lambda result:[t['message']['id'] for t in result['threads']]
+    assert mids(search('RÈME BRÛ'))==[p1['id']]
+    assert set(mids(search('%_match',channel='project/',by='me')))=={p1['id'],p3['id']}
+    assert mids(search('%_match',channel='project/',label=['kind=issue','status=done']))==[p3['id']]
+    assert mids(search('more match',channel='project/',label=['kind=issue','status=done'],re=p2['id']))==[p1['id']]
+    assert mids(search('%_match',mentions='unresolved/',**{'from':'board'}))==[p1['id']]
+    assert mids(search('%_match',mentions='unknowntyped'))==[p1['id']]
+    handle=browser.json_call('/api/session')['actor']['handle']
+    assert mids(search('%_match',mentions=handle+'/'))==[p1['id']]
+    assert mids(search('%_match',mentions=handle))==[]
+    assert mids(search('%_match',mentions='notprose'))==[]
+    assert mids(search('100XXMATCH'))==[]
+    assert mids(search('CREME'))==[]
+    browser.json_call(base+'/messages/'+p1['id']+'/edit','POST',{'text':'ÉCHO @newtyped','revision':p1['revision']})
+    assert mids(search('ÉCHO',mentions='newtyped'))==[p1['id']]
+    assert mids(search('ÉCHO',mentions='unresolved/'))==[]
+    browser.json_call(base+'/messages/'+p1['id']+'/delete','POST',{})
+    assert mids(search('ÉCHO'))==[]
+    # True forward activity can be a newer unrelated reply to an old
+    # matching thread, and the anchor need not live in the selected subtree.
+    old=post('project/api','active-proof older','old-active')
+    anchor=post('projectish','active anchor','anchor-active')
+    a=post('projectish','active-proof A','a-active')
+    b=post('project/api','active-proof B','b-active')
+    browser.json_call(base+'/messages','POST',{'re':a['id'],'text':'unrelated later reply'})
+    assert mids(search('active-proof',after=anchor['id']))==[b['id'],a['id']]
+    first=search('active-proof',after=anchor['id'],limit=1)
+    assert mids(first)==[b['id']]
+    tail=search('active-proof',after=first['cursor'],limit=1)
+    assert mids(tail)==[a['id']]
+    assert mids(search('active-proof',after=tail['cursor']))==[]
+    sub=search('active-proof',channel='project/',after=anchor['id'])
+    assert mids(sub)==[b['id']]
+    browser.json_call(base+'/messages','POST',{'re':a['id'],'text':'more unrelated outside'})
+    browser.json_call(base+'/messages','POST',{'re':b['id'],'text':'more unrelated inside'})
+    delta=search('active-proof',channel='project/',after=sub['cursor'])
+    assert mids(delta)==[b['id']]
+    assert mids(search('active-proof',channel='project/',after=delta['cursor']))==[]
+    status(base+'/threads?'+urlencode({'text':'active-proof','channel':'projectish','after':sub['cursor']}),400)
     assert bench.request(browser.port,base+'/threads?text=needle',timeout=30)[0]==401
     foreign=secrets.token_urlsafe(32)
     execute(root,pg,'INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,0)',(foreign,'other-tenant','Other tenant'))

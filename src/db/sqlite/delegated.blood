@@ -146,14 +146,4 @@ pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,want:Option<L
     task_list_rows(scope,.Grant(grant.clone()),TaskSelection{channel_id:channel.clone(),subtree:"",state:state.clone(),owner:"",by:"",assigned:"",needs:"",labels,latest:false,after:after.clone(),limit})?
 }
 
-pub fn delegated_search(scope:Scope,grant:str,channel:str,terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
-    if !valid_terms(terms,32u64,false) {fail Error.InvalidInput}
-    let ws=scope.workspace_id
-    let source=if is_pg() {
-        sql"FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$terms)"
-    } else {
-        sql"FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no WHERE search_fts MATCH $terms"
-    }
-    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms $source AND d.workspace_id=$ws AND d.channel_id IN (${grant_channels(scope,grant,channel)?}) AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
-}
+

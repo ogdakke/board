@@ -6,6 +6,7 @@ is not an implementation-wide or release acceptance claim.
 """
 from __future__ import annotations
 import argparse,hashlib,json,pathlib,re,subprocess
+from projection_format import literal_variant,V8_FIELDS,literal_row_matches
 P=pathlib.Path
 CASE='f14.sqlite.http.message-roundtrip'
 PG_CASE='f14.postgres.http.message-roundtrip'
@@ -33,6 +34,12 @@ class Rejected(ValueError):pass
 
 def require(c,reason):
  if not c:raise Rejected(reason)
+def current_projection(migrations,backend):
+ try:return literal_variant(migrations,backend)
+ except ValueError as exc:raise Rejected(str(exc)) from exc
+def current_projection_matches(row,text):
+ try:return literal_row_matches(row,text)
+ except ValueError as exc:raise Rejected(str(exc)) from exc
 def nat(v):return type(v) is int and v>=0
 def pos(v):return nat(v) and v>0
 def hexsha(v,n=64):return isinstance(v,str) and re.fullmatch('[a-f0-9]{%s}'%n,v) is not None
@@ -92,6 +99,7 @@ def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite',reply_f
  require(s['tasks']==[] and s['head']==len(s['eventLog']),'unexpected task/head effect')
  require(channel is not None or not any(s[k] for k in ('messages','eventLog','receipts','searchProjection')),'nonempty bootstrap state')
  require(bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==backend and hexsha(m[2]) for m in s['migrations']),'invalid migration observations')
+ v8=current_projection(s['migrations'],backend)
  if prior is not None:
   require(s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']),'clock floor or migration reversal')
   require(len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'event prefix changed')
@@ -116,9 +124,9 @@ def snapshot(s,channel,epoch,receipts_by_key,prior=None,backend='sqlite',reply_f
   receipt.append({'actor':11,'key':k,'result':r['result']})
  receipt.sort(key=lambda r:r['key']);projection=[]
  for q in s['searchProjection']:
-  fields(q,{'message','channel','termSymbol','updatedMs','syntheticLiteralTerms'},'projection fields mismatch')
-  mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and pos(q['termSymbol']) and same(q['channel'],channel['id']) and mid in latest and same(q['updatedMs'],latest[mid]),'projection identity/time mismatch')
-  require(q['syntheticLiteralTerms']==literal_terms(byid[mid]['text']),'literal search projection text mismatch');projection.append(mid)
+  fields(q,V8_FIELDS if v8 else {'message','channel','termSymbol','updatedMs','syntheticLiteralTerms'},'projection fields mismatch')
+  mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and (v8 or pos(q['termSymbol'])) and same(q['channel'],channel['id']) and mid in latest and same(q['updatedMs'],latest[mid]),'projection identity/time mismatch')
+  require(current_projection_matches(q,byid[mid]['text']) if v8 else q['syntheticLiteralTerms']==literal_terms(byid[mid]['text']),'literal search projection text mismatch');projection.append(mid)
  require(set(projection)==set(ids),'projection completeness mismatch')
  return {'messages':msgs,'events':evs,'receipts':receipt,'projection':sorted(projection)}
 

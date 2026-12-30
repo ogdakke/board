@@ -1,0 +1,50 @@
+namespace board.db.searchnorm
+
+// V8 replaces token FTS. Prior immutable migrations install their exact
+// historical schema before these statements. Native backfill runs inside
+// the same migration transaction before recording the version.
+pub fn migration(postgres:bool)->Vec<str> {
+    if postgres {
+        [
+            "DROP INDEX search_fts_gin",
+            "ALTER TABLE search_documents DROP COLUMN search_vector",
+            "ALTER TABLE search_documents DROP COLUMN terms",
+            "ALTER TABLE search_documents ADD COLUMN text_lower TEXT COLLATE \"C\" NOT NULL DEFAULT ''",
+            "CREATE TABLE search_mentions(workspace_id TEXT COLLATE \"C\" NOT NULL, message_id TEXT COLLATE \"C\" NOT NULL, term TEXT COLLATE \"C\" NOT NULL, exact BOOLEAN NOT NULL, PRIMARY KEY(workspace_id,message_id,term,exact), FOREIGN KEY(workspace_id,message_id) REFERENCES search_documents(workspace_id,message_id) ON DELETE CASCADE)",
+            "CREATE INDEX search_mentions_term ON search_mentions(workspace_id,term,exact,message_id)",
+        ]
+    } else {
+        [
+            "DROP TABLE search_fts",
+            "ALTER TABLE search_documents DROP COLUMN terms",
+            "ALTER TABLE search_documents ADD COLUMN text_lower TEXT NOT NULL DEFAULT ''",
+            "CREATE TABLE search_mentions(workspace_id TEXT NOT NULL, message_id TEXT NOT NULL, term TEXT NOT NULL, exact INTEGER NOT NULL CHECK(exact IN (0,1)), PRIMARY KEY(workspace_id,message_id,term,exact), FOREIGN KEY(workspace_id,message_id) REFERENCES search_documents(workspace_id,message_id) ON DELETE CASCADE)",
+            "CREATE INDEX search_mentions_term ON search_mentions(workspace_id,term,exact,message_id)",
+        ]
+    }
+}
+priv fn execute(id:u64,q:sql.Query)->i64 needs {sql.Db} fails {sql.Error} {
+    let (statement,params)=q.build(sql.Db.dialect())?
+    match sql.Db.run(sql.TxScope.In(id),.Exec,statement,params.view_of(),0u64)? {
+        sql.BatchOut.Exec{changes}=>changes,
+        _=>fail sql.Error.Internal,
+    }
+}
+// The writer and migration index stored prose. Unknown handles/actor atoms
+// are searchable but never recipients. Code spans are excluded by the existing
+// scanner, which bounds each document to 128 tokens; the PK deduplicates terms.
+pub fn replace_mentions(id:u64,ws:str,message_id:str,text:str) needs {sql.Db} fails {sql.Error} {
+    let tokens=try {mention_tokens(text)?} catch {_=>fail sql.Error.Decode}
+    let _=execute(id,sql"DELETE FROM search_mentions WHERE workspace_id=$ws AND message_id=$message_id")?
+    for token in tokens {
+        let term=if token.exact {token.value.clone()} else {try {folded(token.value)?} catch {_=>fail sql.Error.Decode}}
+        let exact=token.exact
+        let changed=if sql.Db.dialect()==.Postgres {
+            execute(id,sql"INSERT INTO search_mentions(workspace_id,message_id,term,exact) VALUES($ws,$message_id,$term,$exact) ON CONFLICT DO NOTHING")?
+        } else {
+            let yes=if exact {1i64} else {0i64}
+            execute(id,sql"INSERT INTO search_mentions(workspace_id,message_id,term,exact) VALUES($ws,$message_id,$term,$yes) ON CONFLICT DO NOTHING")?
+        }
+        if changed<0i64 || changed>1i64 {fail sql.Error.Decode}
+    }
+}

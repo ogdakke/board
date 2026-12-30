@@ -16,4 +16,5 @@ mkdir -p "$temp/src/db"
 cp "$here/package.blood" "$here/package.lock" "$temp/"
 cp "$here/main.blood" "$temp/src/"
 cp -R "$source_root/src/db/sqlite" "$temp/src/db/"
+if [ -d "$source_root/src/db/searchnorm" ]; then cp -R "$source_root/src/db/searchnorm" "$temp/src/db/"; fi
 (cd "$temp" && blood pkg fetch && blood --frozen check && blood --frozen build -o "$out")

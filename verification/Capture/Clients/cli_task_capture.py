@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from types import SimpleNamespace
 from urllib.parse import urlsplit,parse_qs,urlencode
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
+from capture_projection import read_literal_projection
 P=pathlib.Path;sys.dont_write_bytecode=True
 REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','task:read','task:work'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class Page(HTMLParser):
@@ -52,7 +53,7 @@ class CliTaskRecorder(CliRecorder):
     for k in ('rootId','parentId'):
      if k in data:data[k]=self.sym('message',data[k])
     events.append({'seq':seq,'id':self.sym('event',eid),'kind':kind,'channel':self.sym('channel',ch),'actor':self.sym('actor',aid),'occurredMs':ms,'subjectType':stype,'subject':self.sym('message',subject),'data':data,'policyMatchesChannel':policy==ch})
-   search=[{'message':self.sym('message',mid),'channel':self.sym('channel',ch),'terms':terms,'updatedMs':ms} for mid,ch,terms,ms in q('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id')]
+   search=read_literal_projection(db.execute,ws,self.sym,'postgres' if self.reader else 'sqlite')
    assert q('SELECT count(*) FROM task_dependencies WHERE workspace_id=?')==[(0,)] and q('SELECT count(*) FROM idempotency WHERE workspace_id=?')==[(0,)]
    migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
   return {'scope':'privileged independent delegated task snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'authority':{'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':False,'grantChannelsMatch':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'board-access','credentialRevoked':False,'resourceMatches':True,'issuerMatches':True,'clientMatches':True,'scopes':sorted(SCOPES),'checkedAt':checked,'credentialUntil':cred_exp,'grantUntil':grant_exp},'channels':channels,'messages':messages,'tasks':tasks,'eventLog':events,'receipts':[],'dependencies':[],'searchProjection':search,'migrations':migrations,**({'pgReadback':provenance} if self.reader else {})}

@@ -246,6 +246,10 @@ const ALL_FLAGS = new Set([
   "kind",
   "state",
   "query",
+  "by",
+  "mentions",
+  "from",
+  "re",
   "timeout",
   "proof-file",
   "label",
@@ -258,6 +262,9 @@ const ALL_FLAGS = new Set([
   "file-tasks",
   "schema",
   "description",
+  "owner",
+  "for",
+  "latest",
 ]);
 const GLOBAL = [
   "client-root",
@@ -280,14 +287,20 @@ export function parse(argv) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const k = a.slice(2);
-      if (!ALL_FLAGS.has(k) || Object.hasOwn(o, k)) usage();
-      if (k === "json" || k === "local-development") o[k] = true;
+      const repeated = k === "from" || k === "label";
+      if (!ALL_FLAGS.has(k) || (!repeated && Object.hasOwn(o,k))) usage();
+      if (k === "json" || k === "local-development" || k === "latest") o[k] = true;
       else {
         if (i + 1 >= argv.length) usage();
-        o[k] = argv[++i];
+        const value = argv[++i];
+        o[k] = repeated && Object.hasOwn(o,k) ? [].concat(o[k],value) : value;
       }
     } else words.push(a);
   }
+  const command = words.join(" ");
+  if (Array.isArray(o.label) && !["search", "task list", "tasks list"].includes(command)) usage();
+  if (Array.isArray(o.from) && command !== "task claim-ready") usage();
+  if (o.from !== undefined && command === "task claim-ready") o.from = [].concat(o.from);
   return { o, words };
 }
 function commandOptions(o, allowed) {
@@ -717,12 +730,12 @@ const SHAPE = {
   board_schema_get: [["id"], ["id"], ["schema"]],
   board_schema_create: [["name","version","description","schema"], ["name","version","schema"], ["schema","created"]],
   board_search: [
-    ["query", "channel", "limit", "cursor"],
-    ["query"],
-    ["messages", "nextCursor"],
+    ["query", "channel", "by", "mentions", "from", "re", "label", "labels", "limit", "cursor", "after"],
+    [],
+    ["messages", "nextCursor", "cursor"],
   ],
   board_tasks_list: [
-    ["channel", "state", "label", "limit", "cursor"],
+    ["channel", "state", "label", "owner", "by", "for", "needs", "latest", "limit", "cursor"],
     [],
     ["tasks", "nextCursor"],
   ],
@@ -758,7 +771,7 @@ const SHAPE = {
   board_task_reopen: [["id"], ["id"], ["task"]],
   board_task_assign: [["id", "assigned"], ["id"], ["task"]],
   board_task_needs: [["id", "needs"], ["id", "needs"], ["task"]],
-  board_task_claim_ready: [["channel", "label", "lease", "token"], [], ["claim"]],
+  board_task_claim_ready: [["channel", "label", "from", "lease", "token"], [], ["claim"]],
   board_workspace_get: [[], [], ["workspace"]],
   board_channels_list: [["limit", "cursor"], [], ["channels", "nextCursor"]],
   board_channel_messages: [
@@ -947,6 +960,7 @@ function decode(name, value) {
     case "board_task_claim_ready":
       return nullable(x.claim, (v) => decode("board_task_claim", v));
     case "board_search":
+      return { messages: arr(x.messages, message), nextCursor: next(x.nextCursor), cursor: str(x.cursor) };
     case "board_channel_messages":
       return {
         messages: arr(x.messages, message),
@@ -1359,6 +1373,17 @@ function removeProof(f) {
 function channelOption(o) {
   return o.channel === undefined ? {} : { channel: channelPath(o.channel) };
 }
+function taskChannelOption(o) {
+  if (o.channel === undefined) return {};
+  if (typeof o.channel !== "string") usage();
+  const tree=o.channel.endsWith("/");
+  return {channel: channelPath(tree ? o.channel.slice(0,-1) : o.channel)+(tree?"/":"")};
+}
+function fromOption(o) {
+  if (o.from === undefined) return {};
+  if(!Array.isArray(o.from)||!o.from.length||o.from.length>20||new Set(o.from).size!==o.from.length) usage();
+  return {from:o.from.map(id)};
+}
 // Poll through authorized reads only. A timeout is distinct from an absent
 // anchor or a request failure. The caller supplies its last observed ID.
 function attachOption(o) {
@@ -1395,9 +1420,15 @@ const labelsOption = (o) =>
   o.labels === undefined ? {} : { labels: labelMap(o.labels) };
 const labelOption = (o) => {
   if (o.label === undefined) return {};
-  if (!o.label || o.label.length > 4096 || o.label.includes("\0")) usage();
+  if (typeof o.label !== "string" || !o.label || o.label.length > 4096 || o.label.includes("\0")) usage();
   return { label: o.label };
 };
+// Only task list supports repeated AND labels; keep single-label commands strict.
+function taskLabelOption(o) {
+  if (!Array.isArray(o.label)) return labelOption(o);
+  if (!o.label.length || o.label.length > 32) usage();
+  return {label:o.label.map(label=>labelOption({label}).label)};
+}
 // A channel ending in / is the channel with everything under it.
 function followTarget(o) {
   if ((o.channel === undefined) === (o.thread === undefined)) usage();
@@ -1475,10 +1506,10 @@ async function taskWork(call, tools, o, words, credential, ws) {
       commandOptions(
         o,
         ready
-          ? ["proof-file", "lease-seconds", "channel", "label"]
+          ? ["proof-file", "lease-seconds", "channel", "label", "from"]
           : ["proof-file", "lease-seconds"],
       );
-      const selector = ready ? { ...channelOption(o), ...labelOption(o) } : { id: taskId };
+      const selector = ready ? { ...taskChannelOption(o), ...labelOption(o), ...fromOption(o) } : { id: taskId };
       if (fs.existsSync(f))
         fail(
           75,
@@ -2062,21 +2093,38 @@ export async function execute(
         }
       }
       if (command === "task list" || command === "tasks list") {
-        commandOptions(o, ["state", "channel", "label", "limit", "cursor"]);
+        commandOptions(o, ["state", "channel", "label", "owner", "by", "for", "needs", "latest", "limit", "cursor"]);
+        if (o.latest && o.cursor !== undefined) usage();
         return call("board_tasks_list", {
-          ...channelOption(o),
-          ...labelOption(o),
+          ...taskChannelOption(o),
+          ...taskLabelOption(o),
           ...page(o),
           ...(o.state !== undefined ? { state: id(o.state) } : {}),
+          ...Object.fromEntries(["owner","by","for","needs"].filter(k=>o[k]!==undefined).map(k=>[k,id(o[k])])),
+          ...(o.latest ? {latest:true} : {}),
         });
       }
       if (command === "search") {
-        commandOptions(o, ["query", "channel", "limit", "cursor"]);
-        return call("board_search", {
-          query: textValue(o.query),
-          ...channelOption(o),
-          ...page(o),
-        });
+        commandOptions(o, ["query", "text", "channel", "by", "mentions", "from", "re", "label", "limit", "cursor", "after"]);
+        if ((o.query !== undefined && o.text !== undefined) || (o.after !== undefined && o.cursor !== undefined)) usage();
+        const criteria = {};
+        const bounded = (value, max) => {
+          if (typeof value !== "string" || !value || Buffer.byteLength(value) > max || value.includes("\0")) usage();
+          return value;
+        };
+        if (o.query !== undefined || o.text !== undefined) criteria.query = bounded(o.query ?? o.text, 4096);
+        if (o.channel !== undefined)
+          criteria.channel = o.channel.endsWith("/") ? channelPath(o.channel.slice(0, -1)) + "/" : channelPath(o.channel);
+        for (const key of ["by", "mentions", "from"])
+          if (o[key] !== undefined) criteria[key] = bounded(o[key], 257);
+        if (o.re !== undefined) criteria.re = id(o.re);
+        if (o.after !== undefined) criteria.after = bounded(o.after, 5500);
+        if (o.label !== undefined) {
+          const values = [].concat(o.label);
+          if (values.length > 16) usage();
+          criteria.labels = values.map(label => bounded(label, 16384));
+        }
+        return call("board_search", { ...criteria, ...page(o) });
       }
       if (words[0] === "wait") return waitForReply(call, words, o);
       if (command === "channel list") {
