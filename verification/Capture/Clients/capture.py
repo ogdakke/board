@@ -250,6 +250,7 @@ def main():
   assert br and (not browser or br.process.returncode==0)
   if pg_reader:assert not dbfile.exists(),'unexpected SQLite fallback'
   if browser_message or browser_task:assert static_tree_sha(web)==static_sha,'browser static tree changed during capture'
+  trace_toolchain+='; channel-create-wire=201-created-true-v4';header['toolchain']=trace_toolchain
   if release:trace_toolchain+=rc.runtime_marker();header['toolchain']=trace_toolchain
   raw=''.join(json.dumps(r,separators=(',',':'),sort_keys=True)+'\n' for r in records)
   assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY'],*db_secrets))
@@ -261,7 +262,7 @@ def main():
   assert sha(binary)==binary_sha,'binary changed during test'
   if release:
    if browser:exact(webarchive,webmeta['sha256'])
-   policy=strict((repo/'verification/fresh/policy.json').read_bytes());caseId='f14.'+a.backend+'.'+a.client+'.'+a.scenario;rule=policy['requiredCaptures'][caseId]
+   policy=strict((repo/'verification/fresh/policy.json').read_bytes());caseId='f14.'+a.backend+'.'+a.client+'.'+a.scenario;rule=policy['requiredCaptures'][caseId];assert rule['adapterVersion']=='4'
    case={'id':caseId,'scenario':a.scenario,'adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':a.client,'layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related+([{'artifact':'browser-static','sha256':webmeta['sha256']}] if browser else []),'traceRunId':runid,'traceToolchain':trace_toolchain,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(records),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
    manifest=rc.finish([case])
    (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

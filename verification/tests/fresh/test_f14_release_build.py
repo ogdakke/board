@@ -128,6 +128,12 @@ class Gate(unittest.TestCase):
    c3={**c,'adapterVersion':'3'};req3={**req,'adapterVersion':'3'}
    self.assertEqual(r.g.check_capture(m,c3,req3,trust,{},products)[0],trace)
    with self.assertRaises(r.g.GateError):r.g.check_capture(m,{**c3,'traceToolchain':marker.replace('161.0.8219.4','158.0.1')+suffix},req3,trust,{},products)
+   wire='; channel-create-wire=201-created-true-v4'
+   req4={**req,'adapterVersion':'4'};c4={**c,'adapterVersion':'4','traceToolchain':marker+wire+suffix}
+   self.assertEqual(r.g.check_capture(m,c4,req4,trust,{},products)[0],trace)
+   for bad in (marker+suffix,marker+wire+wire+suffix,marker+wire+'x'+suffix,marker.replace('161.0.8219.4','158.0.1')+wire+suffix):
+    with self.assertRaises(r.g.GateError):r.g.check_capture(m,{**c4,'traceToolchain':bad},req4,trust,{},products)
+   with self.assertRaises(r.g.GateError):r.g.check_capture(m,{**c3,'traceToolchain':marker+wire+suffix},req3,trust,{},products)
    old={**c,'traceToolchain':marker,'relatedArtifacts':c['relatedArtifacts'][1:]}
    self.assertEqual(r.g.check_capture(m,old,req,{'schemaVersion':1},{},products)[0],trace)
  def test_v8_projection_gate_requires_actual_format_for_every_snapshot(self):

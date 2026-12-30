@@ -8,11 +8,11 @@ No unknown commit, expiry boundary, race, other authorization, or deployment cla
 """
 from __future__ import annotations
 import argparse,datetime,hashlib,json,pathlib,re,subprocess
-from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms,native_runtime_base_toolchain)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms,native_runtime_base_toolchain,channel_bootstrap_response,require_channel_v4_projection)
 P=pathlib.Path
 CASES={f'f14.{db}.{client}.task-lifecycle':db for db in ('sqlite','postgres') for client in ('http','browser')}
 BROWSER_CASES={f'f14.{db}.browser.task-lifecycle' for db in ('sqlite','postgres')}
-BROWSER_ROUTE_PIN='71c21525cb3481c16fabf41cf258dedee9b23b32d91dc0cf28bd4ff74d93f6a8'
+BROWSER_ROUTE_PIN='423e614462158b1052dfdde85ef2543179459fb5ad3610aee3e66e9d128040f5'
 UI=[{'action':'channelDialog','renderedChannel':True},{'action':'taskComposer','renderedText':'F14 task lifecycle'},{'action':'taskClaim','renderedState':'claimed'},{'action':'taskRenew','renderedState':'claimed'},{'action':'browserFetchWrongToken'},{'action':'taskRelease','renderedState':'ready'},{'action':'taskClaim','renderedState':'claimed'},{'action':'browserFetchStaleGeneration'},{'action':'taskComplete','renderedState':'completed','renderedResult':'done'},{'action':'browserReloadAfterRestart','renderedState':'completed','renderedResult':'done'}]
 OPS=['channel.create','task.create','task.claim','task.renew','task.complete','task.release','task.claim','task.complete','task.complete','messages.read']
 SNAP={'scope','head','floor','lastWall','authEpoch','owner','channels','messages','tasks','dependencies','eventLog','searchProjection','receiptCount','migrations'}
@@ -52,7 +52,7 @@ def load(path,db,browser=False):
    require(pending is not None and oid==pending['opId'] and r['operation']==pending['operation'] and same(r['caller'],pending['caller']) and r['args']=={} and r['happensAfter']==[] and r['knowledge'] in ('success','denial'),'invalid response pairing');complete.add(oid);pending=None
   else:
    require(kind in ('durableReadback','barrier') and pending is None and oid not in complete and r['caller'] is None and r['knowledge'] is None and r['args']=={} and dt is None and bool(r['observation']),'invalid durable/barrier');complete.add(oid)
- require(pending is None,'unpaired invocation');return rows
+ require(pending is None,'unpaired invocation');require_channel_v4_projection(rows);return rows
 
 def readback(s,db,epoch,channel=None,prior=None,browser=False):
  fields(s,SNAP|({'pgReadback'} if db=='postgres' else set())|({'receipts'} if browser else set()),'snapshot fields')
@@ -117,7 +117,7 @@ def witness(path,case):
    require(same(o.get('browserUi'),UI[n-1]),'browser UI action/state evidence mismatch')
    o={k:v for k,v in o.items() if k!='browserUi'}
   if n==1:
-   fields(args,{'workspace','method','resource','channel'},'bootstrap args');fields(o,{'scope','status','channel','privilegedAuthEpochAfter'},'bootstrap response');require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and args['channel']=='f14-live' and same(o['status'],200) and o['scope']==('actual Chromium request response' if browser else 'actual signed HTTP response') and res['knowledge']=='success' and dt is None,'channel bootstrap mismatch')
+   fields(args,{'workspace','method','resource','channel'},'bootstrap args');channel_bootstrap_response(o,res['header']['toolchain'],{'scope','status','channel','privilegedAuthEpochAfter'});require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and args['channel']=='f14-live' and o['scope']==('actual Chromium request response' if browser else 'actual signed HTTP response') and res['knowledge']=='success' and dt is None,'channel bootstrap mismatch')
    ch=fields(o['channel'],{'id','path'},'channel identity');require(pos(ch['id']) and ch['path']=='f14-live' and same(o['privilegedAuthEpochAfter'],epoch+1),'channel authority update');channel={**ch,'visibility':'workspace'};epoch+=1;readback(s,db,epoch,channel,prev,browser);require(not s['tasks'],'bootstrap generated task')
   elif n==2:
    require(same(args,{'workspace':1,'method':'POST','resource':'tasks','channel':'f14-live','text':TEXT,**({'symbolicRequestKey':1} if browser else {})}) and res['knowledge']=='success' and dt is None,'task creation args/outcome');state=readback(s,db,epoch,channel,prev,browser);require(state and state['status']=='ready' and state['epoch']==0 and state['claim'] is None and len(s['eventLog'])==2 and s['eventLog'][-1]['occurredMs']==s['lastWall'],'initial ready task missing');wire(o,s,channel,browser=browser);initial_state=state

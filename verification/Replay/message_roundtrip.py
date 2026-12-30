@@ -43,11 +43,31 @@ def current_projection_matches(row,text):
 def nat(v):return type(v) is int and v>=0
 def pos(v):return nat(v) and v>0
 def hexsha(v,n=64):return isinstance(v,str) and re.fullmatch('[a-f0-9]{%s}'%n,v) is not None
-def native_runtime_base_toolchain(value):
- # Fresh private join verifies exact digest/version against verified build;
- # the selected browser grammar independently recognizes only this suffix shape.
- if type(value) is not str:return value
- return re.sub(r'; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8}$','',value)
+CHANNEL_CREATE_V4='; channel-create-wire=201-created-true-v4'
+def channel_create_toolchain(value):
+ # Fresh private join checks actual native runtime artifact digest/version;
+ # the replay independently requires exact current/historical wire marker.
+ if type(value) is not str:return value,False
+ base=re.sub(r'; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8}$','',value)
+ if 'channel-create-wire=' not in base:return base,False
+ require(base.endswith(CHANNEL_CREATE_V4) and base.count('channel-create-wire=')==1,'unsupported channel creation wire marker')
+ return base[:-len(CHANNEL_CREATE_V4)],True
+
+def native_runtime_base_toolchain(value):return channel_create_toolchain(value)[0]
+
+def channel_bootstrap_response(observation,toolchain,base):
+ _,current=channel_create_toolchain(toolchain)
+ o=fields(observation,base|({'created'} if current else set()),'channel bootstrap response')
+ require(same(o['status'],201 if current else 200) and (not current or o['created'] is True),'channel bootstrap wire mismatch')
+ return o
+
+def require_channel_v4_projection(records):
+ _,current=channel_create_toolchain(records[0]['header']['toolchain'])
+ if current:
+  for row in records:
+   if row['kind']=='durableReadback':
+    require(current_projection(row['observation'].get('migrations'),row['header']['backend']),'v4 requires exact V8 projection')
+
 def fields(x,w,reason):require(type(x) is dict and set(x)==set(w),reason);return x
 def same(a,b):return canonical(a)==canonical(b)
 def canonical(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
@@ -183,7 +203,7 @@ def load_trace(path,case=CASE):
    require(waiting is not None and oid==waiting['opId'] and r['operation']==waiting['operation'] and same(r['caller'],waiting['caller']) and r['args']=={} and pred==[] and r['knowledge'] in ('success','denial'),'response operation/caller/knowledge mismatch');complete.add(oid);waiting=None
   else:
    require(waiting is None and oid not in complete and oid not in opids and r['caller'] is None and r['knowledge'] is None and r['args']=={} and bool(r['observation']),'invalid independent readback/barrier');complete.add(oid)
- require(waiting is None,'unpaired invocation');return records
+ require(waiting is None,'unpaired invocation');require_channel_v4_projection(records);return records
 
 def build_witness(trace,case=CASE):
  require(case in BACKENDS,'unsupported case');backend=BACKENDS[case];rows=load_trace(trace,case);initial=rows[0];require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==[],'missing initial readback')
@@ -200,8 +220,8 @@ def build_witness(trace,case=CASE):
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==op and same(inv['caller'],{'principal':1,'actor':11,'authEpoch':epoch}) and set(inv['happensAfter'])==set(completed),'mandatory ordered operation missing')
   require(res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'independent per-operation snapshot missing')
   if i==0:
-   args=fields(inv['args'],{'workspace','method','resource','channel'},'channel bootstrap args');o=fields(res['observation'],{'scope','status','channel','privilegedAuthEpochAfter'},'channel bootstrap response')
-   require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and isinstance(args['channel'],str) and bool(re.fullmatch('[a-z0-9][a-z0-9_-]*',args['channel'])) and same(o['status'],200) and res['knowledge']=='success' and o['scope']=='actual signed HTTP response','invalid bootstrap')
+   args=fields(inv['args'],{'workspace','method','resource','channel'},'channel bootstrap args');o=channel_bootstrap_response(res['observation'],res['header']['toolchain'],{'scope','status','channel','privilegedAuthEpochAfter'})
+   require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and isinstance(args['channel'],str) and bool(re.fullmatch('[a-z0-9][a-z0-9_-]*',args['channel'])) and res['knowledge']=='success' and o['scope']=='actual signed HTTP response','invalid bootstrap')
    ch=fields(o['channel'],{'id','path'},'bootstrap channel identity');require(pos(ch['id']) and ch['path']==args['channel'] and same(o['privilegedAuthEpochAfter'],epoch+1),'bootstrap epoch/channel mismatch')
    channel={'id':ch['id'],'path':ch['path'],'visibility':'workspace'};epoch+=1;require(same(snapshot(rb['observation'],channel,epoch,seen_keys,prior,backend),empty),'bootstrap introduced message effects')
   else:

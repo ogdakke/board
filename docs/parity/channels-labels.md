@@ -19,3 +19,22 @@ Pinned upstream exposes channels list/create/rename only: there is no separate c
 Upstream labels are per-message key/value maps with ordinary labels, reserved `board.*`, and author-only `board.author.*`; there is no label-definition registry. Plasma's existing literal key validation, 64-character keys, 256 UTF-16-unit values, write-time control-character refusal, conditional `if` with at most 16 keys, atomic conflict and ordinary message-label lifecycle remain in use. The prior conversation slice introduced per-matching-message/root AND for repeated read label filters. The product still has a finite per-message label cap and bounded query/response allocations; no claim of unbounded parity.
 
 The separately coordinated profile/author lane owns exact upstream `wroteAs` author-only label access: the writing actor or owning ancestor principal/profile, not an arbitrary administrator. This slice does not change author/authorship policy or implement blind browser message projections, external sync labels, or a new journal event type.
+
+### Combined V8 acceptance and active task-source binding
+
+Native check/build on combined V8 source passed; the actual one-shot signed
+browser/DCR channel fixture ran 14 groups on each SQLite and PostgreSQL
+18.7 TLS/SCRAM, including literal search across rename/path reuse and
+unknown/invalid structured-schema rollback for browser post/task/batch and
+DCR first post. The selected existing-channel task control created the
+channel explicitly, then observed the same stable identity and unchanged
+authorization epoch across task creation, exactly two events (`message.created`,
+`task.created`) with the same authorized actor/subject/channel and ready
+version 1. The sole task timing-source edit is `.New`'s existing-channel
+binder, now permitting transactional materialization of a new path; no lease
+CAS, claim token, protected proof, event payload or timing parser changed.
+The browser source edit touches only channel listing/create/rename routes.
+Active reviewed source pins updated for those two files only; historical
+contract hashes and evidence are untouched. Fresh creation's 201/created:true
+wire is handled by the separate current F14 v4 adapter, not relabeled as
+historical 200 or evidence of a fresh capture/restart.

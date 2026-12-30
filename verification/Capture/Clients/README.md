@@ -109,3 +109,23 @@ The independent authored boundary controls run with:
 `python3 verification/tests/f14-message/projection_variant.py`.
 They use only synthetic SQL rows and pure snapshot validators; no service,
 restart, capture or Lean oracle execution.
+
+### Channel-create wire (selected actual browser/HTTP F14 adapter version 4)
+
+The pinned upstream handler returns HTTP 201 and `created: true` for a new
+channel, HTTP 200 and `created: false` for an existing channel. The selected
+F14 browser/HTTP histories explicitly create a fresh channel before the task
+or message, so version 4 records **actual** status 201 and observed boolean
+`created: true`; capture fails if either does not appear on the response.
+The header toolchain carries `; channel-create-wire=201-created-true-v4`
+exactly once before the independently verified optional native libpq suffix.
+The fresh join requires this marker and exactly one successful raw channel
+bootstrap for the 14 selected HTTP/browser cases. Other current CLI/MCP
+adapter-3 histories do not record a channel-create response. Historical
+adapter 1/2/3 message/task captures retain status 200 without this marker or
+field. The replay chooses one exact response format from the marker, never
+from whichever status is convenient; both formats require the same durable
+channel identity, epoch increment, absence of an extra message/task, and
+subsequent readback, event and protected-lease invariants. Adapter 4 still
+requires the exact V8 projection, same-run artifact provenance and browser
+static archive checks. It is not evidence that a new real capture was run.

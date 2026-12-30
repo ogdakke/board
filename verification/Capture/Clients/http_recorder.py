@@ -54,6 +54,8 @@ class HttpProtocol:
   if 'until' in b:view['until']=b['until']
   if 'replies' in b:view['replies']=[self.message(x) for x in b['replies']]
   if 'channel' in b:view['channel']={'id':self.sym('channel',b['channel']['id']),'path':b['channel']['path']}
+  if op=='channel.create':
+   assert status==201 and b.get('created') is True,'expected actual newly created channel response';view['created']=b['created']
   knowledge='success' if 200<=status<300 else 'unknownCommit' if view.get('error',{}).get('code')=='unknown_commit' else 'inconclusive' if status>=500 else 'denial'
   self.records.append({**base,'kind':'response','args':{},'observation':view,'knowledge':knowledge,'happensAfter':[]});self.done.append(oid)
   if op.startswith('task.') or self.message_v2:
@@ -61,7 +63,7 @@ class HttpProtocol:
    if self.message_v2:self.done.append('readback-'+oid)
   return status,b
  def run(self):
-  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200 and ch['channel']['path']=='f14-live'
+  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==201 and ch.get('created') is True and ch['channel']['path']=='f14-live'
   status,root=self.call('message.create','/messages',{'channel':'f14-live','text':'F14 root · actual HTTP'});assert status==200;root=root['message'];self.root=root
   status,reply=self.call('message.reply','/messages',{'re':root['id'],'text':'F14 reply · actual HTTP'});assert status==200 and reply['message']['re']==root['id']
   key=str(uuid.uuid4());body={'channel':'f14-live','id':key,'text':'F14 keyed message'}
@@ -74,7 +76,7 @@ class HttpProtocol:
   status,read=self.call('messages.read','/messages/'+self.root['id']);assert status==200 and read['message']['text']=='F14 edited root' and any(x['text']=='F14 reply · actual HTTP' for x in read['replies'])
 
  def run_restart(self):
-  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200 and ch['channel']['path']=='f14-live'
+  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==201 and ch.get('created') is True and ch['channel']['path']=='f14-live'
   self.restart_body={'channel':'f14-live','id':str(uuid.uuid4()),'text':'F14 root · actual HTTP'}
   status,root=self.call('message.create','/messages',self.restart_body);assert status==200;self.root=root['message']
   status,reply=self.call('message.reply','/messages',{'re':self.root['id'],'text':'F14 reply · actual HTTP'});assert status==200 and reply['message']['re']==self.root['id']
@@ -89,7 +91,7 @@ class HttpProtocol:
   self.resume()
 
  def run_task(self):
-  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==200
+  status,ch=self.call('channel.create','/channels',{'path':'f14-live'});assert status==201 and ch.get('created') is True
   status,t=self.call('task.create','/tasks',{'channel':'f14-live','text':'F14 task lifecycle'});assert status==200
   self.root=t['task'];path='/tasks/'+self.root['id']
   status,first=self.call('task.claim',path+'/claim',{'lease':3600});assert status==200
