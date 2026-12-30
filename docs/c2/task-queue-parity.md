@@ -77,3 +77,41 @@ The shared read-list default remains mask 1; ready queue intersects both
 persisted board policy and per-consent grant with mask 9 before LIMIT. No
 lease/clock CAS source beyond the reviewed selector and repeat-block error
 was changed; v6's six other source pins stay intact.
+
+## Task list follow-up (upstream cases 8 and 9)
+
+The shared task candidate path now accepts exact channel or slash subtree,
+readably resolved prerequisite ID (`needs`), and conjunctive label filters.
+It uses current board-wide read policy, per-consent read permission and ACL
+before LIMIT. Unknown/inaccessible/deleted prerequisites return no matches:
+the filter cannot disclose an ID that the task projection would redact.
+MCP adds exact owner/by/for IDs, label arrays and `latest`; HTTP accepts
+repeated label expressions. Cursor binding includes every filter; a latest
+list accepts no cursor. Latest activity is the last non-deleted reply's
+creation time, falling back to root creation time: select the last N in SQL
+and emit them oldest-to-newest within that set. Exact ID filters are not a
+claim of upstream principal/profile-hierarchy and handle-resolution parity.
+
+The product implementation at `a0219fb6e89d2f83128677f24f384d0d38bb0668`
+over verified queue+v6 (tested M4 regression and guide at
+`7029ff8cbbc380c8dee151ada74596eb5219c3e1`) linked with pinned Blood and
+passed full native M4, 10/10 shipped bSQLite (90.673 s) and 10/10 native
+PostgreSQL 18.7 TLS/SCRAM (119.477 s). The new test exercises real OAuth
+and signed human task lists with a persisted board policy restricting
+prerequisite visibility after credential issuance; exact/subtree and
+neighbor channel negatives; multiple label AND; owner, creator, assignee
+and dependency filters; latest order upon a new reply and reversion upon
+deletion; changed filter or latest cursor rejection. The existing queue,
+blocked dependencies, stale proof, channel ACL and other M4 cases stay
+green. Guide checks 6/6. The positive wait and event snapshot deltas remain
+explicitly separate, and the complete 27-case upstream harness has not
+been executed.
+
+The separate signed native HTTP routing check
+`test_http_task_list_subtree_repeated_labels_needs_and_latest` passed on
+both actual stores (bSQLite 2.240 s; PostgreSQL 18.7 TLS/SCRAM 3.658 s).
+It exercised the real task, label and message endpoints, repeated label
+query fields, exact/subtree+needs, normal cursor page continuation, last
+active reply ordering, latest with no cursor, latest+ordinary-cursor
+rejection and rejection of duplicate non-repeat query fields. This is
+additional wire evidence, not merely the signed human domain fixture.
