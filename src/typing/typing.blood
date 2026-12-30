@@ -1,0 +1,115 @@
+namespace board.typing
+
+// Presence belongs to a running process, not the durable event log. A renewal
+// keeps its original position until a lease expires or a post is committed.
+// IDs and post counts come only from an authorized repository transaction.
+pub struct Entry {
+    pub workspace:str,
+    pub thread:str,
+    pub actor:str,
+    pub posted:i64,
+    pub status:Option<str>,
+    pub until:u64,
+}
+priv struct State { entries:Vec<Entry>, waits:u64, max_waits:u64 }
+pub struct Presence { priv inner:std.sync.Shared<std.sync.Mutex<State>> }
+pub fn Presence.new(workers:u64)->Presence {
+    Presence{inner:std.sync.Shared.new_mutex(State{entries:[],waits:0u64,max_waits:workers/2u64})}
+}
+pub fn Presence.release(move p:Presence) {
+    let Presence{inner}=move p
+    std.sync.Shared.release_with(move inner,|move m:std.sync.Mutex<State>|{let _=std.sync.Mutex.into_inner(move m)})
+}
+// Sweep expired entries on both reads and writes. The vector's insertion
+// order is the stable start order, including simultaneous clock samples.
+pub fn Presence.start(p:Presence,entry:Entry,now:u64) {
+    std.sync.Shared.with_mutex(p.inner,|mut s:State| {
+        let next:Vec<Entry>=[]
+        let replaced=false
+        for e in s.entries.view_of() {
+            if e.until>now {
+                if e.workspace==entry.workspace && e.thread==entry.thread && e.actor==entry.actor {
+                    if e.posted>=entry.posted {next.push(if e.posted==entry.posted {entry.clone()} else {e.clone()});replaced=true}
+                } else {next.push(e.clone())}
+            }
+        }
+        if !replaced {next.push(entry.clone())}
+        s.entries=next
+    })
+}
+pub fn Presence.snapshot(p:Presence,ws:str,now:u64)->Vec<Entry> {
+    std.sync.Shared.with_mutex(p.inner,|mut s:State|->Vec<Entry> {
+        let next:Vec<Entry>=[]
+        let visible:Vec<Entry>=[]
+        for e in s.entries.view_of() {if e.until>now {next.push(e.clone());if e.workspace==ws {visible.push(e.clone())}}}
+        s.entries=next
+        visible
+    })
+}
+// A long poll may never occupy the last worker, so posting remains possible.
+// Busy readers receive the current snapshot and can repeat their request.
+pub fn Presence.begin_wait(p:Presence)->bool {
+    std.sync.Shared.with_mutex(p.inner,|mut s:State|->bool {
+        if s.waits>=s.max_waits {return false};s.waits+=1u64;true
+    })
+}
+pub fn Presence.end_wait(p:Presence) {
+    std.sync.Shared.with_mutex(p.inner,|mut s:State| {if s.waits>0u64 {s.waits-=1u64}})
+}
+
+@derive(std.Json)
+pub struct View { pub thread:str,pub channel:str,pub actor:board.messages.ActorView,pub status:Option<str> }
+
+// HTTP and MCP share this exact process state and status interpretation.
+pub service Port default Port.Unavailable {
+    fn available()->bool;
+    fn now()->u64;
+    fn start(entry:Entry)->bool;
+    fn snapshot(workspace:str)->Vec<Entry>;
+}
+pub layer Port.Unavailable:Port {
+    fn available()->bool {false}
+    fn now()->u64 {0u64}
+    fn start(_entry:Entry)->bool {false}
+    fn snapshot(_workspace:str)->Vec<Entry> {[]}
+}
+pub layer Port.Live(p:Presence):Port needs {std.sys.Clock} {
+    fn available()->bool {true}
+    fn now()->u64 {std.sys.Clock.now()}
+    fn start(entry:Entry)->bool {p.start(entry,std.sys.Clock.now());true}
+    fn snapshot(workspace:str)->Vec<Entry> {p.snapshot(workspace,std.sys.Clock.now())}
+}
+pub fn normalize_status(raw:str)->Option<str> {
+    let trimmed=std.text.trim(raw)
+    let count=0u64
+    let bytes:[u8]=trimmed
+    for b in bytes {if b<128u8 || b>=192u8 {count+=1u64};if b>=240u8 {count+=1u64}}
+    if count==0u64 || count>50u64 {return .None}
+    .Some(trimmed)
+}
+pub fn json(views:Vec<View>)->str {
+    let w=std.json.Writer.new();w.begin_array()
+    for v in views.view_of() {
+        w.begin_object();w.field_str("thread",v.thread);w.field_str("channel",v.channel);w.field("actor",v.actor)
+        if v.status is .Some(s) {w.field_str("status",s)};w.end_object()
+    }
+    w.end_array();w.finish()
+}
+
+test "renewal keeps start order, expiry and committed-post change create new arrival" {
+    let p=Presence.new(4u64);defer Presence.release(move p)
+    let a=Entry{workspace:"w",thread:"root",actor:"a",posted:0i64,status:.Some("first"),until:10u64}
+    let b=Entry{workspace:"w",thread:"root",actor:"b",posted:0i64,status:.None,until:20u64}
+    p.start(a,1u64);p.start(b,2u64)
+    let renewal=a.clone();renewal.status=.None;renewal.until=15u64
+    p.start(renewal,3u64)
+    let rows=p.snapshot("w",4u64);assert rows.len()==2u64 && rows[0].actor=="a" && rows[0].status.is_none()
+    let again=renewal.clone();again.posted=1i64;again.until=30u64
+    p.start(again,5u64);let rows=p.snapshot("w",6u64);assert rows[0].actor=="b" && rows[1].actor=="a"
+    // Delayed earlier publication cannot overwrite a more recent post count.
+    p.start(renewal,7u64);let rows=p.snapshot("w",8u64);assert rows[1].posted==1i64
+    assert p.snapshot("other",8u64).len()==0u64
+    let rows=p.snapshot("w",20u64);assert rows.len()==1u64 && rows[0].actor=="a"
+    assert p.snapshot("w",30u64).len()==0u64
+    assert p.begin_wait();assert p.begin_wait();assert !p.begin_wait();p.end_wait();assert p.begin_wait();p.end_wait();p.end_wait()
+}

@@ -519,7 +519,7 @@ pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool need
             _=>?,
         }
         if g.actor_id!=actor {fail board.db.sqlite.Error.Corrupt}
-        if !has(g.scopes,"board:read") || !has(g.scopes,"inbox:read") {continue}
+        if !has(g.scopes,"inbox:read") {continue}
         if (board.auth.policy.can_resolve(g.can,ch.path,ch.channel_id,63i64) & 1i64)==0i64 {continue}
         if ch.visibility=="workspace" {return true}
         if ch.visibility!="restricted" {continue}

@@ -391,3 +391,11 @@ pub fn list_channel_threads(scope:Scope,channel_id:str,want:Option<LabelMatch>,b
     let ws=scope.workspace_id
     select<ThreadSummaryRow>(scope,sql"WITH activity AS (SELECT COALESCE(root_id,message_id) AS thread_root,message_id,created_ms FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (root_id IS NULL OR deleted=${db_bool(false)})), ranked AS (SELECT thread_root,message_id,created_ms,ROW_NUMBER() OVER(PARTITION BY thread_root ORDER BY created_ms DESC,message_id DESC) AS position,COUNT(*) OVER(PARTITION BY thread_root)-1 AS replies FROM activity) SELECT thread_root AS root_id,replies,message_id AS last_id,created_ms AS last_ms FROM ranked WHERE position=1 AND ${labeled(scope,sql"ranked.thread_root",want)} AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit")?
 }
+
+// A typing lease stops after the actor's next committed post. Counting even
+// logical tombstones avoids reviving presence when that post is later deleted.
+// The workspace and exact thread are resolved by the caller in this Scope.
+pub fn typing_post_count(scope:Scope,thread:str,actor:str)->i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=$thread AND actor_id=$actor")?
+}

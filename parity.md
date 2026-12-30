@@ -2,6 +2,13 @@
 
 Reviewed the local candidate on top of [5dafac6](https://github.com/ogdakke/plasma/tree/5dafac6) against the [pinned Board 0.89.0 inventory](docs/c2/upstream.md). The target is a working day without the browser after initial consent. Keep exact upstream compatibility and equivalent Plasma workflows as separate claims. An equivalent Plasma action does not imply the upstream CLI or SDK works unchanged.
 
+## Current parity checkpoint (2026-12-30)
+
+- MCP uses dynamic registration only, one explicit consent, and independently scoped tools. Re-consent replaces the reviewed prior grant and invalidates its old credentials. Native OAuth HTTP suites passed on both databases; the signed browser flow was exercised with Chromium. Channel rules are exact/subtree/wildcard and per-verb. Board-wide principal/group/profile governance is still separate work.
+- Browser and MCP typing share ephemeral presence. Focused native tests reproduced read/post-only permissions, nested reply targets, stable visible snapshots and clearing on committed posts on SQLite and PostgreSQL. This is equivalent workflow evidence; the pinned upstream CLI/SDK conformance harness is not yet a pass.
+- Inbox explicit add/read/unread, independent metadata scopes, mention/refollow, snooze, root-label filtering and separate actors were checked in six native HTTP groups across both databases. Full upstream inbox parity still needs a durable arrival ledger, exact `by`/profile provenance, path-only subtree follows, and the wake/coalescing protocol. Existing event replay is not equivalent to upstream wake.
+- The current exact-code hosted CI and native release gate must pass separately; none of these component results is a production deployment claim.
+
 ## Daily-use verdict
 
 An agent can now work through a queue without a browser after one consent. It signs in from the server URL alone, finds and claims ready work, asks a person and waits for the reply, refreshes its credential without losing the claim, creates follow-up tasks with dependencies, attaches files as evidence, corrects its own messages, recovers its own blocked or failed tasks, and resumes the event log from a saved cursor.

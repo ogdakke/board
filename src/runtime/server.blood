@@ -22,7 +22,7 @@ priv fn admin_config(server:board.runtime.config.ServerConfig, oidc:board.runtim
     board.api.admin.Config {
         installation:board.auth.google.Installation {python,helper},
         google:providers[0].clone(),providers:providers.clone(),
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment","typing","listTyping"],
     }
 }
 
@@ -174,9 +174,10 @@ priv layer WorkerFiles(blob:SharedBlob,limit:u64,deadline:u64,meta:http.RequestM
 priv fn attachment_access(owner:view BlobOwner)->board.attachments.BlobAccess from {owner} {
     match blob_access(owner) {.Local(local)=>.Local(local),.Remote {store,probe:_}=>.Remote(store)}
 }
-priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
+priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,std.sys.Stdio} {
     if req.route_id>=21001u32 && req.route_id<=21013u32 {return .Reply(board.api.admin.handle(config.admin,req))}
+    if board.api.board.is_typing(req.route_id) {return .Reply(board.api.board.handle_typing(config,typing,meta,timeout,req))}
     if board.api.board.owns(req.route_id) {return .Reply(board.api.board.handle(config,req))}
     if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
         let now=std.sys.Clock.now()
@@ -195,12 +196,12 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
         if req.route_id>=board.mcp.http.POST_ROUTE && req.route_id<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {
             let now=std.sys.Clock.now()
             let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
-            return provide {WorkerFiles(blob,upload_limit,deadline,meta,mc.cursor_key,mc.auth.oauth.origin)} {board.mcp.http.handle_worker(mc,state,meta,req)}
+            return provide {WorkerFiles(blob,upload_limit,deadline,meta,mc.cursor_key,mc.auth.oauth.origin),board.typing.Port.Live(typing)} {board.mcp.http.handle_worker(mc,state,meta,req)}
         }
     }
     .Reply(http.Response.status(404u16))
 }
-priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,blob:SharedBlob,upload_limit:u64,timeout:u64,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
+priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
     needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native,std.sys.Stdio} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
@@ -211,11 +212,11 @@ priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<s
             match db {
                 .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                     board.db.sqlite.configure()?
-                    route_db(config,mcp,state,blob,upload_limit,timeout,meta,req)
+                    route_db(config,mcp,state,typing,blob,upload_limit,timeout,meta,req)
                 },
                 .Pg {config:pg,flag}=>{
                     if flag.get()!=1u64 {return .Reply(http.Response.status(503u16))}
-                    provide {board.db.postgres.Open(pg)} {route_db(config,mcp,state,blob,upload_limit,timeout,meta,req)}
+                    provide {board.db.postgres.Open(pg)} {route_db(config,mcp,state,typing,blob,upload_limit,timeout,meta,req)}
                 },
             }
         }
@@ -359,7 +360,9 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
     let timeout=limits.request_ms*1000000u64
     let admission=board.runtime.http.admission.Limiter.new(std.sys.Clock.now())
     defer board.runtime.http.admission.Limiter.release(move admission)
-    provide {Worker(config,db,host,web_root,mcp,state,store,upload_limit,timeout,admission),board.runtime.http.WorkerGate(c,handle,timeout)} {
+    let typing=board.typing.Presence.new(limits.max_operations)
+    defer board.typing.Presence.release(move typing)
+    provide {Worker(config,db,host,web_root,mcp,state,typing,store,upload_limit,timeout,admission),board.runtime.http.WorkerGate(c,handle,timeout)} {
         scope {
             let checker=fork {monitor(c,config.admin,db,store)}
             let t_pool=fork {pool.run()}

@@ -338,7 +338,7 @@ fn global_operation(op: str) -> bool {
 fn channel_required(op: str) -> bool {
     match op {
         "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" | "actor.discover" | "inbox.follow_read" |
-        "message.read" | "thread.read" | "message.create" | "message.reply" | "message.edit_self" |
+        "message.read" | "thread.read" | "message.create" | "message.reply" | "typing.write" | "message.edit_self" |
         "message.delete_self" | "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
         "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
         "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" |
@@ -348,7 +348,7 @@ fn channel_required(op: str) -> bool {
 }
 fn object_required(op: str) -> bool {
     match op {
-        "message.read" | "thread.read" | "message.reply" | "message.edit_self" | "message.delete_self" |
+        "message.read" | "thread.read" | "message.reply" | "typing.write" | "message.edit_self" | "message.delete_self" |
         "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
         "task.read" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
         "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" |
@@ -372,7 +372,7 @@ fn rule(op: str) -> Option<Rule> {
         "membership.list" | "invite.create" | "invite.revoke" | "membership.remove" | "channel.access.update" | "membership.change_role" =>
             .Some(Rule { scope:"membership:manage",min_role:3u8,delegates:false }),
         "workspace.transfer_owner" | "workspace.delete" => .Some(Rule { scope:"workspace:owner",min_role:4u8,delegates:false }),
-        "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" =>
+        "message.create" | "message.reply" | "typing.write" | "message.edit_self" | "message.delete_self" =>
             .Some(Rule { scope:"message:write",min_role:2u8,delegates:true }),
         "reaction.write" | "mention.write" | "label.write" => .Some(Rule { scope:"interaction:write",min_role:2u8,delegates:true }),
         "inbox.read_self" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),

@@ -219,3 +219,6 @@ pub fn list_workspaces(p:board.auth.accounts.Principal,after_id:str,limit:i64) -
     if limit<1 || limit>500 || after_id.len>128u64 { fail Error.InvalidPage }
     board.auth.accounts.list_user_workspaces(p,after_id,limit)?
 }
+
+// Presence uses the same canonical exact channel/subtree filter as reads.
+pub fn typing_filter_valid(filter:str)->bool {valid_filter(filter)}

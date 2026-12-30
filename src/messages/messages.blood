@@ -614,3 +614,55 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?
 }
+
+// Authorization is derived from the exact reply target (including root and
+// nested parent). Typing is allowed by the same permission as a real reply.
+pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->board.typing.Entry {
+        let b=bind_post(scope,p,rid,.Reply{parent_id:id.clone(),after:.None},"")?
+        let root=b.root_id ?? fail Error.Corrupt
+        board.typing.Entry{workspace:ws.clone(),thread:root,actor:b.actor.actor_id.clone(),posted:board.db.sqlite.typing_post_count(scope,b.thread_id,b.actor.actor_id)?,status:status.clone(),until}
+    })?
+}
+
+// A fresh read transaction checks the caller's current identity and every
+// channel before any presence metadata is returned. The process snapshot is
+// never a source of authority. Old paths are resolved after channel rename.
+pub fn typing_views(p:board.auth.accounts.Principal,rid:str,ws:str,filter:str,entries:Vec<board.typing.Entry>)->Vec<board.typing.View> needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if !board.workspaces.typing_filter_valid(filter) {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Vec<board.typing.View> {
+        let ctx=board.workspaces.browser_context(scope,p,rid)?
+        let _=board.workspaces.consume(ctx,"channel.list",board.workspaces.workspace_target(scope)?)?
+        let out:Vec<board.typing.View>=[]
+        for entry in entries.view_of() {
+            if entry.workspace!=ws {continue}
+            let .Some(root)=board.db.sqlite.message(scope,entry.thread)? else {continue}
+            if root.root_id.is_some() || root.deleted {continue}
+            let t=message_target(scope,ctx,root)?
+            // Only denied authorization is filtered; dependency/corruption
+            // errors still fail the complete response rather than leaking it.
+            let allowed=try {let _=board.workspaces.consume(ctx,"thread.read",t)?;true} catch {
+                board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden=>false,
+                _=>?,
+            }
+            if !allowed {continue}
+            let ch=board.db.sqlite.channel(scope,root.channel_id)? ?? fail Error.Corrupt
+            if typing_visible_view(scope,root,ch,filter,entry)? is .Some(view) {out.push(view)}
+        }
+        out
+    })?
+}
+
+// Called only after obtaining the reader's exact thread.read permit.
+priv fn typing_visible_view(scope:board.db.sqlite.Scope,root:board.db.sqlite.Message,ch:board.db.sqlite.Channel,filter:str,entry:board.typing.Entry)->Option<board.typing.View> needs {sql.Db} fails {Error,sql.Error} {
+    let prefix=filter.ends_with("/")
+    if filter!="" && (if prefix {"${ch.path}/"!=filter && !std.text.starts_with(ch.path,filter)} else {ch.path!=filter}) {return .None}
+    if board.db.sqlite.typing_post_count(scope,root.thread_id,entry.actor)?!=entry.posted {return .None}
+    let .Some(a)=board.db.sqlite.auth_actor(scope,entry.actor)? else {return .None}
+    if !a.active {return .None}
+    if a.user_id is .Some(u) {
+        let .Some(m)=board.db.sqlite.membership(scope,u)? else {return .None}
+        if !m.active {return .None}
+    }
+    .Some(board.typing.View{thread:root.message_id.clone(),channel:ch.path.clone(),actor:ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true},status:entry.status.clone()})
+}

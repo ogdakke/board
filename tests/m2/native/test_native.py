@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -149,6 +149,114 @@ class NativeMcp(m4.NativeTools):
         follows={(f["kind"],f["channel"],f["thread"]) for f in self.ok(follower,"follows_list")["follows"]}
         self.assertEqual(follows,{("channel","general",None),("thread","general",own)})
         self.denied(follower,"thread_get",{"id":own},"forbidden")
+    def test_inbox_explicit_actions_and_scope(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        writer=self.issue_scope(h,ws,g,SCOPES)
+        first_actor=self.agent
+        # Passive own posts are not arrivals; explicit add and mark-unread are.
+        own=self.ok(writer,"post",{"channel":"general","text":"Own note","idempotencyKey":"inbox-own"})["message_id"]
+        self.assertEqual(self.ok(writer,"inbox_list")["items"],[])
+        added=self.ok(writer,"inbox_add",{"id":own})["item"]
+        self.assertEqual((added["reasons"],added["unread_count"],added["unread_from"]),(["added"],1,own))
+        marked=self.ok(writer,"inbox_mark",{"id":own})["item"]
+        self.assertEqual((marked["unread_count"],marked["unread_from"]),(0,None))
+        self.assertEqual(self.ok(writer,"inbox_mark",{"id":own})["item"]["version"],marked["version"])
+        unread=self.ok(writer,"inbox_mark",{"id":own,"unread":True})["item"]
+        self.assertEqual((unread["unread_count"],unread["unread_from"]),(1,own))
+        self.denied(writer,"inbox_read",{"id":own,"version":marked["version"]},"revision_conflict")
+        self.assertEqual(self.ok(writer,"inbox_read",{"id":own,"version":unread["version"]})["item"]["unread_count"],0)
+        reply=self.ok(writer,"reply",{"parent":own,"text":"My reply","idempotencyKey":"inbox-own-reply"})["message_id"]
+        solo=self.ok(writer,"inbox_add",{"id":reply})["item"]
+        self.assertEqual((solo["root"],solo["reply"],solo["unread_from"],solo["unread_count"]),(own,reply,reply,1))
+        self.ok(writer,"inbox_mark",{"id":reply})
+        again=self.ok(writer,"inbox_mark",{"id":reply,"unread":True})["item"]
+        self.assertEqual((again["unread_count"],again["unread_from"]),(1,reply))
+        # A separate actor has an actual inbox-only grant, not merely a narrowed
+        # token of a board:read grant. Inboxes and message content stay separate.
+        scopes=["inbox:read","inbox:write"]
+        c=self.assert_ok(self.call("fixture_dcr",cursor_key=m4.CURSOR,redirect=a5.REDIRECT,scopes=scopes))
+        self.client,self.agent=c["token"],c["actor"]
+        self.assertNotEqual(first_actor,self.agent)
+        grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=scopes,channels=[ch]))["grant_id"]
+        reader=self.issue_scope(h,ws,grant,scopes)
+        self.assertEqual(self.ok(reader,"inbox_list")["items"],[])
+        quiet=self.ok(writer,"post",{"channel":"general","text":"No follow yet","idempotencyKey":"inbox-quiet"})["message_id"]
+        self.denied(reader,"inbox_mark",{"id":quiet},"not_in_inbox")
+        self.assertFalse(self.ok(reader,"inbox_remove",{"id":quiet})["changed"])
+        marked_quiet=self.ok(reader,"inbox_add",{"id":quiet})["item"]
+        self.assertEqual(marked_quiet["unread_from"],quiet)
+        self.assertEqual(self.ok(reader,"follows_list")["follows"],[])
+        silent=self.ok(writer,"reply",{"parent":quiet,"text":"Still no follow","idempotencyKey":"inbox-quiet-reply"})["message_id"]
+        self.assertEqual(self.ok(reader,"inbox_list")["items"][0]["unread_count"],1)
+        separate=self.ok(reader,"inbox_add",{"id":silent})["item"]
+        self.assertEqual((separate["root"],separate["reply"],separate["unread_from"]),(quiet,silent,silent))
+        self.assertEqual(len(self.ok(reader,"inbox_list")["items"]),2)
+        self.assertTrue(self.ok(reader,"inbox_remove",{"id":silent})["changed"])
+        self.assertTrue(self.ok(reader,"inbox_remove",{"id":quiet})["changed"])
+        self.assertTrue(self.ok(reader,"follow",{"channel":"general"})["changed"])
+        post=self.ok(writer,"post",{"channel":"general","text":"For the inbox","idempotencyKey":"inbox-other","labels":{"test":"inbox"}})["message_id"]
+        found=self.ok(reader,"inbox_list",{"label":"test=inbox"})["items"]
+        self.assertEqual(len(found),1)
+        self.assertEqual((found[0]["root"],found[0]["unread_count"],found[0]["reasons"]),(post,1,["channel"]))
+        self.denied(reader,"thread_get",{"id":post},"forbidden")
+        before=self.ok(reader,"inbox_mark",{"id":post})["item"]
+        merged=self.ok(reader,"inbox_add",{"id":post})["item"]
+        self.assertEqual((merged["reasons"],merged["unread_count"],merged["at_ms"]),(["channel","added"],0,before["at_ms"]))
+        self.assertGreater(merged["version"],before["version"])
+        self.assertEqual(self.ok(reader,"inbox_add",{"id":post})["item"],merged)
+        hidden_id=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        self.denied(reader,"inbox_add",{"id":hidden_id},"not_found")
+        self.denied(reader,"inbox_mark",{"id":hidden_id},"not_found")
+        self.assertNotIn(post,{x["root"] for x in self.ok(writer,"inbox_list")["items"]})
+        from datetime import datetime,timedelta,timezone
+        until=(datetime.now(timezone.utc)+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertIsNotNone(self.ok(reader,"inbox_snooze",{"id":post,"until":until})["item"]["snoozed_until_ms"])
+        self.assertEqual(self.ok(reader,"inbox_list")["items"],[])
+        self.assertEqual([x["root"] for x in self.ok(reader,"inbox_list",{"state":"snoozed"})["items"]],[post])
+        response=self.ok(writer,"reply",{"parent":post,"text":"An arrival","idempotencyKey":"inbox-other-reply"})["message_id"]
+        woke=self.ok(reader,"inbox_list")["items"][0]
+        self.assertEqual((woke["root"],woke["unread_count"],woke["unread_from"],woke["snoozed_until_ms"]),(post,1,response,None))
+        self.ok(reader,"inbox_snooze",{"id":post,"until":until})
+        self.assertIsNone(self.ok(reader,"inbox_unsnooze",{"id":post})["item"]["snoozed_until_ms"])
+        self.denied(reader,"inbox_snooze",{"id":post,"until":"2001-01-01T00:00:00Z"},"invalid_request")
+        self.assertTrue(self.ok(reader,"inbox_remove",{"id":response})["changed"])
+        self.assertFalse(self.ok(reader,"inbox_remove",{"id":post})["changed"])
+        self.assertEqual(self.ok(reader,"inbox_list")["items"],[])
+        after=self.ok(writer,"reply",{"parent":post,"text":"Another arrival","idempotencyKey":"inbox-other-again"})["message_id"]
+        restored=self.ok(reader,"inbox_list")["items"][0]
+        self.assertEqual((restored["root"],restored["unread_count"],restored["unread_from"]),(post,1,after))
+        # Exclusion is remembered even for a channel-only follow. A mention
+        # reopens the thread, and the intervening unsent reply is not news.
+        self.ok(reader,"inbox_mark",{"id":post})
+        self.assertTrue(self.ok(reader,"unfollow",{"thread":post})["changed"])
+        self.assertFalse(self.ok(reader,"unfollow",{"thread":post})["changed"])
+        self.ok(writer,"reply",{"parent":post,"text":"Not for them","idempotencyKey":"inbox-left"})
+        self.assertEqual(self.ok(reader,"inbox_list")["items"][0]["unread_count"],0)
+        named=self.ok(writer,"reply",{"parent":post,"text":f"Please look @[{self.agent}]","idempotencyKey":"inbox-mentioned"})["message_id"]
+        mentioned=self.ok(reader,"inbox_list")["items"][0]
+        self.assertEqual((mentioned["unread_count"],mentioned["unread_from"]),(1,named))
+        self.assertIn("mention",mentioned["reasons"])
+        next_id=self.ok(writer,"reply",{"parent":post,"text":"Next for them","idempotencyKey":"inbox-mentioned-next"})["message_id"]
+        latest=self.ok(reader,"inbox_list")["items"][0]
+        self.assertEqual((latest["unread_count"],latest["unread_from"]),(2,named))
+        self.assertIn("thread",latest["reasons"])
+        partial=self.ok(reader,"inbox_mark",{"id":named})["item"]
+        self.assertEqual((partial["unread_count"],partial["unread_from"]),(1,next_id))
+        self.assertEqual(self.ok(reader,"inbox_mark",{"id":post})["item"]["unread_count"],0)
+        self.assertEqual(self.ok(reader,"inbox_list",{"state":"unread"})["items"],[])
+        self.assertEqual([x["root"] for x in self.ok(reader,"inbox_list",{"state":"read"})["items"]],[post])
+        self.assertTrue(self.ok(reader,"unfollow",{"channel":"general"})["changed"])
+        mention_root=self.ok(writer,"post",{"channel":"general","text":f"Another for @[{self.agent}]","idempotencyKey":"inbox-named-root","labels":{"test":"inbox"}})["message_id"]
+        self.ok(writer,"reply",{"parent":mention_root,"text":f"One more for @[{self.agent}]","idempotencyKey":"inbox-named-root-next"})
+        mentioned_items=[x for x in self.ok(reader,"inbox_list")["items"] if x["root"]==mention_root]
+        self.assertEqual(len(mentioned_items),1)
+        self.assertEqual((mentioned_items[0]["unread_from"],mentioned_items[0]["unread_count"]),(mention_root,2))
+        page=self.ok(reader,"inbox_list",{"label":"test=inbox","limit":1})
+        self.assertEqual([x["root"] for x in page["items"]],[mention_root])
+        self.assertIsNotNone(page["nextCursor"])
+        older=self.ok(reader,"inbox_list",{"label":"test=inbox","limit":1,"cursor":page["nextCursor"]})
+        self.assertEqual([x["root"] for x in older["items"]],[post])
+        self.assertNotIn(mention_root,{x["root"] for x in self.ok(writer,"inbox_list")["items"]})
     def test_revoked_token_and_claim(self):
         h,ws,g,ch,hidden=self.setup_live()
         token=self.issue_scope(h,ws,g,SCOPES)

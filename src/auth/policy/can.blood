@@ -108,7 +108,7 @@ fn operation_mask(op:str)->i64 {
     match op {
         "channel.read"|"actor.list"|"actor.discover"|"message.read"|"thread.read"|"task.read"|"task.list"|"inbox.follow_read"|"attachment.read"|"search"|
         "inbox.read_self"|"inbox.update_self"|"events.list"|"events.replay"|"events.stream"|"workspace.read"|"membership.list"=>CAN_READ,
-        "message.create"|"message.edit_self"|"message.delete_self"|"attachment.upload"|"attachment.delete_self"|"task.create"=>CAN_POST,
+        "message.create"|"typing.write"|"message.edit_self"|"message.delete_self"|"attachment.upload"|"attachment.delete_self"|"task.create"=>CAN_POST,
         "message.reply"|"mention.write"=>CAN_POST | CAN_READ,
         "reaction.write"=>CAN_REACT, "label.write"|"task.claim"|"task.renew"|"task.release"|"task.complete"|"task.fail"|
         "task.block_claimed"|"task.observe_expiry"|"task.assign"|"task.dependency.edit"|"task.cancel"|"task.block"|

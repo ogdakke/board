@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
 P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
-READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url'}
+READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url','board_typing_list'}
 import socket
 VERSION='2026-07-28'
 
@@ -228,7 +228,7 @@ def main():
       loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),'invalid SDK approval redirect')
       out,err=sdk.communicate((loc+'\n').encode(),timeout=45)
       if sdk.returncode:raise Failure(err.decode('utf-8','replace')[:400])
-      observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete'})
+      observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete','board_typing'})
      finally:
       if sdk.poll() is None:sdk.kill()
     auth=json.loads(oauth_file.read_text());private.extend([auth['token'],auth['refresh'],auth['family']])

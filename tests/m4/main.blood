@@ -205,7 +205,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let decision=board.mcp.protocol.route(decoded,reg,access,[])
             let final=match decision {
                 .Invoke{request,method}=>{
-                    match provide {board.attachments.Files.Unavailable} {board.mcp.tools.invoke(v,rid,need(input.cursor_key)?,request)} {
+                    match provide {board.attachments.Files.Unavailable,board.typing.Port.Unavailable} {board.mcp.tools.invoke(v,rid,need(input.cursor_key)?,request)} {
                         .Result{value}=>board.mcp.protocol.complete(request,method,value),
                         .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
                         .Internal=>board.mcp.protocol.handler_failure(request,.Internal),

@@ -51,9 +51,17 @@ priv fn visible_message(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sql
     let _=board.workspaces.consume(r.ctx,"message.read",own_target(s,r,m)?)?
     m
 }
+// Inbox tools expose notification metadata, not message content. Require the
+// inbox read scope on the actual channel/message and retain the independent
+// recipient check in notification. Other message consumers still use message.read.
+priv fn inbox_message(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    let m=find_message(s,id)?
+    let _=board.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+    m
+}
 priv fn notification(s:board.db.sqlite.Scope,r:Reader,row:board.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     if board.db.sqlite.inbox_removed(row) {fail Error.NotInInbox}
-    let m=visible_message(s,r,row.root_id)?
+    let m=inbox_message(s,r,row.root_id)?
     if m.deleted {fail Error.NotInInbox}
     if row.reply_id is .Some(id) {if find_message(s,id)?.deleted {fail Error.NotInInbox}}
     let t=own_target(s,r,m)?
@@ -72,7 +80,7 @@ priv fn named_item(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.I
     if !valid_id(id) {fail Error.InvalidRequest}
     let direct=board.db.sqlite.inbox_item(s,r.actor,id)?
     let found=if direct is .Some(x) && !board.db.sqlite.inbox_removed(x) {direct} else {
-        let m=visible_message(s,r,id)?
+        let m=inbox_message(s,r,id)?
         board.db.sqlite.inbox_item(s,r.actor,m.root_id??m.message_id)?
     }
     let row=found ?? fail Error.NotInInbox
@@ -137,8 +145,8 @@ pub fn inbox_browser(p:board.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery
         for row in rows {
             if items.len()>=limit.to_u64() {more=true;break}
             let item=notification(s,r,row,"inbox.read_self")?
-            let first=visible_message(s,r,row.reply_id??row.root_id)?
-            let last=if row.reply_id is .Some(_) {first.clone()} else {
+            let first=visible_message(s,r,row.root_id)?
+            let last=if row.reply_id is .Some(id) {visible_message(s,r,id)?} else {
                 let latest=board.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
                 if latest.len()!=1u64 {fail Error.Corrupt}
                 latest[0].clone()
@@ -169,7 +177,8 @@ pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,v
 }
 
 // Read up to a message, or unread from it on. A thread's root is all of it.
-// Only what others wrote counts. Reading never makes an item more unread.
+// An explicit mark-unread keeps the named message if nothing else is unread.
+// Passive news never counts the reader's own posts.
 pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:bool)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
     board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> Notification {
@@ -180,11 +189,12 @@ pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:
         let whole=id==row.item_id
         if row.reply_id is .Some(_) {
             // One message by itself is either read or not.
-            next.unread_count=if unread && m.actor_id!=r.actor {1i64} else {0i64}
+            next.unread_count=if unread {1i64} else {0i64}
             next.unread_from=if next.unread_count>0i64 {.Some(id.clone())} else {.None}
         } else if unread {
             let from=board.db.sqlite.thread_unread(s,m.thread_id,r.actor,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},true)?
             if from is .Some(x) {next.unread_count=x.total;next.unread_from=.Some(x.message_id.clone())}
+            else {next.unread_count=1i64;next.unread_from=.Some(m.message_id.clone())}
         } else if whole {
             next.unread_count=0i64;next.unread_from=.None;next.unread_task=.None
         } else {
@@ -226,26 +236,34 @@ pub fn inbox_snooze(who:board.events.delivery.Access,rid:str,ws:str,id:str,until
     })?
 }
 // A thread by its first message, or one reply by itself. Adding is not
-// following. The newest message starts unread unless the reader wrote it.
+// following. An explicit add starts the item at its newest message, even
+// the reader's own. An existing item preserves unread state and gains a reason.
 pub fn inbox_add(who:board.events.delivery.Access,rid:str,ws:str,id:str)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
     board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> Notification {
         let r=own_writer(s,who,rid)?
-        let m=visible_message(s,r,id)?
+        let m=inbox_message(s,r,id)?
         if m.deleted {fail Error.MessageDeleted}
         let root=root_of(s,m)?
         if root.deleted {fail Error.MessageDeleted}
         let old=board.db.sqlite.inbox_item(s,r.actor,id)?
-        if old is .Some(x) {if !board.db.sqlite.inbox_removed(x) {return notification(s,r,x,"inbox.read_self")?}}
+        if old is .Some(x) {if !board.db.sqlite.inbox_removed(x) {
+            let current=notification(s,r,x,"inbox.read_self")?
+            let reasons=current.reasons.clone()
+            for reason in reasons {if reason=="added" {return current}}
+            reasons.push("added")
+            let next=x.clone()
+            next.reasons_json=std.json.encode(reasons)
+            return notification(s,r,change_item(s,r,next)?,"inbox.read_self")?
+        }}
         let newest=if m.root_id is .Some(_) {m.clone()} else {
             let latest=board.db.sqlite.latest_thread_messages(s,id,1i64)?
             if latest.len()!=1u64 {fail Error.Corrupt}
             latest[0].clone()
         }
-        let fresh=newest.actor_id!=r.actor && !newest.deleted
         let item=board.db.sqlite.InboxItem{
             actor_id:r.actor.clone(),item_id:id.clone(),root_id:root.message_id.clone(),reply_id:if m.root_id is .Some(_) {.Some(id.clone())} else {.None},
-            reasons_json:"[\"added\"]",unread_from:if fresh {.Some(newest.message_id.clone())} else {.None},unread_count:if fresh {1i64} else {0i64},unread_task:.None,
+            reasons_json:"[\"added\"]",unread_from:.Some(newest.message_id.clone()),unread_count:1i64,unread_task:.None,
             snoozed_until_ms:.None,at_ms:board.db.sqlite.clock_ms(s),version:1i64,
         }
         if old is .Some(x) {

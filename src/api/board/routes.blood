@@ -37,8 +37,11 @@ priv const LIST_FOLLOWS: u32 = 22034u32
 priv const WRITE_LABELS: u32 = 22035u32
 priv const CREATE_TASK_BATCH: u32 = 22036u32
 
+priv const TYPING_START:u32=22037u32
+priv const TYPING_LIST:u32=22038u32
+
 pub fn owns(route_id: u32) -> bool {
-    route_id >= LIST_CHANNELS && route_id <= CREATE_TASK_BATCH
+    route_id >= LIST_CHANNELS && route_id <= TYPING_LIST
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
@@ -78,6 +81,8 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     add_route(mut b, .Get, "/workspaces/{workspace}/me/inbox/follows", LIST_FOLLOWS, 0u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/labels", WRITE_LABELS, 131072u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/tasks/batch", CREATE_TASK_BATCH, 1048576u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/messages/{id}/typing",TYPING_START,8192u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/typing",TYPING_LIST,0u64)?
 }
 
 priv fn add_route(mut b: http.RouterBuilder, method: http.Method, path: str, route_id: u32, max_bytes: u64) fails {http.RouteConflict} {

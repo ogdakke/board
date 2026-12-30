@@ -33,7 +33,7 @@ pub fn worker_head(c:WorkerConfig,meta:http.RequestMeta,req:http.Request)->http.
 // credential reference + actor/workspace hash. Every revalidation and
 // invocation rehydrates the actual durable client/code/resource/grant link;
 // no raw bearer is stored, no global authorization cache, no caller reference.
-priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files} {
+priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files,board.typing.Port} {
     fn registry()->Option<board.mcp.protocol.Registry> {
         (try board.mcp.protocol.registry(board.mcp.tools.methods())).ok()
     }
@@ -68,7 +68,7 @@ priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Pro
 // TransportState (active streams), and invokes the exact M2 framing/dispatcher.
 // The A5 server reference exists only in this one synchronous offloaded
 // request; revalidation reads authoritative durable records, never cache.
-pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files} {
+pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files,board.typing.Port} {
     if req.path()!=b"/mcp" {return .Reply(plain_status(404u16,""))}
     let origin=allowed_origin(c.transport,req)??return .Reply(plain_status(403u16,""))
     if req.method()==.Options {return .Reply(preflight(req,origin))}
