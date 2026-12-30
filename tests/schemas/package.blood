@@ -1,0 +1,6 @@
+Package {
+ name: "board"
+ src: "src"
+ entry: "board.schema_fixture.main"
+ toolchain: "0.0.26"
+}

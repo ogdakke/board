@@ -1,0 +1,53 @@
+namespace board.schemas
+// Pure structural evaluation. No client regex, external references or fetches.
+priv fn value_type(v:std.json.Value,kind:str)->bool {
+    match kind {"object"=>v.is_object(),"array"=>v is .List{items:_},"string"=>v.as_str().is_some(),"boolean"=>v.as_bool().is_some(),"null"=>v.is_null(),"number"=>number(v).is_some(),"integer"=>match number(v) {.Some(n)=>whole(n),_=>false},_=>false}
+}
+priv fn allows_type(v:std.json.Value,rule:std.json.Value)->bool {
+    if rule.as_str() is .Some(s) {return value_type(v,s)}
+    let .List{items}=rule else {return false};for i in 0u64..items.len() {if value_type(v,items.get(i).as_str()??"") {return true}};false
+}
+priv fn chars(s:str)->u64 {let n=0u64;let b:[u8]=s;for c in b {if c<128u8||c>=192u8 {n+=1u64}};n}
+priv fn below(s:std.json.Value,k:str,n:f64)->bool {if field(s,k) is .Some(x) {if number(x) is .Some(bound) {return n<bound}};false}
+priv fn above(s:std.json.Value,k:str,n:f64)->bool {if field(s,k) is .Some(x) {if number(x) is .Some(bound) {return n>bound}};false}
+priv fn pattern_ok(pattern:str,text:str)->bool {
+    // These are the only patterns present in the two immutable built-ins.
+    if pattern=="^https://" {return text.starts_with("https://")}
+    if pattern=="^(?:[0-9a-f]{40}|[0-9a-f]{64})$$" {let data:[u8]=text;if data.len()!=40u64&&data.len()!=64u64 {return false};for b in data {if !((b>=48u8&&b<=57u8)||(b>=97u8&&b<=102u8)) {return false}};return true};false
+}
+priv fn value_matches(s:std.json.Value,v:std.json.Value)->bool {
+    if s.as_bool() is .Some(b) {return b};if !s.is_object() {return false}
+    if field(s,"type") is .Some(t) {if !allows_type(v,t) {return false}}
+    if field(s,"const") is .Some(c) {if !same(v,c) {return false}}
+    if field(s,"enum") is .Some(.List{items}) {let matched=false;for i in 0u64..items.len() {if same(v,items.get(i)) {matched=true;break}};if !matched {return false}}
+    if v.as_str() is .Some(text) {
+        let length=chars(text).to_f64();if below(s,"minLength",length)||above(s,"maxLength",length) {return false}
+        if field(s,"format") is .Some(f) {if !matches_format(f.as_str()??"",text) {return false}}
+        if field(s,"pattern") is .Some(p) {if !pattern_ok(p.as_str()??"",text) {return false}}
+    }
+    if number(v) is .Some(n) {
+        if below(s,"minimum",n)||above(s,"maximum",n) {return false}
+        if field(s,"exclusiveMinimum") is .Some(r) {if number(r) is .Some(b) {if n<=b {return false}}}
+        if field(s,"exclusiveMaximum") is .Some(r) {if number(r) is .Some(b) {if n>=b {return false}}}
+        if field(s,"multipleOf") is .Some(r) {if number(r) is .Some(d) {if d<=0.0||!whole(n/d) {return false}}}
+    } else if v is .Number{value:_} {return false}
+    if v is .List{items} {
+        let length=items.len().to_f64();if below(s,"minItems",length)||above(s,"maxItems",length) {return false}
+        if field(s,"items") is .Some(rule) {
+            // Legacy position rules supported by upstream value validation,
+            // although custom definitions at the pinned registry only accept a single schema.
+            if rule is .List{items:places} {let n=if places.len()<items.len() {places.len()} else {items.len()};for i in 0u64..n {if !value_matches(places.get(i),items.get(i)) {return false}}}
+            else {for i in 0u64..items.len() {if !value_matches(rule,items.get(i)) {return false}}}
+        }
+    }
+    if v is .Object{keys,values} {
+        let props=field(s,"properties")??.Null
+        if field(s,"required") is .Some(.List{items}) {for i in 0u64..items.len() {if field(v,items.get(i).as_str()??"").is_none() {return false}}}
+        for i in 0u64..keys.len() {if field(props,keys.get(i)) is .Some(r) {if !value_matches(r,values.get(i)) {return false}} else if field(s,"additionalProperties") is .Some(extra) {if !value_matches(extra,values.get(i)) {return false}}}
+    }
+    if field(s,"allOf") is .Some(.List{items}) {for i in 0u64..items.len() {if !value_matches(items.get(i),v) {return false}}}
+    for key in ["anyOf","oneOf"] {if field(s,key) is .Some(.List{items}) {let matched=0u64;for i in 0u64..items.len() {if value_matches(items.get(i),v) {matched+=1u64}};if matched==0u64||(key=="oneOf"&&matched!=1u64) {return false}}}
+    if field(s,"not") is .Some(r) {if value_matches(r,v) {return false}};true
+}
+pub fn valid_value(s:std.json.Value,v:std.json.Value)->bool {valid_definition(s)&&value_matches(s,v)}
+pub fn valid_builtin_value(name:str,version:i64,v:std.json.Value)->bool {let .Some(b)=builtin(name,version) else {return false};value_matches(b.definition,v)}
