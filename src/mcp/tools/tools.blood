@@ -330,8 +330,63 @@ priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.
     })?
 }
 priv fn uses_files(s:Spec)->bool {std.text.starts_with(s.name,"board_attachment_")}
+priv fn enabled(s:Spec)->bool needs {board.attachments.Files,board.typing.Port} {
+    (!std.text.starts_with(s.name,"board_typing") || board.typing.Port.available()) && (!uses_files(s) || board.attachments.Files.available())
+}
+priv fn catalog_scopes(s:Spec)->Vec<str> {
+    let required:Vec<str>=[s.scope.clone()]
+    if s.scope=="inbox:write" {required.push("inbox:read")}
+    if s.scope=="task:work" || s.scope=="task:manage" {required.push("task:read")}
+    if s.name=="board_task_create" || s.name=="board_task_create_many" {required.push("message:write")}
+    required
+}
+priv fn contains_scopes(have:Vec<str>,required:Vec<str>)->bool {
+    for scope in required {if !has(have,scope) {return false}}
+    true
+}
 priv fn permitted(c:Catalog,s:Spec)->bool needs {board.attachments.Files,board.typing.Port} {
-    (s.name!="board_schema_create" || c.schema_manage) && (!std.text.starts_with(s.name,"board_typing") || board.typing.Port.available()) && (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
+    (s.name!="board_schema_create" || c.schema_manage) && enabled(s) && contains_scopes(c.scopes,catalog_scopes(s))
+}
+priv fn add_scope(mut scopes:Vec<str>,scope:str) {
+    if !has(scopes,scope) {scopes.push(scope.clone())}
+}
+priv fn post_scopes(args:std.json.Value,mut required:Vec<str>) {
+    if lookup(args,"attachments") is .Some(raw) {
+        if raw is .List{items} {if items.len()>0u64 {add_scope(mut required,"attachment:write")}}
+    }
+    if lookup(args,"labels") is .Some(raw) {
+        if raw is .Object{keys,..} {if keys.len()>0u64 {add_scope(mut required,"interaction:write")}}
+    }
+    // Use the same lexical mention parser as the real message writer. Do not
+    // resolve any recipient, channel or object to decide a transport challenge.
+    if (try board.interactions.prepare_mentions(opt(args,"text")??"")).ok() is .Some(prepared) {
+        if prepared.tokens.len()>0u64 {add_scope(mut required,"actor:read");add_scope(mut required,"interaction:write")}
+    }
+}
+// HTTP alone can request standard OAuth step-up. A method/argument-valid
+// known tool, with a missing technical scope in its registered client's
+// ceiling, gets all required scopes. Domain ACLs/roles/visibility never
+// contribute, and no authority is obtained by challenging. Stdio and
+// unavailable features retain ordinary tool-denial behavior.
+pub fn scope_challenge(r:board.mcp.protocol.Request,current:Vec<str>,registered:Vec<str>)->Option<str> needs {board.attachments.Files,board.typing.Port} {
+    if r.method!="tools/call" || !valid_call(r.params) {return .None}
+    let name=opt(r.params,"name")??""
+    let args=lookup(r.params,"arguments")??obj()
+    for spec in specs() {
+        if spec.name!=name || !enabled(spec) {continue}
+        let required=catalog_scopes(spec)
+        if has(["board_post","board_reply","board_message_edit","board_task_create"],name) {post_scopes(args,mut required)}
+        if name=="board_task_create_many" {
+            if lookup(args,"tasks") is .Some(raw) {
+                if raw is .List{items} {for i in 0u64..items.len() {post_scopes(items.get(i),mut required)}}
+            }
+        }
+        if contains_scopes(current,required) || !contains_scopes(registered,required) {return .None}
+        let value=""
+        for scope in required {if !value.is_empty() {value.push(" ")};value.push(scope)}
+        return .Some(value)
+    }
+    .None
 }
 pub fn access(v:board.auth.agents.VerifiedAccess,rid:str)->Option<board.mcp.protocol.AccessView> needs {sql.Db} {
     try {

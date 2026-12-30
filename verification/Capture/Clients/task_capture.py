@@ -71,6 +71,7 @@ def main():
  verify_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  tag=f'f14-{a.backend}-http-task-lifecycle-{uuid.uuid4().hex}'
  tc='Blood 0.0.26 immutable native artifact; actual Python signed HTTP; isolated '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; task-lifecycle v2 independent CAS floor/event interval readback; no clock override'
+ tc+='; channel-create-wire=201-created-true-v4'
  if release:tc+=rc.runtime_marker()
  header={'version':1,'runId':tag,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verify_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':tc}
  rows=[]
@@ -108,7 +109,7 @@ def main():
   raw=''.join(json.dumps(r,separators=(',',':'),sort_keys=True)+'\n' for r in rows);assert all(x not in raw for x in (proof,env['BOARD_GOOGLE_CLIENT_SECRET'],env['BOARD_AUTH_SESSION_KEY'],env['BOARD_AUTH_CURSOR_KEY'],*secrets_db,*br.maps['token']));assert len(rows)==34
   trace=out/'http.jsonl';trace.write_text(raw);exact(binary,binary_sha)
   if release:
-   policy=strict((repo/'verification/fresh/policy.json').read_bytes());case_id=f'f14.{a.backend}.http.task-lifecycle';rule=policy['requiredCaptures'][case_id]
+   policy=strict((repo/'verification/fresh/policy.json').read_bytes());case_id=f'f14.{a.backend}.http.task-lifecycle';rule=policy['requiredCaptures'][case_id];assert rule['adapterVersion']=='4'
    case={'id':case_id,'scenario':'task-lifecycle','adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':'http','layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related,'traceRunId':tag,'traceToolchain':tc,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(rows),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])}
    manifest=rc.finish([case]);(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
   else:(out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(rows),'backend':a.backend,'scope':'selected actual signed lease lifecycle; material CAS clock event observations; bounded renewal, no expiry race'},indent=2)+'\n')

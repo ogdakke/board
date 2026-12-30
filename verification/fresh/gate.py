@@ -447,12 +447,27 @@ def by_id(m):
 
 # Current F14 projection format is selected by the immutable migration, not
 # by the presence of conveniently shaped rows. Historical adapter 1/2
-# evidence retains its original grammar and never substitutes for adapter 3.
+# evidence retains its original grammar and never substitutes for adapter 3/4.
+# Adapter 4 keeps the literal projection and binds actual fresh channel wire.
 F14_V8_MARKERS = {
     "sqlite":"cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de",
     "postgres":"448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208",
 }
 F14_V8_FIELDS = {"message","channel","projectionFormat","textLower","updatedMs","mentionCount"}
+F14_CHANNEL_CREATE_V4 = "; channel-create-wire=201-created-true-v4"
+
+def check_f14_channel_wire_marker(toolchain, adapter, client):
+    require(type(toolchain) is str,"missing F14 channel wire toolchain marker")
+    if adapter=="4":
+        require(client in {"http","browser"} and toolchain.endswith(F14_CHANNEL_CREATE_V4) and toolchain.count("channel-create-wire=")==1,"current F14 v4 channel wire marker missing or invalid")
+        return toolchain[:-len(F14_CHANNEL_CREATE_V4)]
+    require("channel-create-wire=" not in toolchain,"historical F14 capture cannot declare v4 channel wire")
+    return toolchain
+
+def check_f14_channel_bootstrap(observation,adapter):
+    # The raw response is observed, not a created value inferred from SQL.
+    current=adapter=="4"
+    require(type(observation.get("status")) is int and observation["status"]==(201 if current else 200) and (observation.get("created") is True if current else "created" not in observation),"F14 channel bootstrap wire mismatch")
 
 def check_f14_v8_snapshot(observation, backend):
     require(backend in F14_V8_MARKERS,"unsupported V8 backend")
@@ -466,7 +481,13 @@ def check_f14_v8_snapshot(observation, backend):
 
 def trace_headers(trace,case,trust,contracts):
     require(0<trace.stat().st_size<=MAX_TRACE,"empty/oversized trace")
-    invocations={};responses=set();completed=set();ancillary=set();counts={};seq=0
+    if case.get("id","").startswith("f14."):
+        # Exact native artifact is checked in check_capture; the raw grammar
+        # independently checks the channel version marker, including direct
+        # pure replay-boundary tests.
+        raw_marker=re.sub(r"; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8}$","",case["traceToolchain"])
+        check_f14_channel_wire_marker(raw_marker,case["adapterVersion"],case["client"])
+    invocations={};responses=set();completed=set();ancillary=set();counts={};seq=0;channel_bootstraps=0
     with trace.open("rb") as f:
         while True:
             line=f.readline(MAX_LINE+1)
@@ -515,11 +536,15 @@ def trace_headers(trace,case,trust,contracts):
                         "invalid/missing/inconclusive response pairing")
                 require(invocations[op]==(r["operation"],caller),"response operation/caller mismatch")
                 require(bool(r["observation"]),"missing response observation")
+                if case.get("id","").startswith("f14.") and r["operation"]=="channel.create":
+                    check_f14_channel_bootstrap(r["observation"],case["adapterVersion"])
+                    require(r["knowledge"]=="success","F14 channel bootstrap was not successful")
+                    channel_bootstraps+=1
                 responses.add(op);completed.add(op)
             else:
                 require(r["knowledge"] is None,"unexpected nonresponse knowledge")
                 require(bool(r["observation"]),"missing durable readback or nonoperation observation")
-                if kind=="durableReadback" and case["adapterVersion"]=="3":
+                if kind=="durableReadback" and case["adapterVersion"] in ("3","4"):
                     check_f14_v8_snapshot(r["observation"],case["backend"])
                 if kind=="barrier" and op in invocations and op not in responses:
                     # Historical and current capture protocols may attach an
@@ -535,6 +560,7 @@ def trace_headers(trace,case,trust,contracts):
                 require(is_nat(dt["lower"]) and is_nat(dt["upper"]) and dt["lower"]<=dt["upper"],"invalid time interval")
     require(seq==case["recordCount"] and set(invocations)==responses and invocations and
             counts.get("durableReadback",0)>0,"trace count/pairing/readback/predecessor missing")
+    if case["adapterVersion"]=="4":require(case.get("id","").startswith("f14.") and channel_bootstraps==1,"current F14 v4 requires exactly one observed fresh channel bootstrap")
     return counts
 
 CAP_FIELDS={"id","scenario","adapter","adapterVersion","backend","storage","client","layer",
@@ -614,8 +640,9 @@ def check_capture(m,c,req,trust,contracts,products):
         require(ref["artifact"] not in related_names,"duplicate related capture artifact")
         related_names.add(ref["artifact"])
     marker=check_f14_runtime_relation(c,trust,products,related_names) if m.slot=="f14" else c["traceToolchain"]
+    if m.slot=="f14":marker=check_f14_channel_wire_marker(marker,c["adapterVersion"],c["client"])
     if c["client"]=="browser": require("browser-static" in related_names,"browser bundle provenance missing")
-    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback","f14.sqlite.browser.task-lifecycle","f14.postgres.browser.task-lifecycle","f14.sqlite.browser.uncertain-refresh","f14.postgres.browser.uncertain-refresh"} and c["adapterVersion"] in ("2","3"):
+    if c["id"] in {"f14.sqlite.browser.message-roundtrip","f14.postgres.browser.message-roundtrip","f14.sqlite.browser.restart-readback","f14.postgres.browser.restart-readback","f14.sqlite.browser.task-lifecycle","f14.postgres.browser.task-lifecycle","f14.sqlite.browser.uncertain-refresh","f14.postgres.browser.uncertain-refresh"} and c["adapterVersion"] in ("2","3","4"):
         require(related_names==({"browser-static","native-expiry-fixture-runtime"} if private_trust(trust) else {"browser-static"}),"selected browser static artifact reference mismatch")
         verify_browser_release_marker(marker,c["backend"],products["browser-static"][1],c["scenario"])
     if c["client"]=="cli" and c["adapterVersion"] in ("2","3"):verify_cli_release_marker(c["traceToolchain"])

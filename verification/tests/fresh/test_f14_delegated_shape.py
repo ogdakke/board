@@ -137,6 +137,33 @@ class DelegatedShape(unittest.TestCase):
             observed=ast.literal_eval(re.search(pattern,(VER/'Capture/Clients'/name).read_text())[1])
             self.assertEqual(observed,want)
 
+    def test_mcp_marker_versions_are_disjoint(self):
+        # Pure authored grammar controls, including the historical producer
+        # shape; no actual provenance, real trace or artifact is manufactured.
+        suffix='; verified native libpq SHA256='+'a'*64+'; libpqVersion=190000'
+        for backend in MARKERS:
+            for name,handler,local in (('mcp_roundtrip',mcp,False),('stdio_roundtrip',stdio,True)):
+                for current in (False,True):
+                    with self.subTest(backend=backend,client=name,current=current):
+                        rows=fixture(name)(backend)
+                        if current:rows=v8_fixture(rows,backend,handler,'message-roundtrip')
+                        h=rows[0]['header'];mcp.require_sdk_toolchain(h,backend,current,local)
+                        authored=h['toolchain'];client='mcp-stdio' if local else 'mcp-http';transport='stdio' if local else 'HTTP'
+                        other=client+' message-roundtrip '+('v2 per-operation independent DB readback; no edit tool' if current else 'v3 per-operation independent DB readback; selected post/reply/read only')
+                        for bad in (authored+'; '+other,authored+'; channel-create-wire=201-created-true-v4',authored+'x',authored+suffix):
+                            with self.assertRaises(base.Rejected):mcp.require_sdk_toolchain({**h,'toolchain':bad},backend,current,local)
+                        marker_index=authored.index('; '+client+' message-roundtrip')
+                        db='SQLite' if backend=='sqlite' else 'PostgreSQL 18.7 TLS/SCRAM'
+                        auth='signed A2 owner-local credential and disposable grant' if local else 'signed A2/OAuth PKCE disposable owner-agent grant'
+                        # Grammar-only probe; these placeholder strings never
+                        # become a witness, release manifest or native capture.
+                        producer='Blood 0.0.26 immutable native artifact; actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP '+transport+'; '+auth+'; '+db+'/local'+authored[marker_index:]
+                        dummy={**h,'runId':h['runId'].replace('SYNTHETIC-ONLY','0'*32),'toolchain':producer}
+                        mcp.require_sdk_toolchain(dummy,backend,current,local)
+                        mcp.require_sdk_toolchain({**dummy,'toolchain':producer+suffix},backend,current,local)
+                        for bad in (producer+'; '+other,producer+'; channel-create-wire=201-created-true-v4',producer+suffix+suffix,producer+suffix+'x',authored):
+                            with self.assertRaises(base.Rejected):mcp.require_sdk_toolchain({**dummy,'toolchain':bad},backend,current,local)
+
     def test_full_pure_current_and_historical_delegated_reconstruction(self):
         # Authored symbolic histories only; calling build parses JSON and returns
         # a witness. No executable Lean oracle, native service or capture runs.

@@ -10,7 +10,7 @@ from symbolic ID numbers or retained raw IDs."""
 from __future__ import annotations
 import argparse,re,subprocess
 from message_roundtrip import (P,Rejected,require,fields,same,canonical,sha,strict,pos,hexsha,
- TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,OPS,RESTART_OPS,message,snapshot,run_oracle,check_text,native_runtime_base_toolchain)
+ TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,OPS,RESTART_OPS,message,snapshot,run_oracle,check_text,native_runtime_base_toolchain,channel_bootstrap_response,require_channel_v4_projection)
 RESTART_CASES={'f14.sqlite.browser.restart-readback':'sqlite','f14.postgres.browser.restart-readback':'postgres'}
 CASES={'f14.sqlite.browser.message-roundtrip':'sqlite','f14.postgres.browser.message-roundtrip':'postgres',**RESTART_CASES}
 TEXTS={'root':'F14 root · actual Chromium','reply':'F14 reply · actual Chromium','keyed':'F14 keyed message','conflict':'F14 conflicting keyed message','edited':'F14 edited root'}
@@ -40,7 +40,7 @@ def load_trace(path,case):
    require(waiting is not None and oid==waiting['opId'] and r['operation']==waiting['operation'] and same(r['caller'],waiting['caller']) and r['args']=={} and pred==[] and r['knowledge'] in ('success','denial'),'response caller/outcome mismatch');complete.add(oid);waiting=None
   else:
    require(waiting is None and oid not in complete and oid not in opids and r['caller'] is None and r['knowledge'] is None and r['args']=={} and bool(r['observation']),'invalid independent readback/barrier');complete.add(oid)
- require(waiting is None,'unpaired browser invocation');return records
+ require(waiting is None,'unpaired browser invocation');require_channel_v4_projection(records);return records
 
 def browser_observe(ui_evidence,inv,res,channel,seen_keys,reply_fingerprints):
  args=inv['args'];op=inv['operation'];o=res['observation'];base={'scope','status','privilegedAuthEpochAfter','browserUi'}
@@ -85,8 +85,8 @@ def build_witness(trace,case):
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==op and same(inv['caller'],{'principal':1,'actor':11,'authEpoch':epoch}) and set(inv['happensAfter'])==set(completed),'mandatory browser operation missing')
   require(res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'independent per-operation snapshot missing')
   if i==0:
-   args=fields(inv['args'],{'workspace','method','resource','channel'},'channel bootstrap args');o=fields(res['observation'],{'scope','status','channel','privilegedAuthEpochAfter','browserUi'},'channel bootstrap response')
-   require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and args['channel']=='f14-live' and same(o['status'],200) and res['knowledge']=='success' and o['scope']=='actual Chromium request response' and same(o['browserUi'],UI[0]),'invalid browser bootstrap')
+   args=fields(inv['args'],{'workspace','method','resource','channel'},'channel bootstrap args');o=channel_bootstrap_response(res['observation'],res['header']['toolchain'],{'scope','status','channel','privilegedAuthEpochAfter','browserUi'})
+   require(same(args['workspace'],1) and args['method']=='POST' and args['resource']=='channels' and args['channel']=='f14-live' and res['knowledge']=='success' and o['scope']=='actual Chromium request response' and same(o['browserUi'],UI[0]),'invalid browser bootstrap')
    ch=fields(o['channel'],{'id','path'},'bootstrap channel identity');require(pos(ch['id']) and ch['path']==args['channel'] and same(o['privilegedAuthEpochAfter'],epoch+1),'bootstrap epoch/channel mismatch')
    channel={'id':ch['id'],'path':ch['path'],'visibility':'workspace'};epoch+=1;require(same(snapshot(rb['observation'],channel,epoch,seen_keys,prior,backend,reply_fingerprints),empty),'bootstrap introduced message effects')
   else:

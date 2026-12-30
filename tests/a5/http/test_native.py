@@ -892,6 +892,34 @@ class HttpOAuth(unittest.TestCase):
         self.assertIsNone(self.m2(self.cookies["__Host-board-session"])["actor"])
         r=self.form("/oauth/revoke",dict(client_id=self.client,token=tok,token_type_hint="access_token"),auth=False)
         self.assertEqual(r["status"],200);self.assertIsNone(self.m2(tok)["actor"])
+    def test_public_client_token_and_revocation_reject_http_client_auth(self):
+        q,verifier=self.query();code=self.code(self.authorize(q),q)["code"][0]
+        auth_code=dict(grant_type="authorization_code",client_id=self.client,code=code,redirect_uri=q["redirect_uri"],code_verifier=verifier,resource=RESOURCE)
+        wrong_headers=("Authorization: Basic Zml4dHVyZTp3cm9uZw==\r\n","Authorization: Bearer unrelated-fixture-bearer\r\n","Authorization: Basic Zml4dHVyZTp3cm9uZw==\r\nAuthorization: Bearer unrelated-fixture-bearer\r\n")
+        for extra in wrong_headers:
+            self.assertEqual(self.json_response(self.form("/oauth/token",auth_code,auth=False,extra=extra),400)["error"],"invalid_request")
+        for key in ("client_secret","client_assertion","client_assertion_type"):
+            self.assertEqual(self.json_response(self.form("/oauth/token",dict(auth_code,**{key:"invalid"}),auth=False),400)["error"],"invalid_request")
+        self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access'"),[(0,)])
+        initial=self.json_response(self.exchange(q,code,verifier));access=initial["access_token"]
+        self.assertEqual(self.m2(access)["actor"],self.agent)
+        refresh=dict(grant_type="refresh_token",client_id=self.client,refresh_token=initial["refresh_token"],resource=RESOURCE)
+        revoke=dict(client_id=self.client,token=access,token_type_hint="access_token")
+        for extra in wrong_headers:
+            self.assertEqual(self.json_response(self.form("/oauth/token",refresh,auth=False,extra=extra),400)["error"],"invalid_request")
+            self.assertEqual(self.json_response(self.form("/oauth/revoke",revoke,auth=False,extra=extra),400)["error"],"invalid_request")
+        for key in ("client_secret","client_assertion","client_assertion_type"):
+            self.assertEqual(self.json_response(self.form("/oauth/token",dict(refresh,**{key:"invalid"}),auth=False),400)["error"],"invalid_request")
+            self.assertEqual(self.json_response(self.form("/oauth/revoke",dict(revoke,**{key:"invalid"}),auth=False),400)["error"],"invalid_request")
+        self.assertEqual(self.m2(access)["actor"],self.agent)
+        rotated=self.json_response(self.form("/oauth/token",refresh,auth=False));self.assertNotEqual(rotated["access_token"],access)
+        # Unknown extension parameter is ignored, but an unsupported client
+        # secret isn't. A duplicate unknown field is still ambiguous.
+        for bad in (urlencode(dict(revoke,client_secret="invalid")),urlencode(dict(revoke,extension="x"))+"&extension=y"):
+            self.assertEqual(self.json_response(self.form("/oauth/revoke",bad,auth=False),400)["error"],"invalid_request")
+        self.assertEqual(self.m2(rotated["access_token"])["actor"],self.agent)
+        self.assertEqual(self.form("/oauth/revoke",dict(revoke,extension="ignored"),auth=False)["status"],200)
+        self.assertIsNone(self.m2(access)["actor"]);self.assertIsNone(self.m2(rotated["access_token"])["actor"])
     def test_browser_grant_revocation(self):
         self.assertEqual(self.request("/api/grants/create",method="POST",body=json.dumps(self.grant_input),origin=ORIGIN,ctype="application/json",auth=False,extra=f"X-Board-CSRF: {self.csrf}\r\n")["status"],401)
         self.assertEqual(self.request("/api/grants/create",method="POST",body=json.dumps(self.grant_input),origin="https://attacker.invalid",ctype="application/json",extra=f"X-Board-CSRF: {self.csrf}\r\n")["status"],403)

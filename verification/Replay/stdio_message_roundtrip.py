@@ -7,7 +7,7 @@ readback support the selected current-agent message model projection.
 from __future__ import annotations
 import argparse,pathlib,subprocess
 from message_roundtrip import (current_projection,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
-from mcp_message_roundtrip import snapshot as domain_snapshot,wire,selected_sdk,require_current_dcr
+from mcp_message_roundtrip import snapshot as domain_snapshot,wire,selected_sdk,require_current_dcr,require_sdk_toolchain
 P=pathlib.Path
 CASES={f'f14.{b}.mcp-stdio.message-roundtrip':b for b in ('sqlite','postgres')}
 OPS=['board_post','board_post','board_post','board_reply','board_thread_get','board_thread_get']
@@ -28,7 +28,7 @@ def load(path,db):
  raw=path.read_bytes();require(0<len(raw)<=1024*1024,'trace bound');lines=raw.splitlines();require(len(lines)==23 and all(0<len(x)<=128*1024 for x in lines),'mandatory MCP trace count')
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and h['runId'].startswith('f14-'+db+'-mcp-stdio-message-roundtrip-'),'backend/scenario/header mismatch')
- marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite/local';require(type(h['toolchain']) is str and marker in h['toolchain'] and 'actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP stdio' in h['toolchain'] and ('mcp-stdio message-roundtrip v3 per-operation independent DB readback; selected post/reply/read only' if current_projection(rows[1]['observation']['migrations'],db) else 'mcp-stdio message-roundtrip v2 per-operation independent DB readback; no edit tool') in h['toolchain'],'SDK/adapter marker missing')
+ require_sdk_toolchain(h,db,current_projection(rows[1]['observation']['migrations'],db),stdio=True)
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None
  for i,r in enumerate(rows,1):

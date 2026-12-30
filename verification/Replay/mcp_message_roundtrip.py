@@ -5,7 +5,7 @@ A real grant/credential snapshot and actual result ID plus independent SQL
 readback support the selected current-agent message model projection.
 """
 from __future__ import annotations
-import argparse,pathlib,subprocess
+import argparse,pathlib,re,subprocess
 from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
 P=pathlib.Path
 CASES={f'f14.{b}.mcp-http.message-roundtrip':b for b in ('sqlite','postgres')}
@@ -34,11 +34,26 @@ SNAP={'scope','head','floor','lastWall','authEpoch','authority','channels','mess
 MSG={'id','channel','root','replyTo','actor','text','revision','version','deleted'}
 SQL_MSG=MSG|{'thread','attribution','createdMs'}
 
+def require_sdk_toolchain(header,db,v8,stdio=False):
+ # A selected delegated trace cannot claim both adapter versions or carry the
+ # independent browser/HTTP channel-create v4 marker. Retain the exact old
+ # producer grammar and the explicitly synthetic model fixture grammar.
+ transport='stdio' if stdio else 'HTTP';client='mcp-stdio' if stdio else 'mcp-http'
+ sdk='actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP '+transport
+ database='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite'
+ adapter=client+' message-roundtrip '+('v3 per-operation independent DB readback; selected post/reply/read only' if v8 else 'v2 per-operation independent DB readback; no edit tool')
+ auth='signed A2 owner-local credential and disposable grant' if stdio else 'signed A2/OAuth PKCE disposable owner-agent grant'
+ actual='Blood 0.0.26 immutable native artifact; '+sdk+'; '+auth+'; '+database+'/local; '+adapter
+ runtime=r'(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
+ authored='SYNTHETIC ONLY; '+sdk+' (simulated); '+(database if db=='postgres' else database+'/local')+'; '+adapter
+ run='f14-'+db+'-'+client+'-message-roundtrip-';toolchain=header['toolchain'];ident=header['runId']
+ require(type(toolchain) is str and (ident==run+'SYNTHETIC-ONLY' and toolchain==authored or re.fullmatch(re.escape(run)+r'[a-f0-9]{32}',ident) is not None and re.fullmatch(re.escape(actual)+runtime,toolchain) is not None),'SDK/adapter marker missing or inconsistent')
+
 def load(path,db):
  raw=path.read_bytes();require(0<len(raw)<=1024*1024,'trace bound');lines=raw.splitlines();require(len(lines)==23 and all(0<len(x)<=128*1024 for x in lines),'mandatory MCP trace count')
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and h['runId'].startswith('f14-'+db+'-mcp-http-message-roundtrip-'),'backend/scenario/header mismatch')
- marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite/local';require(type(h['toolchain']) is str and marker in h['toolchain'] and 'actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP' in h['toolchain'] and ('mcp-http message-roundtrip v3 per-operation independent DB readback; selected post/reply/read only' if current_projection(rows[1]['observation']['migrations'],db) else 'mcp-http message-roundtrip v2 per-operation independent DB readback; no edit tool') in h['toolchain'],'SDK/adapter marker missing')
+ require_sdk_toolchain(h,db,current_projection(rows[1]['observation']['migrations'],db))
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None
  for i,r in enumerate(rows,1):
