@@ -1,0 +1,70 @@
+namespace board.schedules
+
+priv const T0:i64=1791374400000i64
+
+test "schedule duration bounds and exact fractions" {
+    assert duration("30s")?==30000i64&&duration("1.5m")?==90000i64&&duration("0.001s")?==1i64&&duration("366d")?==MAX_AHEAD_MS
+    assert duration("00000000000000000000000001.234000s")?==1234i64
+    for bad in [".5m","1.m","-1s","1ms","1m ","1.1.1m","0.0001s","367d","999999999999999999999d"] {assert (try {duration(bad)?}).is_err()}
+}
+test "schedule times once repeat offsets and mutually exclusive stops" {
+    let once=validate(TimingInput{delay:.Some("1d")},T0)?
+    assert once.first==T0+86400000i64&&once.every.is_none()&&once.until.is_none()
+    let absolute=validate(TimingInput{at:.Some("2026-10-07T14:00:00+02:00")},T0)?
+    assert absolute.first==T0
+    let every=validate(TimingInput{every:.Some("30m"),for_duration:.Some("1d")},T0)?
+    assert every.first==T0+1800000i64&&every.every==.Some(1800000i64)&&every.until==.Some(T0+1800000i64+86400000i64)
+    let at=validate(TimingInput{every:.Some("1h"),delay:.Some("0s"),times:.Some(2i64)},T0)?
+    assert at.first==T0&&at.times==.Some(2i64)
+    let far=validate(TimingInput{delay:.Some("366d")},T0)?;assert far.first==T0+MAX_AHEAD_MS
+    for bad in [TimingInput{},TimingInput{delay:.Some("1m"),at:.Some("2026-10-07T12:00:00Z")},TimingInput{every:.Some("59s")},TimingInput{delay:.Some("1m"),times:.Some(2i64)},TimingInput{every:.Some("1m"),times:.Some(0i64)},TimingInput{every:.Some("1m"),times:.Some(2i64),for_duration:.Some("1d")},TimingInput{at:.Some("2026-10-07T11:58:59Z")},TimingInput{every:.Some("1d"),until:.Some("2026-10-07T12:00:00Z")},TimingInput{every:.Some("1d"),for_duration:.Some("366d")}] {assert (try {validate(bad,T0)?}).is_err()}
+}
+test "schedule draft preserves labels noSync and a sole target" {
+    let timing=TimingInput{delay:.Some("1d")}
+    let d=draft(timing,T0,.None,.Some("root"),"check later",[Label{key:"kind",value:"checkin"}],true,[])?
+    assert d.target==.Thread("root")&&d.text=="check later"&&d.no_sync&&d.labels==[Label{key:"kind",value:"checkin"}]
+    assert draft(timing,T0,.Some("dev"),.None,"later",[],false,[])?.target==.Channel("dev")
+    assert (try {draft(timing,T0,.Some("dev"),.Some("root"),"later",[],false,[])?}).err()==.Some(Error.InvalidTarget)
+    assert (try {draft(timing,T0,.None,.None,"later",[],false,[])?}).err()==.Some(Error.InvalidTarget)
+    assert (try {draft(timing,T0,.Some("dev"),.None,"   ",[],false,[])?}).err()==.Some(Error.EmptyMessage)
+    assert (try {draft(timing,T0,.Some("dev"),.None,"later",[],false,["file"])?}).err()==.Some(Error.NoFiles)
+}
+test "schedule once, cancel and repeat cadence update preserve deadline when same" {
+    let timing=validate(TimingInput{every:.Some("1h")},T0)?
+    let starting=start(timing)
+    assert state_name(starting)=="pending"
+    let unchanged=update(starting,"60m",T0+10000i64)?
+    assert unchanged==starting
+    let changed=update(starting,"20m",T0+10000i64)?
+    assert changed.timing.every==.Some(1200000i64)&&changed.next==.Some(T0+10000i64+1200000i64)&&changed.timing.first==starting.timing.first
+    let canceled=cancel(changed,"canceled")
+    assert state_name(canceled)=="canceled"&&cancel(canceled,"revoked")==canceled
+    assert (try {update(canceled,"10m",T0)?}).err()==.Some(Error.Ended)
+    let once=start(validate(TimingInput{delay:.Some("30s")},T0)?)
+    assert (try {update(once,"10m",T0)?}).err()==.Some(Error.NotRepeating)
+    let short=start(validate(TimingInput{delay:.Some("0s"),every:.Some("1m"),for_duration:.Some("1m")},T0)?)
+    assert (try {update(short,"20m",T0)?}).err()==.Some(Error.InvalidTiming)
+}
+test "schedule due checks allow only current ordinal and permissions" {
+    let s=start(validate(TimingInput{delay:.Some("30s")},T0)?)
+    let t=Tick{id:"schedule",n:0i64,at:T0+30000i64}
+    assert due(s,t,T0+28999i64,true,true)?==.Early
+    assert (try {fired(s,t,"premature",T0+28999i64)?}).err()==.Some(Error.InvalidTiming)
+    assert due(s,t,T0+29000i64,true,true)?==.Send(t.clone())
+    assert due(s,t,T0+30000i64,false,true)?==.ThreadDeleted
+    assert due(s,t,T0+30000i64,true,false)?==.Revoked
+    assert due(cancel(s,"revoked"),t,T0+30000i64,true,true)?==.Stale
+    let done=fired(s,t,"message",T0+30000i64)?
+    assert done.sent==1i64&&done.last==.Some("message")&&state_name(done)=="done"
+    assert due(done,t,T0+30001i64,true,true)?==.Stale
+    assert (try {fired(done,t,"other",T0+30001i64)?}).is_err()
+}
+test "late schedule skips missed slots and includes exact until endpoint" {
+    let timing=validate(TimingInput{delay:.Some("0s"),every:.Some("1m"),times:.Some(3i64)},T0)?
+    assert next_send(timing,0i64,T0,T0+180000i64)?==.Some(T0+240000i64)
+    assert next_send(timing,1i64,T0+240000i64,T0+240000i64)?==.Some(T0+300000i64)
+    assert next_send(timing,2i64,T0+300000i64,T0+301000i64)?.is_none()
+    let bounded=validate(TimingInput{delay:.Some("0s"),every:.Some("1m"),for_duration:.Some("2m")},T0)?
+    assert next_send(bounded,0i64,T0,T0+60000i64)?==.Some(T0+120000i64)
+    assert next_send(bounded,1i64,T0+120000i64,T0+120000i64)?.is_none()
+}

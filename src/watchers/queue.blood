@@ -1,0 +1,53 @@
+namespace board.watchers
+
+// Durable queue transition kernel, free of IO. Callers must lock the exact
+// registrant and lane, choose only its oldest pending item, and CAS the
+// returned state before exposing a lease. Never authorize from queue data.
+pub const LEASE_MS:i64=300000i64
+pub const MAX_TRIES:i64=5i64
+priv const MAX_CLOCK:i64=9007199254740991i64
+@derive(Eq,std.Json)
+pub struct Lease {pub id:str,pub until:i64}
+@derive(Eq,std.Json)
+pub struct Pending {pub attempts:i64=0i64,pub lease:Option<Lease>=.None,pub retry_at:Option<i64>=.None}
+@derive(Eq,std.Json)
+pub enum Pull {Wait,Skipped,Failed,Leased(Pending)}
+@derive(Eq,std.Json)
+pub enum Ack {Gone,Stale,Done,Failed,Retry(Pending)}
+pub fn retry_delay(attempts:i64)->i64 {
+    match attempts {1i64=>1000i64,2i64=>2000i64,3i64=>4000i64,4i64=>8000i64,5i64=>16000i64,_=>30000i64}
+}
+priv fn clock(now:i64) fails {Error} {if now<0i64||now>MAX_CLOCK-LEASE_MS {fail Error.InvalidClock}}
+priv fn lease_id(id:str)->bool {id.len>0u64&&id.len<=64u64}
+priv fn valid_state(p:Pending)->bool {
+    if p.attempts<0i64||p.attempts>=MAX_TRIES {return false}
+    if p.lease is .Some(l) {if !lease_id(l.id)||l.until<0i64||p.retry_at.is_some() {return false}}
+    if p.retry_at is .Some(t) {if t<0i64 {return false}}
+    true
+}
+pub fn pull_head(old:Pending,now:i64,new_lease:str,readable:bool,registered:bool)->Pull fails {Error} {
+    clock(now)?
+    if !valid_state(old)||!lease_id(new_lease) {fail Error.InvalidLease}
+    if old.lease is .Some(l) {if l.until>now {return .Wait};if l.id==new_lease {fail Error.InvalidLease}}
+    if old.retry_at is .Some(t) {if t>now {return .Wait}}
+    let attempts=old.attempts+if old.lease.is_some() {1i64} else {0i64}
+    if attempts>=MAX_TRIES {return .Failed}
+    if !readable||!registered {return .Skipped}
+    .Leased(Pending{attempts:attempts,lease:.Some(Lease{id:new_lease.clone(),until:now+LEASE_MS}),retry_at:.None})
+}
+// Like upstream, a lease's ack still counts after its time elapsed if no
+// newer pull replaced it. Ack repeat after removal is Gone, not success.
+// Exact ownership and caller narrowing are checked by the repository first.
+pub fn ack(old:Option<Pending>,now:i64,lease:str,err:Option<str>,skip:bool)->Ack fails {Error} {
+    clock(now)?
+    if !lease_id(lease) {fail Error.InvalidLease}
+    if err is .Some(e) {if e.len==0u64||units(e)>500u64 {fail Error.InvalidLease}}
+    let .Some(p)=old else {return .Gone}
+    if !valid_state(p) {fail Error.InvalidLease}
+    let .Some(l)=p.lease else {return .Stale}
+    if l.id!=lease {return .Stale}
+    if skip||err.is_none() {return .Done}
+    let attempts=p.attempts+1i64
+    if attempts>=MAX_TRIES {return .Failed}
+    .Retry(Pending{attempts:attempts,lease:.None,retry_at:.Some(now+retry_delay(attempts))})
+}
