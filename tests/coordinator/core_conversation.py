@@ -78,11 +78,28 @@ def suite(browser,base,root,pg):
     assert all(json.loads(raw)['error']['code']=='label_conflict' for status,raw,_ in claims if status==409)
     after=read(second['id'])['message'];assert after['revision']==before['revision'] and after['version']==before['version']+1
     error_route(messages+'/'+second['id']+'/labels',409,'label_conflict','POST',{'set':{'owner':'bad'},'if':{'owner':'absent'}})
+    # Alias reactions are idempotent, update version alone, and removal
+    # works with another alias. Text edit checks the independent revision.
+    reaction=messages+'/'+second['id']+'/reactions'
+    assert browser.json_call(reaction,'POST',{'emoji':'+1'})=={'ok':True}
+    reacted=read(second['id'])['message']
+    assert reacted['version']==after['version']+1 and reacted['revision']==after['revision']
+    assert len(reacted['reactions']['thumbs_up'])==1
+    assert browser.json_call(reaction,'POST',{'emoji':'thumbsup'})=={'ok':True}
+    assert read(second['id'])['message']['version']==reacted['version']
+    assert browser.json_call(reaction,'POST',{'emoji':'thumbsup','remove':True})=={'ok':True}
+    unreacted=read(second['id'])['message']
+    assert unreacted['version']==reacted['version']+1 and unreacted['revision']==after['revision'] and not unreacted['reactions']
+    edited=update(second['id'],'edit',{'text':'edited match','revision':after['revision']})
+    assert edited['revision']==after['revision']+1 and edited['version']==unreacted['version']+1
+    assert edited['labels']==after['labels']
+    error_route(messages+'/'+second['id']+'/edit',409,'revision_conflict','POST',{'text':'stale edit','revision':after['revision']})
     # Tombstone drops its own labels, and its thread no longer matches them.
-    update(second['id'],'delete',{'revision':after['revision']})
+    update(second['id'],'delete',{'revision':edited['revision']})
     assert read(second['id'])['message']['labels']=={}
     assert second['id'] not in ids(threads('kind=tracked','group=probe'))
-    error_route(messages+'/'+second['id']+'/edit',409,'revision_conflict','POST',{'text':'late edit','revision':after['revision']})
+    error_route(messages+'/'+second['id']+'/edit',409,'message_deleted','POST',{'text':'late edit','revision':edited['revision']})
+    error_route(reaction,409,'message_deleted','POST',{'emoji':'eyes'})
     # Actual DCR (not pre-seeded bearer): read permission only in alpha.
     redirect='http://127.0.0.1:38080/callback';scopes=['board:read'];client=bench.dcr_register(browser,'core anchor fixture',redirect,scopes)
     _,verifier,code=bench.dcr_enroll(browser,client,redirect,scopes,channels='e0:1')
@@ -105,7 +122,7 @@ def suite(browser,base,root,pg):
     for a in (foreign['id'],hidden['id'],missing):
         r=mcp({'id':rid,'after':a});assert r['isError'] and r['content'][0]['text']=='invalid_after'
     r=mcp({'id':rid,'after':first['id'],'cursor':got['nextCursor']});assert r['isError'] and r['content'][0]['text']=='invalid_request'
-    return {'postIdempotency':'pass','replyAfterRace':'pass','threadAnchors':'pass','repeatedLabels':'pass','labelCasAndTombstone':'pass','dcrMcpAnchors':'pass'}
+    return {'postIdempotency':'pass','replyAfterRace':'pass','threadAnchors':'pass','repeatedLabels':'pass','labelReactionRevisionTombstone':'pass','dcrMcpAnchors':'pass'}
 
 
 def main():

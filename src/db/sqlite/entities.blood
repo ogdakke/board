@@ -398,8 +398,11 @@ pub fn list_channel_threads(scope:Scope,channel_id:str,wants:Vec<LabelMatch>,bef
     if wants.len()>0u64 {
         let predicate=sql"1=1"
         for w in wants.view_of() {
-            let value=if w.values.len()==0u64 {sql"1=1"} else {sql"l.value IN ${sql.list(w.values)}"}
-            predicate=sql"$predicate AND EXISTS (SELECT 1 FROM labels l WHERE l.workspace_id=$ws AND l.message_id IN (hit.message_id,hit.root_id) AND l.key=${w.key} AND $value)"
+            // The pinned native SQLite engine cannot execute this
+            // correlated EXISTS inside an activity CTE. Independent,
+            // tenant-bound ID sets retain the same per-hit semantics.
+            let ids=if w.values.len()==0u64 {sql"SELECT message_id FROM labels WHERE workspace_id=$ws AND key=${w.key}"} else {sql"SELECT message_id FROM labels WHERE workspace_id=$ws AND key=${w.key} AND value IN ${sql.list(w.values)}"}
+            predicate=sql"($predicate AND (hit.message_id IN ($ids) OR hit.root_id IN ($ids)))"
         }
         matching=sql"COALESCE(root_id,message_id) IN (SELECT DISTINCT COALESCE(hit.root_id,hit.message_id) FROM messages hit WHERE hit.workspace_id=$ws AND hit.channel_id=$channel_id AND $predicate)"
     }
