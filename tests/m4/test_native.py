@@ -203,6 +203,63 @@ class NativeTools(a5.DurableOAuth):
         self.ok(tok,"message_delete",dict(id=b,revision=2));self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(b,)),[("canceled",)])
         self.denied(tok,"message_edit",dict(id=b,text="back",revision=3),"message_deleted");self.denied(tok,"react",dict(id=b,emoji="eyes"),"message_deleted")
         self.assertNotIn(b,[t["id"] for t in self.ok(tok,"tasks_list",{"state":"ready"})["tasks"]])
+    def test_inbox_recipient_governance_denial_does_not_backfill(self):
+        h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
+        inv=self.invite(h,ws,email="member@example.invalid")
+        member=self.assert_ok(self.finish(self.begin("invite",inv["token"],ws),"member"))
+        agent=self.agent;human=member["actor"]
+        # A distinct admitted DCR caller can query the channel while the
+        # recipient app itself is governance-denied there.
+        peer_client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=peer_client["token"],peer_client["actor"]
+        self.assertNotEqual(self.agent,agent)
+        peer_grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
+        peer=self.issue_scope(h,ws,peer_grant,SCOPES)
+        def participants(token):return {a["id"] for a in self.ok(token,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(agent,participants(peer))
+        def make(who=h):return self.assert_ok(self.admin("fixture_create_task",who,ws,path="general"))["message_id"]
+        def reply(root,text):return self.ok(tok,"reply",{"parent":root,"text":text})["message_id"]
+        def deny(grant,kind,key):
+            # Privileged fixture changes only the V6 rule, retaining the
+            # original active membership, OAuth consent and channel ACL.
+            self.sql("INSERT INTO board_grants(workspace_id,grant_id) VALUES(?,?)",(ws,grant))
+            self.sql("INSERT INTO board_grant_principals(workspace_id,grant_id,kind,principal_key) VALUES(?,?,?,?)",(ws,grant,kind,key))
+            self.sql("INSERT INTO board_grant_can(workspace_id,grant_id,pattern,permissions,written) VALUES(?,?,?,0,0)",(ws,grant,"general"))
+        def restore(grant):
+            self.sql("DELETE FROM board_grant_can WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grant_principals WHERE workspace_id=? AND grant_id=?",(ws,grant))
+            self.sql("DELETE FROM board_grants WHERE workspace_id=? AND grant_id=?",(ws,grant))
+        def notified(actor,root):
+            return self.sql("SELECT unread_count,unread_task FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(ws,actor,root))
+        self.ok(tok,"follow",{"channel":"general"})
+        before=make();self.assertEqual(notified(agent,before),[(1,None)])
+        deny("app-inbox-denied","app",agent)
+        self.assertNotIn(agent,participants(peer))
+        missed=make();self.assertEqual(notified(agent,missed),[])
+        restore("app-inbox-denied")
+        self.assertIn(agent,participants(peer))
+        after=make();self.assertEqual(notified(agent,after),[(1,None)])
+        self.assertEqual({i["id"] for i in self.ok(tok,"inbox_list")["items"]},{before,after})
+        self.assertEqual(notified(agent,missed),[])
+        # Human reader follows their own task through the real native write.
+        root=make(member);reply(root,"before a governance denial")
+        self.assertEqual(notified(human,root),[(1,None)])
+        deny("user-inbox-denied","user",member["user"])
+        reply(root,"while this reader has no read permission")
+        self.assertEqual(notified(human,root),[(1,None)])
+        # Both the human-only browser directory and MCP channel directory
+        # filter the denied actual user despite intact membership and ACL.
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertNotIn(human,ids);self.assertIn(h["actor"],ids)
+        page=self.assert_ok(self.admin("fixture_human_directory",h,ws,path="general",limit=1))["oauth"]
+        self.assertEqual([a["id"] for a in page["actors"]],[h["actor"]]);self.assertIsNone(page["next"])
+        restore("user-inbox-denied")
+        reply(root,"after read permission was restored")
+        self.assertEqual(notified(human,root),[(2,None)])
+        ids={a["id"] for a in self.ok(tok,"actors_list",{"channel":"general"})["actors"]}
+        self.assertIn(human,ids)
+        self.assertEqual(notified(agent,missed),[])
+
     def test_follow_snooze_and_inbox_actions(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
         reader=self.issue_scope(h,ws,g,["board:read","inbox:read"])

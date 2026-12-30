@@ -218,6 +218,12 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             }
             o
         },
+        "fixture_human_directory"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let page=try {board.interactions.list_actors(h,"fixture-directory",need(input.workspace)?,need(input.path)?,"",.None,input.limit??50i64)?} catch {_=>return error_output("ACTOR_LIST")}
+            let value=std.json.decode<std.json.Value>(std.json.encode(page)) ?? return error_output("ACTOR_LIST")
+            let o=empty();o.oauth=.Some(value);o
+        },
         "fixture_create_task"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let rid=board.auth.trust.new_token()?
