@@ -20,7 +20,15 @@ def main():
     require(not subprocess.check_output(['git','-C',a.repo,'status','--porcelain'],text=True).strip(),'source tree not pristine')
     require(sha(a.binary)==a.sha256,'binary mismatch')
     sys.path.insert(0,str(a.repo/'tests/perf'));import bench
-    report={'candidate':a.revision,'binarySha256':a.sha256,'status':'inconclusive','observations':[]}
+    # Keep this diagnostic about public auth admission (not the transport
+    # connection ceiling). A 100 MiB request envelope reserves only five
+    # connections under the 512 MiB aggregate budget; the six independent
+    # TCP workers below would otherwise exercise transport resets instead of
+    # the 429 category controls. Auth requests need only a small envelope.
+    # This explicit fixture setting gives 16 connections / 8 operations;
+    # the production 100 MiB default and its separate overload tests remain.
+    request_bytes=32*1024*1024;burst_workers=6
+    report={'candidate':a.revision,'binarySha256':a.sha256,'status':'inconclusive','fixtureRequestBytes':request_bytes,'burstWorkers':burst_workers,'observations':[]}
     def save():a.out.write_text(json.dumps(report,indent=2)+'\n')
     def check(name,condition,**details):
         report['observations'].append({'name':name,'passed':bool(condition),**details});save();require(condition,name)
@@ -31,7 +39,7 @@ def main():
             mcp=providers/'mcp';mcp.mkdir();shutil.copytree(a.venv,mcp/'venv',symlinks=False,ignore=lambda path,names:['lib64'] if P(path)==a.venv and 'lib64' in names else [])
             for name in ('helper.py','authorization.py'):shutil.copyfile(a.repo/'src/auth/mcp'/name,mcp/name)
             port=bench.free_port();origin=f'http://127.0.0.1:{port}'
-            env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(root),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'BOARD_DATA_DIR':str(root/'data'),'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single','BOARD_DB_DRIVER':'sqlite','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(providers),'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
+            env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(root),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'BOARD_DATA_DIR':str(root/'data'),'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single','BOARD_DB_DRIVER':'sqlite','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(providers),'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BOARD_MAX_REQUEST_BYTES':str(request_bytes),'BLOOD_WORKERS':'8'}
             bench.operator(binary,'migrate',root,env,60);bench.operator(binary,'bootstrap-owner',root,env,60)
             def call(path,method='POST',body=b'bad',i=0,headers=None):
                 hdr={'Content-Type':'text/plain','X-Forwarded-For':f'198.51.100.{1+i%254}','CF-Connecting-IP':f'203.0.113.{1+i%254}'};hdr.update(headers or {})
@@ -42,7 +50,7 @@ def main():
                 return status==429 and 'no-store' in h.get('cache-control','') and h.get('retry-after')=='1' and b'rate_limited' in raw
             def flood(path,n=96):
                 # No valid auth, all source header strings are synthetic and vary.
-                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:return list(pool.map(lambda i:call(path,i=i),range(n)))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=burst_workers) as pool:return list(pool.map(lambda i:call(path,i=i),range(n)))
             def counts(rows):
                 return {str(k):sum(x[0]==k for x in rows) for k in sorted({x[0] for x in rows})}
             with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):

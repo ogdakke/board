@@ -52,3 +52,28 @@ set preserved dependency and authority filtering before LIMIT. No CAS/proof
 or event sealer changed. Cloud reset interrupted the v6 integration test.
 A recovered candidate on 9227c31 retains source changes, but must be rebuilt
 and rerun before claiming that revision is verified.
+
+## Restored v6 candidate verification
+
+Native product tree `87b79b84307b57a968477fefd37df3401927d41d`
+(parent restored governance `f6b1fda1efe41014210c554dca35315348c10330`)
+was built after the cloud reset, preserving v6 governance, typing/inbox,
+100 MiB attachments and the fixture/lint changes. Actual complete M4 passed
+9/9 with shipped bSQLite (67.278 s) and 9/9 with disposable PostgreSQL 18.7
+over maintained libpq TLS/SCRAM (86.518 s). The guide consistency checks
+passed 6/6.
+
+The updated queue regression sets an exact named persisted board grant to
+read-only after issuing the app's credential, with a still label-capable
+per-consent grant. An older assigned task in that channel stays readable but
+cannot be claimed; exact claim-ready is forbidden, and the subtree still
+claims the next authorized assigned task. An independent named human policy
+narrowing is tested using a real authenticated owner's queue: exact forbidden,
+read-only candidates skipped before LIMIT, eligible candidate claimed, and
+then an empty queue. Both stores exercise these controls in addition to
+foreign owner pool and prefix-neighbor negatives, 30s/10m/1h lease bounds,
+private proof replay, stale epoch rejection and repeated blocker conflict.
+The shared read-list default remains mask 1; ready queue intersects both
+persisted board policy and per-consent grant with mask 9 before LIMIT. No
+lease/clock CAS source beyond the reviewed selector and repeat-block error
+was changed; v6's six other source pins stay intact.
