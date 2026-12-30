@@ -96,7 +96,12 @@ def exercise(browser,base,root,pg):
     assert mids(search('more match',channel='project/',label=['kind=issue','status=done'],re=p2['id']))==[p1['id']]
     assert mids(search('%_match',mentions='unresolved/',**{'from':'board'}))==[p1['id']]
     assert mids(search('%_match',mentions='unknowntyped'))==[p1['id']]
-    handle=browser.json_call('/api/session')['actor']['handle']
+    # V8 session exposes the actor ID, not its stored handle. Seed an explicit
+    # distinct synthetic alias as in the native B5 fixture, then prove that
+    # search resolves that alias to the actual caller's opaque actor ID.
+    execute(root,pg,"UPDATE actors SET handle=? WHERE actor_id=?",('b5-fixture-owner',actor))
+    [(handle,)]=execute(root,pg,"SELECT handle FROM actors WHERE actor_id=?",(actor,))
+    assert handle=='b5-fixture-owner' and handle!=actor
     assert mids(search('%_match',mentions=handle+'/'))==[p1['id']]
     assert mids(search('%_match',mentions=handle))==[]
     assert mids(search('%_match',mentions='notprose'))==[]

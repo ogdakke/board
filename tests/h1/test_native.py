@@ -249,6 +249,20 @@ class H1(unittest.TestCase):
         self.assertNotIn(proof["token"],json.dumps(renewed))
         second=self.req(tasks,{"channel":"general","text":"second task","needs":[id]})["task"]
         self.assertEqual(second["task"]["state"],"waiting")
+        # Task filters operate on actual root labels, not synthetic task labels.
+        self.req(posts+"/"+id+"/labels",{"set":{"area":"ci","priority":"low"}})
+        self.req(posts+"/"+second["id"]+"/labels",{"set":{"area":"ci","priority":"high"}})
+        def task_ids(query):
+            return [row["message"]["id"] for row in self.req(tasks+query)["tasks"]]
+        self.assertEqual(task_ids("?state=all&label=area"),[id,second["id"]])
+        self.assertEqual(task_ids("?state=all&label=area%3Dci&label=priority%3Dhigh"),[second["id"]])
+        self.assertEqual(task_ids("?state=all&label=priority%3Dhigh%7Clow"),[id,second["id"]])
+        self.assertEqual(task_ids("?state=all&label=priority%3Dnone"),[])
+        self.assertEqual(task_ids("?needs="+quote(id)),[second["id"]])
+        self.assertEqual(task_ids("?needs=missing"),[])
+        self.assertEqual(task_ids("?state=all&latest=true&limit=1"),[second["id"]])
+        self.error(tasks+"?label=bad%20key",400,"invalid_request")
+        self.error(tasks+"?label=area&"+"&".join(["label=area"]*32),400,"invalid_request")
         self.error(tasks+"/"+second["id"]+"/claim",409,"task_waiting",{})
         self.error(tasks+"/"+id+"/complete",409,"claim_lost",{"epoch":proof["epoch"],"token":"x"*43})
         self.error(tasks+"/"+id+"/complete",403,"forbidden",ep,origin="https://attacker.invalid")
@@ -259,13 +273,20 @@ class H1(unittest.TestCase):
         next_page=self.req(tasks+"?state=all&limit=1&after="+quote(page["cursor"]))
         self.assertEqual(next_page["tasks"][0]["message"]["id"],second["id"])
         self.error(tasks+"?state=open&after="+quote(page["cursor"]),400,"invalid_cursor")
-        ready=self.req(tasks+"/claim",{"channel":"general"})
+        self.error(tasks+"?state=all&label=area&after="+quote(page["cursor"]),400,"invalid_cursor")
+        # A nonmatching queue filter cannot claim this ready root; matching
+        # AND filters return the actual claim, and malformed maps fail closed.
+        self.assertEqual(self.req(tasks+"/claim",{"channel":"general","label":{"area":"other"}}),{"task":None})
+        self.assertEqual(self.sql("SELECT state FROM tasks WHERE root_message_id=?",(second["id"],)),[("ready",)])
+        self.error(tasks+"/claim",400,"invalid_request",{"channel":"general","label":{"area":3}})
+        ready=self.req(tasks+"/claim",{"channel":"general","label":{"area":"ci","priority":"high"}})
         self.assertEqual(ready["task"]["id"],second["id"])
         self.req(posts+"/"+second["id"]+"/delete",{})
         self.error(tasks+"/"+second["id"]+"/release",404,"not_found",{"epoch":ready["claim"]["epoch"],"token":ready["claim"]["token"]})
         self.assertEqual(self.sql("SELECT state,claim_token_digest FROM tasks WHERE root_message_id=?",(second["id"],)),[("canceled",None)])
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='task.ready' AND subject_id=?",(second["id"],)),[(1,)])
-        self.error(tasks+"?label=x",501,"unsupported_feature")
+        self.assertEqual(self.req(tasks+"?label=x")["tasks"],[])
+        self.assertEqual(task_ids("?state=all&label=area%3Dci"),[id])
         self.assertEqual(self.raw(tasks+"?state=all",auth=False)["status"],401)
 
     def test_inbox_follow_and_snooze_routes(self):
