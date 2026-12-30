@@ -1,0 +1,100 @@
+namespace board.schemas
+
+@derive(Copy,Eq,Show)
+pub enum Error {InvalidId,InvalidSchema,ReservedSchema,Immutable,TooManySchemas,NotFound,InvalidBlock,Corrupt}
+pub enum Access {Browser(board.auth.accounts.Principal),Delegated(board.auth.agents.VerifiedAccess)}
+@derive(std.Json)
+pub struct Input {pub name:str,pub version:i64,pub description:Option<str>,pub schema:std.json.Value}
+@derive(std.Json)
+pub struct SchemaView {
+    pub id:str,pub name:str,pub version:i64,pub description:Option<str>,pub schema:std.json.Value,pub builtIn:bool,pub by:Option<str>,pub at:Option<str>,
+}
+@derive(std.Json)
+pub struct Listing {pub schemas:Vec<SchemaView>}
+@derive(std.Json)
+pub struct Lookup {pub schema:SchemaView}
+@derive(std.Json)
+pub struct Creation {pub schema:SchemaView,pub created:bool}
+priv fn context(s:board.db.sqlite.Scope,a:Access,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    match a {.Browser(p)=>board.workspaces.browser_context(s,p,rid)?,.Delegated(v)=>board.auth.agents.revalidate(s,v,rid)?}
+}
+priv fn built_view(b:Builtin)->SchemaView {
+    SchemaView{id:schema_id(b.name,b.version),name:b.name.clone(),version:b.version,description:.Some(b.description.clone()),schema:b.definition.clone(),builtIn:true,by:.None,at:.None}
+}
+priv fn definition(row:board.db.sqlite.RegisteredSchema)->std.json.Value fails {Error} {
+    let v=try {std.json.decode_value_bytes(row.definition_json,32u64)?} catch {_=>fail Error.Corrupt}
+    if !valid_definition(v) {fail Error.Corrupt};v
+}
+priv fn view(row:board.db.sqlite.RegisteredSchema)->SchemaView fails {Error} {
+    if !valid_name(row.name)||reserved(row.name)||row.version<1i64||row.version>99999i64||row.created_ms<0i64||row.created_ms>9223372036854i64 {fail Error.Corrupt}
+    SchemaView{id:schema_id(row.name,row.version),name:row.name.clone(),version:row.version,description:row.description.clone(),schema:definition(row)?,builtIn:false,by:.Some(row.by_actor_id.clone()),at:.Some(std.time.format_rfc3339(std.time.Timestamp{ns:row.created_ms*1000000i64}))}
+}
+priv fn list_in(s:board.db.sqlite.Scope,a:Access,rid:str)->Listing needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    let _=board.workspaces.consume(context(s,a,rid)?,"schema.read",board.workspaces.workspace_target(s)?)?
+    let result:Vec<SchemaView>=[]
+    for b in builtins() {result.push(built_view(b))}
+    for row in board.db.sqlite.list_schema_versions(s)? {result.push(view(row)?)}
+    Listing{schemas:result}
+}
+pub fn list(a:Access,rid:str,ws:str)->Listing needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->Listing{list_in(s,a,rid)?})?
+}
+pub fn get(a:Access,rid:str,ws:str,id:str)->Lookup needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->Lookup{
+        let _=board.workspaces.consume(context(s,a,rid)?,"schema.read",board.workspaces.workspace_target(s)?)?
+        let .Some(named)=parse_id(id) else {fail Error.InvalidId}
+        if builtin(named.name,named.version) is .Some(b) {return Lookup{schema:built_view(b)}}
+        let .Some(row)=board.db.sqlite.schema_version(s,named.name,named.version)? else {fail Error.NotFound}
+        Lookup{schema:view(row)?}
+    })?
+}
+priv fn valid_description(text:str)->bool {
+    let b:[u8]=text;let chars=0u64;for x in b {if x==0u8 {return false};if x<128u8||x>=192u8 {chars+=1u64;if x>=240u8 {chars+=1u64}}};chars<=2000u64
+}
+pub fn create(a:Access,rid:str,ws:str,input:Input)->Creation needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+    let locks=match a {.Browser(p)=>board.auth.accounts.auth_locks(p),.Delegated(v)=>board.auth.agents.auth_locks(v)}
+    board.db.sqlite.write_authorized(ws,locks,|s:board.db.sqlite.Scope|->Creation{
+        let actor=board.workspaces.consume(context(s,a,rid)?,"schema.create",board.workspaces.workspace_target(s)?)?
+        if !valid_name(input.name)||input.version<1i64||input.version>99999i64 {fail Error.InvalidSchema}
+        if input.description is .Some(text) {if !valid_description(text) {fail Error.InvalidSchema}}
+        if reserved(input.name) {fail Error.ReservedSchema}
+        if !valid_definition(input.schema) {fail Error.InvalidSchema}
+        if board.db.sqlite.schema_version(s,input.name,input.version)? is .Some(row) {
+            if row.description!=input.description||!same(definition(row)?,input.schema) {fail Error.Immutable}
+            return Creation{schema:view(row)?,created:false}
+        }
+        if board.db.sqlite.schema_version_count(s)?>=500i64 {fail Error.TooManySchemas}
+        let row=board.db.sqlite.insert_schema_version(s,input.name,input.version,input.description,input.schema.encode(),actor.actor_id)?
+        Creation{schema:view(row)?,created:true}
+    })?
+}
+// Call after authenticating the target, inside the same writer as all message
+// and task mutations. Named blocks cannot be added or edited against another
+// workspace's schema; ordinary text has no registry access or side effects.
+pub fn validate_text(s:board.db.sqlite.Scope,text:str) needs {sql.Db} fails {Error,sql.Error} {
+    for found in find_blocks(text) {
+        let .Some(block)=found.block else {fail Error.InvalidBlock}
+        if builtin(block.schema,block.version).is_some() {
+            if !valid_builtin_value(block.schema,block.version,block.data) {fail Error.InvalidBlock}
+        } else {
+            let .Some(row)=board.db.sqlite.schema_version(s,block.schema,block.version)? else {fail Error.NotFound}
+            if !valid_value(definition(row)?,block.data) {fail Error.InvalidBlock}
+        }
+    }
+}
+
+// Historical pre-registry text can contain a schema-looking fence that was
+// never validated. Reads must not present it to agents as structured evidence.
+// Keep the original text verbatim, omitting only unvalidated block projections.
+pub fn projected_blocks(s:board.db.sqlite.Scope,text:str)->Vec<Block> needs {sql.Db} fails {Error,sql.Error} {
+    let blocks:Vec<Block>=[]
+    for block in blocks_in(text) {
+        let valid=if builtin(block.schema,block.version).is_some() {
+            valid_builtin_value(block.schema,block.version,block.data)
+        } else if board.db.sqlite.schema_version(s,block.schema,block.version)? is .Some(row) {
+            valid_value(definition(row)?,block.data)
+        } else {false}
+        if valid {blocks.push(block.clone())}
+    }
+    blocks
+}

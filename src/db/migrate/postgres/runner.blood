@@ -63,7 +63,7 @@ priv fn pg_manifest_v5() -> Vec<Migration> {
     })
     plan
 }
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v6() -> Vec<Migration> {
     let plan=pg_manifest_v5()
     plan.push(Migration {
         version: 6,
@@ -73,6 +73,17 @@ priv fn pg_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v6()
+    plan.push(Migration {
+        version: 7,
+        checksum: "2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5",
+        catalog_hash: "1cd539f7fd21e7236016c6574042c52389447c360df182d1124a6fbd5667cf4b",
+        statements:board.db.postgres.schema_registry_migration(),
+    })
+    plan
+}
+
 
 
 priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {

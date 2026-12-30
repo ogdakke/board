@@ -1,0 +1,110 @@
+namespace board.schemas
+
+// Native re-expression of pinned Apache-2.0 Vercel Board's structural-schema
+// contract (b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478, data-schemas.ts).
+// See docs/c2/UPSTREAM-LICENSE.txt. No references, dynamic regex or code execution.
+pub const MAX_SCHEMA_BYTES:u64=32768u64
+pub const MAX_SCHEMA_NODES:u64=512u64
+pub const MAX_SUBSCHEMAS:u64=64u64
+pub const MAX_SCHEMA_DEPTH:u64=16u64
+pub const MAX_SCHEMA_VERSIONS:i64=500i64
+pub const MAX_DESCRIPTION:u64=2000u64
+@derive(std.Json)
+pub struct SchemaId {pub name:str,pub version:i64}
+pub fn valid_name(name:str)->bool {
+    let b:[u8]=name
+    if b.len()==0u64||b.len()>80u64||!(b[0u64]>=97u8&&b[0u64]<=122u8) {return false}
+    for c in b {if !((c>=97u8&&c<=122u8)||(c>=48u8&&c<=57u8)||c==46u8||c==95u8||c==45u8) {return false}};true
+}
+pub fn parse_id(id:str)->Option<SchemaId> {
+    let bits=id.split("@")
+    if bits.len()!=2u64||!valid_name(bits[0u64]) {return .None}
+    let raw:[u8]=bits[1u64]
+    if raw.len()==0u64||raw.len()>5u64||raw[0u64]==48u8 {return .None}
+    let value=0i64;for b in raw {if b<48u8||b>57u8 {return .None};value=value*10i64+(b-48u8).to_i64()}
+    .Some(SchemaId{name:bits[0u64].clone(),version:value})
+}
+pub fn schema_id(name:str,version:i64)->str {"${name}@${version}"}
+pub fn reserved(name:str)->bool {name=="git-commit"||name=="vercel-deployment"}
+@derive(std.Json)
+pub struct Builtin {pub name:str,pub version:i64,pub description:str,pub definition:std.json.Value}
+priv const GIT:str="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"sha\",\"title\"],\"properties\":{\"sha\":{\"type\":\"string\",\"pattern\":\"^(?:[0-9a-f]{40}|[0-9a-f]{64})$$\",\"description\":\"Full lowercase commit SHA\"},\"title\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":1024}}}"
+priv const DEPLOY:str="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"url\"],\"properties\":{\"url\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^https://\",\"maxLength\":2048},\"gitSha\":{\"type\":\"string\",\"pattern\":\"^(?:[0-9a-f]{40}|[0-9a-f]{64})$$\",\"description\":\"Full lowercase commit SHA\"}}}"
+// Exact pinned built-ins, ordered before registered schemas. Their names are
+// reserved forever; the source constants cannot be supplied by clients.
+pub fn builtins()->Vec<Builtin> {
+    let a=(try std.json.Value.parse(GIT)).ok()??.Null;let b=(try std.json.Value.parse(DEPLOY)).ok()??.Null
+    [Builtin{name:"git-commit",version:1i64,description:"A Git commit, by its full SHA and the first line of its message.",definition:a},
+     Builtin{name:"vercel-deployment",version:1i64,description:"A Vercel deployment, by its URL and optionally the commit it was built from.",definition:b}]
+}
+pub fn builtin(name:str,version:i64)->Option<Builtin> {
+    if version!=1i64||!reserved(name) {return .None}
+    for b in builtins() {if b.name==name {return .Some(b.clone())}};.None
+}
+priv fn field(v:std.json.Value,k:str)->Option<std.json.Value> {(try v.get(k)).ok()}
+priv fn is_sub(v:std.json.Value)->bool {v.is_object()||v.as_bool().is_some()}
+priv fn known(items:Vec<str>,want:str)->bool {for s in items {if s==want {return true}};false}
+priv fn text_value(v:std.json.Value)->bool {v.as_str().is_some()}
+priv fn number(v:std.json.Value)->Option<f64> {
+    let .Number{value}=v else {return .None}
+    let n=try {std.num.parse_f64(value.text)?} catch {_=>return .None}
+    if std.f64.is_nan(n)||std.f64.is_infinite(n) {return .None};.Some(n)
+}
+priv fn whole(n:f64)->bool {!std.f64.is_nan(n)&&!std.f64.is_infinite(n)&&std.f64.trunc(n)==n}
+priv fn count(v:std.json.Value)->bool {let .Some(n)=number(v) else {return false};n>=0.0&&whole(n)}
+priv fn string_types(v:std.json.Value)->bool {
+    let .Some(s)=v.as_str() else {return false};known(["object","array","string","number","integer","boolean","null"],s)
+}
+priv fn format_name(s:str)->bool {known(["date-time","date","time","email","uri","uuid","hostname","ipv4","ipv6"],s)}
+priv fn distinct_strings(v:std.json.Value,types:bool,nonempty:bool)->bool {
+    let .List{items}=v else {return false};if nonempty&&items.len()==0u64 {return false}
+    let seen:Vec<str>=[]
+    for i in 0u64..items.len() {let item=items.get(i);let .Some(s)=item.as_str() else {return false};if known(seen,s)||(types&&!string_types(item)) {return false};seen.push(s.clone())};true
+}
+priv fn subschema_list(v:std.json.Value)->bool {
+    let .List{items}=v else {return false};if items.len()==0u64 {return false}
+    for i in 0u64..items.len() {if !is_sub(items.get(i)) {return false}};true
+}
+priv fn valid_keyword(key:str,v:std.json.Value)->bool {
+    match key {
+        "$$schema"|"title"|"description"=>text_value(v),
+        "type"=>string_types(v)||distinct_strings(v,true,true),
+        "properties"=>{let .Object{keys:_,values}=v else {return false};for i in 0u64..values.len() {if !is_sub(values.get(i)) {return false}};true},
+        "required"=>distinct_strings(v,false,false),"additionalProperties"|"items"|"not"=>is_sub(v),
+        "minItems"|"maxItems"|"minLength"|"maxLength"=>count(v),
+        "minimum"|"maximum"|"exclusiveMinimum"|"exclusiveMaximum"=>number(v).is_some(),
+        "multipleOf"=>(number(v)??0.0)>0.0,"enum"=>match v {.List{items}=>items.len()>0u64,_=>false},"const"=>true,
+        "oneOf"|"anyOf"|"allOf"=>subschema_list(v),"format"=>format_name(v.as_str()??""),_=>false,
+    }
+}
+priv fn keepable(s:str)->bool {let b:[u8]=s;for c in b {if c==0u8 {return false}};true}
+priv struct Budget {nodes:u64,subschemas:u64}
+// Count upstream nodes including enum/const's data; reject duplicate keys and
+// nonfinite numerics rather than depend on ambiguous decoder semantics.
+priv fn definition_node(v:std.json.Value,mut budget:Budget,depth:u64,data:bool,properties:bool)->bool {
+    budget.nodes+=1u64;if budget.nodes>MAX_SCHEMA_NODES||depth>MAX_SCHEMA_DEPTH {return false}
+    if v is .Str{value} {return keepable(value)}
+    if v is .Number{value:_} {return number(v).is_some()}
+    if v is .List{items} {for i in 0u64..items.len() {if !definition_node(items.get(i),mut budget,depth+1u64,data,false) {return false}};return true}
+    if v is .Object{keys,values} {
+        if !data&&!properties {budget.subschemas+=1u64;if budget.subschemas>MAX_SUBSCHEMAS {return false}}
+        let seen:Vec<str>=[]
+        for i in 0u64..keys.len() {
+            let key=keys.get(i);if !keepable(key)||known(seen,key) {return false};seen.push(key.clone())
+            let child=values.get(i);if !data&&!properties&&!valid_keyword(key,child) {return false}
+            if !definition_node(child,mut budget,depth+1u64,data||(!properties&&(key=="enum"||key=="const")),!data&&!properties&&key=="properties") {return false}
+        }
+    };true
+}
+pub fn valid_definition(schema:std.json.Value)->bool {
+    if !schema.is_object()||(field(schema,"type")??.Null).as_str()!=.Some("object")||std.json.encode(schema).len()>MAX_SCHEMA_BYTES {return false}
+    let budget=Budget{nodes:0u64,subschemas:0u64};definition_node(schema,mut budget,0u64,false,false)
+}
+// Structural equality matches semantic JSON, not member order or number spelling.
+pub fn same(a:std.json.Value,b:std.json.Value)->bool {
+    match a {
+        .Number{value:_}=>{let .Some(n)=number(a) else {return false};number(b)==.Some(n)},.Null=>b.is_null(),.Bool{value}=>b.as_bool()==.Some(value),.Str{value}=>b.as_str()==.Some(value.clone()),
+        .List{items}=>{let .List{items:other}=b else {return false};if items.len()!=other.len() {return false};for i in 0u64..items.len() {if !same(items.get(i),other.get(i)) {return false}};true},
+        .Object{keys,values}=>{let .Object{keys:other,values:_}=b else {return false};if keys.len()!=other.len() {return false};for i in 0u64..keys.len() {let .Some(value)=field(b,keys.get(i)) else {return false};if !same(values.get(i),value) {return false}};true},
+    }
+}

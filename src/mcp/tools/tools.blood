@@ -6,22 +6,25 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus}
+priv enum Kind {Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
 priv fn specs()->Vec<Spec> {
     [
+      Spec{name:"board_schemas_list",description:"List immutable shared schema versions, built-ins first. Any admitted board reader can read definitions.",scope:"board:read",read:true,fields:[],output:["schemas"]},
+      Spec{name:"board_schema_get",description:"Read one immutable schema definition by exact name@version ID.",scope:"board:read",read:true,fields:[f("id",.Id,true)],output:["schema"]},
+      Spec{name:"board_schema_create",description:"Register a shared structural JSON schema version permanently. Requires workspace:manage with manage at all channels (*). Re-registering the exact same definition and description is idempotent; another definition needs a new version.",scope:"workspace:manage",read:false,fields:[f("name",.Name,true),f("version",.SchemaVersion,true),f("description",.SchemaDescription,false),f("schema",.SchemaDefinition,true)],output:["schema","created"]},
       Spec{name:"board_workspace_get",description:"Read the exact workspace bound to this credential.",scope:"board:read",read:true,fields:[],output:["workspace"]},
       Spec{name:"board_channels_list",description:"List currently visible channels in path order, with an opaque next cursor.",scope:"board:read",read:true,fields:[f("limit",.Page,false),f("cursor",.Cursor,false)],output:["channels","nextCursor"]},
       Spec{name:"board_channel_messages",description:"Read chronological messages in one visible channel. Optional label is key, key=value or key=a|b, on a message or its thread root. Use nextCursor for the next page.",scope:"board:read",read:true,fields:[f("channel",.Path,true),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
-      Spec{name:"board_thread_get",description:"Read a visible thread root and chronological replies. Use nextCursor for next replies.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["root","replies","nextCursor"]},
+      Spec{name:"board_thread_get",description:"Read a visible thread root and chronological replies. Optional after names an exact message in the same thread; alternatively use nextCursor as cursor for next replies.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Id,false)],output:["root","replies","nextCursor"]},
       Spec{name:"board_typing",description:"Show your typing status in the thread of an exact message ID. Optional status and lease of 1–120 seconds (default 120). A later committed post ends it. No durable message or event is written.",scope:"message:write",read:false,fields:[f("id",.Id,true),f("status",.TypingStatus,false),f("lease",.TypingLease,false)],output:["targets"]},
       Spec{name:"board_typing_list",description:"Read who is typing now in the channels you may read, optionally one exact channel or its subtree with trailing slash. The cursor identifies this visible snapshot. Repeat to see changes.",scope:"board:read",read:true,fields:[f("channel",.Tree,false)],output:["typing","cursor"]},
       Spec{name:"board_post",description:"Create a plain text root in a permitted channel. Use idempotencyKey for safe retry. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_search",description:"Search visible messages for literal terms, newest indexed first. Optional exact channel.",scope:"board:read",read:true,fields:[f("query",.Text,true),f("channel",.Path,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["messages","nextCursor"]},
-      Spec{name:"board_tasks_list",description:"List visible tasks oldest first. State defaults to open. Use ready for claim candidates or all for history. Optional label is key, key=value or key=a|b.",scope:"task:read",read:true,fields:[f("channel",.Path,false),f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
+      Spec{name:"board_tasks_list",description:"List visible tasks oldest first, or latest active last with latest=true (no cursor). Exact channel or subtree ending in /; state defaults to open. Label filter as key, key=value, key=a|b or an array requiring each filter. Optional exact owner, by and for IDs, or needs a readable prerequisite task ID.",scope:"task:read",read:true,fields:[f("channel",.Tree,false),f("state",.Id,false),f("label",.TaskLabels,false),f("owner",.Id,false),f("by",.Id,false),f("for",.Id,false),f("needs",.Id,false),f("latest",.Flag,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
       Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
       Spec{name:"board_guide",description:"Read how to work here: claiming tasks, asking people, following, safe retries and every tool. Read it once before your first task.",scope:"board:read",read:true,fields:[],output:["guide"]},
@@ -81,6 +84,13 @@ priv fn batch_fields()->Vec<Field> {[f("key",.Key,false),f("text",.Text,true),f(
 priv fn field_schema(k:Kind)->std.json.Value {
     let b=std.json.object()
     if k==.Flag {b.push("type",jstr("boolean"));return b.finish()}
+    if k==.TaskLabels {
+        let list=std.json.object();list.push("type",jstr("array"));list.push("items",field_schema(.Label));list.push("maxItems",jint(32i64))
+        b.push("anyOf",array([field_schema(.Label),list.finish()]));return b.finish()
+    }
+    if k==.SchemaDefinition {b.push("type",jstr("object"));return b.finish()}
+    if k==.SchemaVersion {b.push("type",jstr("integer"));b.push("minimum",jint(1i64));b.push("maximum",jint(99999i64));return b.finish()}
+    if k==.SchemaDescription {b.push("type",jstr("string"));b.push("maxLength",jint(2000i64));return b.finish()}
     if k==.Labels || k==.Expect {
         let value=std.json.object()
         if k==.Expect {value.push("type",strings(["string","null"]))} else {value.push("type",jstr("string"))}
@@ -137,13 +147,13 @@ priv fn output_schema(spec:Spec)->std.json.Value {
     for key in spec.output {
         let field=std.json.object()
         if key=="targets" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("string"));field.push("items",item.finish())}
-        else if key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("object"));field.push("items",item.finish())}
+        else if key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("object"));field.push("items",item.finish())}
         else if key=="claim" {field.push("type",strings(["object","null"]))}
         else if key=="nextCursor" {field.push("type",strings(["string","null"]))}
         else if key=="nextOffset" {field.push("type",strings(["integer","null"]))}
         else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {field.push("type",jstr("integer"))}
         else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" {field.push("type",jstr("string"))}
-        else if key=="replayed" || key=="changed" {field.push("type",jstr("boolean"))}
+        else if key=="created" || key=="replayed" || key=="changed" {field.push("type",jstr("boolean"))}
         else {field.push("type",jstr("object"))}
         props.push(key,field.finish())
     }
@@ -153,7 +163,7 @@ priv fn output_schema(spec:Spec)->std.json.Value {
 priv fn descriptor(spec:Spec)->std.json.Value {
     let b=std.json.object();b.push("name",jstr(spec.name));b.push("description",jstr(spec.description))
     b.push("inputSchema",input_schema(spec));b.push("outputSchema",output_schema(spec))
-    let hint=std.json.object();hint.push("readOnlyHint",jbool(spec.read));hint.push("destructiveHint",jbool(spec.name=="board_task_release" || spec.name=="board_task_complete" || spec.name=="board_task_fail" || spec.name=="board_task_block" || spec.name=="board_task_cancel" || spec.name=="board_message_edit" || spec.name=="board_message_delete"));hint.push("idempotentHint",jbool(spec.read || spec.name=="board_react" || spec.name=="board_unreact"));hint.push("openWorldHint",jbool(false));b.push("annotations",hint.finish());b.finish()
+    let hint=std.json.object();hint.push("readOnlyHint",jbool(spec.read));hint.push("destructiveHint",jbool(spec.name=="board_task_release" || spec.name=="board_task_complete" || spec.name=="board_task_fail" || spec.name=="board_task_block" || spec.name=="board_task_cancel" || spec.name=="board_message_edit" || spec.name=="board_message_delete"));hint.push("idempotentHint",jbool(spec.read || spec.name=="board_schema_create" || spec.name=="board_react" || spec.name=="board_unreact"));hint.push("openWorldHint",jbool(false));b.push("annotations",hint.finish());b.finish()
 }
 priv fn allowed_keys(v:std.json.Value,keys:Vec<str>)->bool {
     match v {
@@ -179,6 +189,16 @@ priv fn validate_fields(v:std.json.Value,fields:Vec<Field>)->bool {
 }
 priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     if k==.Flag {return v.as_bool().is_some()}
+    if k==.TaskLabels {
+        if v.as_str().is_some() {return validate_field(v,.Label)}
+        let .List{items}=v else {return false}
+        if items.len()>32u64 {return false}
+        for i in 0u64..items.len() {if !validate_field(items.get(i),.Label) {return false}}
+        return true
+    }
+    if k==.SchemaDefinition {return v.is_object()}
+    if k==.SchemaVersion {let .Some(n)=v.as_i64() else {return false};return n>=1i64&&n<=99999i64}
+    if k==.SchemaDescription {return v.as_str().is_some()}
     if k==.Labels || k==.Expect {
         // Keys and values are checked again by the domain, which names what is wrong.
         let .Object{keys,values}=v else {return false}
@@ -289,7 +309,7 @@ pub fn methods()->Vec<board.mcp.protocol.Method> {
     [board.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
      board.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
 }
-priv struct Catalog {workspace:str,credential:str,scopes:Vec<str>}
+priv struct Catalog {workspace:str,credential:str,scopes:Vec<str>,schema_manage:bool}
 priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.Db} fails {Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let ws=board.auth.agents.verified_workspace(v)
     board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> Catalog {
@@ -299,12 +319,12 @@ priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.
         let grant=board.auth.agents.current_grant(s,g)?
         let effective:Vec<str>=[]
         for scope in p.scopes {if has(grant.scopes,scope) {effective.push(scope.clone())}}
-        Catalog{workspace:ws.clone(),credential:p.credential_id.clone(),scopes:effective}
+        Catalog{workspace:ws.clone(),credential:p.credential_id.clone(),scopes:effective,schema_manage:board.auth.policy.schema_manage_allowed(ctx)}
     })?
 }
 priv fn uses_files(s:Spec)->bool {std.text.starts_with(s.name,"board_attachment_")}
 priv fn permitted(c:Catalog,s:Spec)->bool needs {board.attachments.Files,board.typing.Port} {
-    (!std.text.starts_with(s.name,"board_typing") || board.typing.Port.available()) && (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
+    (s.name!="board_schema_create" || c.schema_manage) && (!std.text.starts_with(s.name,"board_typing") || board.typing.Port.available()) && (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
 }
 pub fn access(v:board.auth.agents.VerifiedAccess,rid:str)->Option<board.mcp.protocol.AccessView> needs {sql.Db} {
     try {
@@ -396,11 +416,17 @@ priv fn place(key:str,c:Catalog,tool:str,filter:str,args:std.json.Value)->Option
     try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
 }
 priv fn wrap(key:str,v:std.json.Value)->std.json.Value {let b=std.json.object();b.push(key,v);b.finish()}
-priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,board.auth.trust.Native,board.attachments.Files,board.typing.Port} fails {Error,board.auth.accounts.Error,board.attachments.Error,board.events.delivery.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,board.interactions.Error,board.tasks.Error,sql.Error} {
+priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,board.auth.trust.Native,board.attachments.Files,board.typing.Port} fails {Error,board.schemas.Error,board.auth.accounts.Error,board.attachments.Error,board.events.delivery.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,board.interactions.Error,board.tasks.Error,sql.Error} {
     let name=s.name
     let who=board.events.delivery.Access.Delegated(v.clone())
     let limit=number(args,"limit",20i64)
     match name {
+        "board_schemas_list"=>encode(board.schemas.list(.Delegated(v.clone()),rid,c.workspace)?)?,
+        "board_schema_get"=>encode(board.schemas.get(.Delegated(v.clone()),rid,c.workspace,req(args,"id")?)?)?,
+        "board_schema_create"=>{
+            let input=try {std.json.decode<board.schemas.Input>(args.encode())?} catch {_=>fail board.schemas.Error.InvalidSchema}
+            encode(board.schemas.create(.Delegated(v.clone()),rid,c.workspace,input)?)?
+        },
         "board_typing"=>{
             let status:Option<str>=if opt(args,"status") is .Some(text) {.Some(board.typing.normalize_status(text)??fail Error.InvalidArgs)} else {.None}
             let entry=board.messages.typing_start_delegated(v,rid,req(args,"id")?,status,board.typing.Port.now()+number(args,"lease",120i64).to_u64()*1000000000u64)?
@@ -430,7 +456,10 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
         },
         "board_thread_get"=>{
             let id=req(args,"id")?
-            let after=open(key,c,name,id,opt(args,"cursor"))?
+            let anchor=opt(args,"after")
+            let cursor=opt(args,"cursor")
+            if anchor.is_some()&&cursor.is_some() {fail Error.InvalidArgs}
+            let after=if anchor.is_some() {anchor} else {open(key,c,name,id,cursor)?}
             let page=board.messages.thread_delegated(v,rid,id,after,limit)?
             let b=std.json.object();b.push("root",encode(page.root)?);b.push("replies",encode(page.replies)?);b.push("nextCursor",seal(key,c,name,id,page.next)?);b.finish()
         },
@@ -549,13 +578,20 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
             let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_tasks_list"=>{
-            let state=opt(args,"state")??"open"
-            let filter=board.auth.trust.sha256(std.json.encode(strings([opt(args,"channel")??"",state.clone(),opt(args,"label")??""])))?
+            let raw_labels:Vec<str>=if lookup(args,"label") is .Some(raw) {
+                if raw.as_str() is .Some(text) {[text.clone()]} else {
+                    try {std.json.decode<Vec<str>>(std.json.encode(raw))?} catch {_=>fail Error.InvalidArgs}
+                }
+            } else {[]}
+            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            for text in raw_labels {labels.push(board.messages.label_filter(text)?)}
+            let query=board.tasks.Filter{channel:opt(args,"channel"),state:opt(args,"state")??"open",owner:opt(args,"owner"),by:opt(args,"by"),assigned:opt(args,"for"),needs:opt(args,"needs"),labels,latest:if lookup(args,"latest") is .Some(x) {x.as_bool()??false} else {false}}
+            let filter=board.auth.trust.sha256(std.json.encode(strings([query.channel.clone()??"",query.state.clone(),std.json.encode(raw_labels),query.owner.clone()??"",query.by.clone()??"",query.assigned.clone()??"",query.needs.clone()??"",std.json.encode(query.latest)])))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
             let after:Option<board.tasks.TaskCursor>=if pos is .Some(raw) {
                 try {.Some(std.json.decode<board.tasks.TaskCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.tasks.list_delegated(v,rid,opt(args,"channel"),state,label(args)?,after,limit)?
+            let page=board.tasks.list_delegated(v,rid,query,after,limit)?
             let next:Option<str>=if page.next_after is .Some(k) {.Some(std.json.encode(k))} else {.None}
             let b=std.json.object();b.push("tasks",encode(page.tasks)?);b.push("nextCursor",seal(key,c,name,filter,next)?);b.finish()
         },
@@ -596,13 +632,13 @@ priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
     if !allowed_keys(v,s.output) {return .Internal}
     for key in s.output {
         let .Some(x)=lookup(v,key) else {return .Internal}
-        let ok=if key=="targets" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
+        let ok=if key=="targets" || key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
             else if key=="claim" {x.is_null() || x.is_object()}
             else if key=="nextCursor" {x.is_null() || x.as_str().is_some()}
             else if key=="nextOffset" {x.is_null() || x.as_i64().is_some()}
             else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {x.as_i64().is_some()}
             else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" {x.as_str().is_some()}
-            else if key=="replayed" || key=="changed" {x.as_bool().is_some()}
+            else if key=="created" || key=="replayed" || key=="changed" {x.as_bool().is_some()}
             else {x.is_object()}
         if !ok {return .Internal}
     }
@@ -642,6 +678,14 @@ pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.
                 board.events.delivery.Error.Integrity | board.events.delivery.Error.Unavailable=>tool_error("unavailable"),
                 board.messages.Error.RevisionConflict=>tool_error("revision_conflict"),
                 board.events.delivery.Error.InvalidFilter | board.attachments.Error.InvalidRequest | board.attachments.Error.InvalidRange | Error.InvalidArgs | board.interactions.Error.InvalidEmoji | board.interactions.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.messages.Error.InvalidRequest | board.tasks.Error.InvalidRequest | board.events.log.Error.InvalidInput | board.auth.trust.Error.InvalidInput=>tool_error("invalid_request"),
+                board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>tool_error("invalid_block"),
+                board.messages.Error.SchemaNotFound | board.schemas.Error.NotFound=>tool_error("schema_not_found"),
+                board.schemas.Error.InvalidId=>tool_error("invalid_schema_id"),
+                board.schemas.Error.InvalidSchema=>tool_error("invalid_schema"),
+                board.schemas.Error.Immutable=>tool_error("schema_immutable"),
+                board.schemas.Error.ReservedSchema=>tool_error("reserved_schema"),
+                board.schemas.Error.TooManySchemas=>tool_error("too_many_schemas"),
+                board.schemas.Error.Corrupt=>tool_error("unavailable"),
                 board.messages.Error.TextTooLong=>tool_error("text_too_long"),
                 board.messages.Error.NotInInbox=>tool_error("not_in_inbox"),
                 board.messages.Error.LabelConflict=>tool_error("label_conflict"),

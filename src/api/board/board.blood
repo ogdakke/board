@@ -7,7 +7,7 @@ pub struct Config {
     pub cursor_key:str,
 }
 
-priv enum Error { InvalidRequest, GrantLockout, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
+priv enum Error { InvalidRequest, GrantLockout, GrantInvalid, GrantEmpty, GrantMissingPrincipal, GrantNotFound, Unsupported, InvalidCursor, WrongOrigin, InvalidPost, Internal }
 priv enum Header { Missing, Invalid, Value{value:str} }
 priv fn header(req:http.Request,sought:str) -> Header {
     let bytes:[u8]=req.rx.view_of()
@@ -72,11 +72,11 @@ priv fn validate(v:std.json.Value,allowed:Vec<str>,deferred:Vec<str>) fails {Err
         }
     } else {fail Error.InvalidRequest}
 }
-priv fn body(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,max:u64) -> std.json.Value fails {Error} {
+priv fn body(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,max:u64,depth:u64=8u64) -> std.json.Value fails {Error} {
     let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
     if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}
     if req.body_bytes().len()>max || !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
-    let v=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail Error.InvalidRequest}
+    let v=try {std.json.decode_value_bytes(req.body_bytes(),depth)?} catch {_=>fail Error.InvalidRequest}
     validate(v,allowed,deferred)?
     v
 }
@@ -106,13 +106,13 @@ priv fn revision(v:std.json.Value) -> Option<i64> fails {Error} {
     if n<1i64 || n>9007199254740991i64 {fail Error.InvalidRequest}
     .Some(n)
 }
-priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,str)> fails {Error} {
+priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,repeat:Vec<str>=[]) -> Vec<(str,str)> fails {Error} {
     if req.query().len()>16384u64 {fail Error.InvalidRequest}
     let raw=std.text.from_utf8_slice(req.query()) ?? fail Error.InvalidRequest
     let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
     let seen:Vec<str>=Vec.new()
     for (k,v) in pairs {
-        if contains(seen,k) || v.len()>5500u64 {fail Error.InvalidRequest}
+        if (contains(seen,k) && !contains(repeat,k)) || v.len()>5500u64 {fail Error.InvalidRequest}
         if contains(deferred,k) {fail Error.Unsupported}
         if !contains(allowed,k) {fail Error.InvalidRequest}
         seen.push(k.clone())
@@ -122,6 +122,11 @@ priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>) -> Vec<(str,s
 priv fn q(pairs:Vec<(str,str)>,key:str) -> Option<str> {
     for (k,v) in pairs {if k==key {return .Some(v.clone())}}
     .None
+}
+priv fn q_values(pairs:Vec<(str,str)>,key:str)->Vec<str> {
+    let out:Vec<str>=[]
+    for (k,v) in pairs {if k==key {out.push(v.clone())}}
+    out
 }
 priv fn page_limit(pairs:Vec<(str,str)>,fallback:i64) -> i64 fails {Error} {
     let .Some(v)=q(pairs,"limit") else {return fallback}
@@ -178,6 +183,15 @@ priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {boar
     let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
     if values.len()!=2u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
     .Some(values[1u64].clone())
+}
+// A thread may be read after any of its exact message IDs. The domain
+// validates the anchor's thread/channel in the same authorized snapshot.
+// A sealed page cursor is longer than a domain ID (64-hex binding plus
+// authenticated envelope); never treat a malformed sealed cursor as an ID.
+priv fn decode_thread_after(c:Config,b:str,key:Option<str>)->Option<str> needs {board.auth.trust.Native} fails {Error} {
+    let .Some(k)=key else {return .None}
+    if valid_key(k,128u64) {return .Some(k.clone())}
+    decode_cursor(c,b,key)?
 }
 @derive(std.Json)
 priv struct SignedThreadCursor {binding:str,ms:i64,id:str}
@@ -336,7 +350,8 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.key("undelivered");w.begin_object();w.end_object()
     if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
     w.field("attachments",m.attachments)
-    for key in ["links","blocks"] {w.key(key);w.begin_array();w.end_array()}
+    w.key("links");w.begin_array();w.end_array()
+    w.field("blocks",m.blocks)
     w.field_bool("noSync",true)
     w.field_null("origin")
     w.field_null("from")
@@ -352,7 +367,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.schemas.Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
@@ -362,7 +377,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
     match req.route_id {
-        LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT=>board_grants_response(p,ws,rid,req)?,
+        LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
+        LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT|BATCH_BOARD_GRANTS=>board_grants_response(p,ws,rid,req)?,
+        EXPLAIN_BOARD_GRANT=>explain_board_grant(p,ws,rid,req)?,
         LIST_CHANNELS=>{
             let qs=query(req,["prefix","limit","after"],[])?
             let filter=q(qs,"prefix") ?? ""
@@ -409,7 +426,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let id=path_arg(req,1u64,128u64)?
             let qs=query(req,["limit","after"],[])?
             let b=binding(p,ws,"message",id)?
-            let data=board.messages.read_thread(p,rid,ws,id,decode_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let data=board.messages.read_thread(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.end_object()
@@ -437,16 +454,21 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_message(m)?
         },
         LIST_THREADS=>{
-            let qs=query(req,["channel","label","limit","before","text"],["by","mentions","from","re","after"])?
+            let qs=query(req,["channel","label","limit","before","text"],["by","mentions","from","re","after"],["label"])?
             let path=q(qs,"channel")
             let text=q(qs,"text")
-            let label=q(qs,"label") ?? ""
-            // Search has its own index; a label filter does not reach it yet.
-            if text.is_some() && label!="" {fail Error.Unsupported}
-            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {let filters:Vec<str>=[(path ?? fail Error.Unsupported).clone(),label.clone()];binding(p,ws,"threads",std.json.encode(filters))?}
+            let labels=q_values(qs,"label")
+            // Text search is a separate lane. Its eventual predicate must
+            // use the same per-message AND, not independently matched threads.
+            if text.is_some() && labels.len()>0u64 {fail Error.Unsupported}
+            let b=if text is .Some(t) {let filters:Vec<str>=[(path ?? "").clone(),t.clone()];binding(p,ws,"searchThreads",std.json.encode(filters))?} else {
+                let filters:Vec<str>=[(path ?? fail Error.Unsupported).clone()]
+                if labels.len()==0u64 {filters.push("")} else {for l in labels {filters.push(l.clone())}}
+                binding(p,ws,"threads",std.json.encode(filters))?
+            }
             let cursor=before_cursor(c,b,q(qs,"before"))?
             let limit=page_limit(qs,50i64)?
-            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.Unsupported,wanted_label(qs)?,cursor,limit)?}
+            let data=if text is .Some(t) {board.messages.search_threads(p,rid,ws,path,t,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.Unsupported,wanted_labels(qs)?,cursor,limit)?}
             w.begin_object();w.key("threads");w.begin_array()
             for t in data.threads {
                 w.begin_object();w.key("message");message(mut w,t.message)?;w.field_i64("replies",t.replies);w.key("last");message(mut w,t.last)?;w.end_object()
@@ -481,9 +503,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,"{\"ok\":true}")
         },
         LIST_TASKS=>{
-            let qs=query(req,["channel","state","owner","by","for","after","limit"],["label","needs","latest"])?
-            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for")}
-            let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??""]
+            let qs=query(req,["channel","state","owner","by","for","after","limit","label","needs","latest"],[],["label"])?
+            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            let raw_labels:Vec<str>=[]
+            for (k,v) in qs {if k=="label" {if labels.len()>=32u64 {fail Error.InvalidRequest};raw_labels.push(v.clone());labels.push(board.messages.label_filter(v)?)}}
+            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for"),needs:q(qs,"needs"),labels,latest:flag(qs,"latest")?}
+            let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??"",filter.needs.clone()??"",std.json.encode(raw_labels),std.json.encode(filter.latest)]
             let b=binding(p,ws,"tasks",std.json.encode(keys))?
             let data=board.messages.task_summaries(p,rid,ws,filter,task_cursor(c,b,q(qs,"after"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("tasks");w.begin_array()
@@ -596,12 +621,25 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
         board.tasks.Error.Corrupt=>err(500u16,"internal"),
         Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        Error.GrantInvalid=>err(400u16,"invalid_grant"),
+        Error.GrantEmpty=>err(400u16,"grant_empty"),
+        Error.GrantMissingPrincipal=>err(400u16,"not_in_grant"),
+        Error.GrantNotFound=>err(404u16,"grant_not_found"),
         Error.GrantLockout=>err(409u16,"grant_lockout"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
+        board.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
+        board.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
+        board.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        board.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
+        board.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
+        board.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
+        board.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
+        board.schemas.Error.Corrupt=>err(500u16,"internal"),
         board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
         board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         board.messages.Error.NewerMessage=>err(409u16,"newer_message"),

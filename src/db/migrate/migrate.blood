@@ -133,7 +133,7 @@ priv fn sqlite_manifest_v5() -> Vec<Migration> {
     })
     plan
 }
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v6() -> Vec<Migration> {
     let plan=sqlite_manifest_v5()
     plan.push(Migration {
         version: 6,
@@ -143,6 +143,17 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v6()
+    plan.push(Migration {
+        version: 7,
+        checksum: "a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886",
+        catalog_hash: "ef76153ec9262c67cb0bf95ac10196dffcb20529d26f98237432dda5762a8c3e",
+        statements:board.db.sqlite.schema_registry_migration(),
+    })
+    plan
+}
+
 
 
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {

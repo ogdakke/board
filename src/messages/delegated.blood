@@ -9,7 +9,7 @@ pub struct DelegatedMessage {
     pub id:str,pub channel:str,pub thread_id:str,pub root_id:Option<str>,
     pub reply_to_id:Option<str>,pub actor_id:str,pub on_behalf_of:Option<str>,
     pub text:str,pub deleted:bool,pub created_ms:i64,pub revision:i64,pub version:i64,
-    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,pub labels:Vec<LabelView>,
+    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,pub labels:Vec<LabelView>,pub blocks:Vec<board.schemas.Block>,
 }
 @derive(std.Json)
 pub struct DelegatedPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>}
@@ -48,7 +48,7 @@ priv fn delegated_view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) ->
             if reactions.len()>=20u64 {reactions_more=true} else {reactions.push(ReactionView{emoji:r.emoji.clone(),actor_id:r.actor_id.clone()})}
         }
     }
-    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?}
+    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?}}
 }
 priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     match target {
@@ -122,6 +122,7 @@ pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
             let resolved=board.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?
             if resolved.unresolved {fail Error.InvalidRequest}
             valid_text_inner(resolved.text,ids.len()>0u64)?
+            validate_structured(scope,resolved.text)?
             board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
             if ids.len()>0u64 {link_staged(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,b,id,ids)?}
             if extra.labels.len()>0u64 {label_posted(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,id,b.actor.actor_id,extra.labels)?}
@@ -166,6 +167,7 @@ pub fn edit_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,text:str
         let resolved=board.interactions.resolve_tokens(scope,m.channel_id,text,prepared,true)?
         if resolved.unresolved {fail Error.InvalidRequest}
         valid_text(resolved.text)?
+        validate_structured(scope,resolved.text)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         if !board.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
         board.db.sqlite.put_search(scope,id,literal_terms(resolved.text)?)?
@@ -257,7 +259,9 @@ pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:
         let root=root_of(scope,m)?
         let _=delegated_allow(scope,ctx,root,"thread.read")?
         let k=if after is .Some(a) {
-            let cursor=find_message(scope,a)?
+            // Raw anchors are never existence probes for another thread or
+            // channel. Missing and foreign IDs share the same redaction.
+            let .Some(cursor)=board.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
             if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
             let _=delegated_allow(scope,ctx,cursor,"message.read")?
             board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()}

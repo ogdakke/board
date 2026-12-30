@@ -1,0 +1,19 @@
+namespace board.messages
+
+// Every mutation path (browser/delegated message and task roots) validates the
+// final canonical text in its existing writer before any durable message write.
+pub fn validate_structured(scope:board.db.sqlite.Scope,text:str) needs {sql.Db} fails {Error,sql.Error} {
+    try {board.schemas.validate_text(scope,text)?} catch {
+        board.schemas.Error.NotFound=>fail Error.SchemaNotFound,
+        board.schemas.Error.InvalidBlock=>fail Error.InvalidBlock,
+        board.schemas.Error.InvalidId|board.schemas.Error.InvalidSchema|board.schemas.Error.ReservedSchema|board.schemas.Error.Immutable|board.schemas.Error.TooManySchemas|board.schemas.Error.Corrupt=>fail Error.Corrupt,
+        _=>?,
+    }
+}
+
+priv fn project_structured(scope:board.db.sqlite.Scope,text:str)->Vec<board.schemas.Block> needs {sql.Db} fails {Error,sql.Error} {
+    try {board.schemas.projected_blocks(scope,text)?} catch {
+        board.schemas.Error.NotFound|board.schemas.Error.InvalidBlock|board.schemas.Error.InvalidId|board.schemas.Error.InvalidSchema|board.schemas.Error.ReservedSchema|board.schemas.Error.Immutable|board.schemas.Error.TooManySchemas|board.schemas.Error.Corrupt=>fail Error.Corrupt,
+        _=>?,
+    }
+}

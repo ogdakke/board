@@ -23,6 +23,8 @@ const READ = [
   "board_channels_list",
   "board_channel_messages",
   "board_thread_get",
+  "board_schemas_list",
+  "board_schema_get",
 ];
 const WRITE = ["board_post", "board_reply"];
 const TASK_READ = ["board_task_get"];
@@ -40,6 +42,13 @@ const ERRORS = {
   text_too_long: [64, "Text exceeds limit."],
   too_large: [64, "File exceeds this server's upload limit."],
   invalid_after: [64, "Invalid reply anchor."],
+  invalid_schema_id: [64, "Invalid schema ID; use name@version."],
+  invalid_schema: [64, "Invalid structural schema definition."],
+  invalid_block: [64, "Structured message block does not match its schema."],
+  schema_not_found: [66, "Schema version does not exist."],
+  schema_immutable: [1, "A registered schema version never changes; choose a new version."],
+  reserved_schema: [1, "Built-in schema names are reserved."],
+  too_many_schemas: [64, "The workspace holds at most 500 custom schema versions."],
   not_found: [66, "Resource not found or not visible."],
   unsupported_feature: [69, "Operation is not supported."],
   forbidden: [77, "Scope or grant denied."],
@@ -247,6 +256,8 @@ const ALL_FLAGS = new Set([
   "until",
   "thread",
   "file-tasks",
+  "schema",
+  "description",
 ]);
 const GLOBAL = [
   "client-root",
@@ -585,6 +596,20 @@ const transferRequest = (v) => {
   if (!/^[A-Za-z0-9_-]{1,5500}$/.test(ticket)) protocol();
   return { method: str(x.method), url: str(x.url), headers: { "X-Board-Transfer": ticket }, expires_ms: int(x.expires_ms) };
 };
+// Keep JSON data as data, never evaluate a returned definition or code fence.
+const schemaIdPattern = /^([a-z][a-z0-9._-]{0,79})@([1-9][0-9]{0,4})$/;
+const structuredBlock = (v) => {
+  const x = obj(v); keys(x,["schema","version","data"]);
+  if (!schemaIdPattern.test(`${str(x.schema)}@${int(x.version)}`)) protocol();
+  return {schema:x.schema,version:x.version,data:obj(x.data)};
+};
+const schemaView = (v) => {
+  const x = obj(v); keys(x,["id","name","version","description","schema","builtIn","by","at"]);
+  if (!schemaIdPattern.test(str(x.id)) || x.id !== `${str(x.name)}@${int(x.version)}`) protocol();
+  const builtIn=bool(x.builtIn), by=nullable(x.by,str), at=nullable(x.at,str);
+  if (builtIn ? (by!==null || at!==null) : (!by || !at || !Number.isFinite(Date.parse(at)))) protocol();
+  return {id:x.id,name:x.name,version:x.version,description:nullable(x.description,str),schema:obj(x.schema),builtIn,by,at};
+};
 const message = (v) => {
   const x = obj(v);
   keys(x, [
@@ -604,6 +629,7 @@ const message = (v) => {
     "revision",
     "version",
     "labels",
+    ...(Object.hasOwn(x,"blocks") ? ["blocks"] : []),
   ]);
   return {
     id: str(x.id),
@@ -625,6 +651,7 @@ const message = (v) => {
     reactions_more: bool(x.reactions_more),
     attachments: arr(x.attachments, attachment),
     labels: arr(x.labels, label, 500),
+    blocks: Object.hasOwn(x,"blocks") ? arr(x.blocks, structuredBlock, 500) : [],
   };
 };
 const label = (v) => {
@@ -686,6 +713,9 @@ const task = (v) => {
 const next = (v) => (v === null ? null : str(v));
 const SHAPE = {
   board_guide: [[], [], ["guide"]],
+  board_schemas_list: [[], [], ["schemas"]],
+  board_schema_get: [["id"], ["id"], ["schema"]],
+  board_schema_create: [["name","version","description","schema"], ["name","version","schema"], ["schema","created"]],
   board_search: [
     ["query", "channel", "limit", "cursor"],
     ["query"],
@@ -737,7 +767,7 @@ const SHAPE = {
     ["messages", "nextCursor"],
   ],
   board_thread_get: [
-    ["id", "limit", "cursor"],
+    ["id", "limit", "cursor", "after"],
     ["id"],
     ["root", "replies", "nextCursor"],
   ],
@@ -875,6 +905,9 @@ function decode(name, value) {
   switch (name) {
     case "board_guide":
       return { guide: str(x.guide) };
+    case "board_schemas_list": return {schemas:arr(x.schemas,schemaView,502)};
+    case "board_schema_get": return {schema:schemaView(x.schema)};
+    case "board_schema_create": return {schema:schemaView(x.schema),created:bool(x.created)};
     case "board_workspace_get":
       return { workspace: workspace(x.workspace) };
     case "board_channels_list":
@@ -1854,6 +1887,7 @@ export async function execute(
   const { o, words } = parse(argv);
   const command = words.join(" ");
   if (!words.length) usage();
+  if (words[0] === "thread" && words[1] === "show" && o.after !== undefined && o.cursor !== undefined) usage();
   if (words[0] === "file" && !["upload", "get"].includes(words[1])) unsupported();
   if (!o["credential-file"]) config();
   if (command === "login") return login(o, fetcher, notify);
@@ -1902,6 +1936,22 @@ export async function execute(
         if (words.length !== 3 || id(words[2]) !== (await workspaceRead()).id)
           fail(66, "not_found", "Workspace not found or not visible.");
         return { workspace: await workspaceRead() };
+      }
+      if (command === "schemas") {
+        commandOptions(o, []); return call("board_schemas_list", {});
+      }
+      if (words[0] === "schemas" && words[1] === "inspect" && words.length === 3) {
+        commandOptions(o, []); if (!schemaIdPattern.test(words[2])) usage();
+        return call("board_schema_get", {id:words[2]});
+      }
+      if (words[0] === "schemas" && words[1] === "create" && words.length === 3) {
+        commandOptions(o, ["schema","description"]);
+        const m=schemaIdPattern.exec(words[2]); if(!m || typeof o.schema !== "string") usage();
+        const raw=o.schema.startsWith("@") ? readUtf8(o.schema.slice(1),32768) : o.schema;
+        if(Buffer.byteLength(raw)>32768) usage();
+        const schema=json(raw); if(!schema || typeof schema !== "object" || Array.isArray(schema)) usage();
+        if(o.description!==undefined && (typeof o.description!=="string" || o.description.length>2000)) usage();
+        return call("board_schema_create", {name:m[1],version:Number(m[2]),schema,...(o.description!==undefined ? {description:o.description}:{})});
       }
       if (command === "actor list") {
         commandOptions(o, ["query","channel","limit","cursor"]);
@@ -2048,9 +2098,9 @@ export async function execute(
           : r;
       }
       if (words[0] === "thread" && words[1] === "show") {
-        commandOptions(o, ["limit", "cursor"]);
+        commandOptions(o, ["limit", "cursor", "after"]);
         if (words.length !== 3) usage();
-        return call("board_thread_get", { id: id(words[2]), ...page(o) });
+        return call("board_thread_get", { id: id(words[2]), ...page(o), ...(o.after !== undefined ? {after: id(o.after)} : {}) });
       }
       if (words[0] === "file" && words.length === 3) {
         if (words[1] === "upload") {

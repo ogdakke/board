@@ -35,6 +35,16 @@ priv fn text_list(v:std.json.Value,name:str,max:u64) -> Vec<str> fails {Error} {
 priv fn wanted_label(pairs:Vec<(str,str)>) -> Option<board.db.sqlite.LabelMatch> fails {board.messages.Error} {
     if q(pairs,"label") is .Some(text) {.Some(board.messages.label_filter(text)?)} else {.None}
 }
+// Repeated label query parameters are AND on one message/root. Each key
+// alternative remains parsed by the existing literal label validator.
+priv fn wanted_labels(pairs:Vec<(str,str)>)->Vec<board.db.sqlite.LabelMatch> fails {Error,board.messages.Error} {
+    let out:Vec<board.db.sqlite.LabelMatch>=[]
+    for value in q_values(pairs,"label") {
+        if out.len()>=128u64 {fail Error.InvalidRequest}
+        out.push(board.messages.label_filter(value)?)
+    }
+    out
+}
 priv fn flag(pairs:Vec<(str,str)>,name:str) -> bool fails {Error} {
     let .Some(v)=q(pairs,name) else {return false}
     if v!="" && v!="true" {fail Error.InvalidRequest}

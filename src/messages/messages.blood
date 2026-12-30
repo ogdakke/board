@@ -3,7 +3,7 @@ namespace board.messages
 // Browser-human slice only. A2 must authenticate unsafe requests (including
 // origin + CSRF) before this service; B1 revalidates the principal in D1.
 @derive(Copy, Eq, Show)
-pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels }
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound }
 
 pub enum PostTarget {
     Channel(str),
@@ -47,6 +47,7 @@ pub struct MessageView {
     pub task:Option<board.tasks.TaskView>,
     pub attachments:Vec<AttachmentView>,
     pub labels:Vec<LabelView>,
+    pub blocks:Vec<board.schemas.Block>,
     pub text:str,
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
@@ -298,6 +299,7 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
             }
             let resolved=board.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
             valid_text_inner(resolved.text,ids.len()>0u64)?
+            validate_structured(scope,resolved.text)?
             let terms=literal_terms(resolved.text)?
             board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {
                 message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
@@ -342,6 +344,7 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
         let r=revision_check(msg,revision)?
         let resolved=board.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?
         valid_text(resolved.text)?
+        validate_structured(scope,resolved.text)?
         let terms=literal_terms(resolved.text)?
             if !board.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
             board.db.sqlite.put_search(scope,id,terms)?
@@ -414,7 +417,7 @@ priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
     let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -514,9 +517,9 @@ pub struct ThreadSummaryPage {
 }
 
 pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    list_labeled_threads(p,request_id,ws,path,.None,before,limit)?
+    list_labeled_threads(p,request_id,ws,path,[],before,limit)?
 }
-pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,wants:Vec<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
         let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
@@ -527,7 +530,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             },
             .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
         }
-        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,key,limit)?
+        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,key,limit)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
@@ -549,7 +552,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
         // read snapshot. The single-row lookahead respects D1's 500 limit.
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
+            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?

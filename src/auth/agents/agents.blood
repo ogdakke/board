@@ -73,6 +73,7 @@ priv fn scope_rank(s:str) -> u8 {
     match s {
         "board:read" | "actor:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read"=>1u8,
         "message:write" | "interaction:write" | "task:work" | "task:manage" | "attachment:write"=>2u8,
+        "workspace:manage"=>3u8,
         _=>0u8,
     }
 }

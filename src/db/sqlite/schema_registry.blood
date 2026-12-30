@@ -1,0 +1,29 @@
+namespace board.db.sqlite
+
+@derive(sql.Row)
+pub struct RegisteredSchema {
+    pub name:str,pub version:i64,pub description:Option<str>,pub definition_json:str,pub by_actor_id:str,pub created_ms:i64,
+}
+// All lookups are workspace-scoped; no table access is given to callers.
+pub fn schema_version(scope:Scope,name:str,version:i64)->Option<RegisteredSchema> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<RegisteredSchema>(scope,sql"SELECT name,version,description,definition_json,by_actor_id,created_ms FROM schema_versions WHERE workspace_id=$ws AND name=$name AND version=$version")?
+}
+pub fn list_schema_versions(scope:Scope)->Vec<RegisteredSchema> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let rows=select<RegisteredSchema>(scope,sql"SELECT name,version,description,definition_json,by_actor_id,created_ms FROM schema_versions WHERE workspace_id=$ws ORDER BY name,version LIMIT 501")?
+    if rows.len()>500u64 {fail Error.Corrupt}
+    rows
+}
+pub fn schema_version_count(scope:Scope)->i64 needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM schema_versions WHERE workspace_id=$ws")?
+}
+pub fn insert_schema_version(scope:Scope,name:str,version:i64,description:Option<str>,definition:str,by:str)->RegisteredSchema needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let at=scope.now_ms
+    let .Some(actor)=auth_actor(scope,by)? else {fail Error.InvalidInput}
+    if !actor.active||name==""||version<1i64||version>99999i64||schema_version_count(scope)?>=500i64 {fail Error.InvalidInput}
+    require_one(execute(scope,sql"INSERT INTO schema_versions(workspace_id,name,version,description,definition_json,by_actor_id,created_ms) VALUES($ws,$name,$version,$description,$definition,$by,$at)")?)?
+    RegisteredSchema{name:name.clone(),version,description:description.clone(),definition_json:definition.clone(),by_actor_id:by.clone(),created_ms:at}
+}

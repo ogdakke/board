@@ -191,6 +191,18 @@ def grant_case(base_ctx,req=None,current=None,owner_id="usr-A"):
     return merge(base_ctx,{"target":{"ownerUserId":owner_id,"delegationRequest":req,"currentGrant":current}})
 add("N065","grant.create","PERMIT",grant_case(human,dr))
 add("N066","grant.create","FORBIDDEN",grant_case(human,merge(dr,{"scopes":["workspace:manage"]})))
+# Workspace schema registration is the single delegated manage-scoped API.
+# A narrower grant cannot mint it and unsupported membership mutation remains denied.
+add("N066a","schema.create","FORBIDDEN",merge(human,{"membership":{"role":"member"},"target":{"channelId":None,"objectId":None}}))
+schema_target={"channelId":None,"objectId":None}
+add("N066b","schema.create","PERMIT",merge(owner,{"target":schema_target}))
+add("N066c","schema.create","FORBIDDEN",merge(owner,{"target":schema_target,"boardRules":[("*",1,3)]}))
+schema_agent={"target":schema_target,"membership":{"role":"owner"},"credential":{"scopes":["workspace:manage","board:read"]},"grant":{"scopes":["workspace:manage","board:read"],"channelIds":None}}
+add("N066d","schema.create","PERMIT",schema_agent)
+add("N066e","schema.create","FORBIDDEN",merge(schema_agent,{"grant":{"channelIds":["ch-A"]}}))
+add("N066f","schema.create","FORBIDDEN",merge(schema_agent,{"boardRules":[("*",1,3)]}))
+add("N066g","schema.read","PERMIT",merge(schema_agent,{"grant":{"channelIds":["ch-A"]}}))
+add("N066h","workspace.update","FORBIDDEN",schema_agent)
 add("N067","grant.create","FORBIDDEN",grant_case(human,merge(dr,{"ownerMembership":{"role":"viewer"}})))
 add("N068","grant.create","FORBIDDEN",grant_case(human,merge(dr,{"ownerMembership":{"workspaceId":"wk-B"}})))
 add("N069","grant.create","FORBIDDEN",grant_case(human,merge(dr,{"ownerMembership":{"active":False}})))

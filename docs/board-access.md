@@ -36,3 +36,19 @@ A Google login is a user identity, not a workload identity. A browser owner
 can recover their own workspace's grant settings even when a channel rule
 denies them content access. This does not allow an uninvited login or give an
 agent the owner's grant-management authority.
+
+Use `POST /grants/batch` with `{"grants":[...],"lockMeOut":false}` to make
+up to sixteen grants atomically, each with its own principals and can map.
+Every grant is judged against the caller's standing before the batch; the
+resulting grants together determine a lockout. A read-only lock and a grant
+keeping its maker able to manage it therefore belong in one batch.
+
+`GET /grants/explain?channel=release/announcements` explains the caller's
+winning rule, the less specific patterns it beats, principal specificity and
+the resulting permissions. A caller permitted to list grants can also name
+an invited user ID (`user`) or installed app client ID (`app`). Such an app
+explanation is its workspace standing, not a particular issued bearer:
+that bearer's consent and OAuth scopes continue to narrow it for every
+operation. The response omits other principals' grant records from callers
+without list permission. Hosted-provider project/workflow/claim selectors
+are not implemented by these self-hosted routes.
