@@ -105,7 +105,7 @@ def main():
 
                         ch=browser.json_call(base+"/channels","POST",{"path":"integration"})
                         assert ch["channel"]["path"]=="integration"
-                        payload=bytes(range(256))*257
+                        payload=bytes(range(256))*102400 # 25 MiB: exactly the default upload.max_bytes
                         headers=browser.headers(True)
                         headers.update({"Content-Type":"application/octet-stream","X-Board-Channel":"integration","X-Board-Filename":"probe.bin"})
                         status,raw,_=bench.request(port,base+"/attachments","POST",payload,headers,30)

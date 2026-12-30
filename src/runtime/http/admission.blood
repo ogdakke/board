@@ -51,6 +51,7 @@ priv fn category(route:u32)->Class {
     if route==board.api.mcp_auth.REGISTER_ROUTE {return .Register}
     if route==board.api.mcp_auth.AS_METADATA_ROUTE || route==board.api.mcp_auth.RESOURCE_METADATA_ROUTE {return .Metadata}
     if route>=board.mcp.http.POST_ROUTE && route<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {return .Mcp}
+    if route==board.attachments.http.TRANSFER_PUT || route==board.attachments.http.TRANSFER_GET {return .Mcp}
     .Other
 }
 pub fn Limiter.admit(l:Limiter,route:u32,now:u64)->bool {

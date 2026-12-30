@@ -14,7 +14,10 @@ import { pathToFileURL } from "node:url";
 const VERSION = "2026-07-28",
   CAP = 1_048_576,
   MAX_REQUEST = 1_048_576,
-  MAX_UPLOAD = 737_280;
+  // The storage contract's ceiling. The server enforces the operator's lower limit.
+  MAX_FILE = 67_108_864,
+  // Matches the longest request a server can be configured to allow.
+  TRANSFER_MS = 300_000;
 const READ = [
   "board_workspace_get",
   "board_channels_list",
@@ -34,7 +37,7 @@ const TASK_WORK = [
 const ERRORS = {
   invalid_request: [64, "Invalid input."],
   text_too_long: [64, "Text exceeds limit."],
-  too_large: [64, "File exceeds the 720 KiB agent upload limit."],
+  too_large: [64, "File exceeds this server's upload limit."],
   invalid_after: [64, "Invalid reply anchor."],
   not_found: [66, "Resource not found or not visible."],
   unsupported_feature: [69, "Operation is not supported."],
@@ -416,47 +419,98 @@ function readText(f) {
 }
 function readUpload(f) {
   try {
-    return readBounded(f, MAX_UPLOAD, () => fail(64, "too_large", ERRORS.too_large[1]));
+    return readBounded(f, MAX_FILE, () => fail(64, "too_large", ERRORS.too_large[1]));
   } catch (e) {
     if (e instanceof Failure) throw e;
     usage();
   }
 }
+// A transfer request carries its own sealed ticket, never the bearer token. It
+// may only go back to the server this credential belongs to.
+async function transfer(origin, fetcher, request, method, body) {
+  if (request.method !== method || request.url !== origin + "/mcp/files") protocol();
+  let r;
+  try {
+    r = await fetcher(request.url, {
+      method,
+      headers: {
+        ...request.headers,
+        ...(body ? { "Content-Type": "application/octet-stream" } : {}),
+      },
+      ...(body ? { body } : {}),
+      redirect: "manual",
+      cache: "no-store",
+      signal: AbortSignal.timeout(TRANSFER_MS),
+    });
+  } catch {
+    fail(75, "transport", "Transfer interrupted; the same command is safe to repeat.");
+  }
+  if (r.status === 200) return r;
+  try {
+    await r.body?.cancel();
+  } catch {}
+  if (r.status === 401) fail(77, "unauthorized", ERRORS.unauthorized[1]);
+  if (r.status === 403) fail(77, "forbidden", ERRORS.forbidden[1]);
+  if (r.status === 404) fail(66, "not_found", ERRORS.not_found[1]);
+  if (r.status === 413) fail(64, "too_large", ERRORS.too_large[1]);
+  if (r.status === 408 || r.status === 429 || r.status >= 500)
+    fail(75, "unavailable", ERRORS.unavailable[1]);
+  protocol();
+}
+async function readAll(r, max) {
+  const parts = [];
+  let total = 0;
+  try {
+    for await (const chunk of r.body ?? []) {
+      total += chunk.byteLength;
+      if (total > max) break;
+      parts.push(chunk);
+    }
+  } catch {
+    fail(75, "transport", "Transfer interrupted; the same command is safe to repeat.");
+  }
+  if (total > max) protocol();
+  return Buffer.concat(parts, total);
+}
+async function uploadFile(call, send, file, args) {
+  const data = readUpload(file);
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  const made = await call("board_attachment_upload_url", {
+    ...args,
+    size: data.length,
+    sha256,
+  });
+  const r = await send(made.transfer, "PUT", data);
+  let saved;
+  try {
+    saved = attachment(JSON.parse((await readAll(r, 65536)).toString("utf8")));
+  } catch (e) {
+    if (e instanceof Failure) throw e;
+    protocol();
+  }
+  if (saved.id !== made.attachment_id || saved.size !== data.length) protocol();
+  return { attachment: saved };
+}
 // Never replaces a file. The whole download is verified before any byte is
 // written, so a failed or tampered transfer leaves nothing behind.
-async function saveAttachment(call, attachmentId, output) {
+async function saveAttachment(call, send, attachmentId, output) {
   if (typeof output !== "string" || !output) usage();
   if (fs.existsSync(output))
     fail(64, "output_exists", "Output file already exists.");
-  const parts = [];
-  let first,
-    offset = 0;
-  do {
-    const r = await call("board_attachment_get", { id: attachmentId, offset });
-    const data = Buffer.from(r.data, "base64");
-    first ??= r;
-    if (
-      data.toString("base64") !== r.data ||
-      r.offset !== offset ||
-      r.sha256 !== first.sha256 ||
-      r.attachment.id !== attachmentId ||
-      r.attachment.size !== first.attachment.size ||
-      (r.nextOffset === null
-        ? offset + data.length !== r.attachment.size
-        : !data.length || r.nextOffset !== offset + data.length || r.nextOffset >= r.attachment.size)
-    )
-      protocol();
-    parts.push(data);
-    offset = r.nextOffset;
-  } while (offset !== null);
-  const all = Buffer.concat(parts);
-  if (createHash("sha256").update(all).digest("hex") !== first.sha256) protocol();
+  const made = await call("board_attachment_download_url", { id: attachmentId });
+  if (made.attachment.id !== attachmentId || made.attachment.size > MAX_FILE) protocol();
+  const all = await readAll(await send(made.transfer, "GET"), made.attachment.size);
+  if (
+    all.length !== made.attachment.size ||
+    createHash("sha256").update(all).digest("hex") !== made.sha256
+  )
+    protocol();
   try {
     fs.writeFileSync(output, all, { flag: "wx", mode: 0o600 });
   } catch {
     fail(73, "output_failed", "Output file could not be written.");
   }
-  return { attachment: first.attachment, sha256: first.sha256, output };
+  return { attachment: made.attachment, sha256: made.sha256, output };
 }
 function textOption(o) {
   if ((o.text === undefined) === (o["file-text"] === undefined)) usage();
@@ -486,6 +540,14 @@ const attachment = (v) => {
   const x = obj(v);
   keys(x, ["id", "name", "type", "size"]);
   return { id: str(x.id), name: str(x.name), type: str(x.type), size: int(x.size) };
+};
+const transferRequest = (v) => {
+  const x = obj(v);
+  keys(x, ["method", "url", "headers", "expires_ms"]);
+  keys(obj(x.headers), ["X-Board-Transfer"]);
+  const ticket = str(x.headers["X-Board-Transfer"]);
+  if (!/^[A-Za-z0-9_-]{1,5500}$/.test(ticket)) protocol();
+  return { method: str(x.method), url: str(x.url), headers: { "X-Board-Transfer": ticket }, expires_ms: int(x.expires_ms) };
 };
 const message = (v) => {
   const x = obj(v);
@@ -596,6 +658,8 @@ const SHAPE = {
   ],
   board_attachment_upload: [["channel", "name", "mediaType", "data"], ["channel", "name", "data"], ["attachment"]],
   board_attachment_get: [["id", "offset"], ["id"], ["attachment", "offset", "data", "sha256", "nextOffset"]],
+  board_attachment_upload_url: [["channel", "name", "mediaType", "size", "sha256"], ["channel", "name", "size", "sha256"], ["attachment_id", "transfer"]],
+  board_attachment_download_url: [["id"], ["id"], ["attachment", "sha256", "transfer"]],
   board_message_edit: [["id", "text", "revision"], ["id", "text", "revision"], ["message_id", "changed", "revision", "version"]],
   board_message_delete: [["id", "revision"], ["id", "revision"], ["message_id", "changed", "revision", "version"]],
   board_react: [["id", "emoji"], ["id", "emoji"], ["message_id", "changed", "revision", "version"]],
@@ -682,7 +746,7 @@ function catalog(c) {
       t.annotations?.readOnlyHint !==
       (READ.includes(t.name) ||
         TASK_READ.includes(t.name) ||
-        ["board_tasks_list", "board_search", "board_inbox_list", "board_events_replay", "board_actors_list", "board_attachment_get"].includes(t.name))
+        ["board_tasks_list", "board_search", "board_inbox_list", "board_events_replay", "board_actors_list", "board_attachment_get", "board_attachment_download_url"].includes(t.name))
     )
       protocol();
     for (const [schema, fields, required] of [
@@ -791,6 +855,10 @@ function decode(name, value) {
       return { task: task(x.task), replayed: bool(x.replayed) };
     case "board_attachment_upload":
       return { attachment: attachment(x.attachment) };
+    case "board_attachment_upload_url":
+      return { attachment_id: str(x.attachment_id), transfer: transferRequest(x.transfer) };
+    case "board_attachment_download_url":
+      return { attachment: attachment(x.attachment), sha256: str(x.sha256), transfer: transferRequest(x.transfer) };
     case "board_attachment_get":
       return {
         attachment: attachment(x.attachment),
@@ -1671,6 +1739,8 @@ export async function execute(
     fail(77, "refresh_unknown", "Refresh outcome unknown. Revoke the grant and log in again.");
   if (credential.version === 2 && credential.expires <= Date.now() + 60000)
     credential = await updateSession(o, fetcher, "auto");
+  const send = (request, method, body) =>
+    transfer(credential.server, fetcher, request, method, body);
   const result = await withNetwork(
     credential.server,
     credential.token,
@@ -1806,16 +1876,15 @@ export async function execute(
       if (words[0] === "file" && words.length === 3) {
         if (words[1] === "upload") {
           commandOptions(o, ["channel", "name", "type"]);
-          return call("board_attachment_upload", {
+          return uploadFile(call, send, words[2], {
             channel: channelPath(o.channel),
             name: o.name ?? path.basename(words[2]),
             ...(o.type !== undefined ? { mediaType: id(o.type) } : {}),
-            data: readUpload(words[2]).toString("base64"),
           });
         }
         if (words[1] === "get") {
           commandOptions(o, ["output"]);
-          return saveAttachment(call, id(words[2]), o.output);
+          return saveAttachment(call, send, id(words[2]), o.output);
         }
       }
       if (command === "post") {

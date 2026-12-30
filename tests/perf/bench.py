@@ -193,7 +193,7 @@ def request(port, route, method="GET", body=None, headers=None, timeout=30):
     try:
         conn.request(method, route, body, headers or {})
         response = conn.getresponse()
-        return response.status, response.read(8*1024*1024+1), response.getheaders()
+        return response.status, response.read(64*1024*1024+1), response.getheaders()
     finally:
         conn.close()
 

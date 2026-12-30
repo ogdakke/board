@@ -1,7 +1,8 @@
 namespace board.attachments
 
-// Reconstructed recovery source. Bounded buffered HTTP slice, not streaming.
-pub const MAX_BUFFERED:u64=1048576u64
+// One file is held in memory while it moves. This is the storage contract's
+// ceiling; the operator's upload.max_bytes (default 25 MiB) is the real limit.
+pub const MAX_FILE:u64=67108864u64
 @derive(Copy, Eq, Show)
 pub enum Error {InvalidRequest,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
 @derive(Copy)
@@ -38,19 +39,19 @@ priv fn media_ok(s:str)->bool {
 }
 priv fn view_of(a:board.db.sqlite.Attachment)->AttachmentView fails {Error} {
     let size=a.size ?? fail Error.Corrupt
-    if size<0i64 || size>67108864i64 || !name_ok(a.name) || !media_ok(a.media_type) {fail Error.Corrupt}
+    if size<0i64 || size>MAX_FILE.to_i64() || !name_ok(a.name) || !media_ok(a.media_type) {fail Error.Corrupt}
     AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()}
 }
 priv fn stored(a:board.db.sqlite.Attachment)->Info fails {Error} {
     let size=a.size ?? fail Error.Corrupt
     let hash=a.checksum ?? fail Error.Corrupt
-    if size<0i64 || size>67108864i64 || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.Corrupt}
+    if size<0i64 || size>MAX_FILE.to_i64() || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.Corrupt}
     Info{key:a.object_key.clone(),size:size.to_u64(),sha256:hash.clone()}
 }
 priv fn expected(a:board.db.sqlite.Attachment)->Info fails {Error} {
     let size=a.expected_size ?? fail Error.UnknownCommit
     let hash=a.expected_checksum ?? fail Error.UnknownCommit
-    if size<0i64 || size>MAX_BUFFERED.to_i64() || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.UnknownCommit}
+    if size<0i64 || size>MAX_FILE.to_i64() || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.UnknownCommit}
     Info{key:a.object_key.clone(),size:size.to_u64(),sha256:hash.clone()}
 }
 priv fn key(access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->str needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
@@ -92,7 +93,7 @@ priv fn stat(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool from{cance
 }
 priv fn read_bytes(access:BlobAccess,i:Info,range:Option<ByteRange>,deadline:u64,cancelled:()->bool from{cancelled})->std.bytes.Bytes needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
     let n=if range is .Some(r) {r.length} else {i.size}
-    if n>MAX_BUFFERED {fail Error.TooLarge}
+    if n>MAX_FILE {fail Error.TooLarge}
     let out=std.bytes.Bytes.with_capacity(n)
     match access {
         .Local(s)=>{
@@ -167,10 +168,13 @@ priv fn authorize_upload_channel(scope:board.db.sqlite.Scope,p:Caller,rid:str,pa
     c
 }
 pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    upload_as(p,rid,ws,board.auth.trust.new_token()?,path,name,media,data,access,limit,deadline,cancelled)?
+}
+// The caller picks the ID so one transfer can never create two files.
+priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     if !name_ok(name) || !media_ok(media) || !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
-    if limit==0u64 || data.len>limit || data.len>MAX_BUFFERED {fail Error.TooLarge}
+    if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
-    let id=board.auth.trust.new_token()?
     let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:board.auth.trust.sha256(data)?}
     board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->u8 {
         let ch=authorize_upload_channel(scope,p,rid,path)?

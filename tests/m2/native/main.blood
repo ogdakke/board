@@ -324,8 +324,8 @@ priv layer NativeWorker(c:board.mcp.http.WorkerConfig,s:board.mcp.http.Transport
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody)->http.Outcome {
         let result=try {
             match pg {
-                .Some(cfg)=>{provide {board.db.postgres.Open(cfg)} {board.mcp.http.handle_worker(c,s,meta,req)}},
-                .None=>{provide {sql.sqlite.Open(path,busy_ms:5000u64)} {board.db.sqlite.configure()?;board.mcp.http.handle_worker(c,s,meta,req)}},
+                .Some(cfg)=>{provide {board.db.postgres.Open(cfg),board.attachments.Files.Unavailable} {board.mcp.http.handle_worker(c,s,meta,req)}},
+                .None=>{provide {sql.sqlite.Open(path,busy_ms:5000u64),board.attachments.Files.Unavailable} {board.db.sqlite.configure()?;board.mcp.http.handle_worker(c,s,meta,req)}},
             }
         }
         result.ok()??.Reply(http.Response.status(503u16))

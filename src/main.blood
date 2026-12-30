@@ -64,8 +64,9 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 } else {
                     let signals=std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
                     defer {signals.close() ?? ()}
-                    let mcp_enabled=match config.google {.Some(g)=>g.mcp_enabled,_=>false}
-                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,board.runtime.server.Routes(mcp_enabled)} {
+                    let transfer_key:Option<str>=match config.google {.Some(g) if g.mcp_enabled=>.Some(std.Redacted.expose(g.cursor_key).to_owned()),_=>.None}
+                    let upload_limit=match config.uploads {.Some(u)=>u.max_bytes,_=>0u64}
+                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,board.runtime.server.Routes(transfer_key,upload_limit)} {
                         board.runtime.server.serve(config)?
                     }
                 }

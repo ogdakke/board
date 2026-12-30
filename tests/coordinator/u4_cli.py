@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
 P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
-READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get'}
+READ_TOOLS={'board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url'}
 import socket
 CLIENT='f0-local-fixture'
 VERSION='2026-07-28'
@@ -31,14 +31,14 @@ def main():
  with socket.socket() as listener:
   listener.bind(('127.0.0.1',0))
   REDIRECT=f'http://127.0.0.1:{listener.getsockname()[1]}/callback'
- p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--client-root',type=P,required=True);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--weed',type=P,help='SeaweedFS binary: store files on S3 instead of local disk');p.add_argument('--client-root',type=P,required=True);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
  a.client_root=a.client_root.resolve();a.repo=a.repo.resolve();a.binary=a.binary.resolve();a.venv=a.venv.resolve();a.out=a.out.resolve();a.scratch=a.scratch.resolve()
  os.umask(0o077)
  require(subprocess.check_output(['git','-C',a.repo,'rev-parse','HEAD'],text=True).strip()==a.revision,'source revision mismatch')
  require(not subprocess.check_output(['git','-C',a.repo,'status','--porcelain'],text=True).strip(),'source tree not pristine')
  require(sha(a.binary)==a.sha256,'binary mismatch')
  sys.path.insert(0,str(a.repo/'tests/perf'));import bench
- report={'productSha':a.revision,'binarySha256':a.sha256,'evidenceClass':'local-candidate-diagnostic-not-shared-ci-gate','buildKind':a.build_kind,'harnessSha256':sha(P(__file__).resolve()),'service':'actual joined root serve TCP listener','database':a.backend,'storage':'local','googleFixture':'established signed A2 fixture; only upstream transport synthetic','captureVersion':'u4-native-network-cli-v1','sourceFiles':{f:sha(a.repo/f) for f in ['tests/coordinator/providers.py','tests/perf/bench.py','tests/a2/helper_fixture.py','src/auth/mcp/helper.py','src/auth/mcp/authorization.py','src/auth/google/helper.py','src/runtime/server.blood']},'observations':[],'status':'inconclusive'}
+ report={'productSha':a.revision,'binarySha256':a.sha256,'evidenceClass':'local-candidate-diagnostic-not-shared-ci-gate','buildKind':a.build_kind,'harnessSha256':sha(P(__file__).resolve()),'service':'actual joined root serve TCP listener','database':a.backend,'storage':'s3' if a.weed else 'local','googleFixture':'established signed A2 fixture; only upstream transport synthetic','captureVersion':'u4-native-network-cli-v1','sourceFiles':{f:sha(a.repo/f) for f in ['tests/coordinator/providers.py','tests/perf/bench.py','tests/a2/helper_fixture.py','src/auth/mcp/helper.py','src/auth/mcp/authorization.py','src/auth/google/helper.py','src/runtime/server.blood']},'observations':[],'status':'inconclusive'}
  def save():a.out.write_text(json.dumps(report,indent=2)+ '\n')
  def observe(name,ok,**k):
   row={'sequence':len(report['observations'])+1,'name':name,'passed':bool(ok),**k};report['observations'].append(row);save()
@@ -63,14 +63,20 @@ def main():
      yield {'BOARD_DB_DRIVER':'postgres','BOARD_DB_URL':dsn}
    database=private_pg()
   else:database=contextlib.nullcontext({'BOARD_DB_DRIVER':'sqlite'})
-  with database as db_env, tempfile.TemporaryDirectory(dir=a.scratch,prefix='u4-full-root-') as tmp:
+  storage=contextlib.nullcontext({'BOARD_STORAGE_DRIVER':'local'})
+  if a.weed:
+   sys.path.insert(0,str(a.repo/'tests/coordinator'));import providers as fixtures
+   storage=fixtures.storage(a.weed.resolve(),True)
+  with database as db_env, storage as blob_env, tempfile.TemporaryDirectory(dir=a.scratch,prefix='u4-full-root-') as tmp:
    root=P(tmp);providers=root/'providers';providers.mkdir();binary=root/'plasma';shutil.copyfile(a.binary,binary);binary.chmod(0o700);require(sha(binary)==a.sha256,'copy binary mismatch')
    report['fixtureProvider']=bench.create_fixture_provider(SimpleNamespace(fixture_repo=a.repo,fixture_venv=a.venv,revision=a.revision),providers)
    mcp=providers/'mcp';mcp.mkdir();shutil.copytree(a.venv,mcp/'venv',symlinks=False,ignore=lambda path,names:['lib64'] if P(path)==a.venv and 'lib64' in names else [])
    for name in ('helper.py','authorization.py'):shutil.copyfile(a.repo/'src/auth/mcp'/name,mcp/name)
+   if a.weed:
+    s3=providers/'s3';s3.mkdir();shutil.copytree(mcp/'venv',s3/'venv');shutil.copyfile(a.repo/'src/storage/s3/helper.py',s3/'helper.py')
    port=bench.free_port();browser=bench.Browser(port);resource=browser.origin+'/mcp'
    env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(root),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),
-        'BOARD_DATA_DIR':str(root/'data'),'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single',**db_env,
+        'BOARD_DATA_DIR':str(root/'data'),'BOARD_MODE':'single',**db_env,**blob_env,
         'BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':browser.origin,'BOARD_AUTH_PROVIDER_ROOT':str(providers),
         'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com',
         'BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),
@@ -112,6 +118,39 @@ def main():
      headers={'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
      if auth:headers.update(browser.headers());headers['Origin']=browser.origin
      return request('POST',path,urlencode(data).encode(),headers)
+    # Tickets sealed here with the server's own key, so expiry, swapped
+    # credentials and a key mix-up can be tested without a clock override.
+    def seal(ticket,master,derived=True):
+     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+     key=hashlib.sha256(b'plasma file transfer v1\n'+master.encode()).digest() if derived else base64.urlsafe_b64decode(master+'=')
+     nonce=os.urandom(12);return base64.urlsafe_b64encode(b'\x01'+nonce+AESGCM(key).encrypt(nonce,json.dumps(ticket).encode(),b'board/events/cursor/v1\0')).decode().rstrip('=')
+    def transfers():
+     body=os.urandom(3*1024*1024+1);master=env['BOARD_AUTH_CURSOR_KEY'];now=int(time.time()*1000)
+     def credential(token):return fetch('SELECT credential_id FROM credentials WHERE digest_or_issuer_ref=?',(hashlib.sha256(b'board-mcp:access\0'+token.encode()).hexdigest(),))[0][0]
+     agent=credential(json.loads(oauth_file.read_text())['token'])
+     def ticket(**over):return {'upload':True,'credential':agent,'workspace':ws,'id':secrets.token_urlsafe(32),'channel':'integration','name':'direct.bin','media':'application/octet-stream','size':len(body),'sha256':hashlib.sha256(body).hexdigest(),'expires_ms':now+600000,**over}
+     def put(t,data=body,derived=True,**extra):return request('PUT','/mcp/files',data,{'X-Board-Transfer':t if isinstance(t,str) else seal(t,master,derived),**extra})
+     def get(t,**extra):return request('GET','/mcp/files',None,{'X-Board-Transfer':seal(t,master),**extra})
+     wrong=[]
+     def refused(label,result,want,code=None):
+      got=json.loads(result[1])['error']['code'] if result[0]!=200 else 'accepted'
+      if result[0]!=want or (code and got!=code):wrong.append(f'{label}: {result[0]} {got}')
+     rows=lambda:fetch('SELECT count(*) FROM attachments');start=rows();good=ticket()
+     refused('no ticket',request('PUT','/mcp/files',b'x',{}),401);refused('garbage ticket',put('A'*200,b'x'),401)
+     sealed=seal(good,master);refused('tampered ticket',put(sealed[:-4]+('AAAA' if sealed[-4:]!='AAAA' else 'BBBB'),b'x'),401)
+     refused('ticket sealed with the cursor key',put(good,b'x',derived=False),401)
+     refused('expired ticket',put(ticket(expires_ms=now-1)),401,'transfer_expired');refused('another length',put(good,b'x'),400,'size_mismatch')
+     refused('other bytes of the same length',put(good,body[:-1]+bytes([body[-1]^1])),400);refused('unknown workspace',put(ticket(workspace=secrets.token_urlsafe(32))),404)
+     refused('unknown credential',put(ticket(credential=secrets.token_urlsafe(32))),401);refused('credential without the upload scope',put(ticket(credential=credential(read_token))),401)
+     refused('hidden channel',put(ticket(channel='no-such-channel')),404);refused('unsafe name',put(ticket(name='../x')),400);refused('size above the server limit',put(ticket(size=26214401),b'x'),400)
+     refused('mixed bearer',put(good,Authorization='Bearer '+read_token),403);refused('foreign origin',put(good,Origin='https://evil.example'),403);refused('upload ticket used to read',get(good),401)
+     observe('invalid transfers refused',not wrong,unexpected=list(wrong));observe('refused transfers store nothing',rows()==start)
+     s,b,_=put(good);made=json.loads(b);observe('raw transfer upload',s==200 and made=={'id':good['id'],'name':'direct.bin','type':'application/octet-stream','size':len(body)},status=s)
+     s,b,_=put(good);observe('repeated transfer answers the same single file',s==200 and json.loads(b)==made and fetch('SELECT count(*) FROM attachments WHERE attachment_id=?',(good['id'],))==[(1,)],status=s)
+     down=dict(good,upload=False);s,b,h=get(down);observe('raw transfer download',s==200 and b==body and any(k.lower()=='content-disposition' and v.startswith('attachment') for k,v in h),status=s)
+     s,b,_=get(down,Range='bytes=1048570-1048600');observe('resumable range across the old limit',s==206 and b==body[1048570:1048601],status=s)
+     refused('download ticket used to write',put(down,b'x'),401);refused('staged file of another agent',get(dict(down,credential=credential(read_token))),404);observe('valid file, wrong ticket refused',not wrong,unexpected=list(wrong))
+     fresh=ticket();return lambda:(get(down)[0],put(fresh)[0],rows())
     def issue(scopes,tag,replay=False):
      verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
      q={'response_type':'code','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':' '.join(scopes),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
@@ -142,7 +181,10 @@ def main():
      require(not any(t in ' '.join(argv) or t in str(minimal) for t in private),'raw credential in CLI argv or env')
      op=subprocess.run(argv,cwd=root,env=minimal,capture_output=True,timeout=60)
      require(not any(t.encode() in op.stdout or t.encode() in op.stderr for t in private),'raw credential/proof in CLI output')
-     require(op.returncode==expect,'CLI exit mismatch '+args[0]+': '+str(op.returncode))
+     if op.returncode!=expect:
+      try:code=json.loads(op.stdout)['error']['code']
+      except Exception:code='unreadable'
+      raise Failure('CLI exit mismatch '+' '.join(args[:2])+': '+str(op.returncode)+' '+str(code)[:40])
      try:out=json.loads(op.stdout)
      except Exception:raise Failure('CLI output not one JSON value')
      require(isinstance(out,dict) and (not op.stderr if expect==0 else isinstance(out.get('error'),dict)),'CLI output/diagnostic shape')
@@ -240,23 +282,27 @@ def main():
     observe('delete own message',cli(oauth_file,'delete',note,'--revision','2')['changed'] and cli(read_file,'thread','show',note)['root']['deleted'])
     spare=cli(oauth_file,'task','create','--channel','integration','--id','spare','--text','spare')['task']['id']
     observe('cancel own task',cli(oauth_file,'task','cancel',spare,'--reason','not needed')['task']['state']=='canceled');cli(oauth_file,'task','reopen',spare,expect=1,error='task_finished')
-    evidence=root/'evidence.bin';evidence.write_bytes(os.urandom(600*1024));raw=evidence.read_bytes()
+    reuse=transfers()
+    evidence=root/'evidence.bin';evidence.write_bytes(os.urandom(5*1024*1024+7));raw=evidence.read_bytes()
     up=cli(oauth_file,'file','upload',str(evidence),'--channel','integration','--type','application/pdf')['attachment'];att=up['id']
     observe('upload own evidence',(up['name'],up['type'],up['size'])==('evidence.bin','application/pdf',len(raw)) and fetch('SELECT status FROM attachments WHERE attachment_id=?',(att,))==[('staged',)])
     cli(read_file,'file','upload',str(evidence),'--channel','integration',expect=77,error='forbidden');cli(oauth_file,'file','upload',str(evidence),'--channel','no-such-channel',expect=66,error='not_found')
-    big=root/'big.bin';big.write_bytes(bytes(737281));cli(oauth_file,'file','upload',str(big),'--channel','integration',expect=64,error='too_large')
+    big=root/'big.bin';big.write_bytes(bytes(26214401));before=fetch('SELECT count(*) FROM attachments');cli(oauth_file,'file','upload',str(big),'--channel','integration',expect=64,error='too_large');observe('oversize file leaves no record',fetch('SELECT count(*) FROM attachments')==before)
+    edge=root/'edge.bin';edge.write_bytes(os.urandom(26214400));full=cli(oauth_file,'file','upload',str(edge),'--channel','integration')['attachment'];cli(oauth_file,'file','get',full['id'],'--output',str(root/'edge.out'));observe('file at the exact 25 MiB default limit round trip',(root/'edge.out').read_bytes()==edge.read_bytes())
     cli(write_file,'post','--channel','integration','--text','not my file','--id','u4-steal','--attach',json.dumps([att]),expect=66,error='not_found');cli(write_file,'file','get',att,'--output',str(root/'staged.bin'),expect=66,error='not_found')
     proofargs=('reply','--root',mid,'--parent',mid,'--text','evidence attached','--id','u4-evidence','--attach',json.dumps([att]));linked=cli(oauth_file,*proofargs)
     observe('link evidence and replay',not linked['replayed'] and cli(oauth_file,*proofargs)=={'message_id':linked['message_id'],'replayed':True})
     cli(oauth_file,'post','--channel','integration','--text','again','--id','u4-reuse','--attach',json.dumps([att]),expect=66,error='not_found')
     observe('failed links post nothing',fetch("SELECT count(*) FROM messages WHERE text IN ('not my file','again')")==[(0,)])
     observe('evidence listed on the reply',[m['attachments'] for m in cli(read_file,'thread','show',mid)['replies'] if m['id']==linked['message_id']]==[[up]])
-    saved=root/'saved.bin';got=cli(read_file,'file','get',att,'--output',str(saved));observe('download verified in two parts',saved.read_bytes()==raw and got['sha256']==hashlib.sha256(raw).hexdigest() and saved.stat().st_mode&0o777==0o600)
+    saved=root/'saved.bin';got=cli(read_file,'file','get',att,'--output',str(saved));observe('download verified whole',saved.read_bytes()==raw and got['sha256']==hashlib.sha256(raw).hexdigest() and saved.stat().st_mode&0o777==0o600)
     cli(read_file,'file','get',att,'--output',str(saved),expect=64,error='output_exists')
     cli(oauth_file,'delete',linked['message_id'],'--revision','1');gone=root/'gone.bin';cli(read_file,'file','get',att,'--output',str(gone),expect=66,error='not_found');observe('deleted evidence unreadable',not gone.exists())
     observe('unassign own task' ,cli(oauth_file,'task','unassign',child['id'])['task']['assigned'] is None)
     observe('remove dependency',cli(oauth_file,'task','needs',child['id'],'--needs','[]')['task']['state']=='ready')
+    stored=fetch('SELECT count(*) FROM attachments')
     observe('logout revokes and clears file',cli(oauth_file,'logout')['loggedOut'] and not oauth_file.exists())
+    observe('revoked agent: unexpired download and upload tickets die, nothing stored',reuse()==(401,401,stored))
     task4=cli(task_file,*claimargs)['task'];private.append(json.loads(proof_file.read_text())['token']);observe('native CLI new claim epoch increments',task4['epoch']>task1['epoch'])
     task5=cli(task_file,'task','complete',tid,'--proof-file',str(proof_file),'--result','verified') ['task'];observe('native CLI exact proof complete and cleanup',task5['state']=='completed' and task5['result']=='verified' and not proof_file.exists())
     th=cli(read_file,'thread','show',mid) # reactions above changed its version; compare the state right before the restart

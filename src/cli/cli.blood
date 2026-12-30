@@ -48,11 +48,12 @@ priv fn reply_code(v:std.json.Value)->Option<u8> {
     if c==78i64{return .Some(78u8)}
     .None
 }
-priv fn call(node:str,helper:str,payload:str,login:bool)->std.json.Value needs {std.sys.Process} fails {ClientTransportError} {
+priv fn call(node:str,helper:str,payload:str,verb:str)->std.json.Value needs {std.sys.Process} fails {ClientTransportError} {
     let cmd=std.sys.command(node)
     std.sys.arg(mut cmd,"--no-warnings");std.sys.arg(mut cmd,helper)
-    cmd.env=.Some(Vec.new<str>());cmd.stderr=if login {std.sys.Stream.Inherit} else {std.sys.Stream.Null}
-    std.sys.timeout(mut cmd,if login {230_000_000_000u64} else {70_000_000_000u64})
+    cmd.env=.Some(Vec.new<str>());cmd.stderr=if verb=="login" {std.sys.Stream.Inherit} else {std.sys.Stream.Null}
+    // A file command may use the longest request a server allows, plus its MCP calls.
+    std.sys.timeout(mut cmd,if verb=="login" {230_000_000_000u64} else if verb=="file" {370_000_000_000u64} else {70_000_000_000u64})
     let child=try {std.sys.spawn_stdin(cmd)?} catch {_=>fail ClientTransportError.Unavailable}
     let out=std.bytes.Bytes.new()
     let read_ok:bool=try {child.write_all(payload)?;child.close_stdin();loop {let n=child.read_some(mut out)?;if out.len()>frame_cap {break false};if n==0u64 {break true}}} catch {_=>{child.abort();fail ClientTransportError.Unavailable}}
@@ -89,7 +90,7 @@ pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Process,board.auth.tru
     let b=std.json.object();b.push("version",try {std.json.Value.parse("1")?} catch {_=>return usage(69u8,"Client encoding unavailable.")?})
     let a=std.buf.new<std.json.Value>();for arg in args {a.push(.Str{value:arg.clone()})};b.push("arguments",.List{items:a})
     let payload=std.json.encode(b.finish())
-    let .Some(result)=(try call(node,helper,payload,args[0u64]=="login")).ok() else {return usage(75u8,"Client transport unavailable; verify mutation outcome before retry.")?}
+    let .Some(result)=(try call(node,helper,payload,args[0u64])).ok() else {return usage(75u8,"Client transport unavailable; verify mutation outcome before retry.")?}
     let .Some(code)=reply_code(result) else {return usage(75u8,"Client returned invalid result; verify outcome before retry.")?}
     let .Some(output)=(try result.get("output")).ok() else {return usage(75u8,"Client response missing; verify outcome before retry.")?}
     if !output.is_object() {return usage(75u8,"Client returned invalid output.")?}

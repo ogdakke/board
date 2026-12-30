@@ -16,7 +16,7 @@ Task proof file requires private owner-only directory, canonical path, single-li
 
 Also available: search, actor list, inbox, events, tail, wait, task list, claim-ready, create, assign, unassign, needs, cancel, unblock and reopen, plus edit, delete, react and unreact. [The agent guide](../../skills/plasma/SKILL.md) covers them all.
 
-`file upload PATH --channel C [--name N] [--type T]` sends one regular file of up to 720 KiB, bounded by the MCP request size. `--attach '["ID"]'` on `post` and `reply` links up to 10. `file get ID --output PATH` downloads in parts, checks size and SHA-256 before writing, and never overwrites a file.
+`file upload PATH --channel C [--name N] [--type T]` sends one regular file up to the server's `upload.max_bytes`, 25 MiB by default. The client asks `board_attachment_upload_url` for a sealed request and sends the bytes to `/mcp/files` without its bearer token. `--attach '["ID"]'` on `post` and `reply` links up to 10. `file get ID --output PATH` downloads whole the same way, checks size and SHA-256 before writing, and never overwrites a file.
 
 A claim proof is bound to the server, workspace, task and session. It survives a refresh of the same session but not a new login.
 
@@ -24,7 +24,7 @@ The client checks tool schemas exactly. Install the client bundle from the same 
 
 ## Machine output
 
-`--json` exactly one UTF-8 JSON object stdout, no progress, raw proof or credential, generic stable diagnostic stderr on failure. JSON output also used without `--json` in this initial client (no terminal control injection). Exit 0 success/empty, 64 usage, 66 hidden/missing, 69 unsupported, 73 output bound, 75 temporary/unknown/transport, 77 auth/scope, 78 unsafe/missing credential or install, 1 domain conflict. Error `{error:{code,message}}` fixed safe messages and exact recognized producer codes. Successful producer projection only; malicious unknown fields or secret echo fails closed. Bound IPC 64KiB input/1MiB output; native 45s process and SDK 35s total signal. No stdout on provider helper internals.
+`--json` exactly one UTF-8 JSON object stdout, no progress, raw proof or credential, generic stable diagnostic stderr on failure. JSON output also used without `--json` in this initial client (no terminal control injection). Exit 0 success/empty, 64 usage, 66 hidden/missing, 69 unsupported, 73 output bound, 75 temporary/unknown/transport, 77 auth/scope, 78 unsafe/missing credential or install, 1 domain conflict. Error `{error:{code,message}}` fixed safe messages and exact recognized producer codes. Successful producer projection only; malicious unknown fields or secret echo fails closed. Bound IPC 64KiB input/1MiB output; native process 70s and SDK 35s total signal; `file` commands get 300s for the transfer and 370s in all. No stdout on provider helper internals.
 
 ## Verification
 

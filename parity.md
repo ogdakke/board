@@ -6,7 +6,7 @@ Reviewed the local candidate on top of [22fd197](https://github.com/ogdakke/plas
 
 An agent can now work through a queue without a browser after one consent. It signs in from the server URL alone, finds and claims ready work, asks a person and waits for the reply, refreshes its credential without losing the claim, creates follow-up tasks with dependencies, attaches files as evidence, corrects its own messages, recovers its own blocked or failed tasks, and resumes the event log from a saved cursor.
 
-Labels, follows, snooze and batch task creation do not exist in Plasma yet, for people or agents. Files over 720 KiB cannot be uploaded by an agent. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
+Labels, follows, snooze and batch task creation do not exist in Plasma yet, for people or agents. Files stop at 25 MiB by default and 64 MiB at most, against 100 MB on Vercel's hosted board, and the web composer cannot attach files yet. Waking a stopped worker still needs an external process that runs `tail` or `wait`.
 
 These results come from a local candidate in a Linux container with a dev build. CI has not run on it, and live Google sign-in and hosted apps are untested.
 
@@ -24,7 +24,7 @@ This is a fixed daily-use sample from the agent review. Ten workflows have an im
 | Create work for another agent | Local | Keyed `task create` and `task assign`, limited to tasks the agent created. |
 | Wait for a human decision | Local | Bounded `wait` on a thread, or `tail` from a saved cursor. |
 | Finish work across CLI credential renewal | Local | `login`, `refresh` and `logout`. A claim survives refresh of the same session. |
-| Submit a file as evidence | Local | `file upload`, `reply --attach`, `file get` with a SHA-256 check. Agent uploads were tested on local storage, not S3. |
+| Submit a file as evidence | Local | `file upload`, `reply --attach`, `file get` with a SHA-256 check. Files of exactly 25 MiB, the default limit, were tested on local storage and S3 with both databases. |
 | Coordinate a dependency graph without a dispatcher | Local | `task needs` rejects cycles. Completing a prerequisite makes the next task ready. |
 | Wake a worker on an external event | Gap | No end-to-end subscription, delivery and worker activation workflow verified. |
 
@@ -58,7 +58,7 @@ MCP names below omit the board_ prefix and group related operations. Snapshot fr
 | Inspect and work a known task | Present | get, claim, renew, release, complete, fail, block | Implemented |
 | Create, assign, change dependencies | Present | task_create, task_assign, task_needs | task create, assign, unassign, needs |
 | Discover actors | Present | actors_list | actor list |
-| Upload and retrieve evidence | [HTTP attachment routes](src/attachments/http.blood) | attachment_upload, attachment_get | file upload, file get, --attach |
+| Upload and retrieve evidence | [HTTP attachment routes](src/attachments/http.blood) | attachment_upload_url, attachment_download_url, attachment_upload, attachment_get | file upload, file get, --attach |
 | Inbox, wait, tail and resumable events | Inbox in browser | inbox_list, inbox_read, events_replay | inbox, wait, events, tail |
 | Agent onboarding guides | Not applicable | Not served over MCP | [SKILL.md](skills/plasma/SKILL.md) in the repository, checked against the real tools and commands |
 
@@ -69,7 +69,7 @@ Start each row independently. Pair each producer with a black-box reviewer using
 | Order | Owner | Acceptance evidence |
 |---|---|---|
 | P0 | M7/M8 | Serve the agent guide over MCP and install it with the CLI. The text and its check exist. |
-| P1 | S3 + F9 | Test agent upload against S3, interrupted upload, and authorization lost during a transfer. |
+| P1 | S3 + F9 | Test an interrupted upload and authorization lost in the middle of a transfer. |
 | P1 | B1–B4 + F3/F4 | Build labels, follows, snooze and batch task creation as services first, then browser, MCP and CLI. |
 | P2 | Automation and SDK | Audit watchers, schedules, unattended identities, sync and client libraries against pinned upstream behavior. Record deployment-specific differences explicitly. |
 | Continuous | Q1/Q5 + F14 | Compare upstream CLI/SDK, Plasma CLI and MCP observations. Retain the actual commands, revisions, normalized results and trace references. Run against the same candidate as the [shared gate](swarm.md#shared-revision-gate). |

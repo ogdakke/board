@@ -1,4 +1,6 @@
 namespace board
+// Small enough for the fixture to reach; the real server uses upload.max_bytes.
+priv const UPLOAD_LIMIT:u64=8388608u64
 @derive(std.Json)
 priv struct PgInput {host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,statement_ms:u32,lock_ms:u32,transaction_ms:u32}
 @derive(std.Json)
@@ -11,14 +13,14 @@ priv layer Probe(c:board.api.board.Config,access:board.attachments.BlobAccess):h
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.board.routes(mut b)?
-        board.attachments.http.routes(mut b)?
+        board.attachments.http.routes(mut b,UPLOAD_LIMIT)?
         b.add_with_plan(.Post,"/fixture/reconcile/{workspace}/{id}",24999u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     }
     fn handle(mut req:http.Request)->http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
         if req.route_id>=22001u32 && req.route_id<=22026u32 {return board.api.board.handle(c,req)}
         if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
-            return board.attachments.http.handle(c.admin,access,req,board.attachments.MAX_BUFFERED,0u64,{=>false})
+            return board.attachments.http.handle(.Browser(c.admin.clone()),access,req,UPLOAD_LIMIT,0u64,{=>false})
         }
         if req.route_id==24999u32 {
             return try {
@@ -45,7 +47,7 @@ priv fn request(input:Input,conf:board.api.admin.Config,access:board.attachments
             let target=input.target ?? "/"
             raw.push_str("POST ${target} HTTP/1.1\r\nHost: board.example.invalid\r\n")
             raw.push_str(input.headers ?? "");raw.push_str("Content-Length: ${data.len()}\r\n\r\n");raw.push_bytes(data.view_of())
-            let response=http.call_raw(raw.view_of(),http.Config{})
+            let response=http.call_raw(raw.view_of(),http.Config{max_body:UPLOAD_LIMIT})
             let headers="";for (name,value) in response.headers {headers.push("${name}: ${value}\r\n")}
             return Output{status:response.status,headers,body:(try response.body_text()).ok() ?? "",binary:.None}
         }
@@ -79,7 +81,7 @@ priv fn dispatch(input:Input,conf:board.api.admin.Config,blob_path:str)->Output 
 pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error,board.auth.accounts.Error,board.storage.local.Error,board.storage.s3.Error,board.db.migrate.Error} {
     provide {std.sys.Host,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,board.db.migrate.Native,Initial} {
         let args=std.os.args();if args.len()!=4u64 {return 64u8}
-        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(4194304u64)?.view_of())?
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(16777216u64)?.view_of())?
         let conf=board.api.admin.Config{google:input.config.clone(),installation:board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","channelMessages","post","message","delete","upload","attachment"]}
         let out:Output=match input.pg.clone() {
             .Some(pg)=>{

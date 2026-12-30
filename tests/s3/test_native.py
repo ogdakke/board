@@ -84,8 +84,10 @@ class Lifecycle(h1.H1):
         for h in [base+"X-Board-Filename: file\r\n",base+good+"X-Board-Channel: other\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: ..%2Fbad\r\n",base+good+"Content-Encoding: gzip\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: evil%0D%0Aheader\r\n"]:
             self.assertEqual(raw(h)["status"],400)
         self.assertEqual(raw(base+good+"Authorization: Bearer synthetic\r\n")["status"],403)
-        self.assertEqual(raw(base+good,b"x"*1048577)["status"],413)
+        self.assertEqual(raw(base+good,b"x"*8388609)["status"],413)
         self.assertEqual(self.sql("SELECT count(*) FROM attachments"),[(0,)])
+        big=bytes(range(255,-1,-1))*20481;a=self.upload(big,name="big.bin",type="application/octet-stream");self.assertEqual(self.download(a["id"])[0],big)
+        self.assertEqual(self.download(a["id"],"bytes=1048570-1048600")[0],big[1048570:1048601])
         a=self.upload(b"",name="empty.bin",type="application/octet-stream");self.assertEqual(self.download(a["id"])[0],b"")
         self.assertEqual(self.raw(self.endpoint(a["id"]),extra="Range: bytes=0-1\r\n")["status"],416)
     def test_s3_real_second_tenant(self):

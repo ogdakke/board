@@ -68,8 +68,23 @@ Later additions, each with its own scope and the same per-call recheck:
 - attachment upload and get. Tools reach storage only through
   board.attachments.Files. A process without it (stdio) does not list them.
   The browser and delegated paths share one implementation, including the
-  permission recheck after storage I/O. The /mcp body limit is 1 MiB, the same
-  as a browser upload, so one encoded file fits.
+  permission recheck after storage I/O. The /mcp body limit is 1 MiB, so
+  board_attachment_upload takes at most 720 KiB.
+- attachment upload_url and download_url, for files up to upload.max_bytes.
+  They return a request for `/mcp/files` with a sealed ticket in
+  `X-Board-Transfer`. The ticket names one credential, workspace, file,
+  direction, size and SHA-256, and lasts 15 minutes. It uses a key derived from
+  the cursor key, so neither can stand in for the other. Upload tickets are
+  checked before the body is read. Every use then rechecks the live credential,
+  grant, scope and channel, so revoking the agent also stops its tickets. The
+  attachment ID is fixed in the ticket, so a repeated upload returns the same
+  file. The bearer token is never sent to this route.
+
+One file is held in memory while it moves, and one transfer uses storage at a
+time. Readiness does not wait for it. A transfer must finish inside
+server.request_timeout_seconds, 30 by default. That needs about 7 Mbit/s for
+25 MiB. Raise it for slower links, and allow the same size and time in any
+reverse proxy.
 
 Not implemented: labels, follows, snooze, batch create, streams, MCP resources
 and MCP-served skills.

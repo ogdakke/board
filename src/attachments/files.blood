@@ -51,9 +51,11 @@ pub service Files default Files.Unavailable {
     fn available()->bool;
     fn upload(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8])->AttachmentView fails {Error};
     fn chunk(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64)->Download fails {Error};
+    fn transfer(v:board.auth.agents.VerifiedAccess,rid:str,what:Mint)->Transfer fails {Error};
 }
 pub layer Files.Unavailable:Files {
     fn available()->bool {false}
     fn upload(_v:board.auth.agents.VerifiedAccess,_rid:str,_path:str,_name:str,_media:str,_data:[u8])->AttachmentView fails {Error} {fail Error.Unavailable}
     fn chunk(_v:board.auth.agents.VerifiedAccess,_rid:str,_id:str,_offset:u64)->Download fails {Error} {fail Error.Unavailable}
+    fn transfer(_v:board.auth.agents.VerifiedAccess,_rid:str,_what:Mint)->Transfer fails {Error} {fail Error.Unavailable}
 }

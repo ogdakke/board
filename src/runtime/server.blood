@@ -42,7 +42,7 @@ priv fn mcp_config(admin:board.api.admin.Config,s:board.runtime.config.ServerCon
     if !metadata.is_object() || issuer.as_str()!=.Some(s.public_url.clone()) {fail board.auth.mcp.Error.AuthUnavailable}
     let key=std.Redacted.expose(g.cursor_key).to_owned()
     let auth=board.api.mcp_auth.Config {admin:admin.clone(),installation,oauth,review_key:key.clone()}
-    // Same bound as a browser upload; holds one encoded file for board_attachment_upload.
+    // Holds one encoded file for board_attachment_upload. Larger files use a transfer.
     let body=if s.max_request_bytes<1048576u64 {s.max_request_bytes} else {1048576u64}
     let transport=board.mcp.http.Config.new(board.mcp.http.Settings {public_origin:s.public_url.clone(),allow_loopback_http:admin.google.local_development,request_ms:s.request_timeout_seconds*1000u64,max_body_bytes:body})?
     .Some(board.mcp.http.WorkerConfig.new(board.mcp.http.WorkerConfig {transport,auth,cursor_key:key})?)
@@ -86,19 +86,25 @@ priv fn valid_host(req:http.Request,expected:str) -> bool {
     count==1u64
 }
 
-pub layer Routes(mcp_enabled:bool): http.Exchange {
+// `transfer_key` is present only when MCP is enabled.
+pub layer Routes(transfer_key:Option<str>,upload_limit:u64): http.Exchange needs {board.auth.trust.Native} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         board.api.admin.routes(mut b)?
         board.api.board.routes(mut b)?
         board.runtime.web.routes(mut b)?
-        board.attachments.http.routes(mut b)?
-        if mcp_enabled {
+        board.attachments.http.routes(mut b,upload_limit)?
+        if transfer_key.is_some() {
+            board.attachments.http.transfer_routes(mut b,upload_limit)?
             board.api.mcp_auth.routes(mut b)?
             b.add_with_plan(.Post,"/mcp",board.mcp.http.POST_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(1048576u64)})?
             b.add_with_plan(.Options,"/mcp",board.mcp.http.OPTIONS_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
             b.add_with_plan(.Get,"/mcp",board.mcp.http.BAD_METHOD_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
             b.add_with_plan(.Delete,"/mcp",board.mcp.http.BAD_METHOD_ROUTE+1u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
         }
+    }
+    fn check_head(_meta:http.RequestMeta,req:http.Request) -> http.ExchangeHeadVerdict {
+        if board.attachments.http.head(transfer_key,req) is .Some(res) {return .Reply(res.clone())}
+        .Proceed
     }
     fn handle(_meta:http.RequestMeta, mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if http.unmatched_response(req) is .Some(res) {return .Reply(move res)}
@@ -133,8 +139,9 @@ priv linear enum BlobOwner {
     Local(board.storage.local.Store),
     Remote {store:board.storage.s3.Store,probe:str},
 }
-// Shared mutex-owned store, safe portable handle, scoped borrow only.
-// Serialize initial bounded attachment paths; other workers stay concurrent.
+// Shared mutex-owned store, safe portable handle, scoped borrow only. One
+// transfer runs at a time; other workers stay concurrent and readiness never
+// waits behind a slow one.
 priv struct SharedBlob {inner:std.sync.Shared<std.sync.Mutex<BlobOwner>>}
 priv fn SharedBlob.new(move owner:BlobOwner)->SharedBlob {SharedBlob {inner:std.sync.Shared.new_mutex(move owner)}}
 priv fn SharedBlob.close(move store:SharedBlob) needs {board.storage.local.Native} {
@@ -145,20 +152,18 @@ priv enum BlobAccess {
     Local(board.storage.local.StoreAccess),
     Remote {store:board.storage.s3.StoreAccess,probe:str},
 }
-// Holds the blob mutex only while a file tool runs, never for other MCP calls.
-priv layer WorkerFiles(blob:SharedBlob,limit:u64,deadline:u64,meta:http.RequestMeta):board.attachments.Files needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+priv layer WorkerFiles(blob:SharedBlob,limit:u64,deadline:u64,meta:http.RequestMeta,key:str,origin:str):board.attachments.Files needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
     fn available()->bool {true}
     fn upload(v:board.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8])->board.attachments.AttachmentView fails {board.attachments.Error} {
-        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.AttachmentView,board.attachments.Error> {
-            try {board.attachments.upload_tool(v,rid,path,name,media,data,attachment_access(owner),limit,deadline,{=>meta.cancelled})?}
-        })
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.AttachmentView,board.attachments.Error> {try {board.attachments.upload_tool(v,rid,path,name,media,data,attachment_access(owner),limit,deadline,{=>meta.cancelled})?}})
         match move r {.Ok(x)=>move x,.Err(e)=>fail e}
     }
     fn chunk(v:board.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64)->board.attachments.Download fails {board.attachments.Error} {
-        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.Download,board.attachments.Error> {
-            try {board.attachments.chunk_tool(v,rid,id,offset,attachment_access(owner),deadline,{=>meta.cancelled})?}
-        })
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->Result<board.attachments.Download,board.attachments.Error> {try {board.attachments.chunk_tool(v,rid,id,offset,attachment_access(owner),deadline,{=>meta.cancelled})?}})
         match move r {.Ok(x)=>move x,.Err(e)=>fail e}
+    }
+    fn transfer(v:board.auth.agents.VerifiedAccess,rid:str,what:board.attachments.Mint)->board.attachments.Transfer fails {board.attachments.Error} {
+        board.attachments.mint(v,rid,what,limit,key,origin)?
     }
 }
 priv fn attachment_access(owner:view BlobOwner)->board.attachments.BlobAccess from {owner} {
@@ -172,17 +177,20 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
         let now=std.sys.Clock.now()
         let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
         if meta.cancelled || now>=deadline {return .Reply(http.Response.status(408u16))}
-        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {
-            let access=match blob_access(owner) {.Local(local)=>board.attachments.BlobAccess.Local(local),.Remote {store,probe:_}=>board.attachments.BlobAccess.Remote(store)}
-            .Reply(board.attachments.http.handle(config.admin,access,req,upload_limit,deadline,{=>meta.cancelled}))
-        })
+        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {.Reply(board.attachments.http.handle(.Browser(config.admin.clone()),attachment_access(owner),req,upload_limit,deadline,{=>meta.cancelled}))})
     }
     if mcp is .Some(mc) {
         if board.api.mcp_auth.owns(req.route_id) {return .Reply(board.api.mcp_auth.handle(mc.auth,req))}
+        if req.route_id==board.attachments.http.TRANSFER_PUT || req.route_id==board.attachments.http.TRANSFER_GET {
+            let now=std.sys.Clock.now()
+            let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
+            if meta.cancelled || now>=deadline {return .Reply(http.Response.status(408u16))}
+            return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {.Reply(board.attachments.http.handle(.Ticket{auth:mc.auth.clone(),master:mc.cursor_key.clone()},attachment_access(owner),req,upload_limit,deadline,{=>meta.cancelled}))})
+        }
         if req.route_id>=board.mcp.http.POST_ROUTE && req.route_id<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {
             let now=std.sys.Clock.now()
             let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
-            return provide {WorkerFiles(blob,upload_limit,deadline,meta)} {board.mcp.http.handle_worker(mc,state,meta,req)}
+            return provide {WorkerFiles(blob,upload_limit,deadline,meta,mc.cursor_key,mc.auth.oauth.origin)} {board.mcp.http.handle_worker(mc,state,meta,req)}
         }
     }
     .Reply(http.Response.status(404u16))
@@ -312,14 +320,17 @@ priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.pos
     }
     ok.ok() ?? false
 }
-priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:BlobAccess)->bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
+// No store means a live transfer holds it. That transfer has its own deadline,
+// so storage is checked on the next free round instead of failing readiness now.
+priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<BlobAccess>)->bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
     if !check_database(db) {return false}
     let until=std.sys.Clock.now()+3_000_000_000u64
     let blob_ok=match store {
-        .Local(local)=>(try board.storage.local.check_ready(local,until,{=>false})).is_ok(),
-        .Remote {store,probe}=>match try board.storage.s3.stat(store,probe,until,{=>false}) {
+        .Some(.Local(local))=>(try board.storage.local.check_ready(local,until,{=>false})).is_ok(),
+        .Some(.Remote {store,probe})=>match try board.storage.s3.stat(store,probe,until,{=>false}) {
             .Err(board.storage.s3.Error.NotFound)=>true,_=>false,
         },
+        .None=>true,
     }
     if !blob_ok {return false}
     let auth_ok=(try board.auth.google.readiness(config.installation,config.google)).ok() ?? false
@@ -327,7 +338,8 @@ priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:BlobAccess)
 }
 priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
     while c.snapshot().phase==.Starting || c.snapshot().phase==.Serving {
-        c.report(std.sync.Shared.with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(config,db,blob_access(owner))}))
+        let seen=std.sync.Shared.try_with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(config,db,.Some(blob_access(owner)))})
+        c.report(seen ?? check_dependencies(config,db,.None))
         let ticks=0u64
         while ticks<100u64 && (c.snapshot().phase==.Starting || c.snapshot().phase==.Serving) {
             if db is .Pg {config:_,flag} {if flag.get()!=1u64 {c.report(false)}}
@@ -364,15 +376,19 @@ priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api
     errdefer drop_db(move db)
     errdefer {let _=close_db(move db_owner)}
     if !board.runtime.web.ready(config.web_root,api.admin.google.local_development) {fail board.storage.local.Error.Unavailable}
+    let uploads=config.uploads ?? fail board.storage.local.Error.Unsupported
     let store=SharedBlob.new(open_blob(config,api.admin.google.local_development)?)
     errdefer SharedBlob.close(move store)
     if !check_database(db) {let _=(try std.sys.Stdio.write_err_bytes("serve: DATABASE_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
-    if !std.sync.Shared.with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(api.admin,db,blob_access(owner))}) {let _=(try std.sys.Stdio.write_err_bytes("serve: PROVIDER_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
-    let pool=http.WorkerPool.new(http.WorkerConfig {workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)}})?
+    if !std.sync.Shared.with_mutex(store.inner,|mut owner:BlobOwner|->bool {check_dependencies(api.admin,db,.Some(blob_access(owner)))}) {let _=(try std.sys.Stdio.write_err_bytes("serve: PROVIDER_NOT_READY\n")).ok();fail board.storage.local.Error.Unavailable}
+    // A whole file plus its response head must fit in one worker reply.
+    let least=http.DEFAULT_WORKER_MAX_RESPONSE_BYTES
+    let reply=if uploads.max_bytes+65536u64>least {uploads.max_bytes+65536u64} else {least}
+    let pool=http.WorkerPool.new(http.WorkerConfig {max_response_bytes:reply,workers:limits.max_operations,offload:http.OffloadOptions {max_in_flight:limits.max_operations,retry_after_secs:.Some(1u64)}})?
     defer pool.release()
     let state=board.mcp.http.TransportState.new()
     defer board.mcp.http.TransportState.release(move state)
-    let upload_limit=(config.uploads ?? fail board.storage.local.Error.Unsupported).max_bytes
+    let upload_limit=uploads.max_bytes
     let (server,handle)=http.BoundServer.bind(limits.native()?)?
     defer handle.release()
     c.report(true)

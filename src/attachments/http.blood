@@ -2,9 +2,15 @@ namespace board.attachments.http
 
 pub const FIRST:u32=24001u32
 pub const LAST:u32=24002u32
-pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
-    b.add_with_plan(.Post,"/workspaces/{workspace}/attachments",FIRST,http.BodyPlan.Worker{max_bytes:.Some(1048576u64)})?
+pub const TRANSFER_PUT:u32=24003u32
+pub const TRANSFER_GET:u32=24004u32
+pub fn routes(mut b:http.RouterBuilder,limit:u64) fails {http.RouteConflict} {
+    b.add_with_plan(.Post,"/workspaces/{workspace}/attachments",FIRST,http.BodyPlan.Worker{max_bytes:.Some(limit)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/attachments/{id}",LAST,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+}
+pub fn transfer_routes(mut b:http.RouterBuilder,limit:u64) fails {http.RouteConflict} {
+    b.add_with_plan(.Put,board.attachments.TRANSFER_PATH,TRANSFER_PUT,http.BodyPlan.Worker{max_bytes:.Some(limit)})?
+    b.add_with_plan(.Get,board.attachments.TRANSFER_PATH,TRANSFER_GET,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
 }
 priv const PRIVATE:str="Cache-Control: private, no-store\r\nVary: Origin, Cookie\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox; default-src 'none'\r\n"
 priv enum Header {Missing,Invalid,Value{value:str}}
@@ -89,15 +95,15 @@ priv fn inner(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:h
         let path=decode(raw,512u64)?
         let name=if optional(req,"x-board-filename")? is .Some(s) {decode(s,255u64)?} else {"download"}
         let media=optional(req,"content-type")? ?? "application/octet-stream"
-        let cap=if limit<board.attachments.MAX_BUFFERED {limit} else {board.attachments.MAX_BUFFERED}
-        if req.body_bytes().len>cap {fail board.attachments.Error.TooLarge}
-        let a=board.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,cap,deadline,cancelled)?
+        if req.body_bytes().len>limit {fail board.attachments.Error.TooLarge}
+        let a=board.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
         return http.Response{status:200u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(std.json.encode(a))}
     }
     if req.body_bytes().len>0u64 || !(header(req,"x-board-channel") is .Missing) || !(header(req,"x-board-filename") is .Missing) {fail board.attachments.Error.InvalidRequest}
-    let id=param(req,1u64)?
+    send(.Human(p),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
+}
+priv fn send(who:board.attachments.Caller,rid:str,ws:str,id:str,access:board.attachments.BlobAccess,req:http.Request,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {board.attachments.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     let range=parse_range(optional(req,"range")?)?
-    let who:board.attachments.Caller=.Human(p)
     let result=try {board.attachments.download(who,rid,ws,id,range,access,deadline,cancelled)?} catch {
         board.attachments.Error.InvalidRange=>{
             let meta=board.attachments.metadata(who,rid,ws,id)?
@@ -113,14 +119,53 @@ priv fn inner(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:h
     } else {200u16}
     http.Response{status,content_type:"application/octet-stream",headers,body:http.Body.Bytes(std.bytes.Bytes.into_vec(move result.data))}
 }
-pub fn handle(c:board.api.admin.Config,access:board.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
-    try {inner(c,access,req,limit,deadline,cancelled)?} catch {
+// Runs before the body is read, so an unsigned request never buffers a file.
+pub fn head(master:Option<str>,req:http.Request)->Option<http.Response> needs {board.auth.trust.Native} {
+    if req.route_id==FIRST {return if header(req,"cookie") is .Missing {.Some(error(401u16,"unauthorized"))} else {.None}}
+    if req.route_id!=TRANSFER_PUT {return .None}
+    let .Some(key)=master else {return .Some(error(404u16,"attachment_not_found"))}
+    let .Value{value:raw}=header(req,"x-board-transfer") else {return .Some(error(401u16,"unauthorized"))}
+    let .Some(t)=board.attachments.open_ticket(key,raw,.Upload) else {return .Some(error(401u16,"unauthorized"))}
+    // The ticket already says how large the file is; anything else is refused.
+    let .Value{value:length}=header(req,"content-length") else {return .Some(error(411u16,"length_required"))}
+    if (try std.num.parse_u64(length)).ok()!=.Some(t.size) {return .Some(error(400u16,"size_mismatch"))}
+    .None
+}
+priv fn moved(c:board.api.mcp_auth.Config,master:str,access:board.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {board.attachments.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    origin(c.admin,req)?
+    let put=req.route_id==TRANSFER_PUT
+    let raw=optional(req,"x-board-transfer")? ?? return error(401u16,"unauthorized")
+    let .Some(t)=board.attachments.open_ticket(master,raw,if put {.Upload} else {.Download}) else {return error(401u16,"unauthorized")}
+    if !board.attachments.transfer_live(t)? {return error(401u16,"transfer_expired")}
+    let rid=board.auth.trust.new_token()?
+    let access_proof=match board.api.mcp_auth.transfer_proof(c,t.credential,t.workspace,if put {"attachment:write"} else {"board:read"},rid) {
+        .Valid{proof}=>proof,.Invalid=>return error(401u16,"unauthorized"),.Unavailable=>return error(503u16,"unavailable"),
+    }
+    let who:board.attachments.Caller=.Agent(access_proof)
+    if put {
+        if !(header(req,"range") is .Missing) {fail board.attachments.Error.InvalidRequest}
+        if t.size>limit {fail board.attachments.Error.TooLarge}
+        let a=board.attachments.receive(who,rid,t,req.body_bytes(),access,limit,deadline,cancelled)?
+        return http.Response{status:200u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(std.json.encode(a))}
+    }
+    if req.body_bytes().len>0u64 {fail board.attachments.Error.InvalidRequest}
+    send(who,rid,t.workspace,t.id,access,req,deadline,cancelled)?
+}
+// Who is asking: a browser session, or a ticket sealed for one agent and file.
+pub enum Via {Browser(board.api.admin.Config),Ticket{auth:board.api.mcp_auth.Config,master:str}}
+pub fn handle(via:Via,access:board.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+    try {
+        match via {
+            .Browser(c)=>inner(c,access,req,limit,deadline,cancelled)?,
+            .Ticket{auth,master}=>moved(auth,master,access,req,limit,deadline,cancelled)?,
+        }
+    } catch {
         board.attachments.Error.InvalidRequest | board.auth.accounts.Error.InvalidInput | board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput=>error(400u16,"invalid_request"),
-        board.attachments.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>error(404u16,"attachment_not_found"),
-        board.attachments.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.auth.accounts.Error.Forbidden=>error(403u16,"forbidden"),
-        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>error(401u16,"unauthorized"),
+        board.attachments.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>error(404u16,"attachment_not_found"),
+        board.attachments.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.agents.Error.Forbidden=>error(403u16,"forbidden"),
+        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential=>error(401u16,"unauthorized"),
         board.attachments.Error.TooLarge=>error(413u16,"too_large"),
         board.attachments.Error.UnknownCommit | board.db.sqlite.Error.CommitUnknown=>error(503u16,"unknown_commit"),
-        board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.attachments.Error.InvalidRange | board.attachments.Error.Corrupt | board.attachments.Error.Unavailable | board.attachments.Error.Cancelled | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>error(503u16,"unavailable"),
+        board.auth.agents.Error.InvalidInput | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.attachments.Error.InvalidRange | board.attachments.Error.Corrupt | board.attachments.Error.Unavailable | board.attachments.Error.Cancelled | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>error(503u16,"unavailable"),
     }
 }

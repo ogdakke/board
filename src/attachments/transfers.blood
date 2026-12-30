@@ -1,0 +1,97 @@
+namespace board.attachments
+
+// A transfer moves one exact file over plain HTTP, outside the 1 MiB MCP
+// message bound. A tool mints it, so an agent never needs its own bearer token.
+// The ticket is sealed with a key used for nothing else, and names one
+// credential, file and direction. Every use rechecks that credential's live
+// grant, so revoking the agent also kills its open transfers.
+pub const TRANSFER_PATH:str="/mcp/files"
+pub const TRANSFER_MS:i64=900000i64
+@derive(Copy,Eq,Show)
+pub enum Direction {Upload,Download}
+pub struct NewFile {pub channel:str,pub name:str,pub media:str,pub size:u64,pub sha256:str}
+pub enum Mint {Upload(NewFile),Download(str)}
+@derive(std.Json)
+pub struct TransferHeaders {@std.Json(rename:"X-Board-Transfer") pub ticket:str}
+@derive(std.Json)
+pub struct TransferRequest {pub method:str,pub url:str,pub headers:TransferHeaders,pub expires_ms:i64}
+pub struct Transfer {pub id:str,pub attachment:Option<AttachmentView>,pub sha256:str,pub request:TransferRequest}
+@derive(std.Json)
+pub struct Ticket {pub upload:bool,pub credential:str,pub workspace:str,pub id:str,pub channel:str,pub name:str,pub media:str,pub size:u64,pub sha256:str,pub expires_ms:i64}
+
+// Same operator secret as cursors, separate derived key: a cursor can never be
+// opened as a ticket, nor a ticket as a cursor.
+priv fn transfer_key(master:str)->str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let raw=[0u8;32]
+    let hex=board.auth.trust.sha256("plasma file transfer v1\n${master}")?
+    let n=try {std.enc.hex_decode(hex,mut raw)?} catch {_=>fail board.auth.trust.Error.Unavailable}
+    if n!=32u64 {fail board.auth.trust.Error.Unavailable}
+    std.enc.base64_str(raw,.UrlNoPad)
+}
+priv fn seal(master:str,origin:str,t:Ticket)->TransferRequest needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+    let ticket=board.auth.trust.seal_cursor(transfer_key(master)?,std.json.encode(t))?
+    TransferRequest{method:if t.upload {"PUT"} else {"GET"},url:"${origin}${TRANSFER_PATH}",headers:TransferHeaders{ticket},expires_ms:t.expires_ms}
+}
+// Proves only that this server minted the ticket. Expiry and the live grant
+// are checked against the database when it is used.
+pub fn open_ticket(master:str,raw:str,direction:Direction)->Option<Ticket> needs {board.auth.trust.Native} {
+    let t:Option<Ticket>=try {
+        let bytes=board.auth.trust.open_cursor(transfer_key(master)?,raw)?
+        try {std.json.decode_bytes<Ticket>(bytes.view_of())?} catch {_=>fail board.auth.trust.Error.InvalidInput}
+    }
+    let .Some(x)=t else {return .None}
+    if x.upload!=(direction==.Upload) {return .None}
+    .Some(x)
+}
+priv fn credential(v:board.auth.agents.VerifiedAccess)->str fails {Error} {
+    let ids=board.auth.agents.auth_locks(v).credential_ids
+    if ids.len()!=1u64 {fail Error.Forbidden}
+    ids[0].clone()
+}
+pub fn mint(v:board.auth.agents.VerifiedAccess,rid:str,what:Mint,limit:u64,master:str,origin:str)->Transfer needs {sql.Db,board.auth.trust.Native} fails {Error} {
+    let who:Caller=.Agent(v.clone())
+    let ws=board.auth.agents.verified_workspace(v)
+    try {
+        match what {
+            .Upload(file)=>{
+                if !name_ok(file.name) || !media_ok(file.media) || !board.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
+                if file.size>limit || file.size>MAX_FILE {fail Error.TooLarge}
+                let now=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->i64 {let _=authorize_upload_channel(scope,who,rid,file.channel)?;board.db.sqlite.clock_ms(scope)})?
+                let id=board.auth.trust.new_token()?
+                let request=seal(master,origin,Ticket{upload:true,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:file.channel.clone(),name:file.name.clone(),media:file.media.clone(),size:file.size,sha256:file.sha256.clone(),expires_ms:now+TRANSFER_MS})?
+                Transfer{id,attachment:.None,sha256:file.sha256.clone(),request}
+            },
+            .Download(id)=>{
+                let row=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Granted {
+                    let a=readable(scope,who,rid,id)?
+                    Granted{shown:view_of(a)?,info:stored(a)?,now:board.db.sqlite.clock_ms(scope)}
+                })?
+                let request=seal(master,origin,Ticket{upload:false,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:"",name:row.shown.name.clone(),media:row.shown.media_type.clone(),size:row.info.size,sha256:row.info.sha256.clone(),expires_ms:row.now+TRANSFER_MS})?
+                Transfer{id:id.clone(),attachment:.Some(row.shown.clone()),sha256:row.info.sha256.clone(),request}
+            },
+        }
+    } catch {
+        board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput | board.auth.agents.Error.InvalidInput | board.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
+        board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>fail Error.NotFound,
+        board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.Forbidden | board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>fail Error.Forbidden,
+        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>fail Error.Unavailable,
+        _=>?,
+    }
+}
+priv struct Granted {shown:AttachmentView,info:Info,now:i64}
+pub fn transfer_live(t:Ticket)->bool needs {sql.Db} fails {board.db.sqlite.Error,sql.Error} {
+    board.db.sqlite.read(t.workspace,|scope:board.db.sqlite.Scope|->bool {t.expires_ms>board.db.sqlite.clock_ms(scope)})?
+}
+// Repeating a finished upload answers the same attachment, so a lost response
+// is safe to retry. A crash between storage and database settles here too.
+pub fn receive(p:Caller,rid:str,t:Ticket,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    if data.len!=t.size || board.auth.trust.sha256(data)?!=t.sha256 {fail Error.InvalidRequest}
+    let status=board.db.sqlite.read(t.workspace,|scope:board.db.sqlite.Scope|->str {
+        let .Some(a)=board.db.sqlite.attachment(scope,t.id)? else {return ""}
+        if a.owner_actor_id!=actor_id(p) {fail Error.NotFound}
+        a.status.clone()
+    })?
+    if status=="" {return upload_as(p,rid,t.workspace,t.id,t.channel,t.name,t.media,data,access,limit,deadline,cancelled)?}
+    if status=="pending" {return reconcile(p,rid,t.workspace,t.id,access,deadline,cancelled)?}
+    metadata(p,rid,t.workspace,t.id)?
+}

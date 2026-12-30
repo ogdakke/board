@@ -49,3 +49,13 @@ pub fn invocation_proof(c:Config,p:board.mcp.http.Verified,method:board.mcp.prot
     if projection.access.principal_key!=p.access.principal_key||projection.access.allowed_methods.len()!=1u64 {return .None}
     .Some(s)
 }
+// A sealed file transfer names the credential that minted it. Its live grant,
+// client, workspace and scope are read again here on every use.
+pub enum TransferProof {Valid{proof:board.auth.agents.VerifiedAccess},Invalid,Unavailable}
+pub fn transfer_proof(c:Config,credential:str,workspace:str,scope:str,rid:str)->TransferProof needs {sql.Db} {
+    if !safe_config(c) {return .Unavailable}
+    let s=try {board.auth.mcp.transport_reference(c.oauth,credential,rid)?} catch {board.auth.mcp.Error.InvalidInput=>return .Invalid,
+        board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .Unavailable}
+    if s.workspace_id!=workspace || !has_scope(s.scopes,"board:read") || !has_scope(s.scopes,scope) {return .Invalid}
+    .Valid{proof:s.proof}
+}
