@@ -289,10 +289,15 @@ priv fn revoke_authority(scope:board.db.sqlite.Scope,h:board.auth.accounts.Princ
     let _=board.workspaces.consume(ctx,"grant.revoke",t)?
     g
 }
+// Internal writer path: OAuth replacement and ordinary grant revocation
+// must share the same authorization and audit, in their existing transaction.
+pub fn revoke_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    let _=revoke_authority(scope,h,rid,id)?
+    board.db.sqlite.revoke_grant(scope,id)?
+}
 pub fn revoke_grant(h:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
     board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> bool {
-        let _=revoke_authority(scope,h,rid,id)?
-        board.db.sqlite.revoke_grant(scope,id)?
+        revoke_grant_in_scope(scope,h,rid,id)?
     })?
 }
 pub fn revoke_credential(h:board.auth.accounts.Principal,rid:str,ws:str,grant_id:str,cid:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {

@@ -224,6 +224,83 @@ class HttpOAuth(unittest.TestCase):
         gid=self.sql("SELECT grant_id FROM delegations WHERE actor_id=?",(actor,))[0][0]
         self.assertEqual(sorted(self.sql("SELECT pattern,permissions FROM grant_can_rules WHERE grant_id=?",(gid,))),[("*",0),("general",2),("general/",1)])
         self.assertEqual(self.form("/oauth/authorize",f,origin=ORIGIN)["status"],403)
+    def test_reconsent_replaces_one_grant_only_after_explicit_approval(self):
+        # A real initial DCR consent with a deliberately smaller scope and one channel.
+        from concurrent.futures import ThreadPoolExecutor
+        actor,q,_=self.enrollment();client=q["client_id"]
+        other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
+        q,v=self.query(client_id=client,scope="board:read")
+        old_code=self.code(self.form("/oauth/authorize",self.enrollment_form(q),origin=ORIGIN),q)["code"][0]
+        old=self.json_response(self.exchange(q,old_code,v))
+        def active():
+            return [r[0] for r in self.sql("SELECT grant_id FROM delegations WHERE actor_id=? AND revoked_ms IS NULL",(actor,))]
+        def permits(token,ch,operation="channel.read",scope="board:read"):
+            return self.call("mcp_auth",access="Bearer "+token,workspace=self.ws,channel=ch,operation=operation,scopes=[scope])["actor"]==actor
+        before=active();self.assertEqual(len(before),1)
+        self.assertTrue(permits(old["access_token"],self.channel))
+        self.assertFalse(permits(old["access_token"],other))
+        # Non-mutating reuse remains the default. Denying an expanded request keeps old access.
+        q,v=self.query(client_id=client,scope="board:read")
+        reuse=self.review(q)
+        self.assertIn("Change channel access",self.get("/oauth/authorize?"+urlencode(q))["body"])
+        reuse_code=self.code(self.form("/oauth/authorize",reuse,origin=ORIGIN),q)["code"][0]
+        reused=self.json_response(self.exchange(q,reuse_code,v))
+        self.assertEqual(active(),before);self.assertTrue(permits(old["access_token"],self.channel))
+        q,v=self.query(client_id=client,scope="board:read message:write")
+        f=self.enrollment_form(q)
+        page=self.get("/oauth/authorize?"+urlencode(q))["body"]
+        self.assertIn("Replace this app’s authorization",page);self.assertIn("general: read",page)
+        self.assertNotIn("Use the existing authorization",page)
+        self.assertEqual(self.code(self.form("/oauth/authorize",dict(f,decision="deny",choice="",channels="-",confirm="no"),origin=ORIGIN),q)["error"],["access_denied"])
+        self.assertEqual(active(),before);self.assertTrue(permits(old["access_token"],self.channel))
+        q,v=self.query(client_id=client,scope="board:read message:write")
+        f=self.enrollment_form(q);f.update(channels="e0:1,e1:2")
+        # Fault is injected after the writer staged revocation/new grant+code.
+        # Unknown commit is surfaced; the artificial DB abort must restore all old grants.
+        try:
+            self.assertEqual(self.form("/oauth/authorize",f,origin=ORIGIN,fixture_action="http_enrollment_commit_loss")["status"],503)
+            self.assertEqual(active(),before)
+        finally:
+            if hasattr(self,"pg"):
+                self.sql("DROP TRIGGER IF EXISTS a5_enrollment_commit_loss ON mcp_oauth_codes");self.sql("DROP FUNCTION IF EXISTS a5_abort_enrollment_commit()")
+            else:
+                self.sql("DROP TRIGGER IF EXISTS a5_enrollment_commit_loss");self.sql("DROP TABLE IF EXISTS a5_enrollment_commit_fixture")
+        # The next native process checks DDL integrity at startup; remove the
+        # deliberately noncanonical fixture trigger before using it again.
+        self.assertTrue(permits(reused["access_token"],self.channel))
+        # Two actual, independent native processes posting an identical decision.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result=list(pool.map(lambda _:self.form("/oauth/authorize",f,origin=ORIGIN),range(2)))
+        self.assertEqual(sorted(r["status"] for r in result),[303,403])
+        code=self.code(next(r for r in result if r["status"]==303),q)["code"][0]
+        new=self.json_response(self.exchange(q,code,v))
+        after=active();self.assertEqual(len(after),1);self.assertNotEqual(before,after)
+        self.assertEqual(self.sql("SELECT count(*) FROM delegations WHERE actor_id=?",(actor,)),[(2,)])
+        self.assertFalse(permits(old["access_token"],self.channel));self.assertFalse(permits(reused["access_token"],self.channel))
+        self.assertFalse(permits(old["access_token"],other,"message.create","message:write"))
+        self.assertEqual(self.form("/oauth/token",dict(grant_type="refresh_token",client_id=client,refresh_token=old["refresh_token"],resource=RESOURCE),auth=False)["status"],400)
+        self.assertTrue(permits(new["access_token"],self.channel))
+        self.assertFalse(permits(new["access_token"],other))
+        self.assertTrue(permits(new["access_token"],other,"message.create","message:write"))
+
+    def test_reconsent_same_scope_explicit_new_channel(self):
+        actor,q,_=self.enrollment()
+        other=self.ok(self.admin("create_channel",path="second"))["channel_id"]
+        q,v=self.query(client_id=q["client_id"],scope="board:read")
+        old_code=self.code(self.form("/oauth/authorize",self.enrollment_form(q),origin=ORIGIN),q)["code"][0]
+        old=self.json_response(self.exchange(q,old_code,v))["access_token"]
+        q,v=self.query(client_id=q["client_id"],scope="board:read")
+        f=self.enrollment_form(q)
+        self.assertIn("Change channel access",self.get("/oauth/authorize?"+urlencode(q))["body"])
+        def reads(token,ch):
+            return self.call("mcp_auth",access="Bearer "+token,workspace=self.ws,channel=ch,operation="channel.read",scopes=["board:read"])["actor"]==actor
+        self.assertTrue(reads(old,self.channel));self.assertFalse(reads(old,other))
+        f.update(channels="e0:1,e1:1")
+        code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+        new=self.json_response(self.exchange(q,code,v))["access_token"]
+        self.assertTrue(reads(new,self.channel));self.assertTrue(reads(new,other))
+        self.assertFalse(reads(old,self.channel));self.assertFalse(reads(old,other))
+
     def test_single_consent_signed_login_scope_channel_and_replay(self):
         actor,q,verifier=self.enrollment();other=self.ok(self.admin('create_channel',path='other'))['channel_id']
         self.assertEqual(self.sql('SELECT count(*) FROM delegations WHERE actor_id=?',(actor,)),[(0,)])
@@ -271,7 +348,7 @@ class HttpOAuth(unittest.TestCase):
             bad=self.call('mcp_auth',access='Bearer '+token,workspace=self.ws,channel=other,operation=operation,scopes=[scope]);self.assertIsNotNone(bad['error'])
         self.assertEqual(self.exchange(q,returned['code'][0],verifier)['status'],400)
         # Existing grant consent path remains available, no automatic expansion.
-        fresh,_=self.query(client_id=q['client_id'],scope='board:read');r=self.get('/oauth/authorize?'+urlencode(fresh));self.assertEqual(r['status'],200);self.assertNotIn('data-enrollment=',r['body'])
+        fresh,_=self.query(client_id=q['client_id'],scope='board:read');r=self.get('/oauth/authorize?'+urlencode(fresh));self.assertEqual(r['status'],200);self.assertIn('Change channel access',r['body']);self.assertIn('Use the existing authorization',r['body'])
         wide,_=self.query(client_id=q['client_id'],scope='board:read task:work');self.assertEqual(self.get('/oauth/authorize?'+urlencode(wide))['status'],400)
     def test_single_consent_nonowner_and_failed_commit_roll_back(self):
         actor,q,verifier=self.enrollment();f=self.enrollment_form(q)
@@ -407,7 +484,7 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.ok(self.call("mcp_auth",access="Bearer "+tokens["access_token"],workspace=self.ws,channel=self.channel,operation="channel.read",scopes=["board:read"]))["actor"],actor)
         fresh=self.json_response(self.form("/oauth/token",dict(grant_type="refresh_token",client_id=client,refresh_token=tokens["refresh_token"],resource=RESOURCE),auth=False));self.assertNotEqual(fresh["access_token"],tokens["access_token"])
         # The same app signs in again: same identity and grant, no duplicates.
-        q,verifier=self.query(client_id=client,scope="board:read");page,f=review(q);self.assertNotIn("data-enrollment=",page)
+        q,verifier=self.query(client_id=client,scope="board:read");page,f=review(q);self.assertIn("Use the existing authorization",page);self.assertIn("Change channel access",page)
         code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0];self.assertEqual(self.exchange(q,code,verifier)["status"],200);self.assertEqual(rows(),[n+1 for n in before])
         # Disabling it stays effective although its signed ID still verifies.
         self.assertTrue(self.ok(self.call("mcp_disable",client=client))["changed"])

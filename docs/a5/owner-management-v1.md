@@ -16,3 +16,15 @@ credential expiry/revocation remain mandatory at operation time.
 Settings cannot authorize an unknown app. In particular there is no
 `/manage/{workspace}/{actor}` route. Revocation uses the authenticated,
 same-origin, CSRF-protected grant revocation endpoint.
+
+
+### Changing access without installing another client
+
+Reconnect the same MCP client. If the requested scopes still fit, **Use the
+existing authorization** leaves its grants and tokens alone. Select **Change
+channel access** to choose different channel rules. If the request adds scopes
+already registered by the client, the consent page offers replacement directly.
+The invited owner/admin sees both the current permissions and the replacement
+they are authorizing. Replacing the authorization ends the old access and
+refresh tokens; denying or closing the page changes nothing. No new app,
+manual registration, or separate admin grant is needed.

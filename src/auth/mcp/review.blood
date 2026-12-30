@@ -8,7 +8,7 @@ pub struct ReviewChoice {
 @derive(std.Json)
 pub struct EnrollmentChannel {pub channel_id:str,pub path:str}
 @derive(std.Json)
-pub struct EnrollmentChoice {pub workspace_id:str,pub workspace_name:str,pub actor_id:str,pub actor_name:str,pub channels:Vec<EnrollmentChannel>}
+pub struct EnrollmentChoice {pub workspace_id:str,pub workspace_name:str,pub actor_id:str,pub actor_name:str,pub channels:Vec<EnrollmentChannel>,pub previous:Option<ReviewChoice>}
 @derive(std.Json)
 pub struct Review {
     pub client_id:str,pub client_name:str,pub resource:str,pub request_digest:str,pub requested_scopes:Vec<str>,
@@ -53,7 +53,7 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
         // First consent uses the public scope set and the validated client’s
         // registered ceiling, regardless of how the client was registered.
         let enrollments:Vec<EnrollmentChoice>=[]
-        if choices.len()==0u64 && subset(p.scopes,public_scopes()) {
+        if subset(p.scopes,public_scopes()) {
             let candidates=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
             if candidates.len()>32u64 {fail Error.AuthUnavailable}
             let count=0u64
@@ -65,16 +65,23 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
                         let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
                         let .Some(m)=ctx.membership else {return .None}
                         if m.role!="owner"&&m.role!="admin" {return .None}
+                        let prior:Option<ReviewChoice>=.None
+                        if row.previous_id is .Some(id) {
+                            let old=board.auth.agents.current_grant(s,id)?
+                            if old.kind!="agent"||old.actor_id!=row.actor_id||old.on_behalf_of_user_id!=.Some(h.user_id.clone()) {return .None}
+                            if board.auth.agents.displayable_can(s,ctx,old.can)?.len()!=old.can.len() {return .None}
+                            prior=.Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:old.expires_ms,scopes:old.scopes.clone(),can:old.can.clone()})
+                        }
                         let rows=board.db.sqlite.list_visible_human_channels(s,h.user_id,h.actor_id,"","",500i64)?
                         // Fail closed on the full bound rather than silently
                         // presenting a partial set as exhaustive authorization.
-                        if rows.len()>=500u64 {fail Error.AuthUnavailable}
+                        if rows.len()>=500u64 {if prior.is_some() {return .None};fail Error.AuthUnavailable}
                         let channels:Vec<EnrollmentChannel>=[]
                         for ch in rows {
                             if ch.path.len()>512u64 {fail Error.AuthUnavailable}
                             channels.push(EnrollmentChannel{channel_id:ch.channel_id.clone(),path:ch.path.clone()})
                         }
-                        .Some(EnrollmentChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),channels})
+                        .Some(EnrollmentChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),channels,previous:prior})
                     })?
                 } catch {
                     board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden |

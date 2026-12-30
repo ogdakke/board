@@ -336,8 +336,13 @@ priv fn check_enrollment(g:board.db.sqlite.GlobalScope,p:PreviewWire,h:board.aut
     let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
     if !c.active||c.actor_id!=choice.actor_id||!subset(p.scopes,string_list(c.scopes_json)?) {fail Error.InvalidInput}
     let eligible=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
+    let previous_id:Option<str>=.None
+    if choice.previous is .Some(prior) {
+        if prior.workspace_id!=choice.workspace_id||prior.workspace_name!=choice.workspace_name||prior.actor_id!=choice.actor_id||prior.actor_name!=choice.actor_name {fail Error.InvalidInput}
+        previous_id=.Some(prior.grant_id.clone())
+    }
     let found=false
-    for e in eligible {if e.workspace_id==choice.workspace_id&&e.workspace_name==choice.workspace_name&&e.actor_id==choice.actor_id&&e.actor_name==choice.actor_name {found=true}}
+    for e in eligible {if e.workspace_id==choice.workspace_id&&e.workspace_name==choice.workspace_name&&e.actor_id==choice.actor_id&&e.actor_name==choice.actor_name&&e.previous_id==previous_id {found=true}}
     if !found||eligible.len()>32u64 {fail Error.InvalidInput}
     c
 }
@@ -366,7 +371,9 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
     // The global writer serializes the permanent actor/workspace-owner binding,
     // current client and consent uniqueness; take verified human locks before
     // selected workspace lock. Grant, consent CAS, code and refresh marker are
-    // all committed together or ALL rolled back on any failure.
+    // all committed together or ALL rolled back on any failure. A reviewed
+    // replacement revokes only the same earlier explicit OAuth grant, never
+    // extends old credentials in place.
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope|->std.json.Value {
         stage_registration(g,pending)?
         let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
@@ -386,9 +393,19 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
                     if current.path!=ch.path {fail Error.InvalidInput}
                     let _=board.workspaces.consume(ctx,"channel.read",board.workspaces.channel_target(s,ctx,current)?)?
                 }
+                // The global writer serializes every grant mutation and the
+                // eligible prior ID is bound to the reviewed client. Check the
+                // complete prior snapshot and current displayability again
+                // under the workspace lock before revoking anything.
+                if choice.previous is .Some(prior) {
+                    let old=board.auth.agents.current_grant(s,prior.grant_id)?
+                    if old.grant_id!=prior.grant_id||old.workspace_id!=choice.workspace_id||old.actor_id!=c.actor_id||old.kind!="agent"||old.on_behalf_of_user_id!=.Some(h.user_id.clone())||old.expires_ms!=prior.expires_ms||old.scopes!=prior.scopes||old.can!=prior.can {fail Error.InvalidInput}
+                    if board.auth.agents.displayable_can(s,ctx,old.can)?.len()!=old.can.len() {fail Error.InvalidInput}
+                    if !board.auth.agents.revoke_grant_in_scope(s,h,rid,old.grant_id)? {fail Error.InvalidInput}
+                }
                 board.auth.agents.create_can_grant_in_scope(s,h,rid,board.auth.agents.GrantRequest{actor_id:c.actor_id.clone(),owner_user_id:.Some(h.user_id.clone()),scopes:p.scopes.clone(),channel_ids:.None,ttl_ms:2592000000i64},lines)?
             })?
-        } catch {board.auth.agents.Error.InvalidInput|board.auth.agents.Error.Forbidden|board.auth.agents.Error.NotFound|board.auth.policy.AuthError.Forbidden|board.auth.policy.AuthError.NotFound|board.workspaces.Error.Forbidden|board.workspaces.Error.WorkspaceNotFound|Error.InvalidInput=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
+        } catch {board.auth.agents.Error.InvalidInput|board.auth.agents.Error.Forbidden|board.auth.agents.Error.NotFound|board.auth.agents.Error.ExpiredCredential|board.auth.agents.Error.RevokedCredential|board.auth.agents.Error.InvalidCredential|board.auth.policy.AuthError.Forbidden|board.auth.policy.AuthError.NotFound|board.workspaces.Error.Forbidden|board.workspaces.Error.WorkspaceNotFound|Error.InvalidInput=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
         let expires=board.db.sqlite.global_now(g)+300000i64
         board.db.sqlite.oauth_save_consent(g,board.db.sqlite.OAuthConsent{approval_digest:approval.clone(),session_digest:session.clone(),session_credential_id:h.credential_id.clone(),request_digest:p.request_digest.clone(),client_id:p.client_id.clone(),workspace_id:choice.workspace_id.clone(),grant_id:grant.grant_id.clone(),scopes_json:std.json.encode(p.scopes),resource:p.audience.clone(),approved:true,expires_ms:expires})?
         let response=invoke_in_transaction(g,inst,config,.Authorize,json(AuthorizeArg{raw_query:raw_query.clone(),session_digest:session.clone(),approval_digest:approval.clone()})?)?
