@@ -364,7 +364,9 @@ class HttpOAuth(unittest.TestCase):
             return c,self.json_response(self.exchange(q,code,v))["access_token"]
         def rpc(token,method,args):
             raw={"jsonrpc":"2.0","id":1,"method":method,"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},**args}}
-            return self.ok(self.call("m4_rpc",access="Bearer "+token,rpc=json.dumps(raw)))["oauth"]["result"]
+            wire=self.ok(self.call("m4_rpc",access="Bearer "+token,rpc=json.dumps(raw)))["oauth"]
+            self.assertIn("result",wire,str(wire.get("error",{})))
+            return wire["result"]
         def tools(token):return {x["name"] for x in rpc(token,"tools/list",{})["tools"]}
         def call(token,name,args={}):return rpc(token,"tools/call",{"name":"board_"+name,"arguments":args})
         def good_call(token,name,args={}):
@@ -374,10 +376,12 @@ class HttpOAuth(unittest.TestCase):
         _,narrow=token("e0:3")
         self.assertNotIn("board_schema_create",tools(narrow));self.assertIn("board_schemas_list",tools(narrow))
         self.assertEqual(good_call(narrow,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
+        self.assertEqual([x["id"] for x in good_call(narrow,"schemas_list")["schemas"]],["git-commit@1","vercel-deployment@1","native-schema@1","race-schema@1"])
         denied(narrow,"schema_create",dict(inp,name="denied"),"forbidden")
         c,manager=token("x:32")
         self.assertIn("board_schema_create",tools(manager))
-        self.assertTrue(good_call(manager,"schema_create",dict(inp,name="from-mcp"))["created"])
+        made_mcp=good_call(manager,"schema_create",{"name":"from-mcp","version":1,"schema":definition})
+        self.assertTrue(made_mcp["created"]);self.assertIsNone(made_mcp["schema"]["description"])
         self.assertEqual(good_call(manager,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
         result=good_call(manager,"post",{"channel":"general","text":good})
         self.assertEqual(good_call(manager,"thread_get",{"id":result["message_id"]})["root"]["blocks"],expected)

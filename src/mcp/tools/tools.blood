@@ -611,13 +611,13 @@ priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
     if !allowed_keys(v,s.output) {return .Internal}
     for key in s.output {
         let .Some(x)=lookup(v,key) else {return .Internal}
-        let ok=if key=="targets" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
+        let ok=if key=="targets" || key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
             else if key=="claim" {x.is_null() || x.is_object()}
             else if key=="nextCursor" {x.is_null() || x.as_str().is_some()}
             else if key=="nextOffset" {x.is_null() || x.as_i64().is_some()}
             else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {x.as_i64().is_some()}
             else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" {x.as_str().is_some()}
-            else if key=="replayed" || key=="changed" {x.as_bool().is_some()}
+            else if key=="created" || key=="replayed" || key=="changed" {x.as_bool().is_some()}
             else {x.is_object()}
         if !ok {return .Internal}
     }
