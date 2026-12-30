@@ -7,11 +7,12 @@ SQL CAS/event time; no deadline boundary/race/unknown commit claim.
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
 from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
-from mcp_message_roundtrip import (AUTH,BOOT,CHANNEL)
+from mcp_message_roundtrip import (AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
 from task_lifecycle import check_source_pins,EVENT_MAP
 P=pathlib.Path
 CASES={f'f14.{b}.cli.task-lifecycle':b for b in ('sqlite','postgres')}
 TASK_AUTH=dict(AUTH,scopes=['board:read','task:read','task:work'])
+DCR_TASK_AUTH=dict(DCR_AUTH,scopes=TASK_AUTH['scopes'])
 TEXT='F14 CLI task lifecycle'
 OPS=['show','claim','renew','complete','release','claim','complete','complete','show']
 SNAP={'scope','head','floor','lastWall','authEpoch','authority','channels','messages','tasks','eventLog','receipts','dependencies','searchProjection','migrations'}
@@ -38,11 +39,11 @@ def load(path,db,scenario):
 
 def material(s):
  return {k:v for k,v in s.items() if k!='authority'}
-def readback(s,db,epoch,channel,prior=None):
+def readback(s,db,epoch,channel,prior=None,*,authority=TASK_AUTH):
  fields(s,SNAP|({'pgReadback'} if db=='postgres' else set()),'snapshot fields')
  require(s['scope']=='privileged independent delegated task snapshot, not public event delivery' and same(s['authEpoch'],epoch) and same(s['floor'],0) and nat(s['head']) and nat(s['lastWall']) and same(s['channels'],[channel]) and s['receipts']==s['dependencies']==[],'durable scope/epoch/floor/channel')
  if db=='postgres':require(same(s['pgReadback'],PG_READBACK),'invalid independent PG readback')
- a=fields(s['authority'],set(TASK_AUTH)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in TASK_AUTH.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated task authority')
+ a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated task authority')
  for k in ('messages','tasks','eventLog','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and len(s['tasks'])==len(s['messages'])==len(s['searchProjection'])==1 and len(s['eventLog'])>=2 and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'selected one-task/head/migrations invalid')
  if prior is not None:require(a['checkedAt']>=prior['authority']['checkedAt'] and same(a['credentialUntil'],prior['authority']['credentialUntil']) and same(a['grantUntil'],prior['authority']['grantUntil']) and s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'authority/clock/migration/event prefix reversed')
@@ -76,20 +77,21 @@ def wire(o,s,channel,proof=None,claim=False):
 
 def build(path,case):
  require(case in CASES,'unsupported CLI case');root=P(__file__).resolve().parents[2];check_source_pins(root);require(sha(root/'src/mcp/tools/tools.blood')=='86fce66a8a6f29d7c8d36ba19ce3e6422deddeab06a2e5af5f97e6b4bbc12b08' and sha(root/'cli/client.mjs')=='fd7bd6833a80de638ed07d48545bec9b50ebb5c665562081e7e247c6d3609750','reviewed delegated task scope/lease parser/protected proof implementation changed');db=CASES[case];r=load(path,db,'task-lifecycle');auth,seed,initial=r[:3]
- require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)),'actual native CLI + OAuth setup missing')
+ require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and (same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)) or same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))),'actual native CLI + OAuth setup missing')
+ authority=DCR_TASK_AUTH if same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True)) else TASK_AUTH
  require(seed['kind']=='barrier' and seed['opId']=='owner-preseed' and seed['operation']=='owner.task.create' and seed['happensAfter']==['oauth'] and same(seed['observation'],{'scope':'actual signed owner HTTP task preseed, not CLI creation','status':200,'task':1}),'owner preseed must not be relabeled CLI creation')
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth','owner-preseed'],'initial independent task readback missing')
  prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch')
- state=readback(prev,db,epoch,channel);require(state['status']=='ready' and state['epoch']==0 and state['claim'] is None and len(prev['eventLog'])==2 and prev['eventLog'][-1]['occurredMs']==prev['lastWall'],'owner preseed ready state missing')
+ state=readback(prev,db,epoch,channel,authority=authority);require(state['status']=='ready' and state['epoch']==0 and state['claim'] is None and len(prev['eventLog'])==2 and prev['eventLog'][-1]['occurredMs']==prev['lastWall'],'owner preseed ready state missing')
  initial_state=state;done=['oauth','owner-preseed','snapshot-initial'];steps=[];idx=3;first=None;second=None;caller={'principal':1,'actor':22,'authEpoch':epoch};pre=None
  for n,op in enumerate(OPS,1):
   if n==9:
    before,barrier=r[idx:idx+2];idx+=2
-   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=readback(before['observation'],db,epoch,channel,prev);require(same(pre,state) and same(material(before['observation']),material(prev)),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
+   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=readback(before['observation'],db,epoch,channel,prev,authority=authority);require(same(pre,state) and same(material(before['observation']),material(prev)),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(done) and same(barrier['observation'],{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0}),'actual restart missing');done.append('restart')
   inv,res,rb=r[idx:idx+3];idx+=3;oid=f'op{n}';args=inv['args'];o=res['observation'];s=rb['observation'];dt=res['decisionTime']
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']=='cli.task.'+op and same(inv['caller'],caller) and set(inv['happensAfter'])==set(done) and res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'mandatory native CLI task op/readback missing')
-  after=readback(s,db,epoch,channel,prev);prior_claim=state['claim'];delta=s['eventLog'][len(prev['eventLog']):];events=[]
+  after=readback(s,db,epoch,channel,prev,authority=authority);prior_claim=state['claim'];delta=s['eventLog'][len(prev['eventLog']):];events=[]
   if op=='show':
    require(same(args,{'id':1}) and res['knowledge']=='success' and dt is None and same(after,state) and same(material(s),material(prev)),'read-only CLI task show changed state');wire(o,s,channel)
   else:
@@ -118,7 +120,7 @@ def build(path,case):
     require(len(delta)==1 and delta[0]['kind'] in EVENT_MAP and delta[0]['occurredMs']==s['lastWall'] and same(dt,{'lower':s['lastWall'],'upper':s['lastWall']}),'CAS/event/floor time not authoritatively observed');sample=dt['lower'];events=[EVENT_MAP[delta[0]['kind']]]
    steps.append({'operation':operation,'sample':sample,'observed':{'after':after,'observation':observed,'events':events}});state=after
   prev=s;done.extend([oid,rb['opId']])
- last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=readback(last['observation'],db,epoch,channel,prev);require(same(final,state) and same(final,pre) and same(material(last['observation']),material(prev)) and state['status']=='completed','restart changed completed task')
+ last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=readback(last['observation'],db,epoch,channel,prev,authority=authority);require(same(final,state) and same(final,pre) and same(material(last['observation']),material(prev)) and state['status']=='completed','restart changed completed task')
  return {'version':3,'contractC2Sha256':TRACE_PINS['C2'],'rule':'nonShortening','initial':initial_state,'steps':steps,'final':state}
 
 def main():

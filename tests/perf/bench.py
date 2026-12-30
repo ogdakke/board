@@ -483,6 +483,62 @@ def operator(binary, action, root, env, timeout):
         return stdout
 
 
+
+def dcr_register(browser, name, redirect, scopes):
+    """Actual OAuth DCR at the disposable listener; never pre-create actors."""
+    status,raw,_=request(browser.port,"/oauth/register","POST",json.dumps({
+        "client_name":name,"redirect_uris":[redirect],"grant_types":["authorization_code","refresh_token"],
+        "response_types":["code"],"token_endpoint_auth_method":"none","scope":" ".join(scopes)
+    }).encode(),{"Content-Type":"application/json"},30)
+    assert status==201, ("DCR registration",status)
+    data=json.loads(raw)
+    assert data["client_id"].startswith("dcr1-") and data["token_endpoint_auth_method"]=="none"
+    assert set(data["scope"].split())==set(scopes) and data["redirect_uris"]==[redirect]
+    return data["client_id"]
+
+
+def dcr_enroll(browser, client, redirect, scopes, channels=None, choice="0"):
+    """First owner consent with PKCE and an explicit per-pattern verb mask."""
+    if channels is None:
+        cap=0
+        for scope in scopes:
+            if scope in ("board:read","task:read","actor:read","inbox:read","inbox:write","events:read"):cap|=1
+            if scope in ("message:write","attachment:write","task:manage"):cap|=2
+            if scope=="interaction:write":cap|=1|4|8
+            if scope in ("task:work","task:manage"):cap|=1|8
+        channels=f"e0:{cap}"
+    import base64
+    from html.parser import HTMLParser
+    class Review(HTMLParser):
+        def __init__(self):super().__init__();self.review=None
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if tag=="input" and a.get("name")=="review":self.review=a.get("value")
+    verifier=secrets.token_urlsafe(48)
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    q={"response_type":"code","client_id":client,"redirect_uri":redirect,"scope":" ".join(scopes),
+       "state":secrets.token_urlsafe(24),"resource":browser.origin+"/mcp","code_challenge":challenge,"code_challenge_method":"S256"}
+    status,raw,_=browser.call("/oauth/authorize?"+urlencode(q));page=Review();page.feed(raw.decode())
+    assert status==200 and page.review, ("DCR consent review", status)
+    headers=browser.headers();headers.update({"Content-Type":"application/x-www-form-urlencoded","Origin":browser.origin})
+    values={"review":page.review,"query":urlencode(q),"choice":choice,"decision":"approve",
+            "csrf":browser.csrf,"confirm":"yes","channels":channels}
+    status,_,headers=request(browser.port,"/oauth/authorize","POST",urlencode(values).encode(),headers,30)
+    assert status==303, ("DCR consent approval",status)
+    loc=urlsplit(dict((k.lower(),v) for k,v in headers)["location"])
+    expected=urlsplit(redirect);back=parse_qs(loc.query)
+    assert (loc.scheme,loc.netloc,loc.path)==(expected.scheme,expected.netloc,expected.path)
+    assert back["state"]==[q["state"]] and back["iss"]==[browser.origin]
+    return q,verifier,back["code"][0]
+
+
+def dcr_actor_grant(browser, workspace, client):
+    """Independently read the resulting client and active grant via owner API."""
+    data=browser.json_call("/api/grants/manage/"+workspace)
+    actor=next(c["actorId"] for c in data["clients"] if c["clientId"]==client and c["active"])
+    grant=next(g["grantId"] for g in data["grants"] if g["actorId"]==actor and g["state"]=="active")
+    return actor,grant
+
 class Browser:
     """Single synthetic user via the live H2 HTTP login flow, no cookie output."""
     def __init__(self, port):

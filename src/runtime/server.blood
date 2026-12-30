@@ -313,12 +313,12 @@ priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.pos
         match db {
             .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                 board.db.sqlite.configure()?
-                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c'))",[])?==4i64
+                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c') OR (version=5 AND checksum='4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7'))",[])?==5i64
             },
             .Pg {config,flag}=>{
                 if flag.get()!=1u64 {return false}
                 provide {board.db.postgres.Open(config)} {
-                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0'))",[])?==4i64 && flag.get()==1u64
+                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0') OR (version=5 AND checksum='ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb'))",[])?==5i64 && flag.get()==1u64
                 }
             },
         }
@@ -503,40 +503,4 @@ pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.s
     }
     std.sys.Stdio.write_out("${proof.token}\n")?
     0u8
-}
-
-// Shell operator only; provision requires explicit MCP enablement and the
-// exact immutable provider installation. Disable remains available offline.
-// A verified existing schema/guard is required, never auto-migrate here.
-pub fn mcp_operator(config:board.runtime.config.ValidatedConfig,provision:bool) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
-    let s=config.server ?? return 78u8
-    let oidc=config.oidc ?? return 78u8
-    if provision && !oidc.mcp_enabled {std.sys.Stdio.write_err_bytes("mcp-client: MCP_DISABLED\n")?;return 78u8}
-    let code=try {
-        if provision {
-            let admin=admin_config(s,oidc)?
-            let _=mcp_config(admin,s,oidc)?
-        }
-        match config.database {
-            .Sqlite {path}=>{
-                let lock=board.db.migrate.acquire_sqlite(path,false)?
-                defer board.db.migrate.release_sqlite(move lock)
-                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
-                    let _=board.db.migrate.apply_sqlite(lock,.Check)?
-                    board.auth.mcp.operator_command(provision)?
-                }
-            },
-            .Postgres {dsn}=>{
-                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
-                provide {board.db.postgres.Open(pg)} {
-                    let (guard,_)=board.db.migrate.acquire_postgres(.Check)?
-                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
-                    board.auth.mcp.operator_command(provision)?
-                }
-            },
-        }
-    } catch {
-        _=>{std.sys.Stdio.write_err_bytes("mcp-client: UNAVAILABLE_OR_COMMIT_UNKNOWN; verify before retry\n")?;return 70u8}
-    }
-    code
 }

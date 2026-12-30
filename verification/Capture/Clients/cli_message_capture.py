@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit,parse_qs,urlencode
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
 P=pathlib.Path;sys.dont_write_bytecode=True
-CLIENT='f14-message-fixture';REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
+REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class Page(HTMLParser):
  def __init__(self):super().__init__();self.inputs={};self.options=[]
  def handle_starttag(self,tag,attrs):
@@ -83,23 +83,22 @@ def main():
   for f in ('helper.py','authorization.py'):shutil.copyfile(repo/'src/auth/mcp'/f,mcp/f)
   port=bench.free_port();browser=bench.Browser(port);origin=browser.origin;resource=origin+'/mcp';env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),**db_env,'BOARD_MODE':'single','BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
   bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
-  provision=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':CLIENT,'displayName':'F14 disposable message client','redirectUris':[REDIRECT],'scopes':SCOPES}).encode(),capture_output=True,timeout=60);assert provision.returncode==0;agent=strict(provision.stdout)['actorId'];dbfile=root/'data/board.sqlite3';assert dbfile.is_file() if not reader else not dbfile.exists()
+  dbfile=root/'data/board.sqlite3';assert dbfile.is_file() if not reader else not dbfile.exists()
   with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
    base,_=browser.login(proof,60);session=browser.json_call('/api/session');assert session['state']=='signedIn';ws=session['workspaces'][0]['id'];assert base.endswith('/'+ws)
-   # Actual authenticated owner session and operator provision; not seeded grants.
+   # Actual authenticated owner session and DCR consent; not seeded grants.
    with (reader() if reader else sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True)) as db:owner=db.execute('SELECT user_id FROM users').fetchone()[0]
-   status,raw,_=browser.call('/api/grants/create','POST',{'workspaceId':ws,'actorId':agent,'scopes':SCOPES,'ttlMs':3600000});assert status==201;grant=strict(raw)['grantId']
    ch=browser.json_call(base+'/channels','POST',{'path':CHANNEL})['channel'];assert ch['path']==CHANNEL
-   verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=');q={'response_type':'code','client_id':CLIENT,'redirect_uri':REDIRECT,'scope':' '.join(SCOPES),'state':secrets.token_urlsafe(24),'resource':resource,'code_challenge':challenge,'code_challenge_method':'S256'}
+   client=bench.dcr_register(browser,'F14 disposable message client',REDIRECT,SCOPES)
+   q,verifier,auth_code=bench.dcr_enroll(browser,client,REDIRECT,SCOPES)
+   agent,grant=bench.dcr_actor_grant(browser,ws,client)
    def form(path,data,auth=False):
     h={'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
     if auth:h.update(browser.headers());h['Origin']=origin
     return bench.request(port,path,'POST',urlencode(data).encode(),h,30)
-   status,raw,_=browser.call('/oauth/authorize?'+urlencode(q));pg=Page();pg.feed(raw.decode());assert status==200 and pg.inputs.get('review') and '0' in pg.options
-   status,_,headers=form('/oauth/authorize',{'review':pg.inputs['review'],'query':urlencode(q),'choice':'0','decision':'approve','csrf':browser.csrf},True);loc=urlsplit(dict((k.lower(),v) for k,v in headers)['location']);back=parse_qs(loc.query);assert status==303 and loc.hostname=='127.0.0.1' and loc.path=='/callback' and back['state']==[q['state']] and back['iss']==[origin];auth_code=back['code'][0]
-   f={'grant_type':'authorization_code','client_id':CLIENT,'redirect_uri':REDIRECT,'code':auth_code,'code_verifier':verifier,'resource':resource};status,raw,_=form('/oauth/token',dict(f,code_verifier=secrets.token_urlsafe(48)));assert status==400 and strict(raw)['error']=='invalid_grant';status,raw,_=form('/oauth/token',f);assert status==200;token=strict(raw)['access_token']
-   br=CliRecorder(dbfile,reader,ws,agent,owner,grant,token,origin,None,None,ch['id'],binary=binary,root=root,helper=helper,env={k:env[k] for k in ('PATH','HOME','LD_LIBRARY_PATH')});code,st=br.native(['status']);assert code==0 and st['workspace']['id']==ws and {'board_post','board_reply','board_thread_get'}<=set(st['tools']);initial=br.readback();assert initial['messages']==initial['eventLog']==initial['receipts']==[]
-   br.rows.append({'kind':'barrier','opId':'oauth','operation':'oauth.bootstrap','args':{},'observation':{'scope':'actual native provision + signed fixture owner consent/PKCE','operatorProvisioned':True,'ownerAuthenticated':True,'grantCreated':True,'consentApproved':True,'wrongPkceRejected':True,'tokenIssued':True,'nativeCliAuthenticatedStatus':True},'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':[]});br.done.append('oauth');br.snap('snapshot-initial',initial,br.done)
+   f={'grant_type':'authorization_code','client_id':client,'redirect_uri':REDIRECT,'code':auth_code,'code_verifier':verifier,'resource':resource};status,raw,_=form('/oauth/token',dict(f,code_verifier=secrets.token_urlsafe(48)));assert status==400 and strict(raw)['error']=='invalid_grant';status,raw,_=form('/oauth/token',f);assert status==200;token=strict(raw)['access_token']
+   br=CliRecorder(dbfile,reader,ws,agent,owner,grant,token,origin,None,None,ch['id'],binary=binary,root=root,helper=helper,env={k:env[k] for k in ('PATH','HOME','LD_LIBRARY_PATH')});br.oauth_client=client;code,st=br.native(['status']);assert code==0 and st['workspace']['id']==ws and {'board_post','board_reply','board_thread_get'}<=set(st['tools']);initial=br.readback();assert initial['messages']==initial['eventLog']==initial['receipts']==[]
+   br.rows.append({'kind':'barrier','opId':'oauth','operation':'oauth.bootstrap','args':{},'observation':{'scope':'actual DCR registration + signed fixture owner consent/PKCE','dynamicRegistered':True,'ownerAuthenticated':True,'grantCreated':True,'consentApproved':True,'wrongPkceRejected':True,'tokenIssued':True,'nativeCliAuthenticatedStatus':True},'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':[]});br.done.append('oauth');br.snap('snapshot-initial',initial,br.done)
    key=secrets.token_urlsafe(24);replykey=secrets.token_urlsafe(24);args={'channel':CHANNEL,'text':ROOT_TEXT,'key':key}
    code,first=br.call('cli.post',args);assert code==0 and not first['replayed'];mid=first['message_id']
    def retry():

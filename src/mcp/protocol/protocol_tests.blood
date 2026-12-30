@@ -101,6 +101,19 @@ test "M1 registration refuses partial duplicate and unknown method groups" {
     assert try { registry([m1_method("initialize",empty_object())])?; false } catch { InvalidRegistry { .. } => true }
 }
 
+test "M1 scope-deferred tool envelopes never extend to unrelated methods" {
+    let list=m1_method("tools/list",empty_object())
+    list.required_scope=""
+    let call=m1_method("tools/call",empty_object())
+    call.required_scope=""
+    assert list.checks_tool_scope() && call.checks_tool_scope()
+    let _=registry([list,call])?
+    let read=m1_method("resources/read",empty_object())
+    read.required_scope=""
+    assert !read.checks_tool_scope()
+    assert try {registry([m1_method("resources/list",empty_object()),m1_method("resources/templates/list",empty_object()),read])?;false} catch {InvalidRegistry{..}=>true}
+}
+
 test "M1 parser rejects malformed JSON, batch, duplicate fields and concatenated messages" {
     let reg = registry([])?
     let a = m1_access([])

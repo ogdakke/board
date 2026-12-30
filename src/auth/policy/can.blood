@@ -1,0 +1,119 @@
+namespace board.auth.policy
+
+// A matched rule; subject binding is established by the authoritative loader.
+// Legacy exact selections stay tied to the original channel ID. Wildcards and
+// subtrees are path patterns, not snapshots of the channels that exist today.
+@derive(std.Eq,std.Json)
+pub struct CanLine {
+    pub pattern:str, pub anchor_id:Option<str>, pub permissions:i64, pub level:i64,
+}
+
+pub const CAN_READ:i64=1i64
+pub const CAN_POST:i64=2i64
+pub const CAN_REACT:i64=4i64
+pub const CAN_LABEL:i64=8i64
+pub const CAN_SYNC:i64=16i64
+pub const CAN_MANAGE:i64=32i64
+pub const CAN_ALL:i64=63i64
+
+pub fn can_expand(bits:i64)->i64 {
+    if bits<0i64 || bits>CAN_ALL {return -1i64}
+    if (bits & CAN_MANAGE)!=0i64 {return CAN_ALL}
+    if (bits & 28i64)!=0i64 {return bits | CAN_READ}
+    bits
+}
+pub fn can_verb(s:str)->i64 {
+    match s {"read"=>CAN_READ,"post"=>CAN_POST,"react"=>CAN_REACT,"label"=>CAN_LABEL,"sync"=>CAN_SYNC,"manage"=>CAN_MANAGE,_=>-1i64}
+}
+pub fn can_verbs(bits:i64)->Vec<str> {
+    let v:Vec<str>=[]
+    for name in ["read","post","react","label","sync","manage"] {if (bits & can_verb(name))!=0i64 {v.push(name.clone())}}
+    v
+}
+// Public form of an effective token grant. Internal anchor IDs and matching
+// levels are not part of the client protocol.
+pub fn can_json(rules:Vec<CanLine>,cap:i64)->std.json.Value {
+    let map=std.json.object()
+    for r in rules {
+        let list=std.buf.new<std.json.Value>()
+        for v in can_verbs(r.permissions & cap) {list.push(std.json.Value.Str{value:v.clone()})}
+        map.push(r.pattern,std.json.Value.List{items:list})
+    }
+    map.finish()
+}
+pub fn can_valid_pattern(pattern:str)->bool {
+    if pattern=="*" {return true}
+    let b:[u8]=pattern
+    if b.len()==0u64||b.len()>2049u64 {return false}
+    let end=b.len()
+    if b[end-1u64]==47u8 {end-=1u64}
+    if end==0u64||end>2048u64 {return false}
+    let start=true
+    for i in 0u64..end {
+        let c=b[i]
+        let alnum=(c>=97u8&&c<=122u8)||(c>=48u8&&c<=57u8)
+        if start {if !alnum {return false};start=false}
+        else if c==47u8 {start=true}
+        else if !alnum&&c!=45u8&&c!=95u8 {return false}
+    }
+    !start
+}
+fn can_weight(r:CanLine,path:str,id:str)->i64 {
+    if r.anchor_id is .Some(anchor) {return if id!=""&&id==anchor {4096i64} else {-1i64}}
+    if r.pattern=="*" {return 0i64}
+    if r.pattern==path {return 4096i64}
+    if r.pattern.ends_with("/") && (path.starts_with(r.pattern)||r.pattern=="${path}/") {return r.pattern.len().to_i64()}
+    -1i64
+}
+// Input consists of rules whose principal matched. Admission is independent
+// of the requested path. First compare pattern specificity, then subject
+// specificity: named=3, group=2, everyone=1. A tied deny never vetoes a tie.
+pub fn can_resolve(lines:Vec<CanLine>,path:str,id:str,cap:i64)->i64 {
+    if path==""||cap<0i64||cap>CAN_ALL {return 0i64}
+    let admitted=false
+    let best=-1i64
+    let level=0i64
+    let mask=0i64
+    for r in lines {
+        if r.level<1i64||r.level>3i64||can_expand(r.permissions)!=r.permissions||r.permissions<0i64 {return 0i64}
+        if r.level>1i64 {admitted=true}
+        let weight=can_weight(r,path,id)
+        if weight<0i64 {continue}
+        if weight>best||(weight==best&&r.level>level) {
+            best=weight;level=r.level;mask=r.permissions
+        } else if weight==best&&r.level==level {mask=mask | r.permissions}
+    }
+    if !admitted {0i64} else {mask & cap}
+}
+// A credential cannot acquire an operation from an implied read: scopes are
+// still checked verbatim at the OAuth and policy boundaries.
+pub fn can_from_scopes(scopes:Vec<str>)->i64 {
+    let bits=0i64
+    for s in scopes {
+        bits=bits | match s {
+            "board:read"|"task:read"|"inbox:read"|"inbox:write"|"actor:read"|"events:read"=>CAN_READ,
+            "message:write"|"attachment:write"=>CAN_POST,
+            "interaction:write"=>CAN_REACT | CAN_LABEL,"task:work"=>CAN_LABEL,
+            "task:manage"=>CAN_POST | CAN_LABEL,
+            _=>0i64,
+        }
+    }
+    can_expand(bits)
+}
+
+// OAuth scopes limit *which API surface* a token can invoke. This is the
+// separate operation-to-channel-verb translation; an unreviewed route does not
+// get an implied read or write. Global operations are checked at their own scope.
+fn operation_mask(op:str)->i64 {
+    match op {
+        "channel.read"|"actor.list"|"actor.discover"|"message.read"|"thread.read"|"task.read"|"task.list"|"inbox.follow_read"|"attachment.read"|"search"|
+        "inbox.read_self"|"inbox.update_self"|"events.list"|"events.replay"|"events.stream"|"workspace.read"|"membership.list"=>CAN_READ,
+        "message.create"|"message.edit_self"|"message.delete_self"|"attachment.upload"|"attachment.delete_self"|"task.create"=>CAN_POST,
+        "message.reply"|"mention.write"=>CAN_POST | CAN_READ,
+        "reaction.write"=>CAN_REACT, "label.write"|"task.claim"|"task.renew"|"task.release"|"task.complete"|"task.fail"|
+        "task.block_claimed"|"task.observe_expiry"|"task.assign"|"task.dependency.edit"|"task.cancel"|"task.block"|
+        "task.unblock"|"task.reopen"=>CAN_LABEL,
+        "channel.update"|"channel.delete"|"channel.access.update"|"message.moderate"=>CAN_MANAGE,
+        _=>-1i64,
+    }
+}

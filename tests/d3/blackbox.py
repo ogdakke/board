@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from provider_fixture import before_v4, after_v4
+from can_fixture import before_v5, after_v5
 
 binary, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 root.mkdir(mode=0o700)
@@ -149,17 +150,34 @@ with connect(v2) as db:
     assert db.execute("SELECT count(*) FROM mcp_oauth_refresh_families").fetchone()==(0,)
     db.execute("PRAGMA foreign_keys=ON")
     before_v4(db, sqlite3.IntegrityError)
-run("production-check",v2)  # v3 cannot serve until v4 is applied
-run("production",v2,"ok 4 1")
-run("production-check",v2,"ok 4 0")
-run("production",v2,"ok 4 0")
+run("v4-check",v2)  # v3 cannot serve until v4 is applied
+run("v4",v2,"ok 4 1")
+run("v4-check",v2,"ok 4 0")
+run("v4",v2,"ok 4 0")
 run("v3-check",v2)  # no downgrade
 assert history(v2)[-1]==(4,"sqlite","d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c")
 with connect(v2) as db:
     db.execute("PRAGMA foreign_keys=ON")
     after_v4(db, sqlite3.IntegrityError)
+    before_v5(db)
+    # This legacy shape was rejected by the v4 server, not a broad grant.
+    db.execute("INSERT INTO delegation_channels VALUES('w5','open','old')")
+run("production",v2)
+run("v4-check",v2,"ok 4 0")
+with connect(v2) as db:
+    assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='grant_can_rules'").fetchall()
+    db.execute("DELETE FROM delegation_channels WHERE workspace_id='w5' AND grant_id='open'")
+run("production-check",v2)
+run("production",v2,"ok 5 1")
+run("v4-check",v2) # the old binary must reject v5
+run("production-check",v2,"ok 5 0")
+run("production",v2,"ok 5 0")
+assert history(v2)[-1]==(5,"sqlite","4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7")
+with connect(v2) as db:
+    db.execute("PRAGMA foreign_keys=ON")
+    after_v5(db)
     assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
     db.execute("DROP INDEX mcp_oauth_code_client")
 run("production-check",v2)
 run("production",v2)
-print("D3 actual shipped v2→v3→v4 upgrade, SIGKILL rollback, data and frozen v1/v2 markers, idempotency, exact catalog tamper rejection PASS")
+print("D3 actual shipped v2→v3→v4→v5 upgrade, SIGKILL rollback, data and frozen v1/v2 markers, idempotency, exact catalog tamper rejection PASS")

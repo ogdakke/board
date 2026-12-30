@@ -57,8 +57,6 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     }
                 } else if config.command==board.runtime.config.Command.BootstrapOwner {
                     board.runtime.server.bootstrap(config)?
-                } else if config.command==board.runtime.config.Command.McpClientProvision || config.command==board.runtime.config.Command.McpClientDisable {
-                    board.runtime.server.mcp_operator(config,config.command==board.runtime.config.Command.McpClientProvision)?
                 } else if config.command==board.runtime.config.Command.Stdio {
                     board.runtime.stdio.serve(config)?
                 } else {

@@ -176,9 +176,9 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let g=board.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,board.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64})?
             let o=empty();o.grant_id=.Some(g.grant_id.clone());o.actor=.Some(g.actor_id.clone());o.scopes=g.scopes.clone();o
         },
-        "mcp_register"=>{
-            board.auth.mcp.register_client(need(input.client)?,need(input.agent)?,"Fixture client",[need(input.redirect)?],input.scopes.clone()??[])?
-            empty()
+        "fixture_dcr"=>{
+            let (client,actor)=board.auth.mcp.fixture_dcr_client(mc.origin,"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",need(input.redirect)?,input.scopes.clone()??[])?
+            let o=empty();o.token=.Some(client);o.actor=.Some(actor);o
         },
         "mcp_disable"=>{let o=empty();o.changed=board.auth.mcp.disable_client(need(input.client)?)?;o},
         "mcp_preview"=>{

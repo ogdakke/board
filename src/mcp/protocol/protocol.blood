@@ -43,12 +43,17 @@ pub enum Decoded {
 pub struct Method {
     pub name: str,
     pub handler_key: str,
+    // Empty only for tool envelopes whose producer authorizes each actual tool.
     pub required_scope: str,
     pub request_schema: std.json.Value,
     pub result_schema: std.json.Value,
     pub required_capabilities: std.json.Value,
     pub validate_params: fn(std.json.Value) -> bool,
     pub validate_result: fn(std.json.Value) -> bool,
+}
+
+pub fn Method.checks_tool_scope(m: Method) -> bool {
+    m.required_scope.is_empty() && (m.name=="tools/list" || m.name=="tools/call")
 }
 
 pub struct Registry {
@@ -393,7 +398,7 @@ pub fn registry(move methods: Vec<Method>) -> Registry fails { InvalidRegistry }
     let handlers: Vec<str> = []
     for m in methods {
         let supported_methods: Vec<str> = ["tools/list","tools/call","resources/list","resources/templates/list","resources/read","events/list","events/poll","events/stream","skills/list","skills/get"]
-        if !names_contain(supported_methods,m.name) || m.handler_key.is_empty() || m.required_scope.is_empty() ||
+        if !names_contain(supported_methods,m.name) || m.handler_key.is_empty() || (m.required_scope.is_empty() && !m.checks_tool_scope()) ||
            !m.request_schema.is_object() || !m.result_schema.is_object() || !valid_caps(m.required_capabilities) ||
            names_contain(seen,m.name) || names_contain(handlers,m.handler_key) {
             fail InvalidRegistry { reason:"invalid or duplicate method descriptor" }

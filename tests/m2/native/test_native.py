@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_discovery_and_post_provenance","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_revoked_token_and_claim","test_transport_fail_closed")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -102,21 +102,66 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.created'"),[(1,)])
         digest=hashlib.sha256(b"board-mcp:access\0"+full.encode()).hexdigest()
         cid=self.sql("SELECT credential_id FROM credentials WHERE digest_or_issuer_ref=?",(digest,))[0][0]
-        self.assertEqual(self.sql("SELECT actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?",(p["message_id"],)),[("agent-a",cid,g,h["user"])])
+        self.assertEqual(self.sql("SELECT actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?",(p["message_id"],)),[(self.agent,cid,g,h["user"])])
         self.assertNotIn(cid,json.dumps(self.ok(full,"thread_get",{"id":p["message_id"]})))
+    def test_explicit_scopes_without_board_read(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        writer=self.issue_scope(h,ws,g,["message:write"])
+        self.assertEqual(self.rpc(writer,"server/discover")["result"]["capabilities"],{"tools":{}})
+        tools=self.rpc(writer,"tools/list")["result"]
+        self.assertEqual((tools["cacheScope"],tools["ttlMs"]),("private",0))
+        self.assertEqual({t["name"] for t in tools["tools"]},{"board_post","board_reply","board_message_edit","board_message_delete"})
+        self.denied(writer,"workspace_get",{},"forbidden")
+        self.denied(writer,"post",{"channel":"hidden","text":"not allowed"},"not_found")
+        created=self.ok(writer,"post",{"channel":"general","text":"write only","idempotencyKey":"write-only"})
+        self.denied(writer,"thread_get",{"id":created["message_id"]},"forbidden")
+        reader=self.issue_scope(h,ws,g,["task:read"])
+        self.assertEqual(self.rpc(reader,"server/discover")["result"]["capabilities"],{"tools":{}})
+        self.assertEqual({t["name"] for t in self.rpc(reader,"tools/list")["result"]["tools"]},{"board_tasks_list","board_task_get"})
+        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"]
+        other=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        self.assertEqual(self.ok(reader,"task_get",{"id":task})["task"]["id"],task)
+        self.denied(reader,"task_get",{"id":other},"not_found")
+        self.denied(reader,"post",{"channel":"general","text":"read only"},"forbidden")
+        self.denied(reader,"workspace_get",{},"forbidden")
+        self.assertEqual(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=writer)))["status"],200)
+        self.assertEqual(self.request(writer,"tools/list")[0],401)
+    def test_exact_domain_scope_checks(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        own=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"]
+        other=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
+        reader=self.issue_scope(h,ws,g,["task:read"])
+        self.assertEqual([x["id"] for x in self.ok(reader,"tasks_list")["tasks"]],[own])
+        self.assertEqual([x["id"] for x in self.ok(reader,"tasks_list",{"channel":"general"})["tasks"]],[own])
+        self.denied(reader,"tasks_list",{"channel":"hidden"},"not_found")
+        self.denied(reader,"thread_get",{"id":own},"forbidden")
+        directory=self.issue_scope(h,ws,g,["actor:read"])
+        names={x["name"] for x in self.rpc(directory,"tools/list")["result"]["tools"]}
+        self.assertEqual(names,{"board_actors_list"})
+        self.assertEqual({x["kind"] for x in self.ok(directory,"actors_list",{"channel":"general"})["actors"]},{"human","agent"})
+        self.denied(directory,"actors_list",{"channel":"hidden"},"not_found")
+        self.denied(directory,"workspace_get",{},"forbidden")
+        follower=self.issue_scope(h,ws,g,["inbox:read","inbox:write"])
+        self.assertTrue(self.ok(follower,"follow",{"channel":"general"})["changed"])
+        self.assertTrue(self.ok(follower,"follow",{"thread":own})["changed"])
+        self.denied(follower,"follow",{"channel":"hidden"},"not_found")
+        self.denied(follower,"follow",{"thread":other},"not_found")
+        follows={(f["kind"],f["channel"],f["thread"]) for f in self.ok(follower,"follows_list")["follows"]}
+        self.assertEqual(follows,{("channel","general",None),("thread","general",own)})
+        self.denied(follower,"thread_get",{"id":own},"forbidden")
     def test_revoked_token_and_claim(self):
         h,ws,g,ch,hidden=self.setup_live()
         token=self.issue_scope(h,ws,g,SCOPES)
-        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
         wrong=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
         self.denied(token,"task_claim",{"id":wrong},"not_found")
         proof=self.ok(token,"task_claim",{"id":task,"lease":3600})
         self.tokens.append(proof["token"])
-        self.assertEqual(proof["task"]["claim"]["actor"],"agent-a")
+        self.assertEqual(proof["task"]["claim"]["actor"],self.agent)
         self.assertNotIn(proof["token"],json.dumps(self.ok(token,"task_get",{"id":task})))
         ep={"id":task,"token":proof["token"],"epoch":proof["epoch"]}
         self.assertEqual(self.ok(token,"task_renew",dict(ep,lease=30))["task"]["claim"]["until_ms"],proof["task"]["claim"]["until_ms"])
-        self.assertEqual(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=token)))["status"],200)
+        self.assertEqual(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=token)))["status"],200)
         st,head,body=self.request(token,"tools/call",dict(name="board_task_complete",arguments=ep))
         self.assertEqual(st,401)
         self.assertIn("invalid_token",head["www-authenticate"])

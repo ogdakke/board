@@ -157,18 +157,31 @@ priv fn html(status:u16,body:str,redirect_origin:str="") -> http.Response {
     let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Board authorization</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:5vh auto;padding:1.2rem;color:#20242a;background:#fafafa}main{background:white;border:1px solid #dedfe4;border-radius:12px;padding:1.5rem}h1{font-size:1.45rem}p,li{line-height:1.5}label{display:block;margin:1rem 0}select{width:100%;padding:.55rem;border:1px solid #aaa;border-radius:6px}button{padding:.65rem 1rem;margin:.5rem .3rem .5rem 0;border-radius:6px;border:1px solid #888;background:white}button[value=approve]{background:#20242a;color:white}button:disabled{opacity:.5}small{overflow-wrap:anywhere;display:block}</style></head><body><main>${body}</main></body></html>"
     reply(status,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self' ${redirect_origin}; base-uri 'none'; frame-ancestors 'none'\r\n","strict-origin")
 }
-priv const script:str="(()=>{'use strict';const key='board-oauth-resume-v1',next=document.querySelector('#oauth-continuation');if(next instanceof HTMLAnchorElement){location.replace(next.href);return}const valid=q=>typeof q==='string'&&q.length>0&&q.length<=16384&&!q.includes('#')&&(()=>{const p=new URLSearchParams(q),keys=['response_type','client_id','redirect_uri','scope','state','code_challenge','code_challenge_method','resource'];return [...p.keys()].length===keys.length&&keys.every(k=>p.getAll(k).length===1&&p.get(k))&&p.get('response_type')==='code'&&p.get('code_challenge_method')==='S256'})();if(document.querySelector('#oauth-resume')){let q='';try{const raw=sessionStorage.getItem(key);sessionStorage.removeItem(key);const x=JSON.parse(raw||'null');if(x&&Object.keys(x).length===2&&Number.isFinite(x.expires)&&x.expires>Date.now()&&x.expires<=Date.now()+600000&&valid(x.query))q=x.query}catch(_){}location.replace(q?'/oauth/authorize?'+q:'/board/workspaces');return}const login=document.querySelector('#oauth-signin'),status=document.querySelector('#status');if(login){login.disabled=false;login.addEventListener('click',async()=>{login.disabled=true;try{const query=location.search.slice(1);if(!valid(query))throw new Error();const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||typeof s.csrf!=='string')throw new Error();if(s.state==='signedIn'){location.reload();return}if(s.state!=='signedOut')throw new Error();sessionStorage.setItem(key,JSON.stringify({query,expires:Date.now()+600000}));const id=document.getElementById('oauth-provider').value,p=s.providers.find(x=>x.id===id);if(!p||!/^[a-z][a-z0-9-]{0,39}$/.test(id)||p.signInUrl!=='/auth/'+id+'/start')throw new Error();const g=await fetch(p.signInUrl,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-Board-CSRF':s.csrf},body:JSON.stringify({enrollment:'existing',resumeOAuth:true})}),b=await g.json();if(!g.ok||typeof b.authorizationUrl!=='string')throw new Error();const u=new URL(b.authorizationUrl);if(u.protocol!=='https:'||u.origin!==new URL(p.issuer).origin||u.username||u.password||u.hash)throw new Error();location.assign(u.href)}catch(_){try{sessionStorage.removeItem(key)}catch(_){}status.textContent='Sign-in could not be started. Please retry.';login.disabled=false}});return}const f=document.querySelector('#consent'),e=document.querySelector('#status');if(!f)return;const enroll=f.dataset.enrollment==='true',approve=f.querySelector('button[value=approve]'),deny=f.querySelector('button[value=deny]'),workspace=f.elements.namedItem('choice'),confirm=document.querySelector('#grant-confirm'),groups=[...f.querySelectorAll('[data-workspace]')];const selected=()=>groups.find(g=>g.dataset.workspace===workspace.value);const checks=()=>[...(selected()?.querySelectorAll('input[type=checkbox]:checked')||[])];const update=()=>{approve.disabled=enroll&&(!selected()||checks().length===0||!confirm.checked);deny.disabled=false};if(enroll){workspace.addEventListener('change',()=>{for(const g of groups){const active=g.dataset.workspace===workspace.value;g.hidden=!active;for(const c of g.querySelectorAll('input[type=checkbox]')){c.checked=false;c.disabled=!active}}confirm.checked=false;update()});for(const g of groups)g.addEventListener('change',()=>{confirm.checked=false;update()});confirm.addEventListener('change',update)}update();f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;if(enroll&&choice==='approve'&&(!selected()||checks().length===0||!confirm.checked))return;approve.disabled=true;deny.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;if(enroll){f.elements.namedItem('channels').value=choice==='approve'?checks().map(c=>c.value).join(','):'-';f.elements.namedItem('confirm').value=choice==='approve'?'yes':'no';if(choice==='deny')workspace.value=''}f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';update()}})})();"
+priv const script:str="(()=>{'use strict';const key='board-oauth-resume-v1',next=document.querySelector('#oauth-continuation');if(next instanceof HTMLAnchorElement){location.replace(next.href);return}const valid=q=>typeof q==='string'&&q.length>0&&q.length<=16384&&!q.includes('#')&&(()=>{const p=new URLSearchParams(q),keys=[...p.keys()],required=['response_type','client_id','redirect_uri','state','code_challenge','code_challenge_method','resource'];return keys.length<=16&&new Set(keys).size===keys.length&&!p.has('client_secret')&&required.every(k=>p.get(k))&&(!p.has('scope')||!!p.get('scope'))&&p.get('response_type')==='code'&&p.get('code_challenge_method')==='S256'})();if(document.querySelector('#oauth-resume')){let q='';try{const raw=sessionStorage.getItem(key);sessionStorage.removeItem(key);const x=JSON.parse(raw||'null');if(x&&Object.keys(x).length===2&&Number.isFinite(x.expires)&&x.expires>Date.now()&&x.expires<=Date.now()+600000&&valid(x.query))q=x.query}catch(_){}location.replace(q?'/oauth/authorize?'+q:'/board/workspaces');return}const login=document.querySelector('#oauth-signin'),status=document.querySelector('#status');if(login){login.disabled=false;login.addEventListener('click',async()=>{login.disabled=true;try{const query=location.search.slice(1);if(!valid(query))throw new Error();const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||typeof s.csrf!=='string')throw new Error();if(s.state==='signedIn'){location.reload();return}if(s.state!=='signedOut')throw new Error();sessionStorage.setItem(key,JSON.stringify({query,expires:Date.now()+600000}));const id=document.getElementById('oauth-provider').value,p=s.providers.find(x=>x.id===id);if(!p||!/^[a-z][a-z0-9-]{0,39}$/.test(id)||p.signInUrl!=='/auth/'+id+'/start')throw new Error();const g=await fetch(p.signInUrl,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-Board-CSRF':s.csrf},body:JSON.stringify({enrollment:'existing',resumeOAuth:true})}),b=await g.json();if(!g.ok||typeof b.authorizationUrl!=='string')throw new Error();const u=new URL(b.authorizationUrl);if(u.protocol!=='https:'||u.origin!==new URL(p.issuer).origin||u.username||u.password||u.hash)throw new Error();location.assign(u.href)}catch(_){try{sessionStorage.removeItem(key)}catch(_){}status.textContent='Sign-in could not be started. Please retry.';login.disabled=false}});return}const f=document.querySelector('#consent'),e=document.querySelector('#status');if(!f)return;const enroll=f.dataset.enrollment==='true',approve=f.querySelector('button[value=approve]'),deny=f.querySelector('button[value=deny]'),workspace=f.elements.namedItem('choice'),confirm=document.querySelector('#grant-confirm'),groups=[...f.querySelectorAll('[data-workspace]')];const selected=()=>groups.find(g=>g.dataset.workspace===workspace.value);const checks=()=>[...(selected()?.querySelectorAll('[data-can-selected]:checked')||[])];const update=()=>{approve.disabled=enroll&&(!selected()||checks().length===0||!confirm.checked);deny.disabled=false};if(enroll){workspace.addEventListener('change',()=>{for(const g of groups){const active=g.dataset.workspace===workspace.value;g.hidden=!active;for(const c of g.querySelectorAll('[data-can-selected]')){c.checked=false;c.disabled=!active}}confirm.checked=false;update()});for(const g of groups)g.addEventListener('change',()=>{confirm.checked=false;update()});confirm.addEventListener('change',update)}update();f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;if(enroll&&choice==='approve'&&(!selected()||checks().length===0||!confirm.checked))return;approve.disabled=true;deny.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;if(enroll){f.elements.namedItem('channels').value=choice==='approve'?checks().map(c=>c.value+':'+[...c.closest('[data-can-row]').querySelectorAll('[data-bit]:checked')].reduce((n,b)=>n|Number(b.dataset.bit),0)).join(','):'-';f.elements.namedItem('confirm').value=choice==='approve'?'yes':'no';if(choice==='deny')workspace.value=''}f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';update()}})})();"
 
 @derive(std.Json)
 priv struct Seal {purpose:str,issuer:str,session_credential_id:str,request_digest:str,choices_digest:str,expires_ms:i64}
 @derive(std.Json)
 priv struct DisplaySnapshot {client_id:str,client_name:str,resource:str,requested_scopes:Vec<str>,choices:Vec<board.auth.mcp.ReviewChoice>,enrollments:Vec<board.auth.mcp.EnrollmentChoice>}
+priv fn describe_list(items:Vec<str>,sep:str)->str {
+    let output=""
+    for item in items {if output.len()>0u64 {output.push(sep)};output.push(item)}
+    output
+}
+priv fn can_controls(key:str,label:str,cap:i64)->str {
+    let html="<div data-can-row><label><input type=\"checkbox\" data-can-selected value=\"${escaped(key)}\" disabled> ${escaped(label)}</label><span>"
+    for verb in board.auth.policy.can_verbs(cap) {
+        let bit=board.auth.policy.can_verb(verb)
+        html.push("<label><input type=\"checkbox\" data-bit=\"${bit}\" checked> ${escaped(verb)}</label>")
+    }
+    html.push("</span></div>");html
+}
 priv fn digest(review:board.auth.mcp.Review) -> str needs {board.auth.trust.Native} fails {Error} {
     let raw=std.json.encode(DisplaySnapshot{client_id:review.client_id.clone(),client_name:review.client_name.clone(),resource:review.resource.clone(),requested_scopes:review.requested_scopes.clone(),choices:review.choices.clone(),enrollments:review.enrollments.clone()})
     try {board.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn new_review(c:Config,review:board.auth.mcp.Review,p:board.auth.accounts.Principal) -> str needs {board.auth.trust.Native} fails {Error} {
-    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v2",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
+    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v3",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
     try {board.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn open_review(c:Config,raw:str) -> Seal needs {board.auth.trust.Native} fails {Error} {
@@ -209,7 +222,7 @@ priv fn pending_registration(c:Config,query:str)->Option<board.auth.mcp.Registra
             id=.Some(v.clone())
         }
     }
-    try {board.auth.mcp.registration(c.oauth.origin,c.review_key,id??"")?} catch {_=>fail Error.InvalidRequest}
+    try {.Some(board.auth.mcp.registration(c.oauth.origin,c.review_key,id??"")?)} catch {_=>fail Error.InvalidRequest}
 }
 priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.query().len()==0u64||req.query().len()>16384u64 {fail Error.InvalidRequest}
@@ -237,21 +250,25 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
         return html(403u16,"<h1>No eligible delegation</h1><p>Your account cannot authorize the requested client and permissions in an eligible workspace. Existing permissions are not expanded automatically.</p>")
     }
     let proof=new_review(c,review,p)?
-    let body=if pending.is_some() {
-        let destination=callback_origin(query)?
-        "<h1>Authorize an unverified app</h1><p>The app calls itself <strong>${escaped(review.client_name)}</strong>. Only continue if you started this connection and trust the callback at <strong>${escaped(destination)}</strong>.</p><p>Requested permissions:</p><ul>"
-    } else {"<h1>Authorize ${escaped(review.client_name)}</h1><p>Client: <strong>${escaped(review.client_id)}</strong></p><p>Resource: <small>${escaped(review.resource)}</small></p><p>Requested permissions:</p><ul>"}
+    let destination=callback_origin(query)?
+    let body="<h1>Authorize an unverified app</h1><p>The app calls itself <strong>${escaped(review.client_name)}</strong>. Only continue if you started this connection and trust the callback at <strong>${escaped(destination)}</strong>.</p><p>Requested permissions:</p><ul>"
     for scope in review.requested_scopes {
         let label=match scope {"board:read"=>"Read selected channels and their files","message:write"=>"Write messages in selected channels, and edit or delete its own","task:read"=>"Read tasks in selected channels","actor:read"=>"Discover channel participants","interaction:write"=>"React to messages, and notify people and agents with mentions","task:work"=>"Claim and finish tasks","task:manage"=>"Create tasks, and change, assign, cancel or reopen its own","attachment:write"=>"Upload files to selected channels","inbox:read"=>"Read this agent’s inbox","inbox:write"=>"Mark this agent’s notifications read","events:read"=>"Read authorized changes",_=>"Requested permission"}
         body.push("<li><strong>${escaped(scope)}</strong> — ${label}</li>")
     }
     if review.enrollments.len()>0u64 {
-        body.push("</ul><p>Choose one workspace and the channels this app can access. These exact permissions expire after 30 days and can be revoked at any time.</p><form id=\"consent\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\"><label>Workspace<select name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
+        body.push("</ul><p>Choose one workspace. For each channel rule, select the actions this app may take. A more specific path overrides a broader one; an empty selection denies access. React, label and sync also allow read. These permissions expire after 30 days and can be revoked at any time.</p><form id=\"consent\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\"><label>Workspace<select name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
         for i in 0u64..review.enrollments.len() {let e=review.enrollments[i];body.push("<option value=\"${i}\">${escaped(e.workspace_name)} · ${escaped(e.actor_name)}</option>")}
         body.push("</select></label>")
         for i in 0u64..review.enrollments.len() {
             let e=review.enrollments[i];body.push("<fieldset data-workspace=\"${i}\" hidden><legend>Channels in ${escaped(e.workspace_name)}</legend>")
-            for j in 0u64..e.channels.len() {let ch=e.channels[j];body.push("<label><input type=\"checkbox\" value=\"${j}\" disabled> ${escaped(ch.path)}</label>")}
+            let cap=board.auth.policy.can_from_scopes(review.requested_scopes)
+            body.push(can_controls("x","All current and future channels (*)",cap))
+            for j in 0u64..e.channels.len() {
+                let ch=e.channels[j]
+                body.push(can_controls("e${j}","Only ${ch.path}",cap))
+                body.push(can_controls("s${j}","${ch.path} and all descendants",cap))
+            }
             body.push("</fieldset>")
         }
         body.push("<label><input id=\"grant-confirm\" type=\"checkbox\"> I approve the exact permissions above for the selected channels for 30 days.</label><p>Each access token expires within one hour. The app can renew access only until the grant expires or is revoked.</p><button type=\"submit\" value=\"deny\" formnovalidate disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form><script src=\"/oauth/consent.js\" defer></script>")
@@ -260,7 +277,13 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
     body.push("</ul><p>Choose the existing delegated identity and workspace:</p><form id=\"consent\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><label>Delegated grant<select name=\"choice\" required>")
     for i in 0u64..review.choices.len() {
         let choice=review.choices[i]
-        let constraint=if choice.channel_ids is .Some(ids) {"${ids.len()} restricted channels"} else {"all otherwise accessible channels"}
+        let descriptions:Vec<str>=[]
+        for line in choice.can {
+            let verbs=board.auth.policy.can_verbs(line.permissions & board.auth.policy.can_from_scopes(review.requested_scopes))
+            let rights=if verbs.len()>0u64 {describe_list(verbs,", ")} else {"none"}
+            descriptions.push("${line.pattern}: ${rights}")
+        }
+        let constraint=escaped(describe_list(descriptions,"; "))
         body.push("<option value=\"${i}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)} (${constraint})</option>")
     }
     body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Each access token expires within one hour. This client may renew the same permissions for up to 30 days or until the chosen grant ends, whichever comes first. You can revoke the grant at any time.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form><script src=\"/oauth/consent.js\" defer></script>")
@@ -312,7 +335,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     let p=board.api.admin.authenticate_form(c.admin,req,f.csrf)?
     let proof=open_review(c,f.review)?
     let now=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> i64 {board.db.sqlite.global_now(g)})?
-    if proof.purpose!="board-mcp-consent-v2"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
+    if proof.purpose!="board-mcp-consent-v3"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
     let pending=pending_registration(c,f.query)?
     let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid,pending)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
@@ -328,14 +351,24 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
                 let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
                 if index>=review.enrollments.len() {fail Error.Forbidden}
                 let choice=review.enrollments[index]
-                let selected:Vec<board.auth.mcp.EnrollmentChannel>=[]
-                let seen:Vec<u64>=[]
+                let selected:Vec<board.auth.mcp.EnrollmentSelection>=[]
+                let seen:Vec<str>=[]
+                let cap=board.auth.policy.can_from_scopes(review.requested_scopes)
                 for item in raw_channels.split(",") {
-                    if item.len()==0u64||item.len()>3u64 {fail Error.InvalidRequest}
-                    let j=try {std.num.parse_u64(item)?} catch {_=>fail Error.InvalidRequest}
+                    let parts=item.split(":")
+                    if parts.len()!=2u64||parts[0].len()>4u64||parts[1].len()>2u64||selected.len()>=64u64 {fail Error.InvalidRequest}
+                    let key=parts[0]
+                    for old in seen {if old==key {fail Error.InvalidRequest}}
+                    seen.push(key.clone())
+                    let bits=try {std.num.parse_i64(parts[1])?} catch {_=>fail Error.InvalidRequest}
+                    if bits<0i64||bits>63i64||(bits & cap)!=bits {fail Error.InvalidRequest}
+                    if key=="x" {selected.push(board.auth.mcp.EnrollmentSelection{channel:.None,subtree:false,mask:bits});continue}
+                    let sub=key.starts_with("s")
+                    if !sub&&!key.starts_with("e") {fail Error.InvalidRequest}
+                    let index_text=std.text.strip_prefix(key,if sub {"s"} else {"e"})??fail Error.InvalidRequest
+                    let j=try {std.num.parse_u64(index_text)?} catch {_=>fail Error.InvalidRequest}
                     if j>=choice.channels.len() {fail Error.Forbidden}
-                    for old in seen {if old==j {fail Error.InvalidRequest}}
-                    seen.push(j);selected.push(choice.channels[j].clone())
+                    selected.push(board.auth.mcp.EnrollmentSelection{channel:.Some(choice.channels[j].clone()),subtree:sub,mask:bits})
                 }
                 if selected.len()==0u64 {fail Error.InvalidRequest}
                 board.auth.mcp.authorize_enrollment_reviewed(c.installation,c.oauth,p,f.query,choice,selected,proof.request_digest,proof.expires_ms,rid,pending)?

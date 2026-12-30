@@ -3,7 +3,7 @@ namespace board.auth.mcp
 @derive(std.Json)
 pub struct ReviewChoice {
     pub workspace_id:str,pub workspace_name:str,pub grant_id:str,pub actor_id:str,pub actor_name:str,
-    pub expires_ms:i64,pub scopes:Vec<str>,pub channel_ids:Option<Vec<str>>,
+    pub expires_ms:i64,pub scopes:Vec<str>,pub can:Vec<board.auth.policy.CanLine>,
 }
 @derive(std.Json)
 pub struct EnrollmentChannel {pub channel_id:str,pub path:str}
@@ -37,7 +37,8 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
                     } else if grant.kind=="service" {
                         if m.role!="owner"&&m.role!="admin" {return .None}
                     } else {return .None}
-                    .Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:row.grant_id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:grant.expires_ms,scopes:grant.scopes.clone(),channel_ids:grant.channel_ids.clone()})
+                    if board.auth.agents.displayable_can(s,ctx,grant.can)?.len()!=grant.can.len() {return .None}
+                    .Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:row.grant_id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:grant.expires_ms,scopes:grant.scopes.clone(),can:grant.can.clone()})
                 })?
             } catch {
                 board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden |
@@ -49,11 +50,10 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
             }
             if item is .Some(c) {choices.push(c.clone())}
         }
-        // Automatic first-consent enrollment deliberately permits ONLY the
-        // narrow read/message-write/task-read profile. Other registered scopes
-        // require an existing explicitly provisioned grant, never a union.
+        // First consent uses the public scope set and the validated client’s
+        // registered ceiling, regardless of how the client was registered.
         let enrollments:Vec<EnrollmentChoice>=[]
-        if choices.len()==0u64 && enrollment_scopes(p.client_id,p.scopes) {
+        if choices.len()==0u64 && subset(p.scopes,public_scopes()) {
             let candidates=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
             if candidates.len()>32u64 {fail Error.AuthUnavailable}
             let count=0u64
@@ -74,7 +74,6 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
                             if ch.path.len()>512u64 {fail Error.AuthUnavailable}
                             channels.push(EnrollmentChannel{channel_id:ch.channel_id.clone(),path:ch.path.clone()})
                         }
-                        if channels.len()==0u64 {return .None}
                         .Some(EnrollmentChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),channels})
                     })?
                 } catch {

@@ -172,12 +172,12 @@ pub fn auth_credential(scope:Scope,credential_id:str,actor_id:str) -> Option<Cre
 
 pub fn auth_grant(scope:Scope,grant_id:str) -> Option<Delegation> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    one<Delegation>(scope,sql"SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=$ws AND grant_id=$grant_id")?
+    one<Delegation>(scope,sql"SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,NOT ((SELECT COUNT(*) FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id)=1 AND EXISTS(SELECT 1 FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id AND r.basis='path' AND r.pattern='*' AND r.permissions=63 AND r.level>1)) AS restricted_channels,expires_ms,revoked_ms FROM delegations d WHERE workspace_id=$ws AND grant_id=$grant_id")?
 }
 
 pub fn auth_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegation_channels WHERE workspace_id=$ws AND grant_id=$grant_id AND channel_id=$channel_id")? == 1
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM grant_can_channels WHERE workspace_id=$ws AND grant_id=$grant_id AND channel_id=$channel_id AND permissions<>0")? == 1
 }
 
 

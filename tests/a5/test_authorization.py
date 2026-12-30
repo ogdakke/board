@@ -23,8 +23,8 @@ VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 SESSION = hashlib.sha256(b"test-browser-session").hexdigest()
 APPROVAL = hashlib.sha256(b"test-approval").hexdigest()
-CLIENT = "fixture-client"
-OTHER = "other-client"
+CLIENT = "dcr1-" + "a" * 180
+OTHER = "dcr1-" + "b" * 180
 REDIRECT = "http://127.0.0.1:8765/callback"
 GRANT_ID = "fixture-grant"
 NOW = 2000000000
@@ -210,17 +210,17 @@ class TestWire(unittest.TestCase):
         ok=self.asrv.preview(self.params(client_id=dynamic,redirect_uri=other));self.assertIsInstance(ok,m.AuthorizationPreview,ok)
         for uri in (other.replace("/callback","/other"),other.replace("127.0.0.1","localhost"),other.replace("127.0.0.1","127.0.0.1.evil.invalid"),other.replace("http:","https:"),https.replace(".invalid",".invalid:8443")):
             self.bad(self.asrv.preview(self.params(client_id=dynamic,redirect_uri=uri)))
-        # Operator registrations keep the exact URI, port included.
-        self.bad(self.asrv.preview(self.params(redirect_uri=other)))
+        # A non-loopback HTTPS callback must match its registered URI exactly.
+        self.assertIsInstance(self.asrv.preview(self.params(client_id=dynamic,redirect_uri=https)),m.AuthorizationPreview)
         # Code stays bound to the callback used, not merely to a loopback one.
         code=self.issue_code(self.params(client_id=dynamic,redirect_uri=other))
         self.bad(self.exchange(code,client_id=dynamic),"invalid_grant");self.assertEqual(self.exchange(code,client_id=dynamic,redirect_uri=other).status,200)
         # RFC 6749: unrecognized parameters are ignored; duplicates are not.
         ok=self.asrv.preview(self.params()+"&prompt=consent&audience=");self.assertIsInstance(ok,m.AuthorizationPreview,ok)
         self.bad(self.asrv.preview(self.params()+"&prompt=consent&prompt=none"))
-        # Omitted scope gives read access only, and only to self-registered apps.
+        # Omitted scope defaults to board:read; explicit scopes are not broadened.
         raw=self.params(client_id=dynamic).replace("&scope=board%3Aread","");self.assertEqual(self.asrv.preview(raw).scopes,frozenset({"board:read"}))
-        self.bad(self.asrv.preview(self.params().replace("&scope=board%3Aread","")))
+        self.assertEqual(self.asrv.preview(self.params().replace("&scope=board%3Aread","")).scopes,frozenset({"board:read"}))
     def test_no_consent_or_csrf_bound_to_exact_request(self):
         raw=self.params();self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL),"access_denied")
         self.store.approve(self.asrv.preview(raw));self.bad(self.asrv.authorize(self.params(state="changed"),session_digest=SESSION,approval_digest=APPROVAL));self.bad(self.asrv.authorize(raw,session_digest="b"*64,approval_digest=APPROVAL));self.assertEqual(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL).status,303);self.bad(self.asrv.authorize(raw,session_digest=SESSION,approval_digest=APPROVAL));self.assertEqual(self.store.execute("SELECT count(*) FROM codes")[0][0],1)

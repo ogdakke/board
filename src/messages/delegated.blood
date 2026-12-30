@@ -33,7 +33,6 @@ priv fn delegated_allow(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCo
 }
 priv fn delegated_channel(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:str,op:str) -> board.workspaces.AuthorizedChannel needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
-    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
     let .Some(ch)=board.db.sqlite.channel_path(scope,path)? else {fail Error.MessageNotFound}
     let a=board.workspaces.consume(ctx,op,board.auth.agents.channel_target(scope,ctx,ch.channel_id)?)?
     board.workspaces.AuthorizedChannel{channel:ch,actor:a}

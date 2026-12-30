@@ -5,7 +5,7 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for s in board.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -135,8 +135,19 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } 
         board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:now+60000,revoked_ms:.None })?
         assert board.db.sqlite.add_grant_channel(scope,"grant","public")?
         assert board.db.sqlite.auth_grant_channel(scope,"grant","public")?
+        let migrated=board.db.sqlite.grant_can(scope,"grant")?
+        assert migrated.len()==1u64 && migrated[0].pattern=="public" && migrated[0].anchor_id==.Some("public") && migrated[0].permissions==63i64
+        let post_only=board.db.sqlite.CanRow{pattern:"public",anchor_id:.None,permissions:2i64,level:3i64}
+        let neutral=board.db.sqlite.CanRow{pattern:"*",anchor_id:.None,permissions:63i64,level:3i64}
+        board.db.sqlite.replace_grant_can(scope,"grant",[neutral,post_only])?
+        assert board.db.sqlite.auth_grant_channel(scope,"grant","public")? // a write-only channel still exists to its writer
+        let start=board.db.sqlite.TimelineKey{ms:0i64,id:""}
+        assert board.db.sqlite.delegated_tasks(scope,"grant","public","all",.None,start,1i64)?.len()==0u64
+        let readable=board.db.sqlite.CanRow{pattern:"public/",anchor_id:.None,permissions:1i64,level:3i64}
+        board.db.sqlite.replace_grant_can(scope,"grant",[readable])?
+        assert board.db.sqlite.delegated_tasks(scope,"grant","public","all",.None,start,1i64)?.len()==1u64
         assert board.db.sqlite.revoke_grant(scope,"grant")?
-        assert board.db.sqlite.authorization_epoch(scope)?==epoch+5
+        assert board.db.sqlite.authorization_epoch(scope)?==epoch+7
         board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent { attachment_id:"file",owner_actor_id:"a",channel_id:"public",object_key:"objects/v1/ab/ab000000000000000000000000000000",name:"fixture.txt",media_type:"text/plain",expected_size:.None,expected_checksum:.None,expires_ms:now+60000 })?
         let .Some(f)=board.db.sqlite.attachment(scope,"file")? else { fail sql.Error.NotFound }
         assert f.status=="pending" && f.size is .None && f.checksum is .None

@@ -282,8 +282,8 @@ pub fn methods()->Vec<board.mcp.protocol.Method> {
     let call=std.json.object();call.push("type",jstr("object"));call.push("required",strings(["name"]))
     let list_result=std.json.object();list_result.push("type",jstr("object"));list_result.push("required",strings(["tools","resultType","cacheScope","ttlMs"]))
     let call_result=std.json.object();call_result.push("type",jstr("object"));call_result.push("required",strings(["content","resultType"]))
-    [board.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"board:read",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
-     board.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"board:read",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
+    [board.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
+     board.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
 }
 priv struct Catalog {workspace:str,credential:str,scopes:Vec<str>}
 priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.Db} fails {Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
@@ -300,12 +300,12 @@ priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.
 }
 priv fn uses_files(s:Spec)->bool {std.text.starts_with(s.name,"board_attachment_")}
 priv fn permitted(c:Catalog,s:Spec)->bool needs {board.attachments.Files} {
-    (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,"board:read") && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
+    (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
 }
 pub fn access(v:board.auth.agents.VerifiedAccess,rid:str)->Option<board.mcp.protocol.AccessView> needs {sql.Db} {
     try {
         let c=current(v,rid)?
-        .Some(board.mcp.protocol.AccessView{principal_key:c.credential.clone(),allowed_methods:if has(c.scopes,"board:read") {["tools/list","tools/call"]} else {[]}})
+        .Some(board.mcp.protocol.AccessView{principal_key:c.credential.clone(),allowed_methods:["tools/list","tools/call"]})
     } catch {
         Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>.None
     }

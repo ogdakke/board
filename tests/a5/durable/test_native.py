@@ -26,15 +26,15 @@ class DurableOAuth(unittest.TestCase):
         return self.call(action,session=h["token"],csrf=h["csrf"],origin=ORIGIN,workspace=ws,**kw)
     def setup_grant(self):
         h,ws=self.bootstrap()
-        self.sql("INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)")
-        g=self.assert_ok(self.admin("grant",h,ws,agent="agent-a",owner=h["user"],scopes=["board:read","message:write"]))["grant_id"]
+        row=self.assert_ok(self.call("fixture_dcr",redirect=REDIRECT,scopes=["board:read","message:write"]))
+        self.client,self.agent=row["token"],row["actor"]
+        g=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=["board:read","message:write"]))["grant_id"]
         ch=self.assert_ok(self.admin("create_channel",h,ws,path="general"))["channel_id"]
-        self.assert_ok(self.call("mcp_register",client="registered",agent="agent-a",redirect=REDIRECT,scopes=["board:read","message:write"]))
         return h,ws,g,ch
     def query(self,**changes):
         verifier=secrets.token_urlsafe(48)
         challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        q=dict(response_type="code",client_id="registered",redirect_uri=REDIRECT,scope="board:read",state=secrets.token_urlsafe(24),resource=RESOURCE,code_challenge=challenge,code_challenge_method="S256")
+        q=dict(response_type="code",client_id=self.client,redirect_uri=REDIRECT,scope="board:read",state=secrets.token_urlsafe(24),resource=RESOURCE,code_challenge=challenge,code_challenge_method="S256")
         q.update(changes)
         return q,verifier
     def response(self,action,**kw):
@@ -47,7 +47,7 @@ class DurableOAuth(unittest.TestCase):
     def issue(self,h,ws,g):
         q,verifier=self.query()
         p=self.response("mcp_preview",oauth_input=urlencode(q))
-        self.assertEqual(p["client_id"],"registered")
+        self.assertEqual(p["client_id"],self.client)
         self.assertEqual(p["audience"],RESOURCE)
         auth=self.approve(h,ws,g,q)
         self.assertEqual(auth["status"],303)
@@ -72,13 +72,13 @@ class DurableOAuth(unittest.TestCase):
         cod=hashlib.sha256(b"board-mcp:code\0"+code.encode()).hexdigest()
         self.assertEqual(self.sql("SELECT digest_or_issuer_ref,kind,workspace_id,grant_id FROM credentials WHERE kind='board-access'"),[(digest,"board-access",ws,g)])
         self.assertEqual(self.sql("SELECT digest FROM mcp_oauth_codes"),[(cod,)])
-        self.assertEqual(self.sql("SELECT client_id,code_digest,issuer FROM mcp_oauth_access"),[("registered",cod,ORIGIN)])
+        self.assertEqual(self.sql("SELECT client_id,code_digest,issuer FROM mcp_oauth_access"),[(self.client,cod,ORIGIN)])
         self.assertEqual(self.sql("SELECT count(*) FROM mcp_oauth_consents WHERE consumed_ms IS NOT NULL"),[(1,)])
         for file in Path(self.temp.name).glob("board.sqlite*"):
             if file.is_file():
                 raw=file.read_bytes();self.assertNotIn(tok.encode(),raw);self.assertNotIn(code.encode(),raw)
         result=self.auth(tok,ws,ch)
-        self.assertEqual(result["actor"],"agent-a");self.assertEqual(result["on_behalf"],h["user"]);self.assertEqual(result["grant_id"],g)
+        self.assertEqual(result["actor"],self.agent);self.assertEqual(result["on_behalf"],h["user"]);self.assertEqual(result["grant_id"],g)
         self.assertIsNone(self.auth(tok,ws,ch,scopes=["message:write"])["actor"])
         self.assertIsNone(self.auth(tok,ws,ch,mcp_origin="https://other.invalid")["actor"])
         self.assertIsNone(self.auth(h["token"],ws,ch)["actor"])
@@ -106,8 +106,8 @@ class DurableOAuth(unittest.TestCase):
         ok=self.response("mcp_token",oauth_input=self.form(q,code,verifier))
         self.assertEqual(ok["status"],200)
         token=ok["body"]["access_token"]
-        self.assertEqual(self.auth(token,ws,ch)["actor"],"agent-a")
-        revoke=self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=token,token_type_hint="access_token")))
+        self.assertEqual(self.auth(token,ws,ch)["actor"],self.agent)
+        revoke=self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=token,token_type_hint="access_token")))
         self.assertEqual(revoke["status"],200)
         self.assertIsNone(self.auth(token,ws,ch)["actor"])
         tok,_,_=self.issue(h,ws,g)
@@ -129,23 +129,23 @@ class DurableOAuth(unittest.TestCase):
         self.assertIsNone(self.auth(token,ws,ch)["actor"])
 
     def refresh_form(self,token,**changes):
-        p=dict(grant_type="refresh_token",client_id="registered",resource=RESOURCE,refresh_token=token);p.update(changes)
+        p=dict(grant_type="refresh_token",client_id=self.client,resource=RESOURCE,refresh_token=token);p.update(changes)
         return urlencode(p)
     def refresh(self,token,**changes):
         return self.response("mcp_token",oauth_input=self.refresh_form(token,**changes))
     def test_actual_refresh_rotation_replay_and_binding(self):
         h,ws,g,ch=self.setup_grant()
         a,_,_=self.issue(h,ws,g);rt=self.last_refresh
-        self.assert_ok(self.call("mcp_register",client="other",agent="agent-a",redirect=REDIRECT,scopes=["board:read","message:write"]))
-        self.assertEqual(self.refresh(rt,client_id="other")["body"]["error"],"invalid_grant")
+        other=self.assert_ok(self.call("fixture_dcr",redirect=REDIRECT,scopes=["board:read","message:write"]))["token"]
+        self.assertEqual(self.refresh(rt,client_id=other)["body"]["error"],"invalid_grant")
         self.assertEqual(self.refresh(rt,resource="https://other.invalid/mcp")["status"],400)
         self.assertEqual(self.refresh(rt,scope="message:write")["body"]["error"],"invalid_scope")
         self.assertIsNone(self.auth(rt,ws,ch)["actor"])
-        self.assertEqual(self.auth(a,ws,ch)["actor"],"agent-a")
+        self.assertEqual(self.auth(a,ws,ch)["actor"],self.agent)
         r=self.refresh(rt);self.assertEqual(r["status"],200,r)
         b=r["body"]["access_token"];new=r["body"]["refresh_token"]
         self.assertNotEqual(rt,new)
-        self.assertEqual(self.auth(b,ws,ch)["actor"],"agent-a")
+        self.assertEqual(self.auth(b,ws,ch)["actor"],self.agent)
         self.assertIsNone(self.auth(b,ws,ch,scopes=["message:write"])["actor"])
         self.assertIsNone(self.auth(b,ws,ch,mcp_origin="https://other.invalid")["actor"])
         dig=hashlib.sha256(b"board-mcp:refresh\0"+rt.encode()).hexdigest()
@@ -180,7 +180,7 @@ class DurableOAuth(unittest.TestCase):
         r=self.refresh(rt);self.assertEqual(r["status"],200)
         self.assertEqual(self.sql("SELECT expires_at FROM mcp_oauth_refresh_families"),[(end,)])
         b=r["body"]["access_token"];new=r["body"]["refresh_token"]
-        revoke=self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=new,token_type_hint="refresh_token")))
+        revoke=self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=new,token_type_hint="refresh_token")))
         self.assertEqual(revoke["status"],200)
         self.assertIsNone(self.auth(a,ws,ch)["actor"]);self.assertIsNone(self.auth(b,ws,ch)["actor"])
         self.assertEqual(self.refresh(new)["body"]["error"],"invalid_grant")
@@ -200,17 +200,17 @@ class DurableOAuth(unittest.TestCase):
     def test_actual_refresh_owner_grant_client_and_channel_policy(self):
         h,ws,g,ch=self.setup_grant()
         # New restricted grant, actual native A4 issuance and channel policy.
-        rg=self.assert_ok(self.admin("grant",h,ws,agent="agent-a",owner=h["user"],scopes=["board:read"],channels=[ch]))["grant_id"]
+        rg=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=["board:read"],channels=[ch]))["grant_id"]
         _,_,_=self.issue(h,ws,rg);rt=self.last_refresh
         r=self.refresh(rt);self.assertEqual(r["status"],200);a=r["body"]["access_token"];rt=r["body"]["refresh_token"]
-        self.assertEqual(self.auth(a,ws,ch)["actor"],"agent-a")
-        self.sql("DELETE FROM delegation_channels WHERE workspace_id=? AND grant_id=?",(ws,rg))
+        self.assertEqual(self.auth(a,ws,ch)["actor"],self.agent)
+        self.sql("DELETE FROM grant_can_rules WHERE workspace_id=? AND grant_id=?",(ws,rg))
         denied=self.call("mcp_auth",workspace=ws,channel=ch,access="Bearer "+a,scopes=["board:read"])
         self.assertIsNotNone(denied["error"])
         self.assertTrue(self.assert_ok(self.admin("revoke_grant",h,ws,grant=rg))["changed"])
         self.assertEqual(self.refresh(rt)["body"]["error"],"invalid_grant")
         a,_,_=self.issue(h,ws,g);rt=self.last_refresh
-        self.assertTrue(self.assert_ok(self.call("mcp_disable",client="registered"))["changed"])
+        self.assertTrue(self.assert_ok(self.call("mcp_disable",client=self.client))["changed"])
         self.assertGreaterEqual(self.refresh(rt)["status"],400)
         self.assertIsNone(self.auth(a,ws,ch)["actor"])
     def test_actual_refresh_commit_failure_no_token_and_retry(self):
@@ -258,7 +258,7 @@ class DurableOAuth(unittest.TestCase):
         self.sql("UPDATE mcp_oauth_codes SET issued_at=1,expires_at=2")
         self.assertEqual(self.response("mcp_token",oauth_input=self.form(q,code,verifier))["body"]["error"],"invalid_grant")
         tok,_,_=self.issue(h,ws,g)
-        self.assertTrue(self.assert_ok(self.call("mcp_disable",client="registered"))["changed"])
+        self.assertTrue(self.assert_ok(self.call("mcp_disable",client=self.client))["changed"])
         self.assertIsNone(self.auth(tok,ws,ch)["actor"])
         self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='board-access' AND revoked_ms IS NULL"),[(0,)])
 

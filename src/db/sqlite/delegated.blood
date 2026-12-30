@@ -12,11 +12,45 @@ pub fn scoped_delegated_credential(scope:Scope,digest:str) -> Option<Credential>
 priv struct GrantChannelId {channel_id:str}
 pub fn delegated_channel_ids(scope:Scope,grant_id:str) -> Vec<str> needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
-    let rows=select<GrantChannelId>(scope,sql"SELECT channel_id FROM delegation_channels WHERE workspace_id=$ws AND grant_id=$grant_id ORDER BY channel_id LIMIT 501")?
+    let rows=select<GrantChannelId>(scope,sql"SELECT DISTINCT anchor_id AS channel_id FROM grant_can_rules WHERE workspace_id=$ws AND grant_id=$grant_id AND anchor_id IS NOT NULL ORDER BY channel_id LIMIT 501")?
     if rows.len()>500u64 {fail Error.Corrupt}
     let ids:Vec<str>=[]
     for r in rows {ids.push(r.channel_id.clone())}
     ids
+}
+
+@derive(sql.Row)
+pub struct CanRow {
+    pub pattern:str, pub anchor_id:Option<str>, pub permissions:i64, pub level:i64,
+}
+
+// A migrated exact rule's stable ID, not its historical name, decides its
+// reach. Report the channel's current path, including after a rename.
+pub fn grant_can(scope:Scope,id:str) -> Vec<CanRow> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let rr=select<CanRow>(scope,sql"SELECT CASE WHEN r.basis='id' THEN c.path ELSE r.pattern END AS pattern,r.anchor_id,r.permissions,r.level FROM grant_can_rules r LEFT JOIN channels c ON c.workspace_id=r.workspace_id AND c.channel_id=r.anchor_id WHERE r.workspace_id=$ws AND r.grant_id=$id ORDER BY r.basis,r.pattern,r.level,r.permissions LIMIT 501")?
+    if rr.len()>500u64 {fail Error.Corrupt}
+    rr
+}
+pub fn replace_grant_can(scope:Scope,id:str,lines:Vec<CanRow>) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    if lines.len()>64u64 {fail Error.InvalidInput}
+    let .Some(g)=auth_grant(scope,id)? else {fail Error.InvalidInput}
+    if g.revoked_ms.is_some() || g.expires_ms<=scope.now_ms {fail Error.InvalidInput}
+    for l in lines {
+        if l.pattern=="" || l.pattern.len()>2049u64 || l.level<1 || l.level>3 || l.permissions<0 || l.permissions>63 || ((l.permissions & 28)!=0 && (l.permissions & 1)==0) || ((l.permissions & 32)!=0 && l.permissions!=63) {fail Error.InvalidInput}
+        if l.anchor_id is .Some(cid) {
+            let .Some(c)=channel(scope,cid)? else {fail Error.InvalidInput}
+            if c.path!=l.pattern {fail Error.InvalidInput}
+        }
+    }
+    let _=execute(scope,sql"DELETE FROM grant_can_rules WHERE workspace_id=$ws AND grant_id=$id")?
+    for l in lines {
+        let basis=if l.anchor_id.is_some() {"id"} else {"path"}
+        let key=l.anchor_id??l.pattern
+        require_one(execute(scope,sql"INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES($ws,$id,$basis,$key,${l.anchor_id},${l.permissions},${l.level})")?)?
+    }
+    bump_authorization_epoch(scope)?
 }
 
 pub fn delegated_human_actor(scope:Scope,uid:str) -> Option<Actor> needs {sql.Db} fails {sql.Error} {
@@ -104,7 +138,7 @@ pub fn delegated_write<T>(ws:str,locks:AuthLocks,target:Option<str>,body:|Scope|
 // A delegated human's restricted-channel ACL belongs to the human actor.
 priv fn grant_channels(scope:Scope,grant:str,path_id:str) -> sql.Query needs {sql.Db} {
     let ws=scope.workspace_id
-    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) LEFT JOIN delegation_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id CROSS JOIN (SELECT CAST($path_id AS TEXT) AS ch) f WHERE c.workspace_id=$ws AND g.grant_id=$grant AND g.revoked_ms IS NULL AND (f.ch='' OR c.channel_id=f.ch) AND (g.restricted_channels=${db_bool(false)} OR dc.channel_id IS NOT NULL) AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
+    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) JOIN grant_can_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id CROSS JOIN (SELECT CAST($path_id AS TEXT) AS ch) f WHERE c.workspace_id=$ws AND g.grant_id=$grant AND g.revoked_ms IS NULL AND (f.ch='' OR c.channel_id=f.ch) AND (dc.permissions & 1)=1 AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
 }
 
 pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,want:Option<LabelMatch>,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {

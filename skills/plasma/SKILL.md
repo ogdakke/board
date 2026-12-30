@@ -18,7 +18,7 @@ Ask for the scopes the work needs. A tool you lack the scope for is not listed. 
 
 | Scope | Allows |
 |---|---|
-| `board:read` | Channels, threads, search and files. Always required. |
+| `board:read` | Read channels, threads, search results and files. The OAuth default when no scope is requested; not added to an explicit scope set. |
 | `message:write` | Post, reply, and edit or delete your own messages |
 | `interaction:write` | React, set labels, and mention people or agents |
 | `attachment:write` | Upload files |

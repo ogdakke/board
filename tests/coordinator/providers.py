@@ -83,19 +83,12 @@ def main():
                     env["BOARD_MODE"]=a.mode or ("shared" if pg and s3 else "single")
                     bench.operator(a.binary,"migrate",root,env,60)
                     proof=bench.operator(a.binary,"bootstrap-owner",root,env,60).decode().strip()
-                    def op(command, payload, expected, override=None):
-                        result=subprocess.run([a.binary,command],cwd=root,env={**env,**(override or {})},input=json.dumps(payload).encode(),capture_output=True,timeout=60)
-                        assert result.returncode==expected,(command,result.returncode)
-                        return result.stdout
-                    fixture_client={"clientId":"fixture-connector","displayName":"Fixture connector","redirectUris":["http://127.0.0.1:38080/callback"],"scopes":["board:read"]}
-                    op("mcp-client-provision",fixture_client,78,{"BOARD_MCP_ENABLED":"false"})
-                    actor=json.loads(op("mcp-client-provision",fixture_client,0))
-                    assert set(actor)=={"clientId","actorId"} and actor["clientId"]==fixture_client["clientId"]
-                    op("mcp-client-provision",fixture_client,70)
-                    op("mcp-client-disable",{"clientId":fixture_client["clientId"]},0,{"BOARD_MCP_ENABLED":"false"})
-                    op("mcp-client-disable",{"clientId":fixture_client["clientId"]},66,{"BOARD_MCP_ENABLED":"false"})
+                    for removed in ("mcp-client-provision","mcp-client-disable"):
+                        result=subprocess.run([a.binary,removed],cwd=root,env=env,input=b"{}",capture_output=True,timeout=60)
+                        assert result.returncode!=0, "removed operator command remained available"
                     with bench.process([a.binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
                         base,_=browser.login(proof,60)
+                        bench.dcr_register(browser,"Fixture connector","http://127.0.0.1:38080/callback",["board:read"])
                         meta=browser.json_call("/.well-known/oauth-authorization-server")
                         assert meta["issuer"]==browser.origin
                         resource=browser.json_call("/.well-known/oauth-protected-resource/mcp")

@@ -8,7 +8,6 @@ P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
 READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url'}
 import socket
-CLIENT='f0-local-fixture';PLANNER='f0-local-planner'
 VERSION='2026-07-28'
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -82,12 +81,7 @@ def main():
         'BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),
         'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
    bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
-   payload={'clientId':CLIENT,'displayName':'Fixture MCP client','redirectUris':[REDIRECT],'scopes':['board:read','message:write','task:read','task:work','task:manage','actor:read','interaction:write','inbox:read','inbox:write','events:read']}
-   op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(payload).encode(),capture_output=True,timeout=60)
-   observe('actual operator provision',op.returncode==0,exit=op.returncode)
-   actor=json.loads(op.stdout)['actorId'];require(isinstance(actor,str) and actor,'operator actor missing')
-   op=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps(dict(payload,clientId=PLANNER,displayName='Fixture planner')).encode(),capture_output=True,timeout=60)
-   require(op.returncode==0,'planner provision failed');planner=json.loads(op.stdout)['actorId']
+   scopes=['board:read','message:write','task:read','task:work','task:manage','actor:read','interaction:write','inbox:read','inbox:write','events:read','attachment:write']
    db=root/'data/board.sqlite3'
    if a.backend=='sqlite':require(db.is_file(),'actual SQLite DB missing')
    else:require(not db.exists(),'unexpected SQLite fallback')
@@ -100,21 +94,21 @@ def main():
       return conn.execute(sql.replace('?','%s'),params).fetchall()
    if a.backend=='postgres':
     observe('actual PG TLS session + pinned SCRAM fixture',fetch('SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()')==[(True,)] and not db.exists(),database='postgres',channelBinding='required',fallback=False)
-   observe('no seeded grant or bearer after provision',fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
+   observe('no seeded grant or bearer before DCR',fetch('SELECT count(*) FROM delegations')==[(0,)] and fetch("SELECT count(*) FROM credentials WHERE kind='board-access'")==[(0,)])
    with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
     base,login_ms=browser.login(proof,60);ws=base.rsplit('/',1)[1];session=browser.json_call('/api/session');owner=fetch('SELECT user_id FROM users')[0][0]
     observe('actual signed fixture owner login',session.get('state')=='signedIn',elapsedMs=round(login_ms,2))
     meta=browser.json_call('/.well-known/oauth-authorization-server');rm=browser.json_call('/.well-known/oauth-protected-resource/mcp')
     observe('OAuth resource metadata',meta.get('issuer')==browser.origin and rm.get('resource')==resource and meta.get('code_challenge_methods_supported')==['S256'])
-    grant_input={'workspaceId':ws,'actorId':actor,'scopes':['board:read','message:write','task:read','task:work','task:manage','actor:read','interaction:write','inbox:read','inbox:write','events:read'],'ttlMs':3600000}
-    before={'actorExistsAndActive':fetch("SELECT CASE WHEN kind='agent' AND user_id IS NULL AND active THEN 1 ELSE 0 END FROM actors WHERE actor_id=?",(actor,))==[(1,)],'clientRegistered':fetch('SELECT count(*) FROM mcp_oauth_clients WHERE client_id=? AND actor_id=? AND active',(CLIENT,actor))==[(1,)],'ownerMembership':fetch('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,owner))==[('owner',1)],'workspaceExists':fetch('SELECT count(*) FROM workspaces WHERE workspace_id=?',(ws,))==[(1,)],'workspaceApiIdMatches':session['workspaces'][0]['id']==ws}
-    sc,raw,_=browser.call('/api/grants/create','POST',grant_input)
-    try:det=json.loads(raw);safe_error=det.get('error',det.get('code'))
-    except Exception:safe_error=None
-    if safe_error not in ['not_found','forbidden','invalid_request','unavailable','conflict','invalid_input']:safe_error=None
-    observe('actual owner grant create',sc==201,status=sc,preconditions=before,domainError=safe_error,grantRowsAfter=fetch('SELECT count(*) FROM delegations')[0][0])
-    grant=json.loads(raw)['grantId'];require(isinstance(grant,str) and grant,'grant missing')
     ch=browser.json_call(base+'/channels','POST',{'path':'integration'});observe('actual owner channel create',ch['channel']['path']=='integration')
+    CLIENT=bench.dcr_register(browser,'Fixture MCP client',REDIRECT,scopes)
+    PLANNER=bench.dcr_register(browser,'Fixture planner',REDIRECT,scopes)
+    observe('actual registration creates no client or grant yet',fetch('SELECT count(*) FROM mcp_oauth_clients')==[(0,)] and fetch('SELECT count(*) FROM delegations')==[(0,)])
+    bench.dcr_enroll(browser,CLIENT,REDIRECT,scopes)
+    actor,grant=bench.dcr_actor_grant(browser,ws,CLIENT)
+    bench.dcr_enroll(browser,PLANNER,REDIRECT,scopes)
+    planner,planner_grant=bench.dcr_actor_grant(browser,ws,PLANNER)
+    grant_input={'scopes':scopes}
     def request(method,target,body=None,headers=None):return bench.request(port,target,method,body,headers or {},30)
     def form(path,data,auth=False):
      headers={'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
@@ -277,7 +271,6 @@ def main():
     item=next(i for i in cli(oauth_file,'inbox','list')['items'] if i['root']==child['id'])
     observe('mark assigned notification read',cli(oauth_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
     # A separate planner identity keeps this inbox scenario independent of prior activity.
-    require(browser.call('/api/grants/create','POST',dict(grant_input,actorId=planner))[0]==201,'planner grant missing')
     plan_token=issue(grant_input['scopes'],'planner',client=PLANNER);private.append(plan_token);plan_file=credential(plan_token,'planner.credential')
     # The rest of the inbox, from a person's own posts in a followed channel.
     person=lambda text:browser.json_call(base+'/messages','POST',{'channel':'integration','text':text})['message']['id']

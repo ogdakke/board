@@ -248,22 +248,10 @@ priv fn invoke_in_transaction(g:board.db.sqlite.GlobalScope,installation: Instal
     }
 }
 
-// Operator-only installation and client registration. No public registration
-// nor HTTP endpoint. The active actor and immutable registered redirect/scope
-// binding belong to the authoritative database. Authlib validates syntax on
-// use; an invalid operator registration can never authorize.
-priv fn operator_client_id(id:str) -> bool {
-    let bytes:[u8]=id
-    if bytes.len()==0u64||bytes.len()>128u64 {return false}
-    for b in bytes {
-        if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8) {return false}
-    }
-    true
-}
 // Deliberately narrower than OAuth preview: exact, canonical ASCII HTTPS
 // callback (or literal IPv4 loopback HTTP+explicit port); no userinfo, query,
 // fragment, percent escapes, or encoded separators. No redirect normalization.
-priv fn operator_redirect(r:str) -> bool fails {Error} {
+priv fn registration_redirect(r:str) -> bool fails {Error} {
     let bs:[u8]=r
     if bs.len()==0u64||bs.len()>2048u64 {return false}
     for b in bs {if b<33u8||b>126u8||b==37u8||b==92u8||b==35u8||b==63u8||b==64u8 {return false}}
@@ -279,19 +267,12 @@ priv fn operator_redirect(r:str) -> bool fails {Error} {
     for b in host {if !((b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==46u8) {return false}}
     true
 }
-priv fn validate_registration(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) fails {Error} {
-    if !operator_client_id(id)||actor.len()==0u64||actor.len()>128u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,["board:read","actor:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","task:manage","attachment:write","events:read","skills:read"]) {fail Error.InvalidInput}
+priv fn validate_registration(actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) fails {Error} {
+    if actor.len()==0u64||actor.len()>128u64||name.len()==0u64||name.len()>128u64||redirects.len()==0u64||redirects.len()>8u64||!subset(scopes,public_scopes()) {fail Error.InvalidInput}
     let bytes:[u8]=name
     for b in bytes {if b<32u8||b==127u8 {fail Error.InvalidInput}}
     let seen:Vec<str>=[]
-    for r in redirects {if !operator_redirect(r)?||has_scope(seen,r) {fail Error.InvalidInput};seen.push(r.clone())}
-}
-priv fn register_client_tx(g:board.db.sqlite.GlobalScope,id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    validate_registration(id,actor,name,redirects,scopes)?
-    board.db.sqlite.oauth_register_client(g,board.db.sqlite.OAuthClient{client_id:id.clone(),actor_id:actor.clone(),display_name:name.clone(),redirect_uris_json:std.json.encode(redirects),scopes_json:std.json.encode(scopes),active:true})?
-}
-pub fn register_client(id:str,actor:str,name:str,redirects:Vec<str>,scopes:Vec<str>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {register_client_tx(g,id,actor,name,redirects,scopes)?})?
+    for r in redirects {if !registration_redirect(r)?||has_scope(seen,r) {fail Error.InvalidInput};seen.push(r.clone())}
 }
 pub fn disable_client(id:str) -> bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
     board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> bool {board.db.sqlite.oauth_disable_client(g,id)?})?
@@ -326,7 +307,7 @@ priv fn authorize_durable_impl(inst:Installation,config:Config,h:board.auth.acco
                 let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
                 let grant=board.auth.agents.current_grant(s,grant_id)?
                 if reviewed is .Some(confirmed) {
-                    if confirmed.workspace_id!=grant.workspace_id||confirmed.grant_id!=grant.grant_id||confirmed.actor_id!=grant.actor_id||confirmed.expires_ms!=grant.expires_ms||confirmed.scopes!=grant.scopes||confirmed.channel_ids!=grant.channel_ids {fail Error.InvalidInput}
+                    if confirmed.workspace_id!=grant.workspace_id||confirmed.grant_id!=grant.grant_id||confirmed.actor_id!=grant.actor_id||confirmed.expires_ms!=grant.expires_ms||confirmed.scopes!=grant.scopes||confirmed.can!=grant.can {fail Error.InvalidInput}
                 }
                 let .Some(m)=ctx.membership else {fail Error.InvalidInput}
                 if c.actor_id!=grant.actor_id||!subset(p.scopes,grant.scopes)||!subset(p.scopes,string_list(c.scopes_json)?)||m.role=="viewer" {fail Error.InvalidInput}
@@ -350,15 +331,8 @@ pub fn authorize_durable(inst:Installation,config:Config,h:board.auth.accounts.P
 pub fn authorize_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:ReviewChoice,request_digest:str,approved:bool,rid:str) -> std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
     authorize_durable_impl(inst,config,h,raw_query,choice.workspace_id,choice.grant_id,approved,rid,.Some(choice.clone()),.Some(request_digest.clone()))?
 }
-// First-consent auto enrollment is intentionally limited to the explicit
-// read, message-write and task-read profile; all requested scopes must match
-// the existing registered client and the human's one approved grant.
-priv fn enrollment_scopes(client:str,scopes:Vec<str>)->bool {
-    if client.starts_with("dcr1-") && client.len()>128u64 {return subset(scopes,public_scopes()) && has_scope(scopes,"board:read")}
-    subset(scopes,["board:read","message:write","task:read"])
-}
 priv fn check_enrollment(g:board.db.sqlite.GlobalScope,p:PreviewWire,h:board.auth.accounts.Principal,choice:EnrollmentChoice,expected_request:str,review_expires:i64)->board.db.sqlite.OAuthClient needs {sql.Db} fails {Error,sql.Error} {
-    if p.request_digest!=expected_request||board.db.sqlite.global_now(g)>=review_expires||!enrollment_scopes(p.client_id,p.scopes) {fail Error.InvalidInput}
+    if p.request_digest!=expected_request||board.db.sqlite.global_now(g)>=review_expires||!subset(p.scopes,public_scopes()) {fail Error.InvalidInput}
     let .Some(c)=board.db.sqlite.oauth_client(g,p.client_id)? else {fail Error.InvalidInput}
     if !c.active||c.actor_id!=choice.actor_id||!subset(p.scopes,string_list(c.scopes_json)?) {fail Error.InvalidInput}
     let eligible=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
@@ -367,13 +341,24 @@ priv fn check_enrollment(g:board.db.sqlite.GlobalScope,p:PreviewWire,h:board.aut
     if !found||eligible.len()>32u64 {fail Error.InvalidInput}
     c
 }
-pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,selected:Vec<EnrollmentChannel>,expected_request:str,review_expires:i64,rid:str,pending:Option<Registration>=.None)->std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
-    if selected.len()==0u64||selected.len()>500u64 {fail Error.InvalidInput}
-    let ids:Vec<str>=[]
-    for ch in selected {
-        let found=false
-        for visible in choice.channels {if visible.channel_id==ch.channel_id&&visible.path==ch.path {found=true}}
-        if !found||has_scope(ids,ch.channel_id) {fail Error.InvalidInput};ids.push(ch.channel_id.clone())
+// A rendered choice is an index into the sealed workspace's channels, never a
+// client-provided path, workspace ID or free-form permission.
+pub struct EnrollmentSelection {pub channel:Option<EnrollmentChannel>,pub subtree:bool,pub mask:i64}
+pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,choice:EnrollmentChoice,selected:Vec<EnrollmentSelection>,expected_request:str,review_expires:i64,rid:str,pending:Option<Registration>=.None)->std.json.Value needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if selected.len()==0u64||selected.len()>64u64 {fail Error.InvalidInput}
+    let lines:Vec<board.auth.policy.CanLine>=[]
+    for rule in selected {
+        let path="*"
+        if rule.channel is .Some(ch) {
+            let found=false
+            for visible in choice.channels {if visible.channel_id==ch.channel_id&&visible.path==ch.path {found=true}}
+            if !found {fail Error.InvalidInput}
+            path=if rule.subtree {"${ch.path}/"} else {ch.path.clone()}
+        } else if rule.subtree {fail Error.InvalidInput}
+        for old in lines {if old.pattern==path {fail Error.InvalidInput}}
+        let expanded=board.auth.policy.can_expand(rule.mask)
+        if expanded<0i64 {fail Error.InvalidInput}
+        lines.push(board.auth.policy.CanLine{pattern:path.clone(),anchor_id:.None,permissions:expanded,level:3i64})
     }
     let nonce=try {board.auth.trust.new_token()?} catch {_=>fail Error.AuthUnavailable}
     let approval=try {board.auth.trust.token_digest(nonce)?} catch {_=>fail Error.AuthUnavailable}
@@ -395,11 +380,13 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
                 let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
                 let .Some(m)=ctx.membership else {fail Error.InvalidInput}
                 if m.role!="owner"&&m.role!="admin" {fail Error.InvalidInput}
-                for ch in selected {
+                for rule in selected {
+                    let .Some(ch)=rule.channel else {continue}
                     let .Some(current)=board.db.sqlite.channel(s,ch.channel_id)? else {fail Error.InvalidInput}
                     if current.path!=ch.path {fail Error.InvalidInput}
+                    let _=board.workspaces.consume(ctx,"channel.read",board.workspaces.channel_target(s,ctx,current)?)?
                 }
-                board.auth.agents.create_grant_in_scope(s,h,rid,board.auth.agents.GrantRequest{actor_id:c.actor_id.clone(),owner_user_id:.Some(h.user_id.clone()),scopes:p.scopes.clone(),channel_ids:.Some(ids.clone()),ttl_ms:2592000000i64})?
+                board.auth.agents.create_can_grant_in_scope(s,h,rid,board.auth.agents.GrantRequest{actor_id:c.actor_id.clone(),owner_user_id:.Some(h.user_id.clone()),scopes:p.scopes.clone(),channel_ids:.None,ttl_ms:2592000000i64},lines)?
             })?
         } catch {board.auth.agents.Error.InvalidInput|board.auth.agents.Error.Forbidden|board.auth.agents.Error.NotFound|board.auth.policy.AuthError.Forbidden|board.auth.policy.AuthError.NotFound|board.workspaces.Error.Forbidden|board.workspaces.Error.WorkspaceNotFound|Error.InvalidInput=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
         let expires=board.db.sqlite.global_now(g)+300000i64

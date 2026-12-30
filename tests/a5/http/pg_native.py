@@ -34,7 +34,6 @@ class PgHttpOAuth(base.HttpOAuth):
     def sql(self,s,params=()):
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT current_database(),current_user").fetchone(),(self.pg["database"],self.pg["user"]))
-            if s=="INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)":s=s[:-2]+"TRUE)"
             r=db.execute(s.replace("?","%s"),params);return r.fetchall() if r.description else []
 if __name__=="__main__":
     with cluster(os.environ["D2_PG_NATIVE"]) as (cfg,data):

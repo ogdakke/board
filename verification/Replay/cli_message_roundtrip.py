@@ -6,7 +6,7 @@ uses actual --after root guard and independent opaque-parent fingerprint proof.
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
 from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,run_oracle)
-from mcp_message_roundtrip import (snapshot,wire,CHANNEL,ROOT_TEXT,REPLY_TEXT,CONFLICT,BOOT)
+from mcp_message_roundtrip import (snapshot,wire,CHANNEL,ROOT_TEXT,REPLY_TEXT,CONFLICT,BOOT,DCR_BOOT,AUTH,DCR_AUTH)
 P=pathlib.Path
 CASES={f'f14.{b}.cli.{s}':(b,s) for b in ('sqlite','postgres') for s in ('message-roundtrip','restart-readback')}
 OPS=['post','retry','conflict','reply','read','read']
@@ -32,13 +32,14 @@ def load(path,db,scenario):
 
 def build(path,case):
  require(case in CASES,'unsupported CLI case');db,scenario=CASES[case];r=load(path,db,scenario);auth,initial=r[:2]
- require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)),'actual native CLI + OAuth setup missing')
+ require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and (same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)) or same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))),'actual native CLI + OAuth setup missing')
+ authority=DCR_AUTH if same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True)) else AUTH
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth'],'authenticated empty readback missing')
- prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};reply_fingerprints={};empty=snapshot(prev,db,epoch,channel,keys);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['oauth','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
+ prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};reply_fingerprints={};empty=snapshot(prev,db,epoch,channel,keys,authority=authority);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['oauth','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
  for n,op in enumerate(RESTART_OPS if scenario=='restart-readback' else OPS,1):
   if n==(4 if scenario=='restart-readback' else 6):
    before,barrier=r[idx:idx+2];idx+=2
-   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=snapshot(before['observation'],db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints);require(same(pre,records[-1]['readback']),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
+   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=snapshot(before['observation'],db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority);require(same(pre,records[-1]['readback']),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(done) and same(barrier['observation'],{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0}),'actual restart missing');done.append('restart')
   inv,res,rb=r[idx:idx+3];idx+=3;oid=f'op{n}';args=inv['args'];o=res['observation'];s=rb['observation'];actual_op='cli.reply' if op=='reply' else 'cli.thread.show' if op=='read' else 'cli.post'
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==actual_op and same(inv['caller'],{'principal':1,'actor':22,'authEpoch':epoch}) and set(inv['happensAfter'])==set(done) and res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'mandatory native CLI op/readback missing')
@@ -48,7 +49,7 @@ def build(path,case):
    fields(args,{'channel','text','key'},'CLI post args');require(args['channel']==CHANNEL and pos(args['key']) and args['text']==(CONFLICT if op=='conflict' else ROOT_TEXT),'selected keyed args')
    if op=='post':first_key=args['key'];keys[first_key]=ROOT_TEXT
    else:require(same(args['key'],first_key),'retry used different key')
-   snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints)
+   snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority)
    if op=='conflict':fields(o,common|{'error'},'CLI post denial');require(o['error']=='duplicate_id' and res['knowledge']=='denial','conflicting key not denied');cmd={'base':{'command':{'post':{'key':first_key,'text':CONFLICT,'allocated':None}}}};obs='duplicateId'
    else:
     fields(o,common|{'messageId','replayed'},'CLI post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],op=='retry'),'post/retry response mismatch')
@@ -56,13 +57,13 @@ def build(path,case):
     require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'base':{'command':{'post':{'key':first_key,'text':ROOT_TEXT,'allocated':root if op=='post' else None}}}};obs={'written':{'message':m}}
   elif op=='reply':
    fields(args,{'root','parent','after','text','key','replyRequestSha256'},'CLI keyed reply args');key=args['key'];require(same(args['root'],root) and same(args['parent'],root) and same(args['after'],root) and args['text']==REPLY_TEXT and pos(key) and key not in keys and hexsha(args['replyRequestSha256']),'CLI keyed direct reply guard missing')
-   keys[key]=REPLY_TEXT;reply_fingerprints[key]=args['replyRequestSha256'];snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints);fields(o,common|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'keyedReply':{'root':root,'after':root,'key':key,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}
+   keys[key]=REPLY_TEXT;reply_fingerprints[key]=args['replyRequestSha256'];snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority);fields(o,common|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'keyedReply':{'root':root,'after':root,'key':key,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}
   else:
-   require(same(args,{'id':root}),'thread read args');snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints);fields(o,common|{'root','replies','nextCursor'},'thread result');require(res['knowledge']=='success' and o['nextCursor'] is None and type(o['replies']) is list and len(o['replies'])==1,'thread read incomplete');rm=wire(o['root'],s,channel);rr=wire(o['replies'][0],s,channel);require(rm['id']==root and rr['id']==reply,'thread IDs mismatch');cmd={'base':{'command':{'read':{'id':root}}}};obs={'thread':{'root':rm,'replies':[rr]}}
+   require(same(args,{'id':root}),'thread read args');snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority);fields(o,common|{'root','replies','nextCursor'},'thread result');require(res['knowledge']=='success' and o['nextCursor'] is None and type(o['replies']) is list and len(o['replies'])==1,'thread read incomplete');rm=wire(o['root'],s,channel);rr=wire(o['replies'][0],s,channel);require(rm['id']==root and rr['id']==reply,'thread IDs mismatch');cmd={'base':{'command':{'read':{'id':root}}}};obs={'thread':{'root':rm,'replies':[rr]}}
    if read is None:read=obs
    else:require(same(obs,read),'thread read changed after restart')
   records.append({'command':cmd,'observed':obs,'readback':snap});prev=s;done.extend([oid,rb['opId']])
- last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=snapshot(last['observation'],db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints);require(same(final,records[-1]['readback']) and same(final,pre),'restart changed durable state')
+ last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=snapshot(last['observation'],db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority);require(same(final,records[-1]['readback']) and same(final,pre),'restart changed durable state')
  return {'version':2,'contractC2Sha256':TRACE_PINS['C2'],'contractC8Sha256':TRACE_PINS['C8'],'actor':22,'channel':channel['id'],'initialReadback':empty,'records':records,'restartReadback':final}
 
 def main():

@@ -11,7 +11,9 @@ priv fn has_scope(list:Vec<str>,scope:str) -> bool {
 priv fn project(s:board.auth.mcp.TransportSession,methods:Vec<board.mcp.protocol.Method>) -> board.mcp.http.Verified needs {board.auth.trust.Native} fails {Error} {
     let names:Vec<str>=[]
     for m in methods {
-        if m.required_scope!=""&&has_scope(s.scopes,m.required_scope) {names.push(m.name.clone())}
+        // Tool envelopes carry no data or privilege on their own: the
+        // authenticated producer filters the catalog and checks each tool.
+        if m.checks_tool_scope() || (m.required_scope!=""&&has_scope(s.scopes,m.required_scope)) {names.push(m.name.clone())}
     }
     let binding:Vec<str>=[s.workspace_id.clone(),s.actor_id.clone()]
     let key=try {board.auth.trust.sha256(std.json.encode(binding))?} catch {_=>fail Error.Unavailable}
@@ -56,6 +58,6 @@ pub fn transfer_proof(c:Config,credential:str,workspace:str,scope:str,rid:str)->
     if !safe_config(c) {return .Unavailable}
     let s=try {board.auth.mcp.transport_reference(c.oauth,credential,rid)?} catch {board.auth.mcp.Error.InvalidInput=>return .Invalid,
         board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .Unavailable}
-    if s.workspace_id!=workspace || !has_scope(s.scopes,"board:read") || !has_scope(s.scopes,scope) {return .Invalid}
+    if s.workspace_id!=workspace || !has_scope(s.scopes,scope) {return .Invalid}
     .Valid{proof:s.proof}
 }

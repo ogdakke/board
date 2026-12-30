@@ -105,7 +105,7 @@ pub fn channel_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCont
     let allowed=if row.visibility=="restricted" { board.db.sqlite.channel_access(scope,row.channel_id,p.actor_id)? } else { false }
     t.channel_id=.Some(row.channel_id.clone())
     t.channel=.Some(board.auth.policy.Channel{
-        workspace_id:board.db.sqlite.workspace(scope),id:row.channel_id.clone(),visibility:row.visibility.clone(),
+        workspace_id:board.db.sqlite.workspace(scope),id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),
         explicit_users:if allowed { [uid.clone()] } else { [] },explicit_services:[],
     })
     t

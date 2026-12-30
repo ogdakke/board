@@ -281,7 +281,10 @@ pub fn revoke_invitation(scope:Scope,id:str) -> bool needs { sql.Db } fails { sq
 pub fn create_grant(scope:Scope,g:Delegation) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     if g.expires_ms<=scope.now_ms || g.revoked_ms is .Some(_) { fail Error.InvalidInput }
-    require_one(execute(scope,sql"INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms) VALUES($ws,${g.grant_id},${g.actor_id},${g.owner_user_id},${g.service_actor_id},${g.scopes_json},${g.restricted_channels},${g.expires_ms})")?)?
+    require_one(execute(scope,sql"INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms) VALUES($ws,${g.grant_id},${g.actor_id},${g.owner_user_id},${g.service_actor_id},${g.scopes_json},${g.expires_ms})")?)?
+    if !g.restricted_channels {
+        require_one(execute(scope,sql"INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,permissions,level) VALUES($ws,${g.grant_id},'path','*',63,3)")?)?
+    }
     bump_authorization_epoch(scope)?
 }
 
@@ -295,14 +298,14 @@ pub fn revoke_grant(scope:Scope,id:str) -> bool needs { sql.Db } fails { sql.Err
 
 pub fn add_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    let changed=execute(scope,sql"INSERT INTO delegation_channels(workspace_id,grant_id,channel_id) VALUES($ws,$grant_id,$channel_id) ON CONFLICT DO NOTHING")?==1
+    let changed=execute(scope,sql"INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES($ws,$grant_id,'id',$channel_id,$channel_id,63,3) ON CONFLICT DO NOTHING")?==1
     if changed { bump_authorization_epoch(scope)? }
     changed
 }
 
 pub fn remove_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    let changed=execute(scope,sql"DELETE FROM delegation_channels WHERE workspace_id=$ws AND grant_id=$grant_id AND channel_id=$channel_id")?==1
+    let changed=execute(scope,sql"DELETE FROM grant_can_rules WHERE workspace_id=$ws AND grant_id=$grant_id AND basis='id' AND anchor_id=$channel_id AND permissions=63 AND level=3")?==1
     if changed { bump_authorization_epoch(scope)? }
     changed
 }

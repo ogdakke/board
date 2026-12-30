@@ -50,7 +50,7 @@ pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {boa
         scopes=requested
     }
     let actor=try {board.auth.trust.new_token()?} catch {_=>fail Error.AuthUnavailable}
-    validate_registration(actor,actor,name,redirects,scopes)?
+    validate_registration(actor,name,redirects,scopes)?
     let ticket=Ticket{purpose:"plasma-public-client-v1",issuer:origin.clone(),actor,name:name.clone(),redirects:redirects.clone(),scopes:scopes.clone()}
     let raw=std.json.encode(ticket)
     if raw.len()>1400u64 {fail Error.InvalidInput}
@@ -69,8 +69,8 @@ pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {boa
     b.push("scope",.Str{value:scope})
     b.finish()
 }
-pub fn registration(origin:str,key:str,id:str)->Option<Registration> needs {board.auth.trust.Native} fails {Error} {
-    if !id.starts_with("dcr1-") || id.len()<=128u64 {return .None}
+pub fn registration(origin:str,key:str,id:str)->Registration needs {board.auth.trust.Native} fails {Error} {
+    if !id.starts_with("dcr1-") || id.len()<=128u64 {fail Error.InvalidInput}
     let bytes:[u8]=id
     if bytes.len>2048u64 {fail Error.InvalidInput}
     let wire=std.text.from_utf8_slice(bytes[5u64..bytes.len])??fail Error.InvalidInput
@@ -79,8 +79,8 @@ pub fn registration(origin:str,key:str,id:str)->Option<Registration> needs {boar
         std.json.decode_bytes<Ticket>(raw.view_of())?
     } catch {_=>fail Error.InvalidInput}
     if ticket.purpose!="plasma-public-client-v1"||ticket.issuer!=origin||!subset(ticket.scopes,public_scopes()) {fail Error.InvalidInput}
-    validate_registration(ticket.actor,ticket.actor,ticket.name,ticket.redirects,ticket.scopes)?
-    .Some(Registration{id:id.clone(),ticket})
+    validate_registration(ticket.actor,ticket.name,ticket.redirects,ticket.scopes)?
+    Registration{id:id.clone(),ticket}
 }
 priv fn stage_registration(g:board.db.sqlite.GlobalScope,pending:Option<Registration>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(r)=pending else {return}

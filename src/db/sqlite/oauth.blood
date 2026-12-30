@@ -16,6 +16,9 @@ pub struct OAuthClient {
     pub client_id:str,pub actor_id:str,pub display_name:str,pub redirect_uris_json:str,pub scopes_json:str,pub active:bool,
 }
 pub fn oauth_client(g:GlobalScope,id:str) -> Option<OAuthClient> needs {sql.Db} fails {sql.Error} {
+    // A legacy manual client (at most 128 bytes) is not an enrolled DCR client.
+    // Leave historical rows intact, but never resolve them as OAuth authority.
+    if !id.starts_with("dcr1-")||id.len()<=128u64||id.len()>2048u64 {return .None}
     global_one<OAuthClient>(g,sql"SELECT client_id,actor_id,display_name,redirect_uris_json,scopes_json,active FROM mcp_oauth_clients WHERE client_id=$id")?
 }
 pub fn oauth_register_client(g:GlobalScope,c:OAuthClient) needs {sql.Db} fails {sql.Error,Error} {
@@ -209,20 +212,18 @@ pub fn oauth_revoke_refresh(g:GlobalScope,digest:str,client:str,issuer:str,audie
     if row.issuer==issuer&&row.audience==audience {let _=oauth_revoke_family(g,row.code_digest,client)?}
 }
 
-// Owner administration reads only. An unbound client has no tenant binding
-// yet: never enumerate it; exact opaque actor locator is the sole discovery
-// path. Existing bindings remain exclusive after revoke/expiry. No credential
-// rows, redirect URLs, digest material or foreign owner values are projected.
+// Owner administration reads prior DCR grants only. An anonymous registration
+// has no durable client to enumerate before its first approved consent.
 @derive(sql.Row)
 pub struct OwnerOAuthClient {
     pub client_id:str,pub actor_id:str,pub display_name:str,pub scopes_json:str,pub active:bool,pub actor_active:bool,
 }
-pub fn owner_oauth_clients(scope:Scope,uid:str,locator:str) -> Vec<OwnerOAuthClient> needs {sql.Db} fails {sql.Error} {
+pub fn owner_oauth_clients(scope:Scope,uid:str) -> Vec<OwnerOAuthClient> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    select<OwnerOAuthClient>(scope,sql"SELECT c.client_id,c.actor_id,c.display_name,c.scopes_json,c.active,a.active AS actor_active FROM mcp_oauth_clients c JOIN actors a ON a.actor_id=c.actor_id WHERE a.kind='agent' AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND (d.workspace_id<>$ws OR d.owner_user_id IS NULL OR d.owner_user_id<>$uid OR d.service_actor_id IS NOT NULL)) AND (EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL) OR (c.actor_id=$locator AND c.active=${db_bool(true)} AND a.active=${db_bool(true)})) ORDER BY CASE WHEN c.actor_id=$locator THEN 0 ELSE 1 END,c.client_id LIMIT 101")?
+    select<OwnerOAuthClient>(scope,sql"SELECT c.client_id,c.actor_id,c.display_name,c.scopes_json,c.active,a.active AS actor_active FROM mcp_oauth_clients c JOIN actors a ON a.actor_id=c.actor_id WHERE a.kind='agent' AND substr(c.client_id,1,5)='dcr1-' AND length(c.client_id) BETWEEN 129 AND 2048 AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND (d.workspace_id<>$ws OR d.owner_user_id IS NULL OR d.owner_user_id<>$uid OR d.service_actor_id IS NOT NULL)) AND EXISTS (SELECT 1 FROM delegations d WHERE d.actor_id=c.actor_id AND d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL) ORDER BY c.client_id LIMIT 101")?
 }
 pub fn owner_oauth_grants(scope:Scope,uid:str) -> Vec<Delegation> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     let now=clock_ms(scope)
-    select<Delegation>(scope,sql"SELECT d.grant_id,d.actor_id,d.owner_user_id,d.service_actor_id,d.scopes_json,d.restricted_channels,d.expires_ms,d.revoked_ms FROM delegations d WHERE d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL AND EXISTS (SELECT 1 FROM mcp_oauth_clients c WHERE c.actor_id=d.actor_id) ORDER BY CASE WHEN d.revoked_ms IS NULL AND d.expires_ms>$now THEN 0 ELSE 1 END,d.expires_ms DESC,d.grant_id LIMIT 101")?
+    select<Delegation>(scope,sql"SELECT d.grant_id,d.actor_id,d.owner_user_id,d.service_actor_id,d.scopes_json,NOT ((SELECT COUNT(*) FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id)=1 AND EXISTS(SELECT 1 FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id AND r.basis='path' AND r.pattern='*' AND r.permissions=63 AND r.level>1)) AS restricted_channels,d.expires_ms,d.revoked_ms FROM delegations d WHERE d.workspace_id=$ws AND d.owner_user_id=$uid AND d.service_actor_id IS NULL AND EXISTS (SELECT 1 FROM mcp_oauth_clients c WHERE c.actor_id=d.actor_id AND substr(c.client_id,1,5)='dcr1-' AND length(c.client_id) BETWEEN 129 AND 2048) ORDER BY CASE WHEN d.revoked_ms IS NULL AND d.expires_ms>$now THEN 0 ELSE 1 END,d.expires_ms DESC,d.grant_id LIMIT 101")?
 }

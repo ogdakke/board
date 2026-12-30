@@ -158,9 +158,7 @@ priv fn finalize(p:Caller,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {s
 // the attachment row exists, not an anonymous channel-only permit.
 priv fn authorize_upload_channel(scope:board.db.sqlite.Scope,p:Caller,rid:str,path:str)->board.db.sqlite.Channel needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     let ctx=context(scope,p,rid)?
-    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
     let c=board.db.sqlite.channel_path(scope,path)? ?? fail board.workspaces.Error.ChannelNotFound
-    let _=board.workspaces.consume(ctx,"channel.read",target(scope,p,ctx,c)?)?
     let t=target(scope,p,ctx,c)?
     t.owner_actor_id=.Some(actor_id(p).clone())
     let a=board.workspaces.consume(ctx,"attachment.upload",t)?

@@ -7,7 +7,7 @@ out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$out/src/auth/policy"
-cp "$root/src/auth/policy/policy.blood" "$out/src/auth/policy/"
+cp "$root/src/auth/policy/"*.blood "$out/src/auth/policy/"
 python3 "$root/tests/a3/generate.py" "$root/tests/c3/fixtures.json" "$out/src/auth/policy/fixture_tests.blood"
 cat > "$out/package.blood" <<'MANIFEST'
 Package {

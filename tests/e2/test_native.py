@@ -25,9 +25,9 @@ class NativeEvents(m4.NativeTools):
         if restricted:
             self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(ws,ch))
             self.sql("INSERT INTO channel_access VALUES(?,?,?)",(ws,ch,h["actor"]))
-        self.sql("INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)")
-        g=self.assert_ok(self.admin("grant",h,ws,agent="agent-a",owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
-        self.assert_ok(self.call("mcp_register",client="registered",agent="agent-a",redirect=a5.REDIRECT,scopes=SCOPES))
+        client=self.assert_ok(self.call("fixture_dcr",cursor_key=m4.CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=client["token"],client["actor"]
+        g=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
         token=self.issue_scope(h,ws,g,SCOPES)
         return h,ws,g,ch,other,token
     def reqe(self,ws,token=None,h=None,action="e2_replay",f=None,**kw):
@@ -138,7 +138,7 @@ class NativeEvents(m4.NativeTools):
         f=filt(subject_type="task")
         cp=self.page(ws,t,f=f)
         hidden=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
-        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
         first=self.ok(t,"task_claim",{"id":task,"lease":30})
         proof={"id":task,"epoch":first["epoch"],"token":first["token"]}
         self.ok(t,"task_renew",dict(proof,lease=3600))
@@ -147,7 +147,7 @@ class NativeEvents(m4.NativeTools):
         self.ok(t,"task_complete",dict(id=task,epoch=second["epoch"],token=second["token"],result="private task result"))
         proofs=[first["token"],second["token"]]
         for op,detail in (("task_fail","private failure detail"),("task_block","private block detail")):
-            item=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+            item=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
             claim=self.ok(t,"task_claim",{"id":item})
             proofs.append(claim["token"])
             self.ok(t,op,dict(id=item,epoch=claim["epoch"],token=claim["token"],reason=detail))

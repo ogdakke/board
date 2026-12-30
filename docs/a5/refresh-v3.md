@@ -4,11 +4,9 @@ This version extends the pinned [MCP 2026-07-28 authorization profile](https://m
 OAuth refresh_token rotation per [RFC 9700 §4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14) and [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html), using Authlib 1.10.0's maintained
 RefreshTokenGrant and BearerTokenGenerator. Authorization code, mandatory
 S256 PKCE, exact registered redirect, RFC 9207 issuer, RFC 8414 and RFC
-9728 metadata, and exact RFC 8707 MCP audience are unchanged. No dynamic
-registration, token introspection, Google token acceptance, or offline_access
-resource scope is advertised. The authorization metadata supports
-authorization_code and refresh_token. A public client remains pre-registered
-and requires the explicit invited human consent/active A4 grant.
+9728 metadata, and exact RFC 8707 MCP audience are unchanged. No token introspection, Google token acceptance, or
+offline_access resource scope is advertised. The authorization metadata supports
+authorization_code and refresh_token. Public clients register through DCR and require invited human consent/active A4 grant.
 
 The consent proof purpose is now board-mcp-consent-v2; the browser page
 explicitly discloses refresh up to 30 days or earlier grant end. A new

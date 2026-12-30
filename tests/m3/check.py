@@ -22,13 +22,15 @@ def check(a,backend):
   env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),**db_env,'BOARD_MODE':'single','BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
   binary=str(a.binary)
   bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
-  provision=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':'m3-local-fixture','displayName':'M3 disposable local fixture','redirectUris':['http://127.0.0.1:38080/callback'],'scopes':SCOPES}).encode(),capture_output=True,timeout=60)
-  assert provision.returncode==0,'native actor provision failed';agent=json.loads(provision.stdout)['actorId'];dbfile=root/'data/board.sqlite3'
+  dbfile=root/'data/board.sqlite3'
   def db():return reader() if reader else sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True)
   with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
    base,_=browser.login(proof,60);session=browser.json_call('/api/session');ws=session['workspaces'][0]['id'];assert base.endswith('/'+ws)
-   grant=browser.json_call('/api/grants/create','POST',{'workspaceId':ws,'actorId':agent,'scopes':SCOPES,'ttlMs':3600000})['grantId']
    browser.json_call(base+'/channels','POST',{'path':'m3-fixture'})
+   redirect='http://127.0.0.1:38080/callback'
+   client=bench.dcr_register(browser,'M3 disposable local fixture',redirect,SCOPES)
+   bench.dcr_enroll(browser,client,redirect,SCOPES)
+   agent,grant=bench.dcr_actor_grant(browser,ws,client)
    payload={'workspaceId':ws,'grantId':grant,'scopes':SCOPES,'ttlMs':1800000}
    route='/api/credentials/issue-local'
    unsigned=bench.Browser(port);unsigned.csrf=unsigned.json_call('/api/session')['csrf']

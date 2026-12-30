@@ -2,7 +2,7 @@ namespace board.runtime.config
 
 // R1 ownership: parse and validate only. Never open providers or create data paths.
 @derive(std.Eq, std.Show, Copy)
-pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner, McpClientProvision, McpClientDisable, Stdio }
+pub enum Command { Serve, CheckConfig, Migrate, BootstrapOwner, Stdio }
 
 @derive(std.Show, Copy, std.Eq)
 pub enum Mode { Single, Shared }
@@ -528,8 +528,6 @@ priv fn parse_args(argv: Vec<str>) -> ParsedArgs fails { ConfigError } {
                 "check-config" => Command.CheckConfig,
                 "migrate" => Command.Migrate,
                 "bootstrap-owner" => Command.BootstrapOwner,
-                "mcp-client-provision" => Command.McpClientProvision,
-                "mcp-client-disable" => Command.McpClientDisable,
                 _ => fail err("CLI_USAGE","command"),
             }
         }

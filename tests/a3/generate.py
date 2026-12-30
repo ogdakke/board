@@ -14,6 +14,9 @@ def q(s): return json.dumps(s,ensure_ascii=True)
 def opt(s): return ".None" if s is None else ".Some("+q(s)+")"
 def vec(v): return "["+",".join(q(s) for s in v)+"]"
 def ov(v): return ".None" if v is None else f".Some({vec(v)})"
+def can_lines(ids):
+    elems = [(x,x) for x in ids] if ids is not None else [("*",None)]
+    return "["+",".join(obj("CanLine",dict(pattern=q(path),anchor_id=opt(anchor),permissions="63i64",level="3i64")) for path,anchor in elems)+"]"
 def b(x): return "true" if x else "false"
 def obj(name,fields): return name+" { "+", ".join(f"{k}:{v}" for k,v in fields.items())+" }"
 def some(v): return ".None" if v is None else ".Some("+v+")"
@@ -24,17 +27,17 @@ def merge(a,b):
     return a
 def channel(d):
     if d.get("channelId") is None: return None
-    return obj("Channel",dict(workspace_id=q(d.get("channelWorkspace",d["workspaceId"])),id=q(d.get("resolvedChannel",d["channelId"])),visibility=q(d.get("visibility","workspace")),explicit_users=vec(d.get("explicitMembers",[])),explicit_services=vec(d.get("explicitServices",[]))))
+    return obj("Channel",dict(workspace_id=q(d.get("channelWorkspace",d["workspaceId"])),id=q(d.get("resolvedChannel",d["channelId"])),path=q(d.get("path",d["channelId"])),visibility=q(d.get("visibility","workspace")),explicit_users=vec(d.get("explicitMembers",[])),explicit_services=vec(d.get("explicitServices",[]))))
 def ref(d):
     return obj("ScopedReference",dict(object_id=q(d["objectId"]),exists=b(d.get("exists",True)),visible=b(d.get("visible",True)),workspace_id=q(d["workspaceId"]),channel_id=opt(d.get("channelId")),channel=some(channel(d))))
 def grant_record(g):
-    return obj("Grant",dict(id=q(g["id"]),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId")),service_actor_id=opt(g.get("serviceActorId")),scopes=vec(g["scopes"]),channel_ids=ov(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(g.get("revoked",False))))
+    return obj("Grant",dict(id=q(g["id"]),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId")),service_actor_id=opt(g.get("serviceActorId")),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(g.get("revoked",False))))
 def member_record(m):
     return obj("Membership",dict(id=q(m.get("id","membership-A")),user_id=q(m["userId"]),workspace_id=q(m["workspaceId"]),role=q(m["role"]),active=b(m.get("active",True))))
 def service_record(s):
     return obj("ServiceIdentity",dict(actor_id=q(s["actorId"]),workspace_id=q(s["workspaceId"]),role=q(s["role"]),active=b(s.get("active",True))))
 def delegation(d):
-    return obj("DelegationRequest",dict(actor_id=q(d["actorId"]),kind="PrincipalKind."+d["kind"].title(),owner_membership=some(member_record(d["ownerMembership"]) if d.get("ownerMembership") else None),service=some(service_record(d["service"]) if d.get("service") else None),scopes=vec(d["scopes"]),channel_ids=ov(d.get("channelIds")),channels="["+",".join(channel(ch) for ch in d.get("channels",[]))+"]",expires_at=str(d["expiresAt"])+"i64"))
+    return obj("DelegationRequest",dict(actor_id=q(d["actorId"]),kind="PrincipalKind."+d["kind"].title(),owner_membership=some(member_record(d["ownerMembership"]) if d.get("ownerMembership") else None),service=some(service_record(d["service"]) if d.get("service") else None),scopes=vec(d["scopes"]),channel_ids=ov(d.get("channelIds")),bound_can=".None",channels="["+",".join(channel(ch) for ch in d.get("channels",[]))+"]",expires_at=str(d["expiresAt"])+"i64"))
 def target(op,d):
     glob=op in ["skills.read","workspace.create","session.revoke_self"]
     if glob:
@@ -63,7 +66,7 @@ def context(d,op):
     if kind=="service":
         s=d.get("service",{"actorId":p["actorId"],"workspaceId":g["workspaceId"],"role":"member","active":True})
         service=obj("ServiceIdentity",dict(actor_id=q(s["actorId"]),workspace_id=q(s["workspaceId"]),role=q(s["role"]),active=b(s["active"])))
-    grant=None if kind=="human" or d.get("noGrant") else obj("Grant",dict(id=q(g.get("id",p["grantId"])),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId") if kind=="agent" else None),service_actor_id=opt(g.get("serviceActorId",p["actorId"]) if kind=="service" else None),scopes=vec(g["scopes"]),channel_ids=ov(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(not g["active"])))
+    grant=None if kind=="human" or d.get("noGrant") else obj("Grant",dict(id=q(g.get("id",p["grantId"])),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId") if kind=="agent" else None),service_actor_id=opt(g.get("serviceActorId",p["actorId"]) if kind=="service" else None),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(not g["active"])))
     return obj("AuthContext",dict(available=b(d.get("available",True)),transaction_id=q(d.get("transactionId","tx-A")),request_id=q("req-A"),now=str(d["now"])+"i64",expected_audience=q(d.get("expectedAudience",base["credential"]["audience"])),transport="Transport."+d.get("transport","McpHttp"),principal=some(None if d.get("noPrincipal") else principal),credential=some(None if d.get("noCredential") else cred),user=some(user),membership=some(member),service=some(service),grant=some(grant),allow_workspace_create=b(d.get("allowWorkspaceCreate",False))))
 # Extra independently declared cases are not a policy-derived expected-value oracle.
 cases=list(data["policyCases"])
@@ -253,5 +256,18 @@ lines += ['test "A3 event permits bind the underlying read rather than admission
 "    assert consume_event_permit(move p3,binding(c,\"events.stream\",t),\"message.read\").is_none()",
 "    let .Allowed(p4) = authorize_event(c,\"events.stream\",t,\"task.read\") else { assert false;return }",
 "    assert consume_event_permit(move p4,binding(c,\"events.stream\",t),\"task.read\").is_some()", "}"]
+# Every expected bit is produced by Vercel Board's pinned grantAccess.
+oracle=json.loads(Path(__file__).with_name("can-vectors.json").read_text())
+for idx,(group,(cap,masks)) in enumerate(zip(oracle["grants"],oracle["vectors"],strict=True)):
+    rules="["+",".join(obj("CanLine",dict(pattern=q(path),anchor_id=".None",level=f"{level}i64",permissions=f"can_expand({bits}i64)")) for level,path,bits in group)+"]"
+    lines += [f'test "can pinned upstream group {idx}" {{',f"    let rules:Vec<CanLine>={rules}"]
+    for path,mask in zip(oracle["paths"],masks,strict=True):
+        lines += [f'    assert can_resolve(rules,{q(path)},"id",can_expand({cap}i64))=={mask}i64']
+    lines += ["}"]
+lines += ['test "can exact historical ID never revives or follows path reuse" {',
+          '    let rules:Vec<CanLine>=[CanLine{pattern:"old",anchor_id:.Some("ch-a"),level:3i64,permissions:2i64}]',
+          '    assert can_resolve(rules,"new","ch-a",63i64)==2i64',
+          '    assert can_resolve(rules,"old","ch-b",63i64)==0i64',
+          '    assert !can_valid_pattern("old/*") && can_valid_pattern("old/")',"}"]
 dest.write_text("\n".join(lines)+"\n")
 print(f"C3 {len(data['policyCases'])} policy cases, {len(cases)-len(data['policyCases'])} independent cases, 2 permit-binding cases generated; other {len(data['otherCases'])} cross-lane scenarios not asserted as integrated")

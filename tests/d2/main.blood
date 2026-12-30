@@ -35,9 +35,9 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
-    for s in board.db.postgres.initial_schema() {
+    for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration()] { for s in batch {
         let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
-    }
+    } }
     sql.Db.commit(id)?
     closed=true
 }

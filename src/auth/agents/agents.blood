@@ -44,7 +44,7 @@ pub struct GrantSnapshot {
     pub on_behalf_of_user_id:Option<str>,
     pub scopes:Vec<str>,
     pub expires_ms:i64,
-    pub channel_ids:Option<Vec<str>>,
+    pub can:Vec<board.auth.policy.CanLine>,
 }
 
 priv fn has(xs:Vec<str>,s:str) -> bool {
@@ -126,11 +126,15 @@ priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,ser
     } else {fail Error.InvalidCredential}
 }
 priv fn policy_grant(scope:board.db.sqlite.Scope,row:board.db.sqlite.Delegation) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    let ids=board.db.sqlite.delegated_channel_ids(scope,row.grant_id)?
-    if !row.restricted_channels && ids.len()>0u64 {fail Error.AuthUnavailable}
+    let can:Vec<board.auth.policy.CanLine>=[]
+    for line in board.db.sqlite.grant_can(scope,row.grant_id)? {
+        can.push(board.auth.policy.CanLine{pattern:line.pattern.clone(),anchor_id:line.anchor_id.clone(),permissions:line.permissions,level:line.level})
+    }
     board.auth.policy.Grant{id:row.grant_id.clone(),actor_id:row.actor_id.clone(),workspace_id:board.db.sqlite.workspace(scope),
-        owner_user_id:row.owner_user_id.clone(),service_actor_id:row.service_actor_id.clone(),scopes:parse_scopes(row.scopes_json)?,channel_ids:if row.restricted_channels {.Some(ids)} else {.None},expires_at:row.expires_ms,revoked:row.revoked_ms is .Some(_)}
+        owner_user_id:row.owner_user_id.clone(),service_actor_id:row.service_actor_id.clone(),scopes:parse_scopes(row.scopes_json)?,can,expires_at:row.expires_ms,revoked:row.revoked_ms is .Some(_)}
 }
+// Only a compatibility projection for the ID-based listing/API; decisions
+// always use can. An unrepresentable policy must never be shown as all channels.
 priv fn get_grant(scope:board.db.sqlite.Scope,id:str) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     let .Some(g)=board.db.sqlite.auth_grant(scope,id)? else {fail Error.NotFound}
     policy_grant(scope,g)?
@@ -152,7 +156,7 @@ pub fn current_grant(scope:board.db.sqlite.Scope,id:str) -> GrantSnapshot needs 
     let scopes:Vec<str>=[]
     for s in g.scopes {if scope_rank(s)>0u8 && scope_rank(s)<=r.rank {scopes.push(s.clone())}}
     if scopes.len()==0u64 {fail Error.RevokedCredential}
-    GrantSnapshot{grant_id:g.id.clone(),actor_id:g.actor_id.clone(),kind:r.actor.kind.clone(),workspace_id:g.workspace_id.clone(),on_behalf_of_user_id:g.owner_user_id.clone(),scopes,expires_ms:g.expires_at,channel_ids:g.channel_ids.clone()}
+    GrantSnapshot{grant_id:g.id.clone(),actor_id:g.actor_id.clone(),kind:r.actor.kind.clone(),workspace_id:g.workspace_id.clone(),on_behalf_of_user_id:g.owner_user_id.clone(),scopes,expires_ms:g.expires_at,can:g.can.clone()}
 }
 priv fn grant_channels(scope:board.db.sqlite.Scope,admin:board.auth.accounts.Principal,r:Recipient,ids:Option<Vec<str>>) -> Vec<board.auth.policy.Channel> needs {sql.Db} fails {Error,sql.Error} {
     let out:Vec<board.auth.policy.Channel>=[]
@@ -171,13 +175,13 @@ priv fn grant_channels(scope:board.db.sqlite.Scope,admin:board.auth.accounts.Pri
                 }
                 if r.service is .Some(s) {if board.db.sqlite.channel_access(scope,id,s.actor_id)? {services.push(s.actor_id.clone())}}
             }
-            out.push(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:id.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+            out.push(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
         }
     }
     out
 }
 priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<board.auth.policy.Channel>,expiry:i64) -> board.auth.policy.DelegationRequest {
-    board.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),channels:channels.clone(),expires_at:expiry}
+    board.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),bound_can:.None,channels:channels.clone(),expires_at:expiry}
 }
 // Actor registration is explicitly operator-owned outside this API. A first
 // binding requires authorized human admin; later self-delegation of that same
@@ -186,6 +190,13 @@ priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<bo
 // and selected workspace lock. All original A4/C3 grant checks are shared;
 // never construct a scope from an HTTP identity or open a nested transaction.
 pub fn create_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    write_grant(scope,h,rid,req,.None)?
+}
+pub fn create_can_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest,can:Vec<board.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    if req.channel_ids.is_some() {fail Error.InvalidInput}
+    write_grant(scope,h,rid,req,.Some(can.clone()))?
+}
+priv fn write_grant(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest,requested:Option<Vec<board.auth.policy.CanLine>>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     if !valid_id(req.actor_id) {fail Error.InvalidInput}
     input_scopes(req.scopes)?
     let id=board.auth.trust.new_token()?
@@ -199,17 +210,49 @@ pub fn create_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.P
         let .Some(m)=ctx.membership else {fail Error.NotFound}
         if role_rank(m.role)<3u8 {fail Error.Forbidden}
     }
+    if requested is .Some(lines) {
+        let .Some(m)=ctx.membership else {fail Error.Forbidden}
+        let allowed=board.auth.policy.can_from_scopes(req.scopes)
+        if lines.len()==0u64||lines.len()>64u64 {fail Error.InvalidInput}
+        let seen:Vec<str>=[]
+        for line in lines {
+            if !board.auth.policy.can_valid_pattern(line.pattern)||has(seen,line.pattern)||line.level!=3i64||line.anchor_id.is_some()||
+                line.permissions<0i64||board.auth.policy.can_expand(line.permissions)!=line.permissions||(line.permissions & allowed)!=line.permissions {fail Error.InvalidInput}
+            seen.push(line.pattern.clone())
+            if line.pattern=="*"||line.pattern.ends_with("/") {
+                if m.role!="owner"&&m.role!="admin" {fail Error.Forbidden}
+            } else {
+                // A private channel is not made visible by putting its name in a map.
+                let .Some(ch)=board.db.sqlite.channel_path(scope,line.pattern)? else {fail Error.NotFound}
+                let rows=grant_channels(scope,h,r,.Some([ch.channel_id.clone()]))?
+                if rows.len()!=1u64 {fail Error.NotFound}
+                if ch.visibility=="restricted" {
+                    if !has(rows[0].explicit_users,h.user_id) {fail Error.NotFound}
+                    if r.owner is .Some(owner) {if !has(rows[0].explicit_users,owner.user_id) {fail Error.NotFound}}
+                    if r.service is .Some(service) {if !has(rows[0].explicit_services,service.actor_id) {fail Error.NotFound}}
+                }
+            }
+        }
+    }
     let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
     let t=board.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
     t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
     let _=board.workspaces.consume(ctx,"grant.create",t)?
-    board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids is .Some(_),expires_ms:expiry,revoked_ms:.None})?
+    board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids.is_some()||requested.is_some(),expires_ms:expiry,revoked_ms:.None})?
     if req.channel_ids is .Some(ids) {for ch in ids {if !board.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
+    if requested is .Some(lines) {
+        let rows:Vec<board.db.sqlite.CanRow>=[]
+        for line in lines {rows.push(board.db.sqlite.CanRow{pattern:line.pattern.clone(),anchor_id:.None,permissions:line.permissions,level:line.level})}
+        board.db.sqlite.replace_grant_can(scope,id,rows)?
+    }
     current_grant(scope,id)?
 }
 pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
     board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {create_grant_in_scope(scope,h,rid,req)?})?
+}
+pub fn create_can_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest,can:Vec<board.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {create_can_grant_in_scope(scope,h,rid,req,can)?})?
 }
 
 // Manual native credentials are local-cli only. Remote access issuance is A5
@@ -228,7 +271,9 @@ pub fn issue_local(h:board.auth.accounts.Principal,rid:str,ws:str,id:str,audienc
         if expiry>g.expires_at {fail Error.InvalidInput}
         let t=board.workspaces.workspace_target(scope)?
         t.object_id=.Some(g.id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
-        t.delegation_request=.Some(request(r,scopes,g.channel_ids,grant_channels(scope,h,r,g.channel_ids)?,expiry))
+        let request=request(r,scopes,.None,[],expiry)
+        request.bound_can=.Some(g.can.clone())
+        t.delegation_request=.Some(request)
         let _=board.workspaces.consume(ctx,"credential.issue",t)?
         board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:cid.clone(),actor_id:g.actor_id.clone(),kind:"local-cli",audience:audience.clone(),scopes_json:std.json.encode(scopes),expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.Some(g.id.clone())},digest)?
         IssuedCredential{credential_id:cid.clone(),token:token.clone(),expires_ms:expiry}
@@ -346,7 +391,7 @@ pub fn channel_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthCont
     }
     let t=board.workspaces.workspace_target(scope)?
     t.channel_id=.Some(ch.channel_id.clone())
-    t.channel=.Some(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:ch.channel_id.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+    t.channel=.Some(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:ch.channel_id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
     t
 }
 pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id:str,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.auth.policy.AuthError,board.workspaces.Error,sql.Error,board.db.sqlite.Error} {
@@ -375,7 +420,8 @@ pub struct ManagedGrant {
     @std.Json(rename:"grantId") grant_id:str,
     @std.Json(rename:"actorId") actor_id:str,
     scopes:Vec<str>,
-    @std.Json(rename:"channelCount") channel_count:Option<i64>,
+    can:std.json.Value,
+    @std.Json(rename:"hiddenRules") hidden_rules:i64,
     @std.Json(rename:"expiresMs") expires_ms:i64,
     state:str,
 }
@@ -386,21 +432,36 @@ pub struct OwnerGrantManagement {
     @std.Json(rename:"moreClients") more_clients:bool,
     @std.Json(rename:"moreGrants") more_grants:bool,
 }
+// Keep renamed restricted channel paths private if membership changed after
+// approval. The API reports the number of redacted rules without identifiers.
+pub fn displayable_can(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,lines:Vec<board.auth.policy.CanLine>)->Vec<board.auth.policy.CanLine> needs {sql.Db} fails {board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    let visible:Vec<board.auth.policy.CanLine>=[]
+    for line in lines {
+        if line.pattern!="*" {
+            let path=std.text.strip_suffix(line.pattern,"/")??line.pattern.clone()
+            if board.db.sqlite.channel_path(s,path)? is .Some(ch) {
+                let t=board.workspaces.channel_target(s,ctx,ch)?
+                if board.auth.policy.authorize(ctx,"channel.read",t) is .Denied(_) {continue}
+            }
+        }
+        visible.push(line.clone())
+    }
+    visible
+}
 priv fn management_locator(s:str)->bool {
     let bs:[u8]=s
     if bs.len()==0u64||bs.len()>128u64 {return false}
     for b in bs {if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==46u8||b==95u8||b==126u8||b==58u8||b==45u8) {return false}}
     true
 }
-pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str,locator:Option<str>)->OwnerGrantManagement needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str)->OwnerGrantManagement needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
     if !management_locator(ws) {fail Error.InvalidInput}
-    if locator is .Some(id) {if !management_locator(id) {fail Error.InvalidInput}}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> OwnerGrantManagement {
         let ctx=board.workspaces.browser_context(scope,h,rid)?
         let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
         let .Some(m)=ctx.membership else {fail Error.NotFound}
         if !m.active||m.role!="owner"||m.user_id!=h.user_id {fail Error.Forbidden}
-        let cc=board.db.sqlite.owner_oauth_clients(scope,h.user_id,locator??"")?
+        let cc=board.db.sqlite.owner_oauth_clients(scope,h.user_id)?
         let gg=board.db.sqlite.owner_oauth_grants(scope,h.user_id)?
         let clients:Vec<ManagedClient>=[]
         let grants:Vec<ManagedGrant>=[]
@@ -413,9 +474,11 @@ pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str,loc
         for g in gg {
             if grants.len()==100u64 {break}
             if g.owner_user_id!=.Some(h.user_id.clone())||g.service_actor_id is .Some(_) {fail Error.AuthUnavailable}
-            let count:Option<i64>=if g.restricted_channels {.Some(board.db.sqlite.delegated_channel_ids(scope,g.grant_id)?.len().to_i64())} else {.None}
+            let full=get_grant(scope,g.grant_id)?
+            let visible=displayable_can(scope,ctx,full.can)?
+            let rights=board.auth.policy.can_json(visible,board.auth.policy.can_from_scopes(full.scopes))
             let state=if g.revoked_ms is .Some(_) {"revoked"} else if g.expires_ms<=now {"expired"} else {"active"}
-            grants.push(ManagedGrant{grant_id:g.grant_id.clone(),actor_id:g.actor_id.clone(),scopes:parse_scopes(g.scopes_json)?,channel_count:count,expires_ms:g.expires_ms,state})
+            grants.push(ManagedGrant{grant_id:g.grant_id.clone(),actor_id:g.actor_id.clone(),scopes:parse_scopes(g.scopes_json)?,can:rights,hidden_rules:(full.can.len()-visible.len()).to_i64(),expires_ms:g.expires_ms,state})
         }
         OwnerGrantManagement{workspace_id:ws.clone(),clients,grants,more_clients:cc.len()>100u64,more_grants:gg.len()>100u64}
     })?
@@ -428,6 +491,14 @@ pub fn query_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,p
     let .Some(name)=path else {return ""}
     let .Some(ch)=board.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
     let _=board.workspaces.consume(ctx,"channel.read",channel_target(s,ctx,ch.channel_id)?)?
+    ch.channel_id.clone()
+}
+// Enumerate only task-visible rows; task:read is independent of board:read.
+pub fn query_task_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
+    let _=board.workspaces.consume(ctx,"task.list",board.workspaces.workspace_target(s)?)?
+    let .Some(name)=path else {return ""}
+    let .Some(ch)=board.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
+    let _=board.workspaces.consume(ctx,"task.list",channel_target(s,ctx,ch.channel_id)?)?
     ch.channel_id.clone()
 }
 
@@ -444,7 +515,7 @@ pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool need
         }
         if g.actor_id!=actor {fail board.db.sqlite.Error.Corrupt}
         if !has(g.scopes,"board:read") || !has(g.scopes,"inbox:read") {continue}
-        if g.channel_ids is .Some(ids) {if !has(ids,channel) {continue}}
+        if (board.auth.policy.can_resolve(g.can,ch.path,ch.channel_id,63i64) & 1i64)==0i64 {continue}
         if ch.visibility=="workspace" {return true}
         if ch.visibility!="restricted" {continue}
         if g.on_behalf_of_user_id is .Some(uid) {

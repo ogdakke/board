@@ -8,7 +8,8 @@ const callback="http://127.0.0.1:38080/callback",scope="board:read";
 const r=await fetch(origin+"/oauth/register",{method:"POST",headers:{"Content-Type":"application/json"},
   body:JSON.stringify({client_name:"OIDC browser fixture",redirect_uris:[callback],scope})});
 assert.equal(r.status,201);const client=(await r.json()).client_id;assert(client);
-const q=new URLSearchParams({response_type:"code",client_id:client,redirect_uri:callback,scope,
+// RFC 6749: omitted scope uses the documented default; ignore a benign extension.
+const q=new URLSearchParams({response_type:"code",client_id:client,redirect_uri:callback,prompt:"consent",
   state:randomBytes(32).toString("base64url"),resource:origin+"/mcp",code_challenge_method:"S256",
   code_challenge:createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url")});
 const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});

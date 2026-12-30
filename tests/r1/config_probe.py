@@ -85,6 +85,13 @@ class NativeConfig(unittest.TestCase):
                 self.assertEqual(self.run_config(root,argv=args)[0],64,args)
             self.assertEqual(self.run_config(root,argv=["--config","missing"])[0],78)
 
+    def test_manual_mcp_client_commands_removed(self):
+        for command in ("mcp-client-provision", "mcp-client-disable"):
+            with tempfile.TemporaryDirectory() as root:
+                code,out,err=self.run_config(root,argv=[command])
+                self.assertEqual(code,64)
+                self.assertIn("CLI_USAGE",err)
+
     def test_secret_files_real_descriptors(self):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root)

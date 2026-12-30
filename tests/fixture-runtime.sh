@@ -11,6 +11,7 @@ include=$4
 lib=$5
 mkdir -p "$tmp/fixture" "$tmp/toolchain"
 cp -R "$root/src" "$tmp/"
+cp "$root/tests/a5/dcr_fixture.blood" "$tmp/src/auth/mcp/dcr_fixture.blood"
 rm "$tmp/src/runtime/server.blood"
 cp "$main" "$tmp/src/main.blood"
 cp "$root/package.blood" "$root/package.lock" "$tmp/"

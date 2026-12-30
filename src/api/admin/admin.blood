@@ -21,7 +21,6 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/api/credentials/issue-local",21010u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/credentials/revoke",21011u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Get,"/api/grants/manage/{workspace}",21012u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
-    b.add_with_plan(.Get,"/api/grants/manage/{workspace}/{actor}",21013u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
 }
 
 priv enum SingleHeader { Missing, Invalid, Value { value:str } }
@@ -279,7 +278,7 @@ priv struct GrantCreate {
     @std.Json(rename:"workspaceId") workspace_id:str,
     @std.Json(rename:"actorId") actor_id:str,
     scopes:Vec<str>,
-    @std.Json(rename:"channelIds") channel_ids:Option<Vec<str>>,
+    can:std.json.Value,
     @std.Json(rename:"ttlMs") ttl_ms:i64,
 }
 @derive(std.Json)
@@ -312,7 +311,32 @@ priv struct GrantResult {
     @std.Json(rename:"onBehalfOfUserId") owner:Option<str>,
     scopes:Vec<str>,
     @std.Json(rename:"expiresMs") expires_ms:i64,
-    @std.Json(rename:"channelIds") channel_ids:Option<Vec<str>>,
+    can:std.json.Value,
+}
+priv fn can_bits(v:std.json.Value,cap:i64)->i64 fails {board.auth.accounts.Error} {
+    if v.as_str()==.Some("all") {return cap}
+    let .List{items}=v else {fail board.auth.accounts.Error.InvalidInput}
+    if items.len()>6u64 {fail board.auth.accounts.Error.InvalidInput}
+    let bits=0i64
+    for i in 0u64..items.len() {
+        let verb=items.get(i).as_str()??fail board.auth.accounts.Error.InvalidInput
+        let b=board.auth.policy.can_verb(verb)
+        if b<0i64||(bits & b)!=0i64 {fail board.auth.accounts.Error.InvalidInput}
+        bits=bits | b
+    }
+    board.auth.policy.can_expand(bits)
+}
+priv fn can_rules(v:std.json.Value,cap:i64)->Vec<board.auth.policy.CanLine> fails {board.auth.accounts.Error} {
+    let rules:Vec<board.auth.policy.CanLine>=[]
+    if v is .Object{keys,values} {
+        if keys.len()==0u64||keys.len()>64u64 {fail board.auth.accounts.Error.InvalidInput}
+        for i in 0u64..keys.len() {
+            rules.push(board.auth.policy.CanLine{pattern:keys.get(i).clone(),anchor_id:.None,permissions:can_bits(values.get(i),cap)?,level:3i64})
+        }
+    } else {
+        rules.push(board.auth.policy.CanLine{pattern:"*",anchor_id:.None,permissions:can_bits(v,cap)?,level:3i64})
+    }
+    rules
 }
 priv fn grant_json<T:std.Json>(req:http.Request,allowed:Vec<str>)->T fails {board.auth.accounts.Error} {
     let decoded=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail board.auth.accounts.Error.InvalidInput}
@@ -337,9 +361,11 @@ priv fn grant_action(c:Config,req:http.Request)->http.Response needs {std.sys.Pr
     let rid=try {board.auth.trust.new_token()?} catch {_=>fail board.auth.accounts.Error.AuthUnavailable}
     try {
         if req.route_id==21008u32 {
-            let i=grant_json<GrantCreate>(req,["workspaceId","actorId","scopes","channelIds","ttlMs"])?
-            let result=board.auth.agents.create_grant(p,rid,i.workspace_id,board.auth.agents.GrantRequest{actor_id:i.actor_id,owner_user_id:.Some(p.user_id.clone()),scopes:i.scopes,channel_ids:i.channel_ids,ttl_ms:i.ttl_ms})?
-            reply(201u16,std.json.encode(GrantResult{grant_id:result.grant_id.clone(),actor_id:result.actor_id.clone(),kind:result.kind.clone(),workspace_id:result.workspace_id.clone(),owner:result.on_behalf_of_user_id.clone(),scopes:result.scopes.clone(),expires_ms:result.expires_ms,channel_ids:result.channel_ids.clone()}))
+            let i=grant_json<GrantCreate>(req,["workspaceId","actorId","scopes","can","ttlMs"])?
+            let req=board.auth.agents.GrantRequest{actor_id:i.actor_id,owner_user_id:.Some(p.user_id.clone()),scopes:i.scopes,channel_ids:.None,ttl_ms:i.ttl_ms}
+            let cap=board.auth.policy.can_from_scopes(req.scopes)
+            let result=board.auth.agents.create_can_grant(p,rid,i.workspace_id,req,can_rules(i.can,cap)?)?
+            reply(201u16,std.json.encode(GrantResult{grant_id:result.grant_id.clone(),actor_id:result.actor_id.clone(),kind:result.kind.clone(),workspace_id:result.workspace_id.clone(),owner:result.on_behalf_of_user_id.clone(),scopes:result.scopes.clone(),expires_ms:result.expires_ms,can:board.auth.policy.can_json(result.can,cap)}))
         } else if req.route_id==21010u32 {
             let i=grant_json<LocalIssue>(req,["workspaceId","grantId","scopes","ttlMs"])?
             let result=board.auth.agents.issue_local(p,rid,i.workspace_id,i.grant_id,"${c.google.public_origin}/mcp-stdio",i.scopes,i.ttl_ms)?
@@ -371,8 +397,7 @@ priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.P
     let p=authenticate(c,req,false)?
     let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput|board.auth.trust.Error.UnsafeInstallation|board.auth.trust.Error.Unavailable=>fail board.auth.accounts.Error.AuthUnavailable}
     let ws=need(req.param(0u64))?
-    let actor:Option<str>=if req.route_id==21013u32 {.Some(need(req.param(1u64))?)} else {.None}
-    let out=try {board.auth.agents.owner_grant_management(p,rid,ws,actor)?} catch {
+    let out=try {board.auth.agents.owner_grant_management(p,rid,ws)?} catch {
         board.auth.accounts.Error.InvalidCredential=>fail board.auth.accounts.Error.InvalidCredential,
         board.auth.accounts.Error.RevokedCredential=>fail board.auth.accounts.Error.RevokedCredential,
         board.auth.accounts.Error.ExpiredCredential=>fail board.auth.accounts.Error.ExpiredCredential,
@@ -386,7 +411,7 @@ priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.P
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
-    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 || req.route_id==21013u32 {
+    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 {
         if req.body_bytes().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
     }
     match req.route_id {
@@ -423,7 +448,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(204u16)
         },
         21008u32 | 21009u32 | 21010u32 | 21011u32=>grant_action(c,req)?,
-        21012u32 | 21013u32=>manage_grants(c,req)?,
+        21012u32=>manage_grants(c,req)?,
         _=>reply(404u16),
     }
 }

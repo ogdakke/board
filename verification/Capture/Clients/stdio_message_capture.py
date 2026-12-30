@@ -8,7 +8,7 @@ import argparse,contextlib,hashlib,importlib.util,json,os,pathlib,re,secrets,shl
 from types import SimpleNamespace
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
 P=pathlib.Path;sys.dont_write_bytecode=True
-CLIENT='f14-message-fixture';REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
+REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class StdioSDK:
  def __init__(self,node,sdk,binary,root,env):
   import select
@@ -57,7 +57,8 @@ class Recorder:
    global_wall=db.execute('SELECT last_wall_ms FROM auth_clock WHERE singleton=1').fetchone()[0];checked=max(clock,global_wall,wall)
    owner=db.execute('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,self.owner)).fetchall();assert owner==[('owner',1)]
    actor=db.execute('SELECT kind,active,user_id FROM actors WHERE actor_id=?',(self.agent,)).fetchall();assert actor==[('agent',1,None)]
-   grants=q('SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=?');assert len(grants)==1;gid,aid,uid,service,scopes,restricted,grant_exp,revoked=grants[0];assert (gid,aid,uid,service,restricted,revoked)==(self.grant,self.agent,self.owner,None,0,None) and sorted(strict(scopes))==sorted(SCOPES)
+   grants=q('SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=?');assert len(grants)==1;gid,aid,uid,service,scopes,restricted,grant_exp,revoked=grants[0];assert (gid,aid,uid,service,restricted,revoked)==(self.grant,self.agent,self.owner,None,1,None) and sorted(strict(scopes))==sorted(SCOPES)
+   assert db.execute("SELECT channel_id FROM delegation_channels WHERE workspace_id=? AND grant_id=?",(ws,self.grant)).fetchall()==[(self.channel,)]
    digest=hashlib.sha256(self.token.encode()).hexdigest()
    credentials=db.execute('SELECT c.credential_id,c.actor_id,c.kind,c.audience,c.scopes_json,c.expires_ms,c.revoked_ms,c.workspace_id,c.grant_id FROM credentials c WHERE c.digest_or_issuer_ref=?',(digest,)).fetchall();assert len(credentials)==1;cred,aid,kind,aud,scopes,cred_exp,revoked,cws,cgid=credentials[0];assert (aid,kind,aud,revoked,cws,cgid)==(self.agent,'local-cli',self.origin+'/mcp-stdio',None,ws,self.grant) and sorted(strict(scopes))==sorted(SCOPES)
    assert db.execute('SELECT count(*) FROM mcp_oauth_access WHERE credential_id=?',(cred,)).fetchone()==(0,)
@@ -78,7 +79,7 @@ class Recorder:
    search=[{'message':self.sym('message',mid),'channel':self.sym('channel',ch),'terms':terms,'updatedMs':ms} for mid,ch,terms,ms in q('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id')]
    assert q('SELECT count(*) FROM tasks WHERE workspace_id=?')==[(0,)]
    migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
-  return {'scope':'privileged independent delegated message snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'authority':{'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'local-cli','credentialRevoked':False,'resourceMatches':True,'digestMatches':True,'noOAuthAccessLink':True,'scopes':sorted(SCOPES),'checkedAt':checked,'credentialUntil':cred_exp,'grantUntil':grant_exp},'channels':channels,'messages':messages,'eventLog':events,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'pgReadback':provenance} if self.reader else {})}
+  return {'scope':'privileged independent delegated message snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'authority':{'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':False,'grantChannelsMatch':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'local-cli','credentialRevoked':False,'resourceMatches':True,'digestMatches':True,'noOAuthAccessLink':True,'scopes':sorted(SCOPES),'checkedAt':checked,'credentialUntil':cred_exp,'grantUntil':grant_exp},'channels':channels,'messages':messages,'eventLog':events,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'pgReadback':provenance} if self.reader else {})}
  def public(self,m):
   # The actual SDK response is independently decoded, not substituted with SQL.
   assert set(m)=={'id','channel','thread_id','root_id','reply_to_id','actor_id','on_behalf_of','text','deleted','created_ms','revision','version'} and m['actor_id']==self.agent
@@ -133,13 +134,15 @@ def main():
   for f in ('helper.py','authorization.py'):shutil.copyfile(repo/'src/auth/mcp'/f,mcp/f)
   port=bench.free_port();browser=bench.Browser(port);origin=browser.origin;resource=origin+'/mcp';env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),'HOME':str(root),'BOARD_DATA_DIR':str(root/'data'),**db_env,'BOARD_MODE':'single','BOARD_STORAGE_DRIVER':'local','BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':origin,'BOARD_AUTH_PROVIDER_ROOT':str(provider),'BOARD_MCP_ENABLED':'true','BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),'BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'8'}
   bench.operator(binary,'migrate',root,env,60);proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
-  provision=subprocess.run([binary,'mcp-client-provision'],cwd=root,env=env,input=json.dumps({'clientId':CLIENT,'displayName':'F14 disposable message client','redirectUris':[REDIRECT],'scopes':SCOPES}).encode(),capture_output=True,timeout=60);assert provision.returncode==0;agent=strict(provision.stdout)['actorId'];dbfile=root/'data/board.sqlite3';assert dbfile.is_file() if not reader else not dbfile.exists()
+  dbfile=root/'data/board.sqlite3';assert dbfile.is_file() if not reader else not dbfile.exists()
   with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
    base,_=browser.login(proof,60);session=browser.json_call('/api/session');assert session['state']=='signedIn';ws=session['workspaces'][0]['id'];assert base.endswith('/'+ws)
-   # Actual authenticated owner session and operator provision; not seeded grants.
+   # Actual authenticated owner session and DCR consent; not seeded grants.
    with (reader() if reader else sqlite3.connect(dbfile.resolve().as_uri()+'?mode=ro',uri=True)) as db:owner=db.execute('SELECT user_id FROM users').fetchone()[0]
-   status,raw,_=browser.call('/api/grants/create','POST',{'workspaceId':ws,'actorId':agent,'scopes':SCOPES,'ttlMs':3600000});assert status==201;grant=strict(raw)['grantId']
    ch=browser.json_call(base+'/channels','POST',{'path':CHANNEL})['channel'];assert ch['path']==CHANNEL
+   client=bench.dcr_register(browser,'F14 disposable message client',REDIRECT,SCOPES)
+   q,verifier,auth_code=bench.dcr_enroll(browser,client,REDIRECT,SCOPES)
+   agent,grant=bench.dcr_actor_grant(browser,ws,client)
    payload={'workspaceId':ws,'grantId':grant,'scopes':SCOPES,'ttlMs':1800000}
    status,raw,headers=browser.call('/api/credentials/issue-local','POST',payload);assert status==201;issued=strict(raw);assert set(issued)=={'credentialId','token','expiresMs'};token=issued['token'];assert dict((k.lower(),v) for k,v in headers)['cache-control']=='no-store'
    hdr={'Content-Type':'application/json','Accept':'application/json, text/event-stream','Authorization':'Bearer '+token,'MCP-Protocol-Version':'2026-07-28'}
@@ -153,7 +156,7 @@ def main():
   first_client=StdioSDK(a.node,sdk,binary,root,local_env);br.client=first_client
   try:
    ready=first_client.ready;assert ready['sdk']=='2.6.0' and ready['protocol']=='2026-07-28' and ready['methods']==['tools/list'] and ready['cacheScope']=='private' and ready['ttlMs']==0
-   br.rows.append({'kind':'barrier','opId':'local','operation':'local.bootstrap','args':{},'observation':{'scope':'actual native provision + signed fixture owner local credential','operatorProvisioned':True,'ownerAuthenticated':True,'grantCreated':True,'localCredentialIssued':True,'noStore':True,'httpBearerRejected':True,'protectedFile':True,'sdkDiscovered':True,'setupObservedMethods':['tools/list'],'listenerStopped':True},'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':[]});br.done.append('local');br.snap('snapshot-initial',initial,br.done)
+   br.rows.append({'kind':'barrier','opId':'local','operation':'local.bootstrap','args':{},'observation':{'scope':'actual DCR registration + signed fixture owner local credential','dynamicRegistered':True,'ownerAuthenticated':True,'grantCreated':True,'localCredentialIssued':True,'noStore':True,'httpBearerRejected':True,'protectedFile':True,'sdkDiscovered':True,'setupObservedMethods':['tools/list'],'listenerStopped':True},'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':[]});br.done.append('local');br.snap('snapshot-initial',initial,br.done)
    key=secrets.token_urlsafe(24);args={'channel':CHANNEL,'text':ROOT_TEXT,'idempotencyKey':key};first=br.call('board_post',args);assert not first['isError'];mid=first['structuredContent']['message_id'];retry=br.call('board_post',args);assert retry['structuredContent']=={'message_id':mid,'replayed':True};conflict=br.call('board_post',dict(args,text=CONFLICT));assert conflict['isError'];reply=br.call('board_reply',{'parent':mid,'text':REPLY_TEXT});assert not reply['isError'];br.call('board_thread_get',{'id':mid});before=br.readback();br.snap('snapshot-before-restart',before,br.done)
    first_client.close()
   finally:first_client.abort()

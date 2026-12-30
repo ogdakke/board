@@ -22,6 +22,28 @@ class NativeAgents(unittest.TestCase):
     def grant(self,h,ws,actor,owner,scopes=None,channels=None):return self.assert_ok(self.admin("grant",h,ws,agent=actor,owner=owner,scopes=scopes or ["board:read","message:write"],channels=channels))["grant_id"]
     def issue(self,h,ws,g,scopes=None):return self.assert_ok(self.admin("issue",h,ws,grant=g,audience="urn:plasma:cli",scopes=scopes or ["board:read","message:write"]))
     def auth(self,ws,token,ch,op="message.create",**kw):return self.call("agent_auth",workspace=ws,access=token,channel=ch,operation=op,audience=kw.pop("audience","urn:plasma:cli"),**kw)
+    def test_path_can_on_actual_grant_issue_read_and_write(self):
+        h,ws=self.bootstrap()
+        self.register("can-agent","agent")
+        stem=self.channel(h,ws,"ci"); other=self.channel(h,ws,"ci-helper")
+        hidden=self.channel(h,ws,"ci/secret")
+        def line(pattern,bits):
+            return dict(pattern=pattern,anchor_id=None,level=3,permissions=bits)
+        args=dict(agent="can-agent",owner=h["user"],scopes=["board:read","message:write"])
+        g=self.assert_ok(self.admin("can_grant",h,ws,**args,can=[line("*",0),line("ci/",2),line("ci/secret",0)]))["grant_id"]
+        token=self.issue(h,ws,g)["token"]; new=self.channel(h,ws,"ci/new")
+        self.assert_ok(self.auth(ws,token,stem))
+        sent=self.assert_ok(self.call("agent_write",workspace=ws,access=token,channel=new,audience="urn:plasma:cli"))
+        self.assertTrue(sent["message_id"])
+        self.assert_error(self.auth(ws,token,new,op="channel.read"),"NOT_FOUND")
+        self.assert_error(self.auth(ws,token,hidden),"NOT_FOUND")
+        self.assert_error(self.auth(ws,token,other),"NOT_FOUND")
+        restricted=self.issue(h,ws,g,scopes=["board:read"])["token"]
+        self.assert_error(self.auth(ws,restricted,new),"FORBIDDEN")
+        self.assert_error(self.admin("can_grant",h,ws,**args,can=[line("ci/*",2)]),"INVALID_INPUT")
+        self.assert_error(self.admin("can_grant",h,ws,**args,can=[line("ci",2),line("ci",1)]),"INVALID_INPUT")
+        self.assert_ok(self.admin("revoke_grant",h,ws,grant=g))
+        self.assert_error(self.auth(ws,token,new),"REVOKED_CREDENTIAL")
     def test_scoped_agent_identity_and_revocation(self):
         h,ws=self.bootstrap();self.register("agent-a","agent")
         a=self.channel(h,ws,"general");b=self.channel(h,ws,"other")

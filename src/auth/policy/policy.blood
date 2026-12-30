@@ -44,7 +44,7 @@ pub struct ServiceIdentity {
 pub struct Grant {
     pub id: str, pub actor_id: str, pub workspace_id: str,
     pub owner_user_id: Option<str>, pub service_actor_id: Option<str>,
-    pub scopes: Vec<str>, pub channel_ids: Option<Vec<str>>,
+    pub scopes: Vec<str>, pub can:Vec<CanLine>,
     pub expires_at: i64, pub revoked: bool,
 }
 
@@ -68,7 +68,7 @@ pub struct AuthContext {
 pub struct Channel {
     pub workspace_id: str,
     pub id: str,
-    pub visibility: str,
+    pub path: str, pub visibility: str,
     pub explicit_users: Vec<str>,
     pub explicit_services: Vec<str>,
 }
@@ -113,6 +113,7 @@ pub struct DelegationRequest {
     pub service: Option<ServiceIdentity>,
     pub scopes: Vec<str>,
     pub channel_ids: Option<Vec<str>>,
+    pub bound_can:Option<Vec<CanLine>>,
     pub channels: Vec<Channel>,
     pub expires_at: i64,
 }
@@ -323,7 +324,7 @@ fn channel_visible(ctx: AuthContext, p: Principal, ws: str, id: Option<str>, cha
     if p.kind != PrincipalKind.Human {
         let .Some(g) = ctx.grant else { return false }
         if g.workspace_id != ws { return false }
-        if g.channel_ids is .Some(ids) { if !has(ids,ch.id) { return false } }
+        if can_resolve(g.can,ch.path,ch.id,CAN_ALL)==0i64 {return false}
     }
     if ch.visibility == "workspace" { return true }
     if ch.visibility != "restricted" { return false }
@@ -336,7 +337,7 @@ fn global_operation(op: str) -> bool {
 }
 fn channel_required(op: str) -> bool {
     match op {
-        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" | "actor.discover" |
+        "channel.read" | "channel.update" | "channel.delete" | "channel.access.update" | "actor.list" | "actor.discover" | "inbox.follow_read" |
         "message.read" | "thread.read" | "message.create" | "message.reply" | "message.edit_self" |
         "message.delete_self" | "message.moderate" | "reaction.write" | "mention.write" | "label.write" |
         "task.read" | "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" |
@@ -361,6 +362,7 @@ fn rule(op: str) -> Option<Rule> {
     match op {
         "workspace.list" | "workspace.read" | "channel.list" | "channel.read" |
         "message.read" | "thread.read" | "search" | "attachment.read" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:true }),
+        "inbox.follow_read" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
         "actor.discover" => .Some(Rule { scope:"actor:read",min_role:1u8,delegates:true }),
         // Browser autocomplete retains its existing scope.
         "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
@@ -375,7 +377,7 @@ fn rule(op: str) -> Option<Rule> {
         "reaction.write" | "mention.write" | "label.write" => .Some(Rule { scope:"interaction:write",min_role:2u8,delegates:true }),
         "inbox.read_self" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
         "inbox.update_self" => .Some(Rule { scope:"inbox:write",min_role:1u8,delegates:true }),
-        "task.read" => .Some(Rule { scope:"task:read",min_role:1u8,delegates:true }),
+        "task.read" | "task.list" => .Some(Rule { scope:"task:read",min_role:1u8,delegates:true }),
         "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.unblock" | "task.reopen" =>
             .Some(Rule { scope:"task:manage",min_role:2u8,delegates:true }),
         "task.block" =>
@@ -424,6 +426,11 @@ fn can_see(ctx: AuthContext,p: Principal,t: Target,op: str) -> bool {
     for r in t.references {
         if !r.exists || !r.visible || r.object_id == "" || r.workspace_id != ws ||
            !channel_visible(ctx,p,ws,r.channel_id,r.channel) { return false }
+        if ctx.grant is .Some(g) {
+            if r.channel is .Some(ch) {
+                if (can_resolve(g.can,ch.path,ch.id,CAN_ALL) & CAN_READ)==0i64 {return false}
+            }
+        }
     }
     true
 }
@@ -508,9 +515,15 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
         if d.kind == PrincipalKind.Agent && g.owner_user_id != t.owner_user_id { return false }
         if d.kind == PrincipalKind.Service && !has_opt(g.service_actor_id,d.actor_id) { return false }
         for scope in d.scopes { if !has(g.scopes,scope) { return false } }
-        if g.channel_ids is .Some(parent_ids) {
-            let .Some(child_ids) = d.channel_ids else { return false }
-            for id in child_ids { if !has(parent_ids,id) { return false } }
+        // The issued token references this exact grant, not a copy of a channel selection.
+        // Never allow an independent child selection to turn a scoped parent into an unrestricted one.
+        if d.bound_can is .Some(snapshot) {
+            if snapshot!=g.can {return false}
+        } else if d.channel_ids.is_none() {
+            if g.can.len()!=1u64||g.can[0].pattern!="*"||g.can[0].permissions!=CAN_ALL {return false}
+        }
+        if d.channel_ids is .Some(_) {
+            for ch in d.channels {if can_resolve(g.can,ch.path,ch.id,CAN_ALL)==0i64 {return false}}
         }
     } else if t.current_grant.is_some() { return false }
     true
@@ -582,6 +595,16 @@ fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthErr
     if p.kind != PrincipalKind.Human && !r.delegates { return .Some(.Forbidden) }
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
+    if ctx.grant is .Some(g) {
+        if t.channel is .Some(ch) {
+            let actual=can_resolve(g.can,ch.path,ch.id,CAN_ALL)
+            let required=operation_mask(op)
+            if required<0i64||(actual & required)!=required {
+                if (actual & CAN_READ)==0i64 {return .Some(.NotFound)}
+                return .Some(.Forbidden)
+            }
+        }
+    }
     extra_permission(ctx,p,t,op,rank)
 }
 fn make_permit(ctx: AuthContext,p: Principal,t: Target,op: str,event_read: Option<str>) -> Decision {

@@ -16,6 +16,10 @@ AUTH={'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind
 CATALOG=['board_channel_messages','board_channels_list','board_post','board_reply','board_thread_get','board_workspace_get']
 SDK={'scope':'actual official MCP SDK stdio response','sdk':'2.6.0','protocol':'2026-07-28','catalog':CATALOG,'methods':['tools/call'],'correlatedResponse':True,'transport':'stdio'}
 BOOT={'scope':'actual native provision + signed fixture owner local credential','operatorProvisioned':True,'ownerAuthenticated':True,'grantCreated':True,'localCredentialIssued':True,'noStore':True,'httpBearerRejected':True,'protectedFile':True,'sdkDiscovered':True,'setupObservedMethods':['tools/list'],'listenerStopped':True}
+DCR_BOOT={**{k:v for k,v in BOOT.items() if k!='operatorProvisioned'},
+          'scope':BOOT['scope'].replace('actual native provision','actual DCR registration'),
+          'dynamicRegistered':True}
+DCR_AUTH=dict(AUTH,grantUnrestricted=False,grantChannelsMatch=True)
 SNAP={'scope','head','floor','lastWall','authEpoch','authority','channels','messages','eventLog','receipts','searchProjection','migrations'}
 MSG={'id','channel','root','replyTo','actor','text','revision','version','deleted'}
 SQL_MSG=MSG|{'thread','attribution','createdMs'}
@@ -38,18 +42,19 @@ def load(path,db):
 
 # Shared domain readback constraints; local credential authority is expressly
 # distinct, never substituted with HTTP OAuth facts.
-def snapshot(s,db,epoch,channel,key_text,prior=None):
- return domain_snapshot(s,db,epoch,channel,key_text,prior,authority=AUTH)
+def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH):
+ return domain_snapshot(s,db,epoch,channel,key_text,prior,authority=authority)
 
 def build(path,case):
  require(case in CASES,'unsupported case');db=CASES[case];r=load(path,db);auth,initial=r[:2]
- require(auth['kind']=='barrier' and auth['opId']=='local' and auth['operation']=='local.bootstrap' and auth['happensAfter']==[] and same(auth['observation'],BOOT),'actual native local credential setup missing')
+ require(auth['kind']=='barrier' and auth['opId']=='local' and auth['operation']=='local.bootstrap' and auth['happensAfter']==[] and (same(auth['observation'],BOOT) or same(auth['observation'],DCR_BOOT)),'actual native local credential setup missing')
+ authority=DCR_AUTH if same(auth['observation'],DCR_BOOT) else AUTH
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['local'],'authenticated empty readback missing')
- prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};empty=snapshot(prev,db,epoch,channel,keys);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['local','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
+ prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};empty=snapshot(prev,db,epoch,channel,keys,authority=authority);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['local','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
  for n,op in enumerate(OPS,1):
   if n==6:
    before,barrier=r[idx:idx+2];idx+=2
-   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=snapshot(before['observation'],db,epoch,channel,keys,prev);require(same(pre,records[-1]['readback']),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
+   require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(done),'before restart readback missing');pre=snapshot(before['observation'],db,epoch,channel,keys,prev,authority=authority);require(same(pre,records[-1]['readback']),'before restart state changed');prev=before['observation'];done.append('snapshot-before-restart')
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(done) and same(barrier['observation'],{'scope':'closed and reaped actual SDK stdio server then distinct server PID with same DB','firstSdkClosed':True,'firstProcessGone':True,'newProcessDistinct':True}),'actual restart missing');done.append('restart')
   inv,res,rb=r[idx:idx+3];idx+=3;oid=f'op{n}';args=inv['args'];o=res['observation'];s=rb['observation']
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==op and same(inv['caller'],{'principal':1,'actor':22,'authEpoch':epoch}) and set(inv['happensAfter'])==set(done) and res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'mandatory SDK op/readback missing')
@@ -58,20 +63,20 @@ def build(path,case):
    fields(args,{'channel','text','key'},'MCP post args');require(args['channel']==CHANNEL and pos(args['key']) and args['text']==(CONFLICT if n==3 else ROOT_TEXT),'selected keyed args')
    if n==1:first_key=args['key'];keys[first_key]=ROOT_TEXT
    else:require(same(args['key'],first_key),'retry used different key')
-   snap=snapshot(s,db,epoch,channel,keys,prev)
+   snap=snapshot(s,db,epoch,channel,keys,prev,authority=authority)
    if n==3:fields(o,set(SDK)|{'error'},'MCP post denial');require(o['error']=='duplicate_id' and res['knowledge']=='denial','conflicting key not denied');cmd={'post':{'key':first_key,'text':CONFLICT,'allocated':None}};obs='duplicateId'
    else:
     fields(o,set(SDK)|{'messageId','replayed'},'MCP post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],n==2),'post/retry response mismatch')
     if n==1:root=o['messageId']
     require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'post':{'key':first_key,'text':ROOT_TEXT,'allocated':root if n==1 else None}};obs={'written':{'message':m}}
   elif n==4:
-   require(same(args,{'parent':root,'text':REPLY_TEXT}),'direct reply args');snap=snapshot(s,db,epoch,channel,keys,prev);fields(o,set(SDK)|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'reply':{'root':root,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}
+   require(same(args,{'parent':root,'text':REPLY_TEXT}),'direct reply args');snap=snapshot(s,db,epoch,channel,keys,prev,authority=authority);fields(o,set(SDK)|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'reply':{'root':root,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}
   else:
-   require(same(args,{'id':root}),'thread read args');snap=snapshot(s,db,epoch,channel,keys,prev);fields(o,set(SDK)|{'root','replies','nextCursor'},'thread result');require(res['knowledge']=='success' and o['nextCursor'] is None and type(o['replies']) is list and len(o['replies'])==1,'thread read incomplete');rm=wire(o['root'],s,channel);rr=wire(o['replies'][0],s,channel);require(rm['id']==root and rr['id']==reply,'thread IDs mismatch');cmd={'read':{'id':root}};obs={'thread':{'root':rm,'replies':[rr]}}
+   require(same(args,{'id':root}),'thread read args');snap=snapshot(s,db,epoch,channel,keys,prev,authority=authority);fields(o,set(SDK)|{'root','replies','nextCursor'},'thread result');require(res['knowledge']=='success' and o['nextCursor'] is None and type(o['replies']) is list and len(o['replies'])==1,'thread read incomplete');rm=wire(o['root'],s,channel);rr=wire(o['replies'][0],s,channel);require(rm['id']==root and rr['id']==reply,'thread IDs mismatch');cmd={'read':{'id':root}};obs={'thread':{'root':rm,'replies':[rr]}}
    if n==5:read=obs
    else:require(same(obs,read),'thread read changed after restart')
   records.append({'command':cmd,'observed':obs,'readback':snap});prev=s;done.extend([oid,rb['opId']])
- last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=snapshot(last['observation'],db,epoch,channel,keys,prev);require(same(final,records[-1]['readback']) and same(final,pre),'restart changed durable state')
+ last=r[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(done) and idx+1==len(r),'final durable readback missing');final=snapshot(last['observation'],db,epoch,channel,keys,prev,authority=authority);require(same(final,records[-1]['readback']) and same(final,pre),'restart changed durable state')
  return {'version':1,'contractC2Sha256':TRACE_PINS['C2'],'contractC8Sha256':TRACE_PINS['C8'],'actor':22,'channel':channel['id'],'initialReadback':empty,'records':records,'restartReadback':final}
 
 def main():

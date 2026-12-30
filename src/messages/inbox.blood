@@ -276,7 +276,8 @@ priv struct Followed {kind:str,key:str,channel:str,thread:Option<str>}
 priv fn follow_key(s:board.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Followed needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     match what {
         .Thread(id)=>{
-            let m=visible_message(s,r,id)?
+            let m=find_message(s,id)?
+            let _=board.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
             let root=root_of(s,m)?
             if root.deleted {fail Error.MessageDeleted}
             Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
@@ -287,7 +288,7 @@ priv fn follow_key(s:board.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follow
             let ch=board.db.sqlite.channel_path(s,path)? ?? fail board.workspaces.Error.ChannelNotFound
             let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
             let t=if p.kind==board.auth.policy.PrincipalKind.Human {board.workspaces.channel_target(s,r.ctx,ch)?} else {board.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
-            let _=board.workspaces.consume(r.ctx,"channel.read",t)?
+            let _=board.workspaces.consume(r.ctx,"inbox.follow_read",t)?
             Followed{kind:if path==given {"channel"} else {"subtree"},key:ch.channel_id.clone(),channel:given.clone(),thread:.None}
         },
     }

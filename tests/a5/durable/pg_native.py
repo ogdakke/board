@@ -40,7 +40,7 @@ class PgOAuth(base.DurableOAuth):
                 db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
         self.addCleanup(cleanup)
         self.assert_ok(self.call("init"))
-        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres"),(3,"postgres"),(4,"postgres")])
+        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres"),(3,"postgres"),(4,"postgres"),(5,"postgres")])
         self.assertFalse(self.db.exists())
     def call(self,action,**kw):
         payload=json.dumps(dict(action=action,config=fixture.CONFIG,mcp_helper=base.HELPER,pg=self.pg,**kw))
@@ -53,14 +53,12 @@ class PgOAuth(base.DurableOAuth):
     def sql(self,statement,params=()):
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT current_database(),current_user").fetchone(),(self.pg["database"],self.pg["user"]))
-            if statement=="INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)":
-                statement=statement[:-2]+"TRUE)"
             r=db.execute(statement.replace("?","%s"),params)
             return r.fetchall() if r.description else []
     def test_native_pg_verified_locks_and_credential_revoke(self):
         h,ws,g,ch=self.setup_grant()
         token,_,_=self.issue(h,ws,g)
-        self.assertEqual(self.auth(token,ws,ch)["actor"],"agent-a")
+        self.assertEqual(self.auth(token,ws,ch)["actor"],self.agent)
         # Actual bearer persisted only digest and linked credential, never raw.
         self.assertNotIn(token,str(self.sql("SELECT * FROM credentials")))
         self.assertNotIn(token,str(self.sql("SELECT * FROM mcp_oauth_access")))
@@ -68,7 +66,7 @@ class PgOAuth(base.DurableOAuth):
         # operation uses the opaque proof; the fixture mcp_auth now exercises
         # write_authorized and in-transaction A4 permit, not a seeded bearer.
         self.assertTrue(self.sql("SELECT current_setting('server_version_num')::integer >= 180000")[0][0])
-        self.assertEqual(self.auth(token,ws,ch,operation="channel.read")["actor"],"agent-a")
+        self.assertEqual(self.auth(token,ws,ch,operation="channel.read")["actor"],self.agent)
         cid=self.auth(token,ws,ch)["credential"]
         self.assertTrue(self.assert_ok(self.admin("revoke_credential",h,ws,grant=g,credential_id=cid))["changed"])
         self.assertIsNone(self.auth(token,ws,ch)["actor"])

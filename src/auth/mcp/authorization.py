@@ -46,7 +46,7 @@ CODE_TTL = 300
 TOKEN_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
 MAX_FORM = 16384
-ID = re.compile(r"(?:[A-Za-z0-9._~-]{1,128}|dcr1-[A-Za-z0-9_-]{124,2043})\Z")
+ID = re.compile(r"dcr1-[A-Za-z0-9_-]{124,2043}\Z")
 CODE = re.compile(r"[A-Za-z0-9]{48}\Z")
 HANDLE = re.compile(r"board_at_[A-Za-z0-9]{64}\Z")
 REFRESH = re.compile(r"board_rt_[A-Za-z0-9]{64}\Z")
@@ -84,10 +84,6 @@ def _safe_uri(value: str, *, origin=False) -> bool:
         return not set(keys).intersection({"code", "state", "error", "error_description", "iss"})
     except (ValueError, UnicodeError):
         return False
-
-
-def _dynamic(client_id: str) -> bool:
-    return client_id.startswith("dcr1-") and len(client_id) > 128
 
 
 def _loopback_key(uri: str):
@@ -172,9 +168,6 @@ class Client(ClientMixin):
         if uri in self.redirect_uris:
             return True
         # RFC 8252 section 7.3: a native app picks its loopback port per login.
-        # Only self-registered clients; operator registrations stay exact.
-        if not _dynamic(self.client_id):
-            return False
         wanted = _loopback_key(uri)
         return wanted is not None and any(_loopback_key(u) == wanted for u in self.redirect_uris)
     def check_client_secret(self, secret): return False
@@ -423,9 +416,8 @@ REVOKE_FIELDS = {"client_id", "token", "token_type_hint"}
 
 def _auth_params(raw, config):
     p = _params(raw, AUTH_FIELDS, ignore_unknown=True)
-    if _dynamic(p.get("client_id", "")):
-        # RFC 6749 default. Never silently request write capability.
-        p.setdefault("scope", "board:read")
+    # RFC 6749 default. Never silently request write capability.
+    p.setdefault("scope", "board:read")
     if set(p) != AUTH_FIELDS or p["response_type"] != "code" or p["resource"] != config.resource or p["code_challenge_method"] != "S256" or not CHALLENGE.fullmatch(p["code_challenge"]) or not ID.fullmatch(p["client_id"]) or not _safe_uri(p["redirect_uri"]) or len(p["state"]) > 512:
         raise InvalidRequestError()
     _scope_set(p["scope"])

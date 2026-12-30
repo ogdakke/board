@@ -5,8 +5,8 @@ RFC 9207 issuer, RFC 8414 AS metadata and RFC 9728 resource metadata, explicit
 consent and denial, short-lived opaque bearer tokens, local trusted bearer
 validation, refresh rotation and RFC 7009 revocation. RFC 7591 dynamic client
 registration is advertised, so a standard MCP app needs only the server URL.
-Client ID metadata documents are not supported or advertised. An operator can
-still register an exact public client ID, redirect URI and scope ceiling.
+Client ID metadata documents are not supported or advertised. DCR is the only
+MCP client registration path; there is no manual client-ID registration.
 
 ### Dynamic registration
 
@@ -20,8 +20,10 @@ The client ID is a sealed, issuer-bound record, so registration writes nothing
 to the database. The actor and client rows are created in the same transaction
 as the first approved grant. Preview runs the same checks and rolls back. The
 consent page calls the app unverified and shows its callback origin. Loopback
-callbacks may use another port at each login (RFC 8252); operator-registered
-clients keep an exact URI. An omitted scope means `board:read` only.
+callbacks may use another port at each login (RFC 8252). Only DCR client IDs
+are supported. An omitted authorization scope means `board:read` only. An owner
+or admin selects channels and approves exactly the requested public scopes, up to
+the registered ceiling. An explicit narrower scope set does not add `board:read`.
 
 IDs are sealed with the server's cursor key. Rotating that key makes apps
 register again. Disabling a client in the database takes effect at once.
@@ -44,9 +46,8 @@ environment, stderr discarded, bounded private inherited JSON-lines pipes,
 read-only trusted directory. Requirements are exactly pinned. Invoke on a
 bounded worker (not reactor); don't log frames, requests or responses.
 No HTTP service, port or database credentials belong to the Python helper.
-The default Store.Unavailable rejects every authority call. The native
-authority adapter is not yet implemented; no auth routes should be published
-as ready, and no store fixture may be used in production.
+The default `Store.Unavailable` rejects authority calls. Native routes use the
+durable authority adapter, not the in-memory test store.
 
 Input operation arguments:
 * metadata: empty object
@@ -114,10 +115,8 @@ explicit store-operation allowlist.
 
 **API for coordinator** (trusted internal ports, not standalone HTTP handlers):
 
-- `register_client(id,actor,name,redirects,scopes)`: operator-only insertion
-  bound to an existing active distinct A4 actor. No client can self-register,
-  change redirect/scope/actor or impersonate another client's agent. Invalid
-  OAuth configuration cannot authorize; Authlib performs exact full validation.
+- `register_public` returns sealed DCR metadata. The first owner consent
+  creates the actor, grant, and client after server-side validation.
   `disable_client(id)` permanently disables this registration, revokes all its
   OAuth-linked access credentials and bumps authorization epoch atomically.
 - `preview_durable(inst,config,raw_query)`: Authlib preview JSON or protocol
@@ -280,13 +279,11 @@ Review is not authority: POST re-renders authoritative choices, compares
 digest, validates selected index, and authorize_reviewed compares the
 selected current grant snapshot and Authlib request digest again in the
 native writer. Existing DB one-use approval and UNIQUE session/request/client
-reject identical approval/denial replay. Operators register client ID,
-exact redirect(s), current actor and scope ceiling via existing native
-register_client; create the actor/grant through reviewed native operator/A4
-paths. NO HTTP registration, no DCR, no auto-grant, no client ID metadata
-URL, no refresh. Disabled client retains immutable historical linkage and
-revokes actual credential rows. Do not register an arbitrary redirect or
-grant from consent user input.
+reject identical approval/denial replay. DCR provides the issuer-bound client
+metadata; the first reviewed consent creates its actor and grant using the
+selected current workspace and channels. OAuth refresh and credential
+revocation are described in the durable refresh handoff. Do not register
+an arbitrary redirect or grant from consent user input.
 
 Token/revoke are exact application/x-www-form-urlencoded POST, max 16 KiB,
 optional UTF-8 charset only, no query parameters/compression, no duplicate

@@ -28,6 +28,7 @@ priv struct Input {
     grant:Option<str>,
     scopes:Option<Vec<str>>,
     channels:Option<Vec<str>>,
+    can:Option<Vec<board.auth.policy.CanLine>>,
     ttl:Option<i64>,
     audience:Option<str>,
     access:Option<str>,
@@ -87,7 +88,7 @@ priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
 
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for s in board.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -166,9 +167,11 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let row=board.workspaces.rename_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?,need(input.new_path)?)?
             let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
         },
-        "grant"=>{
+        "grant"|"can_grant"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
-            let g=board.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,board.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64})?
+            let req=board.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64}
+            let g=if input.action=="can_grant" {board.auth.agents.create_can_grant(h,"fixture-request",need(input.workspace)?,req,input.can??[])?}
+                else {board.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,req)?}
             let o=empty();o.grant_id=.Some(g.grant_id.clone());o.actor=.Some(g.actor_id.clone());o.scopes=g.scopes.clone();o
         },
         "issue"=>{

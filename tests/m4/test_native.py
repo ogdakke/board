@@ -24,14 +24,14 @@ class NativeTools(a5.DurableOAuth):
         h,ws=self.bootstrap()
         ch=self.assert_ok(self.admin("create_channel",h,ws,path="general"))["channel_id"]
         other=self.assert_ok(self.admin("create_channel",h,ws,path="hidden"))["channel_id"]
-        self.sql("INSERT INTO actors VALUES('agent-a','agent',NULL,'agent-a','Agent A',NULL,1)")
-        grant=self.assert_ok(self.admin("grant",h,ws,agent="agent-a",owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
-        self.assert_ok(self.call("mcp_register",client="registered",agent="agent-a",redirect=a5.REDIRECT,scopes=SCOPES))
+        client=self.assert_ok(self.call("fixture_dcr",cursor_key=CURSOR,redirect=a5.REDIRECT,scopes=SCOPES))
+        self.client,self.agent=client["token"],client["actor"]
+        grant=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=SCOPES,channels=[ch]))["grant_id"]
         return h,ws,grant,ch,other
     def issue_scope(self,h,ws,g,scopes):
-        q,verifier=self.query(scope=" ".join(scopes))
+        q,verifier=self.query(client_id=self.client,scope=" ".join(scopes))
         p=self.response("mcp_preview",oauth_input=urlencode(q))
-        self.assertEqual(p["client_id"],"registered")
+        self.assertEqual(p["client_id"],self.client)
         a=self.approve(h,ws,g,q)
         self.assertEqual(a["status"],303)
         code=parse_qs(urlsplit(dict(a["headers"])["Location"]).query)["code"][0]
@@ -100,7 +100,7 @@ class NativeTools(a5.DurableOAuth):
         rows=self.sql("SELECT message_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,root_id,reply_to_id FROM messages ORDER BY created_ms")
         self.assertEqual([r[0] for r in rows],[rid,reply,nested])
         credential=self.sql("SELECT credential_id FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b"board-mcp:access\0"+full.encode()).hexdigest(),))[0][0]
-        self.assertTrue(all(r[1:5]==("agent-a",credential,g,h["user"]) for r in rows))
+        self.assertTrue(all(r[1:5]==(self.agent,credential,g,h["user"]) for r in rows))
         self.assertEqual(rows[1][5:],(rid,None));self.assertEqual(rows[2][5:],(rid,reply))
         channel=self.ok(full,"channel_messages",{"channel":"general","limit":2})
         self.assertEqual([x["id"] for x in channel["messages"]],[rid,reply])
@@ -114,7 +114,7 @@ class NativeTools(a5.DurableOAuth):
         cursor=thread["nextCursor"];self.assertTrue(cursor)
         self.assertEqual(self.ok(full,"thread_get",{"id":rid,"limit":1,"cursor":cursor})["replies"][0]["id"],nested)
         self.denied(read,"thread_get",{"id":rid,"cursor":cursor},"invalid_request")
-        self.assertTrue(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id="registered",token=full)))["status"]==200)
+        self.assertTrue(self.response("mcp_revoke",oauth_input=urlencode(dict(client_id=self.client,token=full)))["status"]==200)
         denied=self.rpc(full,"tools/list");self.assertNotIn("result",denied)
     def test_coordinate_graph(self):
         h,ws,g,ch,other=self.setup_m4()
@@ -133,14 +133,14 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
         a=self.ok(tok,"task_create",first)["task"]
         self.assertEqual(self.sql("SELECT actor_id,unread_count FROM inbox"),[(human,1)])
-        self.assertEqual(a["by"],"agent-a")
+        self.assertEqual(a["by"],self.agent)
         self.assertEqual(a["state"],"ready")
         self.assertTrue(self.ok(tok,"task_create",first)["replayed"])
         self.denied(tok,"task_create",dict(first,text="different"),"duplicate_id")
         b=self.ok(tok,"task_create",dict(first,idempotencyKey="second",text="next",needs=[a["id"]]))["task"]
         self.assertEqual(b["state"],"waiting")
         self.denied(tok,"task_needs",dict(id=a["id"],needs=[b["id"]]),"invalid_request")
-        self.assertEqual(self.ok(tok,"task_assign",dict(id=b["id"],assigned="agent-a"))["task"]["assigned"],"agent-a")
+        self.assertEqual(self.ok(tok,"task_assign",dict(id=b["id"],assigned=self.agent))["task"]["assigned"],self.agent)
         items=self.ok(tok,"inbox_list")["items"]
         self.assertEqual([(i["id"],i["unread_task"]) for i in items],[(b["id"],"assigned")])
         ack=dict(id=b["id"],version=items[0]["version"])
@@ -159,7 +159,7 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.ok(tok,"task_get",dict(id=b["id"]))["task"]["state"],"ready")
         self.assertEqual(self.ok(tok,"task_needs",dict(id=b["id"],needs=[]))["task"]["needs"],[])
         human=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general"))["message_id"]
-        self.denied(tok,"task_assign",dict(id=human,assigned="agent-a"),"forbidden")
+        self.denied(tok,"task_assign",dict(id=human,assigned=self.agent),"forbidden")
     def test_edit_react_delete_and_task_recovery(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
         reader=self.issue_scope(h,ws,g,["board:read"]);writer=self.issue_scope(h,ws,g,["board:read","message:write"])
@@ -179,7 +179,7 @@ class NativeTools(a5.DurableOAuth):
         # Reactions are per agent, idempotent, and emit one event per change.
         react=dict(id=mid,emoji="white_check_mark")
         self.assertEqual([self.ok(tok,"react",react)["changed"] for _ in range(2)],[True,False])
-        self.assertEqual(self.ok(reader,"thread_get",{"id":mid})["root"]["reactions"],[{"emoji":"check","actor_id":"agent-a"}])
+        self.assertEqual(self.ok(reader,"thread_get",{"id":mid})["root"]["reactions"],[{"emoji":"check","actor_id":self.agent}])
         self.assertEqual([self.ok(tok,"unreact",react)["changed"] for _ in range(2)],[True,False])
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.reaction.changed'"),[(2,)])
         self.denied(tok,"react",dict(id=mid,emoji="Not An Emoji"),"invalid_request")
@@ -230,7 +230,7 @@ class NativeTools(a5.DurableOAuth):
         self.assertIsNotNone(self.ok(tok,"inbox_snooze",{"id":root,"until":soon})["item"]["snoozed_until_ms"])
         self.assertEqual((listed(),[x[0] for x in listed(state="snoozed")]),([],[root]))
         self.assertIsNone(self.ok(tok,"inbox_unsnooze",{"id":root})["item"]["snoozed_until_ms"]);self.assertEqual([x[0] for x in listed()],[root])
-        self.sql("UPDATE inbox SET snoozed_until_ms=1 WHERE actor_id='agent-a' AND item_id=?",(root,))
+        self.sql("UPDATE inbox SET snoozed_until_ms=1 WHERE actor_id=? AND item_id=?",(self.agent,root,))
         self.assertIsNone(self.ok(tok,"inbox_list")["items"][0]["snoozed_until_ms"])
         # Removal is final until something new or an explicit add, and never lowers the version.
         version=self.ok(tok,"inbox_list")["items"][0]["version"]
@@ -242,7 +242,7 @@ class NativeTools(a5.DurableOAuth):
         self.assertTrue(self.ok(tok,"unfollow",{"channel":"general"})["changed"]);self.assertFalse(self.ok(tok,"unfollow",{"channel":"general"})["changed"])
         before=len(listed());human();self.assertEqual(len(listed()),before)
         # Another agent's inbox is its own.
-        self.assertEqual({r[0] for r in self.sql("SELECT DISTINCT actor_id FROM inbox")},{"agent-a"})
+        self.assertEqual({r[0] for r in self.sql("SELECT DISTINCT actor_id FROM inbox")},{self.agent})
     def test_labels_and_filters(self):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES);writer=self.issue_scope(h,ws,g,["board:read","message:write"])
         def labels(i):return {l["key"]:l["value"] for l in self.ok(tok,"thread_get",{"id":i})["root"]["labels"]}
@@ -274,7 +274,7 @@ class NativeTools(a5.DurableOAuth):
         h,ws,g,ch,other=self.setup_m4();tok=self.issue_scope(h,ws,g,SCOPES)
         self.denied(self.issue_scope(h,ws,g,SCOPES[:-1]),"task_create_many",{"channel":"general","tasks":[{"text":"x"}],"idempotencyKey":"b"},"forbidden")
         old=self.ok(tok,"task_create",dict(channel="general",text="old",idempotencyKey="old"))["task"]["id"]
-        plan=[{"key":"ship","text":"ship","needs":[{"key":"build"},{"key":"test"}]},{"key":"build","text":"build","labels":{"area":"ci"}},{"key":"test","text":"test","needs":[old,{"key":"build"}],"assigned":"agent-a"}]
+        plan=[{"key":"ship","text":"ship","needs":[{"key":"build"},{"key":"test"}]},{"key":"build","text":"build","labels":{"area":"ci"}},{"key":"test","text":"test","needs":[old,{"key":"build"}],"assigned":self.agent}]
         args={"channel":"general","tasks":plan,"idempotencyKey":"b"};counts=lambda:tuple(self.sql(f"SELECT count(*) FROM {t}")[0][0] for t in ("messages","tasks","events","task_dependencies"))
         before=counts()
         a,b={"key":"a","text":"a"},{"key":"b","text":"b","needs":[{"key":"a"}]}
@@ -297,7 +297,7 @@ class NativeTools(a5.DurableOAuth):
         h,ws,g,ch,other=self.setup_m4()
         tok=self.issue_scope(h,ws,g,SCOPES)
         self.rpc(tok,"tools/list")
-        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+        task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
         other_task=self.assert_ok(self.admin("fixture_create_task",h,ws,path="hidden"))["message_id"]
         self.denied(tok,"task_claim",{"id":other_task},"not_found")
         listed=self.ok(tok,"tasks_list",{"state":"ready"})
@@ -310,20 +310,20 @@ class NativeTools(a5.DurableOAuth):
         self.assertIsNone(self.ok(tok,"task_claim_ready",{})["claim"])
         self.assertEqual(self.ok(tok,"task_claim_ready",{"token":proof["token"]})["claim"],proof)
         self.assertEqual(self.ok(tok,"tasks_list",{"state":"ready"})["tasks"],[])
-        self.assertEqual(proof["task"]["claim"]["actor"],"agent-a")
+        self.assertEqual(proof["task"]["claim"]["actor"],self.agent)
         self.assertNotIn(proof["token"],json.dumps(self.ok(tok,"task_get",{"id":task})))
         ep={"id":task,"epoch":proof["epoch"],"token":proof["token"]}
         renewed=self.ok(tok,"task_renew",dict(ep,lease=30))["task"]
         self.assertEqual(renewed["claim"]["until_ms"],proof["task"]["claim"]["until_ms"])
         self.assertEqual(self.ok(tok,"task_complete",dict(ep,result="done"))["task"]["state"],"completed")
         for op,expected in (("task_release","ready"),("task_fail","failed"),("task_block","blocked")):
-            item=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+            item=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
             p=self.ok(tok,"task_claim",{"id":item})
             args={"id":item,"epoch":p["epoch"],"token":p["token"]}
             if op!="task_release":args["reason"]="fixture"
             self.assertEqual(self.ok(tok,op,args)["task"]["state"],expected)
             self.denied(tok,"task_complete",args if op=="task_release" else {k:v for k,v in args.items() if k!="reason"},"claim_lost")
-        stale=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent="agent-a"))["message_id"]
+        stale=self.assert_ok(self.admin("fixture_create_task",h,ws,path="general",agent=self.agent))["message_id"]
         held=self.ok(tok,"task_claim",{"id":stale})
         self.assertTrue(self.assert_ok(self.admin("revoke_grant",h,ws,grant=g))["changed"])
         denied=self.rpc(tok,"tools/call",name="board_task_complete",arguments={"id":stale,"epoch":held["epoch"],"token":held["token"]})
