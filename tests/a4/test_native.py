@@ -62,7 +62,8 @@ class NativeAgents(unittest.TestCase):
         self.assert_error(self.auth("foreign",tok,a),"INVALID_CREDENTIAL")
         self.assert_error(self.auth("absent",tok,a),"INVALID_CREDENTIAL")
         self.assert_error(self.auth(ws,tok,a,op="grant.create"),"FORBIDDEN")
-        self.assert_error(self.admin("issue",h,ws,grant=g,audience="urn:plasma:cli",scopes=["workspace:manage"]),"INVALID_INPUT")
+        self.assert_error(self.admin("issue",h,ws,grant=g,audience="urn:plasma:cli",scopes=["workspace:manage"]),"FORBIDDEN")
+        self.assert_error(self.admin("issue",h,ws,grant=g,audience="urn:plasma:cli",scopes=["membership:manage"]),"INVALID_INPUT")
         m=self.assert_ok(self.call("agent_write",workspace=ws,access=tok,channel=a,audience="urn:plasma:cli"))["message_id"]
         self.assertEqual(self.sql("SELECT actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?",(m,)),[("agent-a",c["credential"],g,h["user"])])
         c2=self.issue(h,ws,g)

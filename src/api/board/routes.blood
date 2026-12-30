@@ -45,11 +45,18 @@ priv const CREATE_BOARD_GRANT:u32=22112u32
 priv const UPDATE_BOARD_GRANT:u32=22113u32
 priv const REVOKE_BOARD_GRANT:u32=22114u32
 
+priv const LIST_SCHEMAS: u32 = 22117u32
+priv const GET_SCHEMA: u32 = 22118u32
+priv const CREATE_SCHEMA: u32 = 22119u32
+
 pub fn owns(route_id: u32) -> bool {
-    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||(route_id>=LIST_BOARD_GRANTS&&route_id<=REVOKE_BOARD_GRANT)
+    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||(route_id>=LIST_BOARD_GRANTS&&route_id<=REVOKE_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
+    add_route(mut b,.Get,"/workspaces/{workspace}/schemas",LIST_SCHEMAS,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/schemas/{id}",GET_SCHEMA,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/schemas",CREATE_SCHEMA,65536u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/grants",LIST_BOARD_GRANTS,0u64)?
     add_route(mut b,.Post,"/workspaces/{workspace}/grants",CREATE_BOARD_GRANT,131072u64)?
     add_route(mut b,.Post,"/workspaces/{workspace}/grants/{id}/update",UPDATE_BOARD_GRANT,131072u64)?

@@ -105,6 +105,7 @@ pub fn can_from_scopes(scopes:Vec<str>)->i64 {
             "message:write"|"attachment:write"=>CAN_POST,
             "interaction:write"=>CAN_REACT | CAN_LABEL,"task:work"=>CAN_LABEL,
             "task:manage"=>CAN_POST | CAN_LABEL,
+            "workspace:manage"=>CAN_MANAGE,
             _=>0i64,
         }
     }

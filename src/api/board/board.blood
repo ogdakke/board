@@ -72,11 +72,11 @@ priv fn validate(v:std.json.Value,allowed:Vec<str>,deferred:Vec<str>) fails {Err
         }
     } else {fail Error.InvalidRequest}
 }
-priv fn body(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,max:u64) -> std.json.Value fails {Error} {
+priv fn body(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,max:u64,depth:u64=8u64) -> std.json.Value fails {Error} {
     let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
     if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}
     if req.body_bytes().len()>max || !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
-    let v=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail Error.InvalidRequest}
+    let v=try {std.json.decode_value_bytes(req.body_bytes(),depth)?} catch {_=>fail Error.InvalidRequest}
     validate(v,allowed,deferred)?
     v
 }
@@ -322,7 +322,8 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.key("undelivered");w.begin_object();w.end_object()
     if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
     w.field("attachments",m.attachments)
-    for key in ["links","blocks"] {w.key(key);w.begin_array();w.end_array()}
+    w.key("links");w.begin_array();w.end_array()
+    w.field("blocks",m.blocks)
     w.field_bool("noSync",true)
     w.field_null("origin")
     w.field_null("from")
@@ -338,7 +339,7 @@ priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.schemas.Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
@@ -348,6 +349,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
     match req.route_id {
+        LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT=>board_grants_response(p,ws,rid,req)?,
         LIST_CHANNELS=>{
             let qs=query(req,["prefix","limit","after"],[])?
@@ -588,6 +590,15 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
+        board.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
+        board.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
+        board.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        board.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
+        board.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
+        board.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
+        board.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
+        board.schemas.Error.Corrupt=>err(500u16,"internal"),
         board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
         board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         board.messages.Error.NewerMessage=>err(409u16,"newer_message"),

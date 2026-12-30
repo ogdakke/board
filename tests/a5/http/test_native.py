@@ -304,6 +304,105 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/grants/"+new["id"]+"/revoke",{}))
         after=self.json_response(self.get(path+"/channels?limit=10",origin=ORIGIN))
         self.assertEqual([x["path"] for x in after["channels"]],["a-hidden","general","z-kept"])
+    def test_structured_schema_registry_browser_and_mcp(self):
+        base="/workspaces/"+self.ws
+        path=base+"/schemas"
+        def err(r,status,code):self.assertEqual(self.json_response(r,status)["error"]["code"],code)
+        self.assertEqual(self.get(path,auth=False)["status"],401)
+        self.assertEqual(self.get("/workspaces/foreign-nonexistent/schemas")["status"],404)
+        built=self.json_response(self.get(path))["schemas"]
+        self.assertEqual([x["id"] for x in built],["git-commit@1","vercel-deployment@1"])
+        self.assertTrue(all(x["builtIn"] and x["at"] is None and x["by"] is None for x in built))
+        self.assertEqual(self.json_response(self.get(path+"/git-commit@1"))["schema"],built[0])
+        err(self.get(path+"/missing@1"),404,"schema_not_found")
+        err(self.get(path+"/missing"),400,"invalid_schema_id")
+        definition={"type":"object","required":["run"],"properties":{"run":{"type":"integer"}},"additionalProperties":False}
+        inp={"name":"native-schema","version":1,"description":"A run","schema":definition}
+        made=self.json_response(self.post_json(path,inp));self.assertTrue(made["created"])
+        self.assertEqual(made["schema"]["id"],"native-schema@1");self.assertFalse(made["schema"]["builtIn"])
+        self.assertTrue(made["schema"]["at"] and made["schema"]["by"])
+        again=self.json_response(self.post_json(path,dict(inp,schema=dict(reversed(list(definition.items()))))))
+        self.assertEqual(again,{"schema":made["schema"],"created":False})
+        err(self.post_json(path,dict(inp,description="different")),409,"schema_immutable")
+        err(self.post_json(path,dict(inp,schema={"type":"object"})),409,"schema_immutable")
+        err(self.post_json(path,dict(inp,name="git-commit",version=2)),409,"reserved_schema")
+        for bad in [{"type":"array"},{"type":"object","$ref":"#"},{"type":"object","properties":{"a":{"type":"string","pattern":"x"}}},{"type":"object","properties":{"a":{"type":"array","uniqueItems":True}}}]:
+            err(self.post_json(path,dict(inp,name="invalid",schema=bad)),400,"invalid_schema")
+        self.assertEqual([x["id"] for x in self.json_response(self.get(path))["schemas"]],["git-commit@1","vercel-deployment@1","native-schema@1"])
+        # Two independent native writers contend for the same immutable version.
+        from concurrent.futures import ThreadPoolExecutor
+        race=dict(inp,name="race-schema")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            raced=list(pool.map(lambda _: self.json_response(self.post_json(path,race)),range(2)))
+        self.assertEqual(sorted(r["created"] for r in raced),[False,True]);self.assertEqual(raced[0]["schema"],raced[1]["schema"])
+        block=lambda data,ident="native-schema@1":f"```json#{ident}\n{json.dumps(data)}\n```"
+        good=block({"run":1});bad=block({"run":"no"});unknown=block({},"absent@9")
+        expected=[{"schema":"native-schema","version":1,"data":{"run":1}}]
+        message=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"Run\n\n"+good}))["message"]
+        self.assertEqual(message["blocks"],expected)
+        self.assertEqual(self.json_response(self.get(base+"/messages/"+message["id"]))["message"]["blocks"],expected)
+        nested=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"````md\n"+bad+"\n````"}))["message"]
+        self.assertEqual(nested["blocks"],[])
+        task=self.json_response(self.post_json(base+"/tasks",{"channel":"general","text":good}))["message"]
+        self.assertEqual(task["blocks"],expected)
+        def counts():return [self.sql("SELECT count(*) FROM "+table)[0][0] for table in ("messages","tasks","idempotency","events")]
+        before=counts()
+        err(self.post_json(base+"/messages",{"channel":"general","text":bad}),400,"invalid_block")
+        err(self.post_json(base+"/messages",{"channel":"general","text":unknown}),400,"schema_not_found")
+        err(self.post_json(base+"/messages/"+message["id"]+"/edit",{"text":bad,"revision":1}),400,"invalid_block")
+        err(self.post_json(base+"/tasks",{"channel":"general","text":unknown}),400,"schema_not_found")
+        self.assertEqual(counts(),before);self.assertEqual(self.json_response(self.get(base+"/messages/"+message["id"]))["message"],message)
+        def token(mask):
+            scopes="board:read message:write workspace:manage task:read task:manage"
+            c=self.register(scope=scopes)["client_id"]
+            q,v=self.query(client_id=c,scope=scopes);f=self.review(q);f.update(channels=mask,confirm="yes")
+            page=self.get("/oauth/authorize?"+urlencode(q))["body"]
+            self.assertIn("Register immutable shared schemas",page)
+            self.assertIn('data-bit="32"> register shared schemas',page)
+            self.assertEqual(self.form("/oauth/authorize",dict(f,channels="e0:32"),origin=ORIGIN)["status"],400)
+            code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+            return c,self.json_response(self.exchange(q,code,v))["access_token"]
+        def rpc(token,method,args):
+            raw={"jsonrpc":"2.0","id":1,"method":method,"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},**args}}
+            return self.ok(self.call("m4_rpc",access="Bearer "+token,rpc=json.dumps(raw)))["oauth"]["result"]
+        def tools(token):return {x["name"] for x in rpc(token,"tools/list",{})["tools"]}
+        def call(token,name,args={}):return rpc(token,"tools/call",{"name":"board_"+name,"arguments":args})
+        def good_call(token,name,args={}):
+            r=call(token,name,args);self.assertFalse(r["isError"],r["content"]);return r["structuredContent"]
+        def denied(token,name,args,code):
+            r=call(token,name,args);self.assertTrue(r["isError"]);self.assertEqual(r["content"][0]["text"],code)
+        _,narrow=token("e0:3")
+        self.assertNotIn("board_schema_create",tools(narrow));self.assertIn("board_schemas_list",tools(narrow))
+        self.assertEqual(good_call(narrow,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
+        denied(narrow,"schema_create",dict(inp,name="denied"),"forbidden")
+        c,manager=token("x:32")
+        self.assertIn("board_schema_create",tools(manager))
+        self.assertTrue(good_call(manager,"schema_create",dict(inp,name="from-mcp"))["created"])
+        self.assertEqual(good_call(manager,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
+        result=good_call(manager,"post",{"channel":"general","text":good})
+        self.assertEqual(good_call(manager,"thread_get",{"id":result["message_id"]})["root"]["blocks"],expected)
+        before=counts()
+        denied(manager,"post",{"channel":"general","text":bad},"invalid_block")
+        denied(manager,"message_edit",{"id":result["message_id"],"text":unknown,"revision":1},"schema_not_found")
+        denied(manager,"task_create_many",{"channel":"general","tasks":[{"text":good},{"text":bad}],"idempotencyKey":"schema-batch"},"invalid_block")
+        self.assertEqual(counts(),before)
+        # Live board authority remains an independent ceiling after consent.
+        self.json_response(self.post_json(base+"/grants",{"principals":[{"kind":"app","app":c}],"can":{"*":["read","post"]}}))
+        self.assertNotIn("board_schema_create",tools(manager))
+        denied(manager,"schema_create",dict(inp,name="lost-manage"),"forbidden")
+        self.assertEqual(self.sql("SELECT count(*) FROM schema_versions"),[(3,)])
+        # Simulate untouched pre-V7 historical text only: no invalid fence is
+        # projected as trusted structured evidence, and its original text stays.
+        self.sql("UPDATE messages SET text=? WHERE message_id=?",(bad,nested["id"]))
+        historical=self.json_response(self.get(base+"/messages/"+nested["id"]))["message"]
+        self.assertEqual(historical["text"],bad);self.assertEqual(historical["blocks"],[])
+        # Exercise the registry cap without 497 extra OAuth/network loops.
+        self.sql("WITH RECURSIVE seed(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seed WHERE i<497) INSERT INTO schema_versions(workspace_id,name,version,description,definition_json,by_actor_id,created_ms) SELECT ?, 'cap-'||CAST(i AS TEXT),1,NULL,?,?,1 FROM seed",(self.ws,json.dumps({"type":"object"}),made["schema"]["by"]))
+        self.assertEqual(self.sql("SELECT count(*) FROM schema_versions"),[(500,)])
+        err(self.post_json(path,dict(inp,name="cap-exceeded")),400,"too_many_schemas")
+        self.assertFalse(self.json_response(self.post_json(path,inp))["created"])
+        self.assertEqual(len(self.json_response(self.get(path))["schemas"]),502)
+
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

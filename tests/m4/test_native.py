@@ -65,11 +65,11 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get"})
+        self.assertEqual(set(x["name"] for x in tools["tools"]),{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get","board_schemas_list","board_schema_get"})
         self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
         full=self.issue_scope(h,ws,g,SCOPES)
         tools=self.rpc(full,"tools/list")["result"]["tools"]
-        self.assertEqual(len(tools),41)
+        self.assertEqual(len(tools),43)
         self.assertIn("name: plasma",self.ok(read,"guide")["guide"])
         for t in tools:
             self.assertEqual(t["inputSchema"]["$schema"],"https://json-schema.org/draft/2020-12/schema")

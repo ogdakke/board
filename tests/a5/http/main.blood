@@ -9,7 +9,7 @@ priv struct PgInput {
 priv struct Input {
     pg:Option<PgInput>,
     action:str,
-    method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,cursor_key:Option<str>,
+    method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,cursor_key:Option<str>,rpc:Option<str>,
     client:Option<str>,redirect:Option<str>,oauth_input:Option<str>,approved:Option<bool>,mcp_origin:Option<str>,mcp_helper:Option<str>,
     config:board.auth.google.Config,
     enrollment:Option<str>,
@@ -139,6 +139,30 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
                 let r=http.call(method,input.target??"/",input.headers??"",input.body??"")
                 let o=empty();o.status=r.status;o.headers=r.headers.clone();o.body=match r.body {.Text(s)=>s.clone(),_=>""};o
             }
+        },
+        "m4_rpc"=>{
+            let o=empty()
+            let rid=board.auth.trust.new_token()?
+            let a=board.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],rid)?
+            let .Some(v)=a.verified else {o.oauth=a.response.clone();return o}
+            let .Some(access)=board.mcp.tools.access(v,rid) else {return error_output("AUTH_UNAVAILABLE")}
+            let reg=try {board.mcp.protocol.registry(board.mcp.tools.methods())?} catch {_=>return error_output("REGISTRY")}
+            let decoded=board.mcp.protocol.decode(need(input.rpc)?)
+            let decision=board.mcp.protocol.route(decoded,reg,access,[])
+            let final=match decision {
+                .Invoke{request,method}=>{
+                    match provide {board.attachments.Files.Unavailable,board.typing.Port.Unavailable} {board.mcp.tools.invoke(v,rid,need(input.cursor_key)?,request)} {
+                        .Result{value}=>board.mcp.protocol.complete(request,method,value),
+                        .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
+                        .Internal=>board.mcp.protocol.handler_failure(request,.Internal),
+                    }
+                },
+                _=>decision.clone(),
+            }
+            if final is .Reply{body,http_status:_} {
+                o.oauth=try {.Some(std.json.Value.parse(body)?)} catch {_=>return error_output("RPC_PARSE")}
+            }
+            o
         },
         "m2_auth"=>{
             let rid="fixture-mcp-request"

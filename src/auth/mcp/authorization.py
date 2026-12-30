@@ -41,7 +41,7 @@ for _name in ("authlib.oauth2.rfc6749.grants.authorization_code",
 
 SCOPES = frozenset({"board:read", "actor:read", "message:write", "interaction:write", "inbox:read",
                    "inbox:write", "task:read", "task:work", "task:manage", "attachment:write",
-                   "events:read", "skills:read"})
+                   "events:read", "workspace:manage", "skills:read"})
 CODE_TTL = 300
 TOKEN_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
