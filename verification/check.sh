@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "Verification failed at check.sh line %s\n" "$LINENO" >&2' ERR
 cd "$(dirname "$0")"
 lean --version | grep -q 'version 4\.19\.0, .*commit 6caaee842e94, Release'
 lake --version | grep -q 'Lake version 5\.0\.0-6caaee8 (Lean version 4\.19\.0)'

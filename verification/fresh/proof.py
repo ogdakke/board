@@ -25,6 +25,9 @@ def main():
         audit=out/'audit.txt';log=out/'regression.log';e=common.env();e['PLASMA_PROOF_AUDIT_OUTPUT']=str(audit)
         with log.open('xb') as f:
             r=subprocess.run(['bash','verification/check.sh'],cwd=root,env=e,stdout=f,stderr=subprocess.STDOUT,timeout=1800)
+        if r.returncode != 0 and log.stat().st_size <= 16*1024*1024:
+            failures=re.findall(r'^Verification failed at check\.sh line ([0-9]+)$',log.read_text(errors='replace'),re.M)
+            if failures: print('Verification failed at check.sh line '+failures[-1],file=sys.stderr)
         g.require(r.returncode==0,'complete model/historical verification failed')
         g.require(audit.is_file() and not audit.is_symlink() and 0<audit.stat().st_size<=g.MAX_MANIFEST,'checked audit missing/oversized')
         g.require(log.stat().st_size<=16*1024*1024,'regression log oversized');count=challenge_count(log.read_text())
