@@ -16,6 +16,7 @@ Package {
             "board_d2_open","board_d2_close","board_d2_begin","board_d2_end","board_d2_run","board_d2_frame_copy","board_d2_frame_free"
         ]
         common: Link { c_sources: ["src/storage/local/posix.c", "src/db/migrate/native.c", "src/auth/trust/native.c", "src/db/postgres/libpq.c"], include_dirs:["vendor/libpq/include"] }
+        macos: Link { libs: ["crypto","pq"], lib_dirs:["vendor/ssl/lib","vendor/libpq/lib"], include_dirs:["vendor/ssl/include"] }
         linux: Link { libs: ["crypto","pq","pthread"], lib_dirs:["vendor/libpq/lib"] }
     }
     deps: [
