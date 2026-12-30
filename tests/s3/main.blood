@@ -51,6 +51,22 @@ priv fn request(input:Input,conf:board.api.admin.Config,access:board.attachments
             let headers="";for (name,value) in response.headers {headers.push("${name}: ${value}\r\n")}
             return Output{status:response.status,headers,body:(try response.body_text()).ok() ?? "",binary:.None}
         }
+        // A download must pass through the pinned HTTP serializer, not
+        // merely the handler Response. Content-Length belongs to framing,
+        // so reading r.headers from http.call omits the generated header.
+        let target=input.target ?? "/"
+        if input.method!=.Some("POST") && std.text.contains(target,"/attachments/") {
+            let raw=std.bytes.Bytes.with_capacity(4096u64)
+            raw.push_str("GET ${target} HTTP/1.1\r\nHost: board.example.invalid\r\n")
+            raw.push_str(input.headers ?? "");raw.push_str("\r\n")
+            let response=http.call_raw(raw.view_of(),http.Config{max_body:UPLOAD_LIMIT})
+            if response.error.is_some() {return Output{status:500u16,headers:"",body:"wire framing failed",binary:.None}}
+            let headers=""
+            for (name,value) in response.headers {headers.push("${name}: ${value}\r\n")}
+            let downloaded=response.status==200u16||response.status==206u16
+            let binary:Option<str>=if downloaded {.Some(std.enc.base64_str(response.body,.Standard))} else {.None}
+            return Output{status:response.status,headers,body:if downloaded {""} else {(try response.body_text()).ok() ?? ""},binary}
+        }
         let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
         let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
         let body=match r.body {.Text(s)=>s.clone(),_=>""}

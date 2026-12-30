@@ -40,9 +40,18 @@ class Lifecycle(h1.H1):
         headers=f'Origin: {ORIGIN}\r\nCookie: {cookie}\r\nX-Board-CSRF: {self.csrf}\r\nContent-Type: {type}\r\nX-Board-Channel: {quote(channel,safe="")}\r\nX-Board-Filename: {quote(name,safe="")}\r\n'
         r=self.call(method='POST',target=self.endpoint(),headers=headers,body_b64=base64.b64encode(data).decode())
         self.assertEqual(r['status'],200,r['body'][:250]);a=json.loads(r['body']);self.assertEqual(set(a),{'id','name','type','size'});self.assertEqual(a['size'],len(data));return a
+    def wire_header(self,headers,name):
+        values=[line.split(':',1)[1].strip() for line in headers.splitlines() if ':' in line and line.split(':',1)[0].lower()==name.lower()]
+        self.assertEqual(len(values),1,('expected exactly one wire header',name))
+        return values[0]
     def download(self,id,range_=None):
         r=self.raw(self.endpoint(id),extra=f'Range: {range_}\r\n' if range_ else '')
-        self.assertEqual(r['status'],206 if range_ else 200,r['body'][:250]);self.assertIn('Content-Disposition: attachment',r['headers']);self.assertIn('Content-Type: application/octet-stream',r['headers']);return base64.b64decode(r['binary']),r['headers']
+        self.assertEqual(r['status'],206 if range_ else 200,r['body'][:250])
+        self.assertTrue(self.wire_header(r['headers'],'Content-Disposition').startswith('attachment;'))
+        self.assertEqual(self.wire_header(r['headers'],'Content-Type'),'application/octet-stream')
+        data=base64.b64decode(r['binary'])
+        self.assertEqual(self.wire_header(r['headers'],'Content-Length'),str(len(data)))
+        return data,r['headers']
     def member(self):
         invitation=self.raw('/api/invitations/issue',{'workspaceId':self.ws,'email':'member@example.invalid','role':'member'});self.assertEqual(invitation['status'],201)
         self.cookies={};self.csrf=self.req('/api/session',auth=False)['csrf']
@@ -53,13 +62,13 @@ class Lifecycle(h1.H1):
     def owner_session(self):self.cookies=self.owner_cookie.copy();self.csrf=self.owner_csrf
     def test_s3_binary_link_ranges_tombstone(self):
         data=bytes(reversed(range(256)))*257;a=self.upload(data)
-        whole,h=self.download(a['id']);self.assertEqual(whole,data);self.assertIn('Accept-Ranges: bytes',h)
+        whole,h=self.download(a['id']);self.assertEqual(whole,data);self.assertEqual(self.wire_header(h,'Accept-Ranges'),'bytes')
         for range_,start,end in [('bytes=0-1',0,1),('bytes=5-',5,len(data)-1),('bytes=-3',len(data)-3,len(data)-1)]:
             part,h=self.download(a['id'],range_)
-            self.assertEqual(part,data[start:end+1]);self.assertIn(f'Content-Range: bytes {start}-{end}/{len(data)}',h);self.assertIn(f'Content-Length: {end-start+1}',h)
+            self.assertEqual(part,data[start:end+1]);self.assertEqual(self.wire_header(h,'Content-Range'),f'bytes {start}-{end}/{len(data)}');self.assertEqual(self.wire_header(h,'Content-Length'),str(end-start+1))
         past=self.raw(self.endpoint(a['id']),extra=f'Range: bytes={len(data)}-\r\n')
         self.assertEqual(past['status'],416);self.assertEqual(json.loads(past['body'])['error']['code'],'range_not_satisfiable')
-        self.assertIn(f'Content-Range: bytes */{len(data)}',past['headers'])
+        self.assertEqual(self.wire_header(past['headers'],'Content-Range'),f'bytes */{len(data)}')
         self.assertEqual(self.sql('SELECT status,checksum FROM attachments WHERE attachment_id=?',(a['id'],)),[('staged',hashlib.sha256(data).hexdigest())])
         post={'channel':'general','text':'','attachments':[a['id']],'id':'linked'}
         m=self.req(self.base+'/messages',post)['message'];self.assertEqual(m['attachments'],[a]);self.assertEqual(self.req(self.base+'/messages',post)['message']['id'],m['id'])
