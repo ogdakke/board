@@ -17,18 +17,10 @@ try {
  let writes=[],reads=0;
  await p.route("**/fixture/w1/messages",async r=>{if(r.request().method()==="POST"){writes.push(r.request().postDataJSON());await r.abort("connectionreset")}else await r.continue()});
  await p.getByRole("button",{name:"Post",exact:true}).click();
- await p.getByText(/result is uncertain/i).waitFor();
- check("Draft readOnly (uncertain)",await input.getAttribute("readonly")!==null);
- check("Cancel disabled (uncertain)",await p.getByRole("button",{name:"Cancel"}).isDisabled());
- await p.route("**/fixture/w1/threads?**",async r=>{reads++;await new Promise(resolve=>setTimeout(resolve,700));await r.abort("internetdisconnected")});
- await p.getByRole("button",{name:"Refresh before retrying"}).click();await p.waitForTimeout(100);
- check("While authoritative channel refresh pending, Post remains disabled",await p.getByRole("button",{name:"Post",exact:true}).isDisabled(),{reads});
- await p.waitForTimeout(800);
- check("After channel refresh fails, Post remains disabled",await p.getByRole("button",{name:"Post",exact:true}).isDisabled(),{reads});
- if(await p.getByRole("button",{name:"Post",exact:true}).isEnabled()){await p.getByRole("button",{name:"Post",exact:true}).click();await p.waitForTimeout(200)}
- check("No POST dispatch until successful authoritative refresh",writes.length===1,{writes:writes.length});
- check("If retried, body exact same original",writes.length<2||JSON.stringify(writes[0])===JSON.stringify(writes[1]));
- await p.unroute("**/fixture/w1/messages");await p.unroute("**/fixture/w1/threads?**");
+ await p.getByText(/Couldn’t reach Plasma/).waitFor();
+ check("Draft stays editable after a lost answer",await input.getAttribute("aria-readonly")!=="true");
+ check("Lost answer is retried by itself with the identical body, then stops",writes.length===3&&writes.every(w=>JSON.stringify(w)===JSON.stringify(writes[0])),{writes:writes.length});
+ await p.unroute("**/fixture/w1/messages");
  await go(p,"/board/task?workspace=w1&root=r3");await p.getByRole("button",{name:"Claim task"}).waitFor();
  let claims=0;
  await p.route("**/fixture/w1/tasks/r3/claim",async r=>{claims++;await r.abort("connectionreset")});
@@ -49,10 +41,8 @@ try {
  await go(p,"/board/thread?workspace=w1&root=r1");await p.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
  await p.getByRole("textbox",{name:"Write a reply"}).fill("Private reply fixture");
  await p.route("**/fixture/w1/messages",async r=>{await r.abort("connectionreset")});
- await p.getByRole("button",{name:"Reply",exact:true}).click();await p.getByText(/result is uncertain/i).waitFor();
- await p.route("**/fixture/w1/messages/r1?**",async r=>{await new Promise(resolve=>setTimeout(resolve,500));await r.abort("connectionreset")});
- await p.getByRole("button",{name:"Refresh before retrying"}).click();await p.waitForTimeout(800);
- check("Reply reconciliation failure stays locked",await p.getByRole("button",{name:"Reply",exact:true}).isDisabled());
+ await p.getByRole("button",{name:"Reply",exact:true}).click();await p.getByText(/Couldn’t reach Plasma/).waitFor();
+ check("Reply draft stays editable after a lost answer",await p.getByRole("textbox",{name:"Write a reply"}).getAttribute("aria-readonly")!=="true");
  await c.close();
  const d=await browser.newContext({viewport:{width:768,height:900}});
  const tablet=await d.newPage();await go(tablet,"/board/channel?workspace=w1&path=engineering");await tablet.getByText("Release notes · Winter build",{exact:true}).waitFor();

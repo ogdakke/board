@@ -54,7 +54,10 @@ export async function makeFixture(){
         }
         let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
         const attachments=(body.attachments??[]).map(id=>uploaded.get(id));if(attachments.includes(undefined))return failure(res,404,"attachment_not_found")
-        if(resource==="/messages"){if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments}));return reply(res,{message:data[0]})}
+        if(resource==="/messages"){
+          // The creation key is the message ID: a repeated key returns what was already written.
+          const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen});
+          if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments}));return reply(res,{message:data[0]})}
           if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
         if(resource.startsWith("/me/inbox/")){
           const action=resource.slice(10),target=body.thread??body.channel

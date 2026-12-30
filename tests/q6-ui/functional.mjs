@@ -32,12 +32,10 @@ try {
  await composer.fill("Independent fixture draft");
  let posts=0;
  await p.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){posts++;await route.abort("connectionreset")}else await route.continue()});
- await composer.press("Control+Enter");await p.getByText(/result is uncertain/i).waitFor();
- check("Unknown outcome disables visible submit",await p.getByRole("button",{name:"Post",exact:true}).isDisabled());
- await composer.press("Control+Enter");await p.waitForTimeout(200);
- check("Unknown outcome disables keyboard resubmit",posts===1,{posts});
+ await composer.press("ControlOrMeta+Enter");await p.getByText(/Couldn’t reach Plasma/).waitFor();
+ check("Lost answer is retried by itself with the same key, then stops",posts===3,{posts});
+ check("Draft stays editable after a lost answer",await composer.getAttribute("aria-readonly")!=="true");
  await p.unroute("**/fixture/w1/messages");
- await p.getByRole("button",{name:"Refresh before retrying"}).click();
  await p.getByRole("button",{name:"Post",exact:true}).click();
  await p.getByText("Independent fixture draft",{exact:true}).first().waitFor();
  await go(p,"/board/task?workspace=w1&root=r3");await p.getByRole("button",{name:"Claim task"}).click();

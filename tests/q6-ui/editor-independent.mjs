@@ -28,9 +28,9 @@ try {
  await edit.locator(".editor-mention").waitFor();
  check("Mention Enter not submit",writes.length===0);
  check("Mention selection text label",await edit.locator(".editor-mention").innerText()==="@Alex Morgan");
- await edit.press("Control+z");
+ await edit.press("ControlOrMeta+z");
  check("Undo removes mention node",await edit.locator(".editor-mention").count()===0);
- await edit.press("Control+y");
+ await edit.press("ControlOrMeta+y");
  await edit.locator(".editor-mention").waitFor();
  check("Redo restores mention",true);
  await edit.press("End");await edit.pressSequentially(" after");
@@ -40,11 +40,11 @@ try {
  await paste(edit,"<p><b>Safety</b><svg><script>alert(1)</script></svg><a href='javascript:alert(1)' onclick='alert(1)'>blocked</a><img src='https://invalid.invalid/pixel' onerror='alert(1)'></p>","Safety blocked");
  await edit.getByText("Safety",{exact:true}).waitFor();
  check("Paste sanitizes image, script, javascript URL",await edit.locator("img,svg,script,[onclick],a[href^='javascript']").count()===0);
- await edit.press("End");await edit.press("Enter");await edit.press("Control+Alt+c");
+ await edit.press("End");await edit.press("Enter");await edit.press("ControlOrMeta+Alt+c");
  await edit.pressSequentially("const email = '@alex';");
  await edit.locator("pre code").waitFor();
  check("Code block @ does not open mentions",await list.count()===0);
- await edit.press("Control+Shift+Enter");await edit.pressSequentially("done");
+ await edit.press("ControlOrMeta+Shift+Enter");await edit.pressSequentially("done");
  await p.getByRole("button",{name:"Post",exact:true}).click();await p.getByText(/prefix@alex test/).first().waitFor();
  check("Wire contains canonical actor ID, bold and literal code",writes.length===1&&writes[0].text.includes("@[person-1]")&&writes[0].text.includes("**Safety**")&&writes[0].text.includes("const email = '@alex';")&&!writes[0].text.includes("javascript:")&&!writes[0].text.includes("invalid.invalid"),writes[0]?.text);
  // Unknown committed POST: exact actor-scoped lookup, no duplicate.
@@ -52,9 +52,10 @@ try {
  let committed=0,lookups=[];
  await p.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){committed++;await route.fetch();await route.abort("connectionreset")}else await route.continue()});
  await p.route("**/fixture/w1/posts/**",async route=>{lookups.push(route.request().url());await route.continue()});
- await p.getByRole("button",{name:"Post",exact:true}).click();await p.getByText(/result is uncertain/i).waitFor();
- await p.getByRole("button",{name:"Refresh before retrying"}).click();await edit.waitFor({state:"hidden"});await p.getByText("Q6 exact already committed",{exact:true}).waitFor();
- check("Committed lookup closes composer without duplicate",committed===1&&lookups.length===1,{committed,lookups:lookups.length});
+ await p.getByRole("button",{name:"Post",exact:true}).click();await p.getByText(/Couldn’t reach Plasma/).waitFor();
+ check("Lost answer keeps the draft editable",await edit.getAttribute("aria-readonly")!=="true");
+ await p.unroute("**/fixture/w1/messages");await p.getByRole("button",{name:"Post",exact:true}).click();await edit.waitFor({state:"hidden"});await p.getByText("Q6 exact already committed",{exact:true}).waitFor();
+ check("Committed message appears once after a lost answer",await p.getByText("Q6 exact already committed",{exact:true}).count()===1,{committed,lookups:lookups.length});
  await p.unroute("**/fixture/w1/messages");await p.unroute("**/fixture/w1/posts/**");await c.close();
  const m=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2}),mp=await m.newPage();await go(mp);
  await mp.getByRole("button",{name:"New thread"}).tap();const me=mp.getByRole("textbox",{name:"Start a thread"});
