@@ -68,7 +68,7 @@ def exercise(browser,base,root,pg):
     execute(root,pg,'UPDATE messages SET created_ms=100 WHERE workspace_id=? AND message_id IN (?,?)',(ws,last['id'],older['id']))
     execute(root,pg,'UPDATE messages SET created_ms=50 WHERE workspace_id=? AND message_id IN (?,?)',(ws,edge['id'],reply['id']))
     def search(text='needle',**q):
-        result=browser.json_call(base+'/threads?'+urlencode({'text':text,**q}));assert set(result)=={'threads','older'};return result
+        result=browser.json_call(base+'/threads?'+urlencode({'text':text,**q},doseq=True));assert set(result)=={'threads','older'};return result
     initial=search(limit=1);assert initial['threads'][0]['message']['id']==rev['id'] and initial['older']
     execute(root,pg,'DELETE FROM channel_access WHERE workspace_id=? AND actor_id=?',(ws,actor))
     p=search(limit=1,before=initial['older']);q=search(limit=1,before=p['older']);assert q['older'] is None
@@ -83,6 +83,30 @@ def exercise(browser,base,root,pg):
     status(base+'/threads?'+urlencode({'text':'needle','channel':'secret'}),404)
     status(base+'/threads?'+urlencode({'text':'different','before':initial['older']}),400)
     assert search(label='missing')['threads']==[]
+    # Actual root listener uses native Unicode literal and per-message filters.
+    for path in ('project/api','project/ui','projectish'):browser.json_call(base+'/channels','POST',{'path':path})
+    p1=browser.json_call(base+'/messages','POST',{'channel':'project/api','text':f'Crème Brûlée 100%_MATCH @[unresolved/sub] @[{actor}/unknown] @UnknownTyped `@notprose`','labels':{'kind':'issue'}})['message']
+    p2=browser.json_call(base+'/messages','POST',{'re':p1['id'],'text':'more match','labels':{'status':'done'}})['message']
+    p3=browser.json_call(base+'/messages','POST',{'channel':'project/ui','text':'100%_MATCH','labels':{'kind':'issue','status':'done'}})['message']
+    post('projectish','100%_MATCH','outside-subtree')
+    mids=lambda result:[t['message']['id'] for t in result['threads']]
+    assert mids(search('RÈME BRÛ'))==[p1['id']]
+    assert set(mids(search('%_match',channel='project/',by='me')))=={p1['id'],p3['id']}
+    assert mids(search('%_match',channel='project/',label=['kind=issue','status=done']))==[p3['id']]
+    assert mids(search('more match',channel='project/',label=['kind=issue','status=done'],re=p2['id']))==[p1['id']]
+    assert mids(search('%_match',mentions='unresolved/',**{'from':'board'}))==[p1['id']]
+    assert mids(search('%_match',mentions='unknowntyped'))==[p1['id']]
+    handle=browser.json_call('/api/session')['actor']['handle']
+    assert mids(search('%_match',mentions=handle+'/'))==[p1['id']]
+    assert mids(search('%_match',mentions=handle))==[]
+    assert mids(search('%_match',mentions='notprose'))==[]
+    assert mids(search('100XXMATCH'))==[]
+    assert mids(search('CREME'))==[]
+    browser.json_call(base+'/messages/'+p1['id']+'/edit','POST',{'text':'ÉCHO @newtyped','revision':p1['revision']})
+    assert mids(search('ÉCHO',mentions='newtyped'))==[p1['id']]
+    assert mids(search('ÉCHO',mentions='unresolved/'))==[]
+    browser.json_call(base+'/messages/'+p1['id']+'/delete','POST',{})
+    assert mids(search('ÉCHO'))==[]
     assert bench.request(browser.port,base+'/threads?text=needle',timeout=30)[0]==401
     foreign=secrets.token_urlsafe(32)
     execute(root,pg,'INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,0)',(foreign,'other-tenant','Other tenant'))

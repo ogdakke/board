@@ -86,7 +86,8 @@ class NativeMcp(m4.NativeTools):
     def test_literal_search_filters(self):
         h,ws,g,ch,hidden=self.setup_live()
         full=self.issue_scope(h,ws,g,SCOPES)
-        first=self.ok(full,"post",{"channel":"general","text":"Crème Brûlée 100%_MATCH @[never-known/sub] @unresolved `@code`","labels":{"phase":"open"}})["message_id"]
+        handle=self.sql("SELECT handle FROM actors WHERE actor_id=?",(self.agent,))[0][0]
+        first=self.ok(full,"post",{"channel":"general","text":f"Crème Brûlée 100%_MATCH @[never-known/sub] @[{self.agent}/ghost] @unresolved `@code`","labels":{"phase":"open"}})["message_id"]
         reply=self.ok(full,"reply",{"parent":first,"text":"more match","labels":{"kind":"review"}})["message_id"]
         other=self.ok(full,"post",{"channel":"general","text":"100%_MATCH","labels":{"phase":"open","kind":"review"}})["message_id"]
         ids=lambda args:[m["id"] for m in self.ok(full,"search",args)["messages"]]
@@ -96,11 +97,20 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(ids({"query":"more match","labels":["phase=open","kind=review"]}),[reply])
         self.assertEqual(ids({"query":"100%_match","mentions":"never-known/"}),[first])
         self.assertEqual(ids({"mentions":"unresolved"}),[first])
+        self.assertEqual(ids({"mentions":handle+"/"}),[first])
+        self.assertEqual(ids({"mentions":handle}),[])
+        # A previously unresolved typed handle is now the caller's own
+        # exact handle. Search by own opaque actor ID must also match it.
+        self.sql("UPDATE actors SET handle='unresolved' WHERE actor_id=?",(self.agent,))
+        self.assertEqual(ids({"mentions":self.agent}),[first])
         self.assertEqual(ids({"mentions":"code"}),[])
         self.assertEqual(ids({"query":"more match","re":first,"from":"board"}),[reply])
         self.assertEqual(ids({"query":"more match","from":"elsewhere"}),[])
         self.assertEqual(ids({"channel":"hidden/"}),[])
         self.denied(full,"search",{"channel":"hidden","query":"match"},"not_found")
+        # Deterministic matched-message order even on a coarse fixture clock.
+        for n,mid in enumerate((first,reply,other),1):
+            self.sql("UPDATE messages SET created_ms=? WHERE message_id=?",(n*10,mid))
         page=self.ok(full,"search",{"query":"match","limit":1})
         self.assertEqual([x["id"] for x in page["messages"]],[other])
         self.assertTrue(page["nextCursor"])

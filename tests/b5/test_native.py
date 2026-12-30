@@ -82,6 +82,9 @@ class Search(h1.H1):
         self.assertEqual(ids(self.search('CREME')),[])
         self.assertEqual(ids(self.search('100%_match',channel='project/',by='TESTER',mentions='unknown/')),[first['id']])
         self.assertEqual(ids(self.search('100%_match',mentions='unknowntyped')),[first['id']])
+        self.sql("UPDATE actors SET handle='unknowntyped' WHERE actor_id=?",(actor,))
+        self.assertEqual(ids(self.search('100%_match',mentions=actor)),[first['id']])
+        self.sql("UPDATE actors SET handle='tester' WHERE actor_id=?",(actor,))
         self.assertEqual(ids(self.search('100%_match',mentions='notprose')),[])
         self.assertEqual(ids(self.search('more match',re=second['id'],by='me',**{'from':'board'})),[first['id']])
         self.assertEqual(ids(self.search('more match',re=second['id'],**{'from':'other'})),[])
@@ -105,6 +108,14 @@ class Search(h1.H1):
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='project/ui'",(self.ws,))
         self.assertEqual(ids(self.search('100%_match',channel='project/')),[first['id']])
         self.assertEqual(self.raw(self.base+'/threads?'+urlencode({'text':'match','channel':'project/ui'}))['status'],404)
+        self.req(post+'/'+first['id']+'/edit',{'text':'Changed literal ÉCHO @newtyped','revision':first['revision']})
+        self.assertEqual(ids(self.search('100%_match',channel='project/')),[])
+        self.assertEqual(ids(self.search('ÉCHO',mentions='newtyped')),[first['id']])
+        self.assertEqual(ids(self.search('ÉCHO',mentions='unknown/')),[])
+        self.assertEqual(self.sql("SELECT term FROM search_mentions WHERE message_id=?",(first['id'],)),[('newtyped',)])
+        self.req(post+'/'+first['id']+'/delete',{})
+        self.assertEqual(self.sql("SELECT term FROM search_mentions WHERE message_id=?",(first['id'],)),[])
+        self.assertEqual(ids(self.search('ÉCHO')),[])
 class PgSearch(Search):
     def setUp(self):
         import psycopg

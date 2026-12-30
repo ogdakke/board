@@ -63,7 +63,7 @@ priv fn pg_manifest_v5() -> Vec<Migration> {
     })
     plan
 }
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v6() -> Vec<Migration> {
     let plan=pg_manifest_v5()
     plan.push(Migration {
         version: 6,
@@ -73,6 +73,28 @@ priv fn pg_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn pg_manifest_v7() -> Vec<Migration> {
+    let plan=pg_manifest_v6()
+    plan.push(Migration {
+        version: 7,
+        checksum: "2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5",
+        catalog_hash: "1cd539f7fd21e7236016c6574042c52389447c360df182d1124a6fbd5667cf4b",
+        statements:board.db.postgres.schema_registry_migration(),
+    })
+    plan
+}
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v7()
+    plan.push(Migration {
+        version: 8,
+        checksum: "448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208",
+        catalog_hash: "c09b740aab6d64a7a84ea4dc4d278b3316e19a80f235322e0bd83bb9fb153678",
+        statements:board.db.searchnorm.migration(true),
+    })
+    plan
+}
+
+
 
 
 priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {
@@ -172,6 +194,7 @@ priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native
         let m=plan[i]
         let n=0u64
         for st in m.statements {Observer.phase("postgres statement ${n}");let _=pg_exec(id,st,[])?;n+=1}
+        if m.version==8 {Observer.phase("native literal search backfill");board.db.searchnorm.backfill(id)?}
         let ms=pg_scalar<i64>(id,"SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",[])?
         if ms<0 {fail Error.MigrationFailed}
         if pg_exec(id,"INSERT INTO public.schema_migrations(version,driver,checksum,applied_ms) VALUES($1,'postgres',$2,$3)",[sql.Val.Int(m.version),sql.Val.Text(m.checksum.clone()),sql.Val.Int(ms)])?!=1 {fail Error.MigrationFailed}

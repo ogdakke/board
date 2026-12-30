@@ -1,0 +1,8 @@
+namespace board.db.sqlite
+
+// V7 immutable structured-schema registry. Never backfill or change old rows.
+pub fn schema_registry_migration()->Vec<str> {
+    [
+        "CREATE TABLE schema_versions(workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 80), version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 99999), description TEXT CHECK(length(description)<=2000), definition_json TEXT NOT NULL CHECK(length(CAST(definition_json AS BLOB)) BETWEEN 2 AND 32768), by_actor_id TEXT NOT NULL REFERENCES actors(actor_id), created_ms INTEGER NOT NULL CHECK(created_ms>=0), PRIMARY KEY(workspace_id,name,version))",
+    ]
+}

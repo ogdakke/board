@@ -51,8 +51,8 @@ priv fn mentions_match(scope:Scope,f:Option<SearchIdentity>)->sql.Query needs {s
     // Trailing slash applies to literal prose mentions, not permission
     // inheritance. No actor-directory membership or hidden aliases exposed.
     if a.under {
-        exact=sql"($exact OR substr(term,1,length(${a.value})+1)=${a.value}||'/')"
-        if !a.exact_only || a.alias_handle!="" {typed=sql"($typed OR substr(term,1,length(${a.lower})+1)=${a.lower}||'/')"}
+        exact=sql"($exact OR substr(term,1,length(${a.value})+1)=${a.value}||'/' OR (${a.alias_id}<>'' AND substr(term,1,length(${a.alias_id})+1)=${a.alias_id}||'/'))"
+        if !a.exact_only || a.alias_handle!="" {typed=sql"($typed OR substr(term,1,length(${a.lower})+1)=${a.lower}||'/' OR (${a.alias_handle}<>'' AND substr(term,1,length(${a.alias_handle})+1)=${a.alias_handle}||'/'))"}
     }
     sql"hit.message_id IN (SELECT message_id FROM search_mentions WHERE workspace_id=$ws AND ((exact=${db_bool(true)} AND $exact) OR (exact=${db_bool(false)} AND $typed)))"
 }
