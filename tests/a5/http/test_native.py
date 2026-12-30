@@ -93,6 +93,8 @@ class HttpOAuth(unittest.TestCase):
         for scope in q["scope"].split():self.assertIn(scope,r["body"])
         for secret in (self.csrf,self.cookies["__Host-board-session"],q["state"],q["code_challenge"],raw):self.assertNotIn(secret,r["body"])
         self.assertIn("/oauth/consent.js",r["body"])
+        self.assertIn("Review permissions",r["body"]);self.assertIn("Approve access",r["body"])
+        self.assertNotIn("grant-confirm",r["body"])
         p=Page();p.feed(r["body"]);self.assertTrue(p.inputs["review"]);self.assertIn("0",p.options)
         return dict(review=p.inputs["review"],query=raw,choice="0",decision="approve",csrf=self.csrf)
     def authorize(self,q,**extra):
@@ -534,7 +536,7 @@ class HttpOAuth(unittest.TestCase):
             q,v=self.query(client_id=c,scope=scopes);f=self.review(q);f.update(channels=mask,confirm="yes")
             page=self.get("/oauth/authorize?"+urlencode(q))["body"]
             self.assertIn("Register immutable shared schemas",page)
-            self.assertIn('data-bit="32"> register shared schemas',page)
+            self.assertRegex(page,r'data-bit="32"[^>]*> <span>Register shared schemas</span>')
             self.assertEqual(self.form("/oauth/authorize",dict(f,channels="e0:32"),origin=ORIGIN)["status"],400)
             code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
             return c,self.json_response(self.exchange(q,code,v))["access_token"]

@@ -48,6 +48,7 @@ jobs:
         run: python3 tests/coordinator/test_root_artifact.py
       - name: Native root checks
         run: |
+          python3 toolchain/gen-consent-assets.py --check
           blood pkg fetch
           blood --frozen check
           blood --frozen test --engine native
