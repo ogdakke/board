@@ -17,7 +17,6 @@ test "local mode keeps the session, logout, grant, token and local sign-in route
     assert !provider_route(21010u32)
     assert !provider_route(21011u32)
     assert !provider_route(21012u32)
-    assert !provider_route(21013u32)
     assert !provider_route(21014u32)
     assert !provider_route(21015u32)
     assert !provider_route(21016u32)

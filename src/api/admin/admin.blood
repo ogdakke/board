@@ -24,7 +24,6 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/api/credentials/issue-local",21010u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/credentials/revoke",21011u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Get,"/api/grants/manage/{workspace}",21012u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
-    b.add_with_plan(.Get,"/api/grants/manage/{workspace}/{actor}",21013u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
     b.add_with_plan(.Post,"/api/tokens/issue",21014u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Post,"/api/tokens/revoke",21015u32,http.BodyPlan.Worker { max_bytes:.Some(8192u64) })?
     b.add_with_plan(.Get,"/api/tokens/{workspace}",21016u32,http.BodyPlan.Worker { max_bytes:.Some(0u64) })?
@@ -483,7 +482,7 @@ priv fn manage_grants(c:Config,req:http.Request)->http.Response needs {std.sys.P
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
     if req.route_id!=21003u32 && req.query().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
-    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 || req.route_id==21013u32 || req.route_id==21016u32 {
+    if req.route_id==21001u32 || req.route_id==21003u32 || req.route_id==21004u32 || req.route_id==21005u32 || req.route_id==21012u32 || req.route_id==21016u32 {
         if req.body_bytes().len()!=0u64 {fail board.auth.accounts.Error.InvalidInput}
     }
     // A board that signs in on this computer has no Google client to send
@@ -535,7 +534,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(204u16)
         },
         21008u32 | 21009u32 | 21010u32 | 21011u32=>grant_action(c,req)?,
-        21012u32 | 21013u32=>manage_grants(c,req)?,
+        21012u32=>manage_grants(c,req)?,
         21014u32 | 21015u32 | 21016u32=>token_action(c,req)?,
         _=>reply(404u16),
     }
