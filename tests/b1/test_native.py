@@ -73,7 +73,7 @@ class NativeWorkspaces(fixture.NativeAccounts):
         third=self.assert_ok(self.req("channels",owner,ws,limit=2,after=second["next_path"]))
         self.assertEqual(third["paths"],["z"])
         self.assertIsNone(third["next_path"])
-        self.assertEqual(self.assert_ok(self.req("channels",owner,ws,prefix="b"))["paths"],["b"])
+        self.assertEqual(self.assert_ok(self.req("channels",owner,ws,prefix="b"))["paths"],["b","b/a","b/b","bb"])
         self.assertEqual(self.assert_ok(self.req("channels",owner,ws,prefix="b/"))["paths"],["b/a","b/b"])
         self.sql("INSERT INTO channel_access VALUES(?,?,?)",(ws,"hidden-0",member["actor"]))
         self.assertEqual(self.assert_ok(self.req("channels",member,ws,limit=1))["paths"],["a0000"])

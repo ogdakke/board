@@ -365,7 +365,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT=>board_grants_response(p,ws,rid,req)?,
         LIST_CHANNELS=>{
             let qs=query(req,["prefix","limit","after"],[])?
-            let filter=q(qs,"prefix") ?? ""
+            let prefix=q(qs,"prefix")
+            if prefix==.Some("") {fail Error.InvalidRequest}
+            let filter=prefix ?? ""
             let b=binding(p,ws,"channels",filter)?
             let after=decode_cursor(c,b,q(qs,"after"))? ?? ""
             let page=board.workspaces.list_channels(p,rid,ws,filter,after,page_limit(qs,100i64)?)?
@@ -382,7 +384,13 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         RENAME_CHANNEL=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["from","to"],[],16384u64)?
-            single_channel(board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
+            // The domain reports a grant-carry conflict only after both
+            // paths are authorized and the proposed move is rolled back.
+            let moved=try {board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?} catch {
+                board.db.sqlite.Error.Conflict=>return err(409u16,"channel_granted"),
+                _=>?,
+            }
+            single_channel(moved)?
         },
         LIST_MESSAGES=>{
             let qs=query(req,["channel","label","limit","after"],["text","by","mentions","from","re"])?

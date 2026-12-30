@@ -185,14 +185,17 @@ pub fn create_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,id:s
 }
 
 pub fn rename_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,old_path:str,new_path:str) -> board.db.sqlite.Channel needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if !valid_path(new_path) { fail Error.InvalidPath }
+    if !valid_path(old_path) || !valid_path(new_path) { fail Error.InvalidPath }
     board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|scope:board.db.sqlite.Scope| -> board.db.sqlite.Channel {
-        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
-        if old_path==new_path { return a.channel }
-        if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
+        // Both path permissions and the existing workspace management
+        // scope/role are checked before either path's existence is revealed.
         let ctx=browser_context(scope,p,request_id)?
+        let _=consume(ctx,"workspace.update",workspace_target(scope)?)?
         let .Some(member)=ctx.membership else {fail Error.Forbidden}
-        if (board.auth.policy.board_can_at(ctx.board_access,ws,new_path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        if (board.auth.policy.board_can_at(ctx.board_access,ws,old_path)&board.auth.policy.CAN_MANAGE)==0i64 || (board.auth.policy.board_can_at(ctx.board_access,ws,new_path)&board.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        if old_path==new_path {fail Error.InvalidPath}
+        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
+        if board.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
         try {board.auth.governance.carry_rename(scope,p.user_id,p.actor_id,member.role,old_path,new_path)?} catch {
             board.auth.governance.RenameFailure.Reach=>fail Error.Forbidden,
             board.auth.governance.RenameFailure.Nested|board.auth.governance.RenameFailure.Destination|board.auth.governance.RenameFailure.Occupied|board.auth.governance.RenameFailure.Full=>fail board.db.sqlite.Error.Conflict,
@@ -204,11 +207,24 @@ pub fn rename_channel(p:board.auth.accounts.Principal,request_id:str,ws:str,old_
     })?
 }
 
+// Channel discovery is a literal startsWith prefix, not a can/tree selector.
+// Keep typing/filter grammar separate. The pinned upstream bound is 501 JS
+// string units, with NUL refused before the shared SQLite/Postgres text adapter.
+priv fn valid_channel_prefix(prefix:str)->bool {
+    let units=0u64
+    let bytes:[u8]=prefix
+    for b in bytes {
+        if b==0u8 {return false}
+        if b<128u8 || b>=192u8 {units+=if b>=240u8 {2u64} else {1u64}}
+    }
+    units<=501u64
+}
+
 // D1 filters visibility and prefix before applying LIMIT; verify each returned
 // record through A3 as a consistency check. Fetch one additional visible row
 // to detect pagination without leaking hidden rows or storage counts.
 pub fn list_channels(p:board.auth.accounts.Principal,request_id:str,ws:str,prefix:str,after_path:str,limit:i64) -> ChannelPage needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if !valid_filter(prefix) || (after_path!="" && !valid_path(after_path)) || limit<1 || limit>500 { fail Error.InvalidPage }
+    if !valid_channel_prefix(prefix) || (after_path!="" && !valid_path(after_path)) || limit<1 || limit>500 { fail Error.InvalidPage }
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ChannelPage {
         let ctx=browser_context(scope,p,request_id)?
         let _=consume(ctx,"channel.list",workspace_target(scope)?)?
