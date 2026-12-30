@@ -229,7 +229,7 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/"+grant["id"]+"/revoke",{}))
         everyone=self.json_response(self.post_json(path,{"principals":[{"kind":"everyone"}],"can":{"*":"all"}}))["grant"]
         self.assertFalse(permits(other,"channel.read","board:read")) # everyone does not admit apps
-        admitted=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{}}))["grant"]
+        admitted=self.json_response(self.post_json(path,{"principals":[{"kind":"app","app":self.client}],"can":{"unused":[]}}))["grant"]
         self.assertTrue(permits(other,"channel.read","board:read"))
         self.json_response(self.post_json(path+"/"+everyone["id"]+"/update",{"can":{"*":[]}}))
         self.assertFalse(permits(other,"channel.read","board:read"))
@@ -291,6 +291,35 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.json_response(self.post_json(target,{})),{"revoked":False})
         recovered=self.json_response(self.post_json(path,{"principals":[{"kind":"all-users"}],"can":{"*":"all"}}))
         self.assertEqual(recovered["grant"]["can"],{"*":"all"})
+    def test_http_task_list_subtree_repeated_labels_needs_and_latest(self):
+        base="/workspaces/"+self.ws
+        self.json_response(self.post_json(base+"/channels",{"path":"general/sub"}))
+        self.json_response(self.post_json(base+"/channels",{"path":"general-other"}))
+        def create(name,channel="general",needs=None):
+            data={"channel":channel,"text":name}
+            if needs is not None:data["needs"]=needs
+            return self.json_response(self.post_json(base+"/tasks",data))["task"]["id"]
+        root=create("HTTP prerequisite")
+        here=create("HTTP here",needs=[root])
+        there=create("HTTP there","general/sub",needs=[root])
+        neighbor=create("HTTP neighbor","general-other",needs=[root])
+        for mid in (here,there,neighbor):
+            self.json_response(self.post_json(base+"/messages/"+mid+"/labels",{"set":{"activity":"yes","lane":"ci"}}))
+        # Two of the same upstream repeated label query fields; no duplicate
+        # acceptance on any other query parameter.
+        filters=[("channel","general/"),("needs",root),("label","activity=yes"),("label","lane=ci")]
+        def listing(extra=()):
+            return self.json_response(self.get(base+"/tasks?"+urlencode(filters+list(extra)),origin=ORIGIN))
+        self.assertEqual([x["message"]["id"] for x in listing()["tasks"]],[here,there])
+        self.assertEqual([x["message"]["id"] for x in self.json_response(self.get(base+"/tasks?"+urlencode([("channel","general"),("needs",root)]),origin=ORIGIN))["tasks"]],[here])
+        page=listing([("limit","1")]);self.assertTrue(page["cursor"])
+        self.assertEqual([x["message"]["id"] for x in listing([("after",page["cursor"]),("limit","1")])["tasks"]],[there])
+        # The older task becomes the last active through its live reply.
+        self.json_response(self.post_json(base+"/messages",{"re":here,"text":"now active last"}))
+        last=listing([("latest","true"),("limit","1")])
+        self.assertEqual([x["message"]["id"] for x in last["tasks"]],[here]);self.assertIsNone(last["cursor"])
+        self.assertEqual(self.get(base+"/tasks?"+urlencode(filters+[("latest","true"),("after",page["cursor"])]),origin=ORIGIN)["status"],400)
+        self.assertEqual(self.get(base+"/tasks?state=open&state=all",origin=ORIGIN)["status"],400)
     def test_human_channel_list_filters_governance_before_limit_and_keeps_private_acl(self):
         path="/workspaces/"+self.ws
         for c in ["a-hidden","z-kept","z-private"]:
@@ -304,6 +333,256 @@ class HttpOAuth(unittest.TestCase):
         self.json_response(self.post_json(path+"/grants/"+new["id"]+"/revoke",{}))
         after=self.json_response(self.get(path+"/channels?limit=10",origin=ORIGIN))
         self.assertEqual([x["path"] for x in after["channels"]],["a-hidden","general","z-kept"])
+    def as_grant_admin(self,role="admin"):
+        invite=self.ok(self.admin("invite",role=role,email="member@example.invalid"))["token"]
+        oc,ot=self.cookies.copy(),self.csrf
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="invite",workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        uid=self.sql("SELECT user_id FROM users WHERE user_id<>?",(self.uid,))[0][0]
+        return uid,(oc,ot)
+    def test_grant_raw_written_can_and_update_errors(self):
+        path="/workspaces/"+self.ws+"/grants"
+        user=lambda uid:{"kind":"user","userId":uid}
+        raw={"principals":[user(self.uid)],"can":{"alpha/":["label","post","read","react","post"],"alpha":[]}}
+        one=self.json_response(self.post_json(path,raw))["grant"]
+        two=self.json_response(self.post_json(path,raw))["grant"]
+        self.assertNotEqual(one["id"],two["id"])
+        self.assertEqual(one["can"],{"alpha/":["read","post","react","label"],"alpha":[]})
+        for invalid in ({},{"alpha/*":["read"]},{"*":["dance"]}):
+            self.assertEqual(self.json_response(self.post_json(path,dict(raw,can=invalid)),400)["error"]["code"],"invalid_grant")
+        target=path+"/"+one["id"]+"/update"
+        self.assertEqual(self.json_response(self.post_json(target,{"remove":[user("not-there")]}),400)["error"]["code"],"not_in_grant")
+        self.assertEqual(self.json_response(self.post_json(target,{"remove":[user(self.uid)]}),400)["error"]["code"],"grant_empty")
+        self.assertEqual(self.json_response(self.post_json(path+"/missing/update",{"can":{"*":"all"}}),404)["error"]["code"],"grant_not_found")
+        changed=self.json_response(self.post_json(target,{"add":[{"kind":"all-users"}],"can":{"general":"all"}}))["grant"]
+        self.assertEqual(changed["id"],one["id"]);self.assertEqual(changed["can"],{"general":"all"})
+        self.assertEqual({p["kind"] for p in changed["principals"]},{"user","all-users"})
+        revoke=path+"/"+one["id"]+"/revoke"
+        self.assertEqual(self.json_response(self.request(revoke,method="POST",origin=ORIGIN,extra=f"X-Board-CSRF: {self.csrf}\r\n")),{"revoked":True})
+        self.assertEqual(self.json_response(self.post_json(revoke,{})),{"revoked":False})
+    def test_grant_batch_lock_and_keep_both_orders_and_update_lockout(self):
+        path="/workspaces/"+self.ws+"/grants";uid,owner=self.as_grant_admin()
+        user=lambda uid:{"kind":"user","userId":uid}
+        lock={"principals":[{"kind":"everyone"}],"can":{"factory/":["read"],"factory/memory/":[]}}
+        keep={"principals":[user(uid),user(self.uid)],"can":{"factory/":"all","factory/memory/":"all"}}
+        def batch(rows,**kw):return self.post_json(path+"/batch",dict(grants=rows,**kw))
+        def listed():return self.json_response(self.get(path,origin=ORIGIN))["grants"]
+        self.assertEqual(self.json_response(batch([lock]),409)["error"]["code"],"grant_lockout")
+        self.assertEqual(self.json_response(batch([dict(keep,can={"factory/":"all"}),lock]),409)["error"]["code"],"grant_lockout")
+        self.assertEqual(len(listed()),1)
+        for rows in ([lock,keep],[keep,lock]):
+            result=self.json_response(batch(rows))["grants"];self.assertEqual([x["can"] for x in result],[x["can"] for x in rows]);self.assertEqual(len(listed()),3)
+            lock_grant=next(g for g in result if g["principals"][0]["kind"]=="everyone")
+            keep_grant=next(g for g in result if g["id"]!=lock_grant["id"])
+            kg=path+"/"+keep_grant["id"]
+            self.assertEqual(self.json_response(self.post_json(kg+"/revoke",{}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.json_response(self.post_json(kg+"/update",{"remove":[user(uid)]}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.json_response(self.post_json(kg+"/update",{"can":{"factory/":["read"]}}),409)["error"]["code"],"grant_lockout")
+            self.assertEqual(self.post_json(kg+"/update",{"remove":[user(self.uid)]})["status"],200)
+            self.json_response(self.post_json(path+"/"+lock_grant["id"]+"/revoke",{}))
+            self.json_response(self.post_json(kg+"/revoke",{}))
+            self.assertEqual(len(listed()),1)
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[lock],"lockMeOut":True})["status"],200)
+        refused_before=listed()
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[keep]})["status"],403)
+        self.assertEqual(listed(),refused_before)
+    def test_grant_batch_never_bootstraps_own_authority_and_rolls_back(self):
+        path="/workspaces/"+self.ws+"/grants"
+        lock=self.json_response(self.post_json(path,{"principals":[{"kind":"everyone"}],"can":{"security/":[]}}))["grant"]
+        uid,owner=self.as_grant_admin()
+        user=lambda uid:{"kind":"user","userId":uid}
+        good={"principals":[user(uid)],"can":{"ci/":["post"]}}
+        forbidden={"principals":[user(uid)],"can":{"security/":"all"}}
+        self.assertEqual(self.post_json(path+"/batch",{"grants":[good,forbidden],"lockMeOut":True})["status"],403)
+        before=self.json_response(self.get(path,origin=ORIGIN))["grants"];self.assertEqual(len(before),2)
+        for rows in ([],[good]*17,[dict(good,lockMeOut=True)],[good,dict(good,can={})]):
+            self.assertEqual(self.post_json(path+"/batch",{"grants":rows})["status"],400)
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN))["grants"],before)
+        self.assertEqual(self.post_json(path+"/"+lock["id"]+"/revoke",{"lockMeOut":True})["status"],403)
+    def test_grant_batch_second_write_failure_rolls_back_first_and_epoch(self):
+        path="/workspaces/"+self.ws+"/grants"
+        g={"principals":[{"kind":"all-users"}],"can":{"fixtures/":["read"]}}
+        before=self.sql("SELECT grant_id FROM board_grants ORDER BY grant_id")
+        epoch=self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,))
+        # Disposable fixture only: make the second actual native insert fail
+        # after the first grant and authorization-epoch bump have executed.
+        try:
+            refused=self.request(path+"/batch",method="POST",body=json.dumps({"grants":[g,g]}),origin=ORIGIN,ctype="application/json",extra=f"X-Board-CSRF: {self.csrf}\r\n",fixture_action="http_grant_second_write_failure")
+            self.assertEqual(refused["status"],503)
+            self.assertIsNone(refused["error"])
+            self.assertEqual(self.sql("SELECT grant_id FROM board_grants ORDER BY grant_id"),before)
+            self.assertEqual(self.sql("SELECT auth_epoch FROM stream_heads WHERE workspace_id=?",(self.ws,)),epoch)
+        finally:
+            if self.extra_config().get("pg"):
+                self.sql("DROP TRIGGER IF EXISTS fail_second_board_grant ON board_grants")
+                self.sql("DROP FUNCTION IF EXISTS fail_second_board_grant()")
+            else:self.sql("DROP TRIGGER IF EXISTS fail_second_board_grant")
+        self.assertEqual(len(self.json_response(self.post_json(path+"/batch",{"grants":[g,g]}))["grants"]),2)
+    def test_grant_explain_precedence_ties_and_named_admission(self):
+        path="/workspaces/"+self.ws+"/grants"
+        explain=lambda **args:self.json_response(self.get(path+"/explain?"+urlencode(args),origin=ORIGIN))
+        seed=self.json_response(self.get(path,origin=ORIGIN))["grants"][0]
+        def make(principals,can):return self.json_response(self.post_json(path,{"principals":principals,"can":can}))["grant"]
+        lock=make([{"kind":"everyone"}],{"security/":[]})
+        named={"kind":"app","app":self.client}
+        a=make([named],{"security/":["post"],"security/exact":["label"]})
+        b=make([named],{"security/":["react"]})
+        result=explain(channel="security",app=self.client)
+        self.assertEqual((result["pattern"],result["level"],result["over"],result["can"]),("security/","principal",["*"],["read","post","react"]))
+        self.assertEqual({x["id"] for x in result["grants"]},{a["id"],b["id"]})
+        result=explain(channel="security/exact",app=self.client)
+        self.assertEqual((result["pattern"],result["over"],result["can"]),("security/exact",["security/","*"],["read","label"]))
+        self.assertEqual([x["id"] for x in result["grants"]],[a["id"]])
+        own=explain(channel="security")
+        self.assertEqual((own["level"],own["can"],own["grants"]),("everyone",[],[lock]))
+        self.assertEqual(explain(channel="unknown",user="not-invited")["pattern"],None)
+        missing=explain(channel="unknown",app="not-installed")
+        self.assertEqual((missing["pattern"],missing["level"],missing["can"],missing["grants"]),(None,None,[],[]))
+        self.assertEqual(self.get(path+"/explain?channel=ci&user=x&app=y",origin=ORIGIN)["status"],400)
+        self.assertEqual(self.get(path+"/explain?channel=ci&channel=other",origin=ORIGIN)["status"],400)
+        self.json_response(self.post_json(path+"/"+seed["id"]+"/revoke",{}))
+        for g in (a,b):self.json_response(self.post_json(path+"/"+g["id"]+"/revoke",{}))
+        closed=explain(channel="security",app=self.client)
+        self.assertEqual((closed["pattern"],closed["can"]),(None,[]))
+    def test_grant_explain_other_principal_and_private_data_not_disclosed(self):
+        path="/workspaces/"+self.ws+"/grants"
+        uid,owner=self.as_grant_admin("viewer")
+        self.cookies,self.csrf=owner
+        private=self.ok(self.admin("create_channel",path="private"))["channel_id"]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,private))
+        minted=self.json_response(self.post_json(path,{"principals":[{"kind":"user","userId":uid},{"kind":"user","userId":self.uid}],"can":{"general":"all"}}))["grant"]
+        # Real own role; exact user grant cannot give a viewer a write.
+        named=self.json_response(self.get(path+"/explain?"+urlencode({"channel":"general","user":uid}),origin=ORIGIN))
+        self.assertEqual(named["can"],["read"]);self.assertTrue(named["capped"])
+        self.assertEqual(named["grants"],[minted])
+        hidden=self.json_response(self.get(path+"/explain?"+urlencode({"channel":"private","user":uid}),origin=ORIGIN))
+        self.assertEqual((hidden["can"],hidden["grants"],hidden["pattern"]),([],[],None))
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="existing")))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        own=self.json_response(self.get(path+"/explain?channel=general",origin=ORIGIN))
+        self.assertEqual((own["pattern"],own["grants"],own["can"]),("general",[],["read"]))
+        self.assertEqual(self.get(path+"/explain?"+urlencode({"channel":"general","user":self.uid}),origin=ORIGIN)["status"],403)
+        self.assertEqual(self.get(path+"/explain?channel=general&app=guess",origin=ORIGIN)["status"],403)
+        self.assertEqual(self.get(path+"/explain?channel=general",auth=False,origin=ORIGIN)["status"],401)
+    def test_grant_update_concurrent_adds_do_not_lose_each_other(self):
+        from concurrent.futures import ThreadPoolExecutor
+        path="/workspaces/"+self.ws+"/grants"
+        g=self.json_response(self.post_json(path,{"principals":[{"kind":"user","userId":self.uid}],"can":{"*":"all"}}))["grant"]
+        target=path+"/"+g["id"]+"/update"
+        bodies=[{"add":[{"kind":"all-users"}]},{"add":[{"kind":"all-apps"}]}]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=list(pool.map(lambda body:self.post_json(target,body)["status"],bodies))
+        self.assertEqual(outcomes,[200,200])
+        final=next(x for x in self.json_response(self.get(path,origin=ORIGIN))["grants"] if x["id"]==g["id"])
+        self.assertEqual({p["kind"] for p in final["principals"]},{"user","all-users","all-apps"})
+    def test_structured_schema_registry_browser_and_mcp(self):
+        base="/workspaces/"+self.ws
+        path=base+"/schemas"
+        def err(r,status,code):self.assertEqual(self.json_response(r,status)["error"]["code"],code)
+        self.assertEqual(self.get(path,auth=False)["status"],401)
+        self.assertEqual(self.get("/workspaces/foreign-nonexistent/schemas")["status"],404)
+        built=self.json_response(self.get(path))["schemas"]
+        self.assertEqual([x["id"] for x in built],["git-commit@1","vercel-deployment@1"])
+        self.assertTrue(all(x["builtIn"] and x["at"] is None and x["by"] is None for x in built))
+        self.assertEqual(self.json_response(self.get(path+"/git-commit@1"))["schema"],built[0])
+        err(self.get(path+"/missing@1"),404,"schema_not_found")
+        err(self.get(path+"/missing"),400,"invalid_schema_id")
+        definition={"type":"object","required":["run"],"properties":{"run":{"type":"integer"}},"additionalProperties":False}
+        inp={"name":"native-schema","version":1,"description":"A run","schema":definition}
+        made=self.json_response(self.post_json(path,inp));self.assertTrue(made["created"])
+        self.assertEqual(made["schema"]["id"],"native-schema@1");self.assertFalse(made["schema"]["builtIn"])
+        self.assertTrue(made["schema"]["at"] and made["schema"]["by"])
+        again=self.json_response(self.post_json(path,dict(inp,schema=dict(reversed(list(definition.items()))))))
+        self.assertEqual(again,{"schema":made["schema"],"created":False})
+        err(self.post_json(path,dict(inp,description="different")),409,"schema_immutable")
+        err(self.post_json(path,dict(inp,schema={"type":"object"})),409,"schema_immutable")
+        err(self.post_json(path,dict(inp,name="git-commit",version=2)),409,"reserved_schema")
+        for bad in [{"type":"array"},{"type":"object","$ref":"#"},{"type":"object","properties":{"a":{"type":"string","pattern":"x"}}},{"type":"object","properties":{"a":{"type":"array","uniqueItems":True}}}]:
+            err(self.post_json(path,dict(inp,name="invalid",schema=bad)),400,"invalid_schema")
+        self.assertEqual([x["id"] for x in self.json_response(self.get(path))["schemas"]],["git-commit@1","vercel-deployment@1","native-schema@1"])
+        # Two independent native writers contend for the same immutable version.
+        from concurrent.futures import ThreadPoolExecutor
+        race=dict(inp,name="race-schema")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            raced=list(pool.map(lambda _: self.json_response(self.post_json(path,race)),range(2)))
+        self.assertEqual(sorted(r["created"] for r in raced),[False,True]);self.assertEqual(raced[0]["schema"],raced[1]["schema"])
+        block=lambda data,ident="native-schema@1":f"```json#{ident}\n{json.dumps(data)}\n```"
+        good=block({"run":1});bad=block({"run":"no"});unknown=block({},"absent@9")
+        expected=[{"schema":"native-schema","version":1,"data":{"run":1}}]
+        message=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"Run\n\n"+good}))["message"]
+        self.assertEqual(message["blocks"],expected)
+        self.assertEqual(self.json_response(self.get(base+"/messages/"+message["id"]))["message"]["blocks"],expected)
+        nested=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"````md\n"+bad+"\n````"}))["message"]
+        self.assertEqual(nested["blocks"],[])
+        task=self.json_response(self.post_json(base+"/tasks",{"channel":"general","text":good}))["message"]
+        self.assertEqual(task["blocks"],expected)
+        def counts():return [self.sql("SELECT count(*) FROM "+table)[0][0] for table in ("messages","tasks","idempotency","events")]
+        before=counts()
+        err(self.post_json(base+"/messages",{"channel":"general","text":bad}),400,"invalid_block")
+        err(self.post_json(base+"/messages",{"channel":"general","text":unknown}),400,"schema_not_found")
+        err(self.post_json(base+"/messages/"+message["id"]+"/edit",{"text":bad,"revision":1}),400,"invalid_block")
+        err(self.post_json(base+"/tasks",{"channel":"general","text":unknown}),400,"schema_not_found")
+        self.assertEqual(counts(),before);self.assertEqual(self.json_response(self.get(base+"/messages/"+message["id"]))["message"],message)
+        def token(mask):
+            scopes="board:read message:write workspace:manage task:read task:manage"
+            c=self.register(scope=scopes)["client_id"]
+            q,v=self.query(client_id=c,scope=scopes);f=self.review(q);f.update(channels=mask,confirm="yes")
+            page=self.get("/oauth/authorize?"+urlencode(q))["body"]
+            self.assertIn("Register immutable shared schemas",page)
+            self.assertIn('data-bit="32"> register shared schemas',page)
+            self.assertEqual(self.form("/oauth/authorize",dict(f,channels="e0:32"),origin=ORIGIN)["status"],400)
+            code=self.code(self.form("/oauth/authorize",f,origin=ORIGIN),q)["code"][0]
+            return c,self.json_response(self.exchange(q,code,v))["access_token"]
+        def rpc(token,method,args):
+            raw={"jsonrpc":"2.0","id":1,"method":method,"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},**args}}
+            wire=self.ok(self.call("m4_rpc",access="Bearer "+token,rpc=json.dumps(raw)))["oauth"]
+            self.assertIn("result",wire,str(wire.get("error",{})))
+            return wire["result"]
+        def tools(token):return {x["name"] for x in rpc(token,"tools/list",{})["tools"]}
+        def call(token,name,args={}):return rpc(token,"tools/call",{"name":"board_"+name,"arguments":args})
+        def good_call(token,name,args={}):
+            r=call(token,name,args);self.assertFalse(r["isError"],r["content"]);return r["structuredContent"]
+        def denied(token,name,args,code):
+            r=call(token,name,args);self.assertTrue(r["isError"]);self.assertEqual(r["content"][0]["text"],code)
+        _,narrow=token("e0:3")
+        self.assertNotIn("board_schema_create",tools(narrow));self.assertIn("board_schemas_list",tools(narrow))
+        self.assertEqual(good_call(narrow,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
+        self.assertEqual([x["id"] for x in good_call(narrow,"schemas_list")["schemas"]],["git-commit@1","vercel-deployment@1","native-schema@1","race-schema@1"])
+        denied(narrow,"schema_create",dict(inp,name="denied"),"forbidden")
+        c,manager=token("x:32")
+        self.assertIn("board_schema_create",tools(manager))
+        made_mcp=good_call(manager,"schema_create",{"name":"from-mcp","version":1,"schema":definition})
+        self.assertTrue(made_mcp["created"]);self.assertIsNone(made_mcp["schema"]["description"])
+        self.assertEqual(good_call(manager,"schema_get",{"id":"native-schema@1"})["schema"],made["schema"])
+        result=good_call(manager,"post",{"channel":"general","text":good})
+        self.assertEqual(good_call(manager,"thread_get",{"id":result["message_id"]})["root"]["blocks"],expected)
+        before=counts()
+        denied(manager,"post",{"channel":"general","text":bad},"invalid_block")
+        denied(manager,"message_edit",{"id":result["message_id"],"text":unknown,"revision":1},"schema_not_found")
+        denied(manager,"task_create_many",{"channel":"general","tasks":[{"text":good},{"text":bad}],"idempotencyKey":"schema-batch"},"invalid_block")
+        self.assertEqual(counts(),before)
+        # Live board authority remains an independent ceiling after consent.
+        self.json_response(self.post_json(base+"/grants",{"principals":[{"kind":"app","app":c}],"can":{"*":["read","post"]}}))
+        self.assertNotIn("board_schema_create",tools(manager))
+        denied(manager,"schema_create",dict(inp,name="lost-manage"),"forbidden")
+        self.assertEqual(self.sql("SELECT count(*) FROM schema_versions"),[(3,)])
+        # Simulate untouched pre-V7 historical text only: no invalid fence is
+        # projected as trusted structured evidence, and its original text stays.
+        self.sql("UPDATE messages SET text=? WHERE message_id=?",(bad,nested["id"]))
+        historical=self.json_response(self.get(base+"/messages/"+nested["id"]))["message"]
+        self.assertEqual(historical["text"],bad);self.assertEqual(historical["blocks"],[])
+        # Exercise the registry cap without 497 extra OAuth/network loops.
+        self.sql("WITH RECURSIVE seed(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seed WHERE i<497) INSERT INTO schema_versions(workspace_id,name,version,description,definition_json,by_actor_id,created_ms) SELECT ?, 'cap-'||CAST(i AS TEXT),1,NULL,?,?,1 FROM seed",(self.ws,json.dumps({"type":"object"}),made["schema"]["by"]))
+        self.assertEqual(self.sql("SELECT count(*) FROM schema_versions"),[(500,)])
+        err(self.post_json(path,dict(inp,name="cap-exceeded")),400,"too_many_schemas")
+        self.assertFalse(self.json_response(self.post_json(path,inp))["created"])
+        self.assertEqual(len(self.json_response(self.get(path))["schemas"]),502)
+
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

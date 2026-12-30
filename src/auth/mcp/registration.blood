@@ -10,7 +10,7 @@ priv struct Ticket {
 pub struct Registration {priv id:str,priv ticket:Ticket}
 
 priv fn public_scopes()->Vec<str> {
-    ["board:read","actor:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","task:manage","attachment:write","events:read"]
+    ["board:read","actor:read","message:write","interaction:write","inbox:read","inbox:write","task:read","task:work","task:manage","attachment:write","events:read","workspace:manage"]
 }
 priv fn dcr_text(v:std.json.Value,k:str,absent:str)->str fails {Error} {
     let .Some(x)=(try v.get(k)).ok() else {return absent.clone()}

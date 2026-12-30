@@ -13,3 +13,22 @@ test('guide lists every CLI command and no other',()=>assert.deepEqual(all(secti
 test('guide examples use real commands and flags',()=>{const lines=all(guide,/`(board client [a-z][^`]*)`/g);assert.ok(lines.length>=7);for(const l of lines){const rest=l.slice(13);assert.ok(commands.some(c=>rest===c||rest.startsWith(c+' ')),l);for(const f of all(l,/ --([a-z-]+)/g))assert.ok(flags.has(f),f)}});
 test('launcher accepts every client flag',()=>{for(const f of flags)if(f!=='json')assert.ok(launcher.includes(`"--${f}"`),f)});
 test('guide scopes exist and every tool scope is explained',()=>{const table=section('Connect');for(const s of all(tools,/scope:"([a-z:]+)"/g))assert.ok(table.includes('`'+s+'`'),s)});
+// The fast contract gate runs in CI without installing the SDK. It catches
+// descriptor drift even when a synthetic CLI fixture has not been updated.
+test('all typed CLI fields match actual native tool declarations',()=>{
+  const literal=client.match(/const SHAPE = (\{[\s\S]*?\n\});\nfunction catalog/)[1];
+  const entries=[...literal.matchAll(/^\s*(board_[a-z_]+):\s*(\[\s*\[[^\]]*\]\s*,\s*\[[^\]]*\]\s*,\s*\[[^\]]*\]\s*,?\s*\])\s*,/gm)];
+  assert.equal(entries.length,[...literal.matchAll(/^\s*board_[a-z_]+:/gm)].length);
+  assert.ok(entries.length>=30);
+  const declarations=new Map(tools.split('\n').filter(line=>line.includes('Spec{name:"')).map(line=>{
+    const name=line.match(/Spec\{name:"([a-z_]+)"/)[1];
+    const fields=[...line.matchAll(/f\("([A-Za-z0-9_]+)",\.[A-Za-z0-9_]+,(true|false)\)/g)];
+    const output=line.match(/output:\[([^\]]*)\]/)[1].match(/"[A-Za-z0-9_]+"/g).map(JSON.parse);
+    return [name,[fields.map(f=>f[1]),fields.filter(f=>f[2]==='true').map(f=>f[1]),output]];
+  }));
+  const normalize=shape=>shape.map(part=>[...part].sort());
+  for(const [,name,shape] of entries){
+    assert.ok(declarations.has(name),name);
+    assert.deepEqual(normalize(JSON.parse(shape.replace(/,\s*\]/g,']'))),normalize(declarations.get(name)),name);
+  }
+});

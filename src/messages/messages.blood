@@ -3,7 +3,7 @@ namespace board.messages
 // Browser-human slice only. A2 must authenticate unsafe requests (including
 // origin + CSRF) before this service; B1 revalidates the principal in D1.
 @derive(Copy, Eq, Show)
-pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels }
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound }
 
 pub enum PostTarget {
     Channel(str),
@@ -47,6 +47,7 @@ pub struct MessageView {
     pub task:Option<board.tasks.TaskView>,
     pub attachments:Vec<AttachmentView>,
     pub labels:Vec<LabelView>,
+    pub blocks:Vec<board.schemas.Block>,
     pub text:str,
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
@@ -118,29 +119,6 @@ priv fn attachment_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message)-
         out.push(AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})
     }
     out
-}
-
-// Portable literal-token encoding: ASCII word characters case-folded;
-// non-ASCII UTF-8 bytes preserved exactly. This is intentionally a bounded
-// literal baseline, not a Unicode semantic search or raw FTS syntax. B5
-// must use the same normalized-term encoder before advertising search.
-pub fn literal_terms(s:str) -> str fails {Error} {
-    let bs:[u8]=s
-    let digits:[u8]="0123456789abcdef"
-    let out=std.bytes.Bytes.with_capacity(bs.len*2u64+2u64)
-    let inside=false
-    for byte in bs {
-        let b=if byte>=65u8 && byte<=90u8 {byte+32u8} else {byte}
-        if (b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b>=128u8 {
-            if !inside {
-                if out.len()>0u64 {out.push_bytes(" ")}
-                out.push_bytes("t")
-                inside=true
-            }
-            out.push_bytes([digits[(b/16u8).to_u64()],digits[(b%16u8).to_u64()]])
-        } else { inside=false }
-    }
-    try {out.into_str()?} catch { _=>fail Error.Corrupt }
 }
 
 priv fn find_message(scope:board.db.sqlite.Scope,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,sql.Error} {
@@ -298,14 +276,14 @@ pub fn create_current(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principa
             }
             let resolved=board.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
             valid_text_inner(resolved.text,ids.len()>0u64)?
-            let terms=literal_terms(resolved.text)?
+            validate_structured(scope,resolved.text)?
             board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage {
                 message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
                 actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone(),
             })?
             attach_all(scope,p,request_id,b,id,ids)?
             if extra.labels.len()>0u64 {label_posted(scope,board.workspaces.browser_context(scope,p,request_id)?,message_target(scope,board.workspaces.browser_context(scope,p,request_id)?,find_message(scope,id)?)?,id,b.actor.actor_id,extra.labels)?}
-            board.db.sqlite.put_search(scope,id,terms)?
+            board.db.sqlite.put_search(scope,id)?
             let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
             let result=board.events.log.finish_message(scope,plan,true,event_id)?
             board.interactions.append_inbox_events(scope,b.actor.actor_id,changes)?
@@ -342,9 +320,9 @@ pub fn edit(p:board.auth.accounts.Principal,request_id:str,ws:str,id:str,text:st
         let r=revision_check(msg,revision)?
         let resolved=board.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?
         valid_text(resolved.text)?
-        let terms=literal_terms(resolved.text)?
+        validate_structured(scope,resolved.text)?
             if !board.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
-            board.db.sqlite.put_search(scope,id,terms)?
+            board.db.sqlite.put_search(scope,id)?
         let changes=board.interactions.apply_mentions(scope,p,request_id,id,resolved)?
         try {board.tasks.after_root_edit(scope,id,a.actor_id,p.user_id)?} catch {
                 board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
@@ -414,7 +392,7 @@ priv fn view(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str
     let .Some(ch)=board.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=board.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
     let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {board.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,rows:Vec<board.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
@@ -514,9 +492,9 @@ pub struct ThreadSummaryPage {
 }
 
 pub fn list_channel_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    list_labeled_threads(p,request_id,ws,path,.None,before,limit)?
+    list_labeled_threads(p,request_id,ws,path,[],before,limit)?
 }
-pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,wants:Vec<board.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
         let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
@@ -527,7 +505,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
             },
             .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
         }
-        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,key,limit)?
+        let rows=board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,key,limit)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
@@ -549,7 +527,7 @@ pub fn list_labeled_threads(p:board.auth.accounts.Principal,request_id:str,ws:st
         // read snapshot. The single-row lookahead respects D1's 500 limit.
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,want,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
+            if board.db.sqlite.list_channel_threads(scope,auth.channel.channel_id,wants,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?
@@ -581,15 +559,13 @@ pub fn task_summaries(p:board.auth.accounts.Principal,rid:str,ws:str,filter:boar
 }
 
 // B5 exact current-authorized literal thread search.
-pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path:Option<str>,text:str,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>500 || text.len==0u64 || text.len>4096u64 {fail Error.InvalidRequest}
-    let raw:[u8]=text
-    for b in raw {if b==0u8 {fail Error.InvalidRequest}}
-    let terms=literal_terms(text)?
-    if terms=="" {fail Error.InvalidRequest}
+pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:SearchFilter,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
     board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ThreadSummaryPage {
         let _=board.workspaces.authorize_workspace(scope,p,request_id,"search")?
-        let channel=if path is .Some(ch) {board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?.channel.channel_id.clone()} else {""}
+        let criteria=search_criteria(scope,p.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?}}
+        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}
         let key=match before {
             .Some(k)=>{
                 if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
@@ -597,14 +573,14 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path
             },
             .None=>board.db.sqlite.TimelineKey{ms:9223372036854775807,id:""},
         }
-        let rows=board.db.sqlite.search_human_threads(scope,p.user_id,p.actor_id,channel,terms,key,limit)?
+        let rows=board.db.sqlite.search_thread_summaries(scope,viewer,criteria,key,limit)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
         for row in rows {
             let root=find_message(scope,row.root_id)?
             let last=find_message(scope,row.last_id)?
-            if last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) || (channel!="" && root.channel_id!=channel) || row.replies<0 {fail Error.Corrupt}
+            if last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
             let _=authorize_message(scope,p,request_id,root,"thread.read")?
             let _=authorize_message(scope,p,request_id,last,"message.read")?
             let first=view(scope,p,request_id,root,remaining)?
@@ -612,19 +588,61 @@ pub fn search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,path
             let final=view(scope,p,request_id,last,remaining)?
             remaining-=used_reaction_budget(final)
             summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
-            next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
+            next=.Some(ThreadCursor{ms:row.matched_ms,id:row.matched_id.clone()})
         }
         // The authorized exact-channel activity page is not a forward tail.
         // Return an older cursor only if another row exists under the same
         // read snapshot. The single-row lookahead respects D1's 500 limit.
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.search_human_threads(scope,p.user_id,p.actor_id,channel,terms,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
+            if board.db.sqlite.search_matches(scope,viewer,criteria,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},1i64)?.len()==0u64 {next=.None}
         }
         ThreadSummaryPage{threads:summaries,next_before:next,event_head:board.db.sqlite.head(scope)?.last_seq}
     })?
 }
 
+@derive(std.Json)
+pub struct ActiveThreadSummaryPage {
+    pub threads:Vec<ThreadSummary>,
+    pub cursor_seq:i64,
+}
+pub fn active_search_threads(p:board.auth.accounts.Principal,request_id:str,ws:str,filter:SearchFilter,start:ActivityStart,limit:i64)->ActiveThreadSummaryPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->ActiveThreadSummaryPage {
+        let _=board.workspaces.authorize_workspace(scope,p,request_id,"search")?
+        let criteria=search_criteria(scope,p.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=board.workspaces.authorize_channel(scope,p,request_id,ch,"channel.read")?}}
+        let after=match start {
+            .Message(id)=>{
+                let anchor=find_message(scope,id)?
+                let _=authorize_message(scope,p,request_id,anchor,"message.read")?
+                active_anchor(scope,anchor)?
+            },
+            .Cursor(seq)=>seq,
+        }
+        let through=check_active_position(scope,after)?
+        let viewer=board.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone()}
+        let rows=board.db.sqlite.active_search_summaries(scope,viewer,criteria,after,through,limit)?
+        let summaries:Vec<ThreadSummary>=[]
+        let remaining=reaction_budget()
+        let scanned=after
+        for row in rows {
+            if summaries.len()>=limit.to_u64() {return ActiveThreadSummaryPage{threads:summaries,cursor_seq:scanned}}
+            let root=find_message(scope,row.root_id)?
+            let last=find_message(scope,row.last_id)?
+            if root.channel_id!=row.channel_id || last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id.is_some() || row.replies<0i64 || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            let _=authorize_message(scope,p,request_id,root,"thread.read")?
+            let _=authorize_message(scope,p,request_id,last,"message.read")?
+            let first=view(scope,p,request_id,root,remaining)?
+            remaining-=used_reaction_budget(first)
+            let final=view(scope,p,request_id,last,remaining)?
+            remaining-=used_reaction_budget(final)
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            scanned=row.activity_seq
+        }
+        ActiveThreadSummaryPage{threads:summaries,cursor_seq:through}
+    })?
+}
 // Authorization is derived from the exact reply target (including root and
 // nested parent). Typing is allowed by the same permission as a real reply.
 pub fn typing_start(p:board.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->board.typing.Entry needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {

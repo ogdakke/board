@@ -1,0 +1,17 @@
+namespace board.schema_fixture
+// JSON-line synthetic fixture: no HTTP, DB, process restart, or credentials.
+priv fn field(v:std.json.Value,k:str)->std.json.Value {(try v.get(k)).ok()??.Null}
+priv fn check(v:std.json.Value)->str {
+    match field(v,"op").as_str()??"" {
+        "definition"=>std.json.encode(board.schemas.valid_definition(field(v,"schema"))),
+        "value"=>std.json.encode(board.schemas.valid_value(field(v,"schema"),field(v,"value"))),
+        "format"=>std.json.encode(board.schemas.matches_format(field(v,"format").as_str()??"",field(v,"text").as_str()??"")),
+        "builtin"=>std.json.encode(board.schemas.valid_builtin_value(field(v,"name").as_str()??"",field(v,"version").as_i64()??0i64,field(v,"value"))),
+        "builtins"=>std.json.encode(board.schemas.builtins()),"same"=>std.json.encode(board.schemas.same(field(v,"a"),field(v,"b"))),
+        "blocks"=>std.json.encode(board.schemas.find_blocks(field(v,"text").as_str()??"")),"id"=>std.json.encode(board.schemas.parse_id(field(v,"id").as_str()??"")),_=>"null",
+    }
+}
+fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let input=std.bytes.Bytes.with_capacity(8192u64);let pending=std.bytes.Bytes.with_capacity(8192u64)
+    while true {input.clear();if std.sys.Stdio.read_in(mut input)?==0u64 {return if pending.len()==0u64 {0u8} else {65u8}};for c in input.view_of() {if c==10u8 {let v=(try std.json.decode_value_bytes(pending.view_of(),128u64)).ok()??.Null;let result=check(v);std.sys.Stdio.write_out("${result}\n")?;pending.clear()} else {if pending.len()>262144u64 {return 65u8};pending.push_byte(c)}}};0u8
+}

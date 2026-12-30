@@ -9,7 +9,7 @@ pub struct DelegatedMessage {
     pub id:str,pub channel:str,pub thread_id:str,pub root_id:Option<str>,
     pub reply_to_id:Option<str>,pub actor_id:str,pub on_behalf_of:Option<str>,
     pub text:str,pub deleted:bool,pub created_ms:i64,pub revision:i64,pub version:i64,
-    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,pub labels:Vec<LabelView>,
+    pub reactions:Vec<ReactionView>,pub reactions_more:bool,pub attachments:Vec<AttachmentView>,pub labels:Vec<LabelView>,pub blocks:Vec<board.schemas.Block>,
 }
 @derive(std.Json)
 pub struct DelegatedPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>}
@@ -48,7 +48,7 @@ priv fn delegated_view(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) ->
             if reactions.len()>=20u64 {reactions_more=true} else {reactions.push(ReactionView{emoji:r.emoji.clone(),actor_id:r.actor_id.clone()})}
         }
     }
-    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?}
+    DelegatedMessage{id:m.message_id.clone(),channel:ch.path.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),on_behalf_of:m.on_behalf_of_user_id.clone(),text:if m.deleted {""} else {m.text.clone()},deleted:m.deleted,created_ms:m.created_ms,revision:m.revision,version:m.version,reactions,reactions_more,attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?}}
 }
 priv fn delegated_bind(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
     match target {
@@ -120,12 +120,12 @@ pub fn post_current(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContex
                 let _=board.workspaces.consume(ctx,"mention.write",t)?
             }
             let resolved=board.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?
-            if resolved.unresolved {fail Error.InvalidRequest}
             valid_text_inner(resolved.text,ids.len()>0u64)?
+            validate_structured(scope,resolved.text)?
             board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
             if ids.len()>0u64 {link_staged(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,b,id,ids)?}
             if extra.labels.len()>0u64 {label_posted(scope,ctx,board.auth.agents.channel_target(scope,ctx,b.channel_id)?,id,b.actor.actor_id,extra.labels)?}
-            board.db.sqlite.put_search(scope,id,literal_terms(resolved.text)?)?
+            board.db.sqlite.put_search(scope,id)?
             let _=board.events.log.finish_message(scope,plan,true,event_id)?
             let changes=board.interactions.apply_resolved(scope,find_message(scope,id)?,resolved,b.actor.actor_id)?
             board.interactions.append_inbox_events(scope,b.actor.actor_id,changes)?
@@ -164,11 +164,11 @@ pub fn edit_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,text:str
             let _=delegated_allow(scope,ctx,m,"mention.write")?
         }
         let resolved=board.interactions.resolve_tokens(scope,m.channel_id,text,prepared,true)?
-        if resolved.unresolved {fail Error.InvalidRequest}
         valid_text(resolved.text)?
+        validate_structured(scope,resolved.text)?
         let .Proceed(plan)=board.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         if !board.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
-        board.db.sqlite.put_search(scope,id,literal_terms(resolved.text)?)?
+        board.db.sqlite.put_search(scope,id)?
         let changes=board.interactions.apply_resolved(scope,find_message(scope,id)?,resolved,a.actor_id)?
         try {board.tasks.after_root_edit(scope,id,a.actor_id,a.on_behalf_of_user_id??"")?} catch {
             board.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
@@ -257,7 +257,9 @@ pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:
         let root=root_of(scope,m)?
         let _=delegated_allow(scope,ctx,root,"thread.read")?
         let k=if after is .Some(a) {
-            let cursor=find_message(scope,a)?
+            // Raw anchors are never existence probes for another thread or
+            // channel. Missing and foreign IDs share the same redaction.
+            let .Some(cursor)=board.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
             if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
             let _=delegated_allow(scope,ctx,cursor,"message.read")?
             board.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()}
@@ -267,17 +269,19 @@ pub fn thread_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,after:
     })?
 }
 
-pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<str>,query:str,before:Option<ThreadCursor>,limit:i64) -> DelegatedPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>50 || query.len>4096u64 {fail Error.InvalidRequest}
-    let terms=literal_terms(query)?
-    if terms=="" {fail Error.InvalidRequest}
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedPage {
+@derive(std.Json)
+pub struct DelegatedSearchPage {pub messages:Vec<DelegatedMessage>,pub next:Option<str>,pub activity_seq:i64}
+pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:SearchFilter,before:Option<ThreadCursor>,limit:i64) -> DelegatedSearchPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>50 {fail Error.InvalidRequest}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedSearchPage {
         let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let ch=board.auth.agents.query_channel(s,ctx,path)?
         let _=board.workspaces.consume(ctx,"search",board.workspaces.workspace_target(s)?)?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
+        let criteria=search_criteria(s,g.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=delegated_channel(s,ctx,ch,"channel.read")?}}
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=board.db.sqlite.delegated_search(s,g.id,ch,terms,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
+        let head=board.db.sqlite.head(s)?.last_seq
+        let rows=board.db.sqlite.search_matches(s,board.db.sqlite.Viewer.Grant(g.id.clone()),criteria,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let messages:Vec<DelegatedMessage>=[]
         let next:Option<str>=.None
         let bytes=0u64
@@ -287,15 +291,51 @@ pub fn search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,path:Option<s
             let _=delegated_allow(s,ctx,m,"message.read")?
             let item=delegated_view(s,m)?
             let size=delegated_size(item)
-            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedPage{messages,next}}
+            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedSearchPage{messages,next,activity_seq:head}}
             messages.push(item)
             bytes+=size
-            next=.Some(std.json.encode(ThreadCursor{ms:row.updated_ms,id:row.message_id.clone()}))
+            next=.Some(std.json.encode(ThreadCursor{ms:row.matched_ms,id:row.message_id.clone()}))
         }
-        DelegatedPage{messages,next:.None}
+        DelegatedSearchPage{messages,next:.None,activity_seq:head}
     })?
 }
 
+
+pub fn active_search_delegated(v:board.auth.agents.VerifiedAccess,rid:str,filter:SearchFilter,start:ActivityStart,limit:i64)->DelegatedSearchPage needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+    if limit<1 || limit>50 {fail Error.InvalidRequest}
+    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope|->DelegatedSearchPage {
+        let ctx=board.auth.agents.revalidate(s,v,rid)?
+        let _=board.workspaces.consume(ctx,"search",board.workspaces.workspace_target(s)?)?
+        let .Some(g)=ctx.grant else {fail Error.Corrupt}
+        let criteria=search_criteria(s,g.actor_id,filter)?
+        if !criteria.subtree {if criteria.path is .Some(ch) {let _=delegated_channel(s,ctx,ch,"channel.read")?}}
+        let after=match start {
+            .Message(id)=>{
+                let anchor=find_message(s,id)?
+                let _=delegated_allow(s,ctx,anchor,"message.read")?
+                active_anchor(s,anchor)?
+            },
+            .Cursor(seq)=>seq,
+        }
+        let through=check_active_position(s,after)?
+        let rows=board.db.sqlite.active_search_summaries(s,board.db.sqlite.Viewer.Grant(g.id.clone()),criteria,after,through,limit)?
+        let messages:Vec<DelegatedMessage>=[]
+        let bytes=0u64
+        let scanned=after
+        for row in rows {
+            let m=find_message(s,row.matched_id)?
+            if m.deleted || m.channel_id!=row.channel_id || (m.root_id??m.message_id)!=row.root_id || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            let _=delegated_allow(s,ctx,m,"message.read")?
+            let item=delegated_view(s,m)?
+            let size=delegated_size(item)
+            if messages.len()>=limit.to_u64() || (messages.len()>0u64 && bytes+size>180000u64) {return DelegatedSearchPage{messages,next:.None,activity_seq:scanned}}
+            messages.push(item)
+            bytes+=size
+            scanned=row.activity_seq
+        }
+        DelegatedSearchPage{messages,next:.None,activity_seq:through}
+    })?
+}
 // Unlike a reply, a typing signal changes only the root's ephemeral presence
 // and returns no thread contents. Its channel verb is post independently,
 // exactly as upstream. Resolve the parent/root relationship first, then bind

@@ -1,0 +1,71 @@
+namespace board.schemas
+// Native top-level Markdown fence recognition, from pinned contract/blocks.ts
+// (same Apache-2.0 origin). Text remains authoritative. Byte offsets are private.
+@derive(std.Json)
+pub struct Block {pub schema:str,pub version:i64,pub data:std.json.Value}
+@derive(std.Json)
+pub struct Found {pub id:str,pub source:str,pub start:u64,pub end:u64,pub block:Option<Block>,pub problem:Option<str>}
+@derive(Copy,Eq)
+priv enum ContainerKind {None,Quote,Item}
+priv struct Fence {marker:u8,count:u64,info:str}
+priv struct Open {fence:Fence,start:u64,content:u64}
+priv struct Container {kind:ContainerKind,item:u64,nested:Option<Fence>,paragraph:bool}
+priv fn trim_start(b:[u8])->u64 {let i=0u64;while i<b.len() {let n=ws_width(b[i..b.len()]);if n==0u64 {break};i+=n};i}
+priv fn trim(s:str)->str {
+    let b:[u8]=s;let start=trim_start(b);let i=start;let end=start
+    while i<b.len() {let n=ws_width(b[i..b.len()]);if n>0u64 {i+=n} else {i+=1u64;end=i}};slice(b[start..end])
+}
+priv fn indent(b:[u8])->u64 {let n=0u64;while n<b.len()&&n<4u64&&b[n]==32u8 {n+=1u64};n}
+priv fn opens(line:str)->Option<Fence> {
+    let b:[u8]=line;let i=indent(b);if i>3u64||i>=b.len() {return .None}
+    let marker=b[i];if marker!=96u8&&marker!=126u8 {return .None};let end=i;while end<b.len()&&b[end]==marker {end+=1u64};if end-i<3u64 {return .None}
+    if marker==96u8 {for c in b[end..b.len()] {if c==96u8 {return .None}}};.Some(Fence{marker,count:end-i,info:trim(slice(b[end..b.len()]))})
+}
+priv fn closes(line:str,f:Fence)->bool {
+    let b:[u8]=line;let i=indent(b);if i>3u64||i>=b.len() {return false};let n=i;while n<b.len()&&b[n]==f.marker {n+=1u64};if n-i<f.count {return false};for c in b[n..b.len()] {if c!=32u8&&c!=9u8 {return false}};true
+}
+priv fn quote_width(line:str)->Option<u64> {let b:[u8]=line;let i=indent(b);if i>3u64||i>=b.len()||b[i]!=62u8 {return .None};i+=1u64;if i<b.len()&&(b[i]==32u8||b[i]==9u8) {i+=1u64};.Some(i)}
+priv fn item_width(line:str)->Option<u64> {
+    let b:[u8]=line;let i=indent(b);if i>3u64||i>=b.len() {return .None}
+    if in_bytes("-*+",b[i]) {i+=1u64} else {let start=i;while i<b.len()&&digit(b[i])&&i-start<9u64 {i+=1u64};if i==start||i==b.len()||!in_bytes(".)",b[i]) {return .None};i+=1u64}
+    if i==b.len() {return .Some(i)};if b[i]==9u8 {return .Some(i+1u64)};let start=i;while i<b.len()&&b[i]==32u8&&i-start<4u64 {i+=1u64};if i==start {return .None};.Some(i)
+}
+priv fn interrupts(line:str)->bool {
+    let b:[u8]=line;let i=indent(b);if i>3u64||i>=b.len() {return false};if b[i]==60u8 {return true}
+    if b[i]==35u8 {let n=i;while n<b.len()&&b[n]==35u8&&n-i<7u64 {n+=1u64};if n-i<=6u64&&(n==b.len()||b[n]==32u8||b[n]==9u8) {return true}}
+    if in_bytes("-*_",b[i]) {let n=0u64;let marker=b[i];for c in b[i..b.len()] {if c==marker {n+=1u64} else if c!=32u8&&c!=9u8 {return false}};return n>=3u64};false
+}
+priv fn plain(line:str)->bool {trim(line)!=""&&opens(line).is_none()&&quote_width(line).is_none()&&item_width(line).is_none()&&!interrupts(line)}
+priv fn within(mut c:Container,line:str)->Option<str> {
+    let b:[u8]=line
+    if quote_width(line) is .Some(width) {if c.kind!=.Quote {c.nested=.None};c.kind=.Quote;return .Some(slice(b[width..b.len()]))}
+    if c.kind==.Item&&(trim(line)==""||trim_start(b)>=c.item) {let at=if c.item<b.len() {c.item} else {b.len()};return .Some(slice(b[at..b.len()]))}
+    if c.kind!=.None&&c.paragraph&&c.nested.is_none()&&plain(line) {return .Some(line.clone())};c.nested=.None
+    if item_width(line) is .Some(width) {c.kind=.Item;c.item=if width==b.len() {width+1u64} else {width};let at=if c.item<b.len() {c.item} else {b.len()};return .Some(slice(b[at..b.len()]))};c.kind=.None;.None
+}
+priv fn block_id(info:str)->Option<str> {if !info.starts_with("json#") {return .None};let b:[u8]=info;let end=5u64;while end<b.len()&&ws_width(b[end..b.len()])==0u64 {end+=1u64};.Some(slice(b[5u64..end]))}
+// Reject duplicate keys/nonfinite values rather than conflicting decoded data.
+priv fn block_data(v:std.json.Value)->bool {
+    if v is .Number{value:_} {return number(v).is_some()};if v is .List{items} {for i in 0u64..items.len() {if !block_data(items.get(i)) {return false}}}
+    if v is .Object{keys,values} {let seen:Vec<str>=[];for i in 0u64..keys.len() {let k=keys.get(i);if known(seen,k)||!block_data(values.get(i)) {return false};seen.push(k.clone())}};true
+}
+priv fn found(source:str,id:str,start:u64,end:u64,unclosed:bool)->Found {
+    let out=Found{id:id.clone(),source:source.clone(),start,end,block:.None,problem:.None}
+    if unclosed {out.problem=.Some("unclosed_fence");return out};let .Some(named)=parse_id(id) else {out.problem=.Some("invalid_schema_id");return out}
+    let .Some(v)=(try std.json.decode_value_bytes(source,64u64)).ok() else {out.problem=.Some("invalid_json");return out}
+    if !v.is_object()||!block_data(v) {out.problem=.Some("invalid_json_object");return out};out.block=.Some(Block{schema:named.name.clone(),version:named.version,data:v});out
+}
+priv fn emit(mut result:Vec<Found>,text:[u8],to:Open,source_end:u64,end:u64,unclosed:bool) {
+    if block_id(to.fence.info) is .Some(id) {let last=if source_end>to.content {source_end} else {to.content};result.push(found(slice(text[to.content..last]),id,to.start,end,unclosed))}
+}
+pub fn find_blocks(text:str)->Vec<Found> {
+    let result:Vec<Found>=[];if !std.text.contains(text,"json#") {return result};let b:[u8]=text
+    let at=0u64;let open:Option<Open>=.None;let container=Container{kind:.None,item:0u64,nested:.None,paragraph:false}
+    while at<=b.len() {
+        let end=at;while end<b.len()&&b[end]!=10u8 {end+=1u64};let line_end=if end>at&&b[end-1u64]==13u8 {end-1u64} else {end};let line=slice(b[at..line_end])
+        if open is .Some(o) {if closes(line,o.fence) {emit(mut result,b,o,if at==0u64 {0u64} else {at-1u64},line_end,false);open=.None}}
+        else {let inner=within(mut container,line);if inner is .Some(content) {if container.nested is .Some(nested) {if closes(content,nested) {container.nested=.None}} else {container.nested=opens(content)};container.paragraph=container.nested.is_none()&&plain(content)} else {if opens(line) is .Some(f) {open=.Some(Open{fence:f,start:at,content:if end<b.len() {end+1u64} else {end}})};container.paragraph=false}}
+        if end==b.len() {break};at=end+1u64
+    };if open is .Some(o) {emit(mut result,b,o,b.len(),b.len(),true)};result
+}
+pub fn blocks_in(text:str)->Vec<Block> {let result:Vec<Block>=[];for f in find_blocks(text) {if f.block is .Some(block) {result.push(block.clone())}};result}

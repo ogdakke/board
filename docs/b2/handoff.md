@@ -85,7 +85,9 @@ Namespace `board.messages`.
   H1 maps hidden or missing objects to their same route-specific sanitized
   404; distinguish permission errors and conflicts without leaking details.
 
-## Search projection
+## Search projection (original v1–v7 implementation; superseded by v8)
+
+See [B5 literal search](../b5/handoff.md) for the current Unicode substring projection.
 
 `literal_terms(s)` lowercases ASCII A–Z, splits on ASCII punctuation and
 whitespace, retains ASCII alphanumerics and exact non-ASCII UTF-8 bytes.

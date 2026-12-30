@@ -1,0 +1,132 @@
+namespace board.db.sqlite
+
+// These are validated domain selectors, never SQL source or untrusted
+// authorization decisions. Current visibility is derived from the viewer.
+pub struct SearchIdentity {
+    pub value:str,
+    pub lower:str,
+    pub under:bool,
+    pub exact_only:bool,
+    pub alias_id:str,
+    pub alias_handle:str,
+}
+pub struct SearchCriteria {
+    pub text_lower:Option<str>,
+    pub path:Option<str>,
+    pub subtree:bool,
+    pub author:Option<SearchIdentity>,
+    pub mentions:Option<SearchIdentity>,
+    pub origin:Option<str>,
+    pub re:Option<str>,
+    pub labels:Vec<LabelMatch>,
+}
+@derive(sql.Row)
+pub struct SearchMatch {
+    pub root_id:str,
+    pub message_id:str,
+    pub channel_id:str,
+    pub matched_ms:i64,
+}
+@derive(sql.Row)
+pub struct SearchThreadRow {
+    pub root_id:str,
+    pub replies:i64,
+    pub last_id:str,
+    pub last_ms:i64,
+    pub matched_id:str,
+    pub matched_ms:i64,
+}
+priv fn author_matches(f:Option<SearchIdentity>)->sql.Query {
+    let .Some(a)=f else {return sql"1=1"}
+    if a.exact_only {return sql"hit.actor_id=${a.value}"}
+    // Actor IDs are opaque and exact. Handles are ASCII. Never infer
+    // profile ownership/ancestry from an arbitrary lexical string prefix.
+    sql"hit.actor_id IN (SELECT actor_id FROM actors WHERE actor_id=${a.value} OR lower(handle)=${a.lower})"
+}
+priv fn mentions_match(scope:Scope,f:Option<SearchIdentity>)->sql.Query needs {sql.Db} {
+    let .Some(a)=f else {return sql"1=1"}
+    let ws=scope.workspace_id
+    let exact=sql"(term=${a.value} OR (${a.alias_id}<>'' AND term=${a.alias_id}))"
+    let typed=if a.exact_only && a.alias_handle=="" {sql"1=0"} else {sql"(term=${a.lower} OR (${a.alias_handle}<>'' AND term=${a.alias_handle}))"}
+    // Trailing slash applies to literal prose mentions, not permission
+    // inheritance. No actor-directory membership or hidden aliases exposed.
+    if a.under {
+        exact=sql"($exact OR substr(term,1,length(${a.value})+1)=${a.value}||'/' OR (${a.alias_id}<>'' AND substr(term,1,length(${a.alias_id})+1)=${a.alias_id}||'/'))"
+        if !a.exact_only || a.alias_handle!="" {typed=sql"($typed OR substr(term,1,length(${a.lower})+1)=${a.lower}||'/' OR (${a.alias_handle}<>'' AND substr(term,1,length(${a.alias_handle})+1)=${a.alias_handle}||'/'))"}
+    }
+    sql"hit.message_id IN (SELECT message_id FROM search_mentions WHERE workspace_id=$ws AND ((exact=${db_bool(true)} AND $exact) OR (exact=${db_bool(false)} AND $typed)))"
+}
+priv fn labels_match(scope:Scope,wants:Vec<LabelMatch>)->sql.Query {
+    let ws=scope.workspace_id
+    let all=sql"1=1"
+    for want in wants.view_of() {
+        let ids=if want.values.len()==0u64 {sql"SELECT message_id FROM labels WHERE workspace_id=$ws AND key=${want.key}"} else {sql"SELECT message_id FROM labels WHERE workspace_id=$ws AND key=${want.key} AND value IN ${sql.list(want.values)}"}
+        all=sql"($all AND (hit.message_id IN ($ids) OR hit.root_id IN ($ids)))"
+    }
+    all
+}
+// First filter actual messages by every selector and current authorization,
+// then choose exactly one newest matching message per thread, then LIMIT.
+priv fn matching_from(scope:Scope,who:Viewer,f:SearchCriteria)->sql.Query needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let allowed=viewer_channels(scope,who)?
+    let text=if f.text_lower is .Some(t) {literal_contains(t)} else {sql"1=1"}
+    let origin=if f.origin is .Some(o) {if o=="board" {sql"1=1"} else {sql"1=0"}} else {sql"1=1"}
+    let re=if f.re is .Some(r) {sql"(hit.message_id=$r OR hit.root_id=$r)"} else {sql"1=1"}
+    let path=if f.path is .Some(p) {if f.subtree {sql"(c.path=$p OR substr(c.path,1,length($p)+1)=$p||'/')"} else {sql"c.path=$p"}} else {sql"1=1"}
+    let author=author_matches(f.author)
+    let mentions=mentions_match(scope,f.mentions)
+    let labels=labels_match(scope,f.labels)
+    sql"FROM search_documents d JOIN messages hit ON hit.workspace_id=d.workspace_id AND hit.message_id=d.message_id AND hit.channel_id=d.channel_id JOIN channels c ON c.workspace_id=hit.workspace_id AND c.channel_id=hit.channel_id WHERE d.workspace_id=$ws AND hit.deleted=${db_bool(false)} AND d.channel_id IN ($allowed) AND $path AND $text AND $author AND $mentions AND $origin AND $re AND $labels"
+}
+priv fn matching_page(scope:Scope,who:Viewer,f:SearchCriteria,before:TimelineKey,limit:i64)->sql.Query needs {sql.Db} fails {sql.Error} {
+    let source=matching_from(scope,who,f)?
+    sql"WITH ranked AS (SELECT COALESCE(hit.root_id,hit.message_id) AS root_id,hit.message_id,hit.channel_id,hit.created_ms AS matched_ms,ROW_NUMBER() OVER(PARTITION BY COALESCE(hit.root_id,hit.message_id) ORDER BY hit.created_ms DESC,hit.message_id DESC) AS position $source), page AS (SELECT root_id,message_id,channel_id,matched_ms FROM ranked WHERE position=1 AND (matched_ms<${before.ms} OR (matched_ms=${before.ms} AND message_id<${before.id})) ORDER BY matched_ms DESC,message_id DESC LIMIT $limit)"
+}
+pub fn search_matches(scope:Scope,who:Viewer,f:SearchCriteria,before:TimelineKey,limit:i64)->Vec<SearchMatch> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let page=matching_page(scope,who,f,before,limit)?
+    select<SearchMatch>(scope,sql"$page SELECT root_id,message_id,channel_id,matched_ms FROM page ORDER BY matched_ms DESC,message_id DESC")?
+}
+pub fn search_thread_summaries(scope:Scope,who:Viewer,f:SearchCriteria,before:TimelineKey,limit:i64)->Vec<SearchThreadRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let page=matching_page(scope,who,f,before,limit)?
+    // Only selected page threads contribute visible activity; rank and
+    // count their real messages independently of the matched ordering key.
+    select<SearchThreadRow>(scope,sql"$page, activity AS (SELECT p.root_id,p.message_id AS matched_id,p.matched_ms,m.message_id AS last_id,m.created_ms AS last_ms,ROW_NUMBER() OVER(PARTITION BY p.root_id ORDER BY m.created_ms DESC,m.message_id DESC) AS position,COUNT(*) OVER(PARTITION BY p.root_id)-1 AS replies FROM page p JOIN messages m ON m.workspace_id=$ws AND m.channel_id=p.channel_id AND (m.message_id=p.root_id OR m.root_id=p.root_id) WHERE m.root_id IS NULL OR m.deleted=${db_bool(false)}) SELECT root_id,replies,last_id,last_ms,matched_id,matched_ms FROM activity WHERE position=1 ORDER BY matched_ms DESC,matched_id DESC")?
+}
+
+@derive(sql.Row)
+pub struct ActiveSearchRow {
+    pub root_id:str,
+    pub channel_id:str,
+    pub replies:i64,
+    pub last_id:str,
+    pub last_ms:i64,
+    pub matched_id:str,
+    pub matched_ms:i64,
+    pub activity_seq:i64,
+}
+@derive(sql.Row)
+priv struct CreationSeq {seq:i64}
+// Caller has already authorized the exact anchor message in this snapshot.
+// The retained canonical creation event is a stable position even when
+// unrelated messages have the same timestamp and random opaque IDs.
+pub fn message_creation_seq(scope:Scope,id:str,channel:str)->Option<i64> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    if one<CreationSeq>(scope,sql"SELECT seq FROM events WHERE workspace_id=$ws AND kind='message.created' AND subject_type='message' AND subject_id=$id AND channel_id=$channel LIMIT 2")? is .Some(row) {.Some(row.seq)} else {.None}
+}
+// Forward searches are by *current latest activity* after a real
+// retained-event position, not by when the matching text was created.
+// A prior reply may have the text; a later unrelated reply makes the
+// thread active. All selectors still hold on a single authorized hit.
+// No result LIMIT before joining the filtered matching threads with the
+// newest surviving creation event in each thread.
+pub fn active_search_summaries(scope:Scope,who:Viewer,f:SearchCriteria,after:i64,through:i64,limit:i64)->Vec<ActiveSearchRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let source=matching_from(scope,who,f)?
+    let take=limit+1i64
+    select<ActiveSearchRow>(scope,sql"WITH ranked AS (SELECT COALESCE(hit.root_id,hit.message_id) AS root_id,hit.message_id AS matched_id,hit.channel_id,hit.created_ms AS matched_ms,ROW_NUMBER() OVER(PARTITION BY COALESCE(hit.root_id,hit.message_id) ORDER BY hit.created_ms DESC,hit.message_id DESC) AS position $source), active AS (SELECT COALESCE(m.root_id,m.message_id) AS root_id,m.channel_id,MAX(e.seq) AS activity_seq FROM events e JOIN messages m ON m.workspace_id=e.workspace_id AND m.message_id=e.subject_id AND m.channel_id=e.channel_id WHERE e.workspace_id=$ws AND e.kind='message.created' AND e.subject_type='message' AND e.seq>$after AND e.seq<=$through AND (m.root_id IS NULL OR m.deleted=${db_bool(false)}) GROUP BY COALESCE(m.root_id,m.message_id),m.channel_id), page AS (SELECT r.root_id,r.matched_id,r.channel_id,r.matched_ms,a.activity_seq FROM active a JOIN ranked r ON r.root_id=a.root_id AND r.channel_id=a.channel_id AND r.position=1 ORDER BY a.activity_seq ASC,r.root_id ASC LIMIT $take), activity AS (SELECT p.root_id,p.channel_id,p.matched_id,p.matched_ms,p.activity_seq,m.message_id AS last_id,m.created_ms AS last_ms,ROW_NUMBER() OVER(PARTITION BY p.root_id ORDER BY m.created_ms DESC,m.message_id DESC) AS position,COUNT(*) OVER(PARTITION BY p.root_id)-1 AS replies FROM page p JOIN messages m ON m.workspace_id=$ws AND m.channel_id=p.channel_id AND (m.message_id=p.root_id OR m.root_id=p.root_id) WHERE m.root_id IS NULL OR m.deleted=${db_bool(false)}) SELECT root_id,channel_id,replies,last_id,last_ms,matched_id,matched_ms,activity_seq FROM activity WHERE position=1 ORDER BY activity_seq ASC,root_id ASC")?
+}

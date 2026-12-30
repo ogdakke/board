@@ -7,6 +7,7 @@ same CI run/artifact provenance. No credentials in outputs or persisted map.
 from __future__ import annotations
 import argparse,contextlib,hashlib,importlib.util,json,os,pathlib,re,secrets,select,shlex,shutil,signal,sqlite3,subprocess,sys,tarfile,tempfile,time,uuid
 from types import SimpleNamespace
+from capture_projection import read_literal_projection
 sys.dont_write_bytecode=True
 P=pathlib.Path
 TRACE_CONTRACTS={'C2':'src/contracts/domain/v1.md','C3':'src/contracts/auth/v1.md','C4':'src/contracts/db/CONTRACT.md','C6':'src/contracts/mcp/v1.md','C8':'src/contracts/events/v1.md'}
@@ -100,8 +101,7 @@ def observer(dbfile,mark,message_v2=False,pg_reader=None):
    projected.append({'seq':seq,'id':sym('event',eventid),'kind':kind,'actor':sym('actor',aid),'occurredMs':ms,'subjectType':subject_type,'subject':sym('message' if subject_type in ('message','task') else 'subject',subject),'data':safe,'payloadSymbol':sym('payload',hashlib.sha256(payload.encode()).hexdigest())})
   receipts=db.execute('SELECT actor_id,operation,idempotency_key,request_digest,result_ref FROM idempotency WHERE workspace_id=? ORDER BY operation,idempotency_key',(ws,)).fetchall()
   receipts=[{'actor':sym('actor',aid),'operation':op,'key':sym('key',key),'digestSymbol':sym('digest',dg),'result':sym('message',ref)} for aid,op,key,dg,ref in receipts]
-  search=db.execute('SELECT message_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id',(ws,)).fetchall()
-  search=[{'message':sym('message',mid),'termSymbol':sym('search',hashlib.sha256(terms.encode()).hexdigest()),'updatedMs':ms} for mid,terms,ms in search]
+  search=read_literal_projection(db.execute,ws,sym,'postgres' if pg_reader else 'sqlite')
   tasks=[]
   for mid,state,epoch,actor,digest,until,result in db.execute('SELECT root_message_id,state,epoch,claim_actor_id,claim_token_digest,claim_until_ms,result FROM tasks WHERE workspace_id=? ORDER BY root_message_id',(ws,)):
    tokens={hashlib.sha256(k.encode()).hexdigest():v for k,v in maps.get('token',{}).items()}
@@ -130,11 +130,6 @@ def observer(dbfile,mark,message_v2=False,pg_reader=None):
    for rr,(aid,op,key,dg) in zip(receipts,receipt_hashes,strict=True):
     assert rr['actor']==sym('actor',aid) and rr['operation']==op and rr['key']==sym('key',key)
     assert re.fullmatch('[0-9a-f]{64}',dg);rr['syntheticRequestSha256']=dg
-   search_rows=db.execute('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id',(ws,)).fetchall()
-   for sr,(mid,cid,terms,ms) in zip(search,search_rows,strict=True):
-    assert sr['message']==sym('message',mid) and sr['updatedMs']==ms
-    assert len(terms)<=4096 and re.fullmatch(r'(?:t[0-9a-f]+(?: t[0-9a-f]+)*)?',terms)
-    sr['channel']=sym('channel',cid);sr['syntheticLiteralTerms']=terms
   migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
  return {'scope':('privileged independent read-only repeatable-read PostgreSQL transaction, not public event delivery' if pg_reader else 'privileged independent query-only SQLite transaction, not public event delivery'),'head':h[0],'floor':h[1],'lastWall':h[2],'authEpoch':h[3],'owner':{'principal':1,'actor':11,'role':'owner','active':True},'messages':messages,'tasks':tasks,'eventLog':projected,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'channels':channels} if message_v2 else {}),**({'pgReadback':provenance} if pg_reader else {})}
 

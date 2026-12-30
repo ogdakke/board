@@ -362,12 +362,13 @@ fn object_required(op: str) -> bool {
 struct Rule { scope: str, min_role: u8, delegates: bool }
 fn rule(op: str) -> Option<Rule> {
     match op {
-        "workspace.list" | "workspace.read" | "channel.list" | "channel.read" |
+        "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "channel.read" |
         "message.read" | "thread.read" | "search" | "attachment.read" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:true }),
         "inbox.follow_read" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
         "actor.discover" => .Some(Rule { scope:"actor:read",min_role:1u8,delegates:true }),
         // Browser autocomplete retains its existing scope.
         "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
+        "schema.create" => .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:true }),
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
         "workspace.update" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
             .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
@@ -443,6 +444,7 @@ fn delegation_scope_role(scope: str) -> u8 {
     match scope {
         "board:read" | "actor:read" | "task:read" | "inbox:read" | "inbox:write" | "events:read" | "skills:read" => 1u8,
         "message:write" | "interaction:write" | "task:work" | "task:manage" | "attachment:write" => 2u8,
+        "workspace:manage" => 3u8,
         _ => 0u8,
     }
 }
@@ -532,7 +534,23 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
     } else if t.current_grant.is_some() { return false }
     true
 }
+// A schema belongs to the whole workspace, not a particular channel. A
+// narrowed grant cannot register one even if it has manage on that channel.
+// This helper never grants any other workspace management operation.
+pub fn schema_manage_allowed(ctx:AuthContext)->bool {
+    if revalidate(ctx).is_some() {return false}
+    let .Some(p)=ctx.principal else {return false}
+    if p.kind==.Service||effective_role(ctx,p,ctx.board_access.workspace_id)<3u8||!scope_permitted(ctx,p,"workspace:manage") {return false}
+    if (board_at_pattern(ctx.board_access,"*") & CAN_MANAGE)==0i64 {return false}
+    if p.kind==.Human {return true}
+    let .Some(g)=ctx.grant else {return false}
+    if g.workspace_id!=ctx.board_access.workspace_id {return false}
+    let root:Vec<CanLine>=[]
+    for r in g.can {if r.pattern=="*"&&r.anchor_id.is_none() {root.push(r.clone())}}
+    (can_resolve(root,"*","",CAN_ALL) & CAN_MANAGE)!=0i64
+}
 fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> Option<AuthError> {
+    if op=="schema.create" && !schema_manage_allowed(ctx) {return .Some(.Forbidden)}
     if exact_self(op) && !has_opt(t.owner_actor_id,p.actor_id) { return .Some(.Forbidden) }
     if op == "workspace.create" && !ctx.allow_workspace_create { return .Some(.Forbidden) }
     if op == "session.revoke_self" {

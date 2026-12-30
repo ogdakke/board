@@ -1,0 +1,75 @@
+namespace board.api.board
+
+priv struct Standing {
+    admitted:bool,kind:str,key:str,role:str,acl_actor:str,
+}
+priv fn no_standing()->Standing {
+    Standing{admitted:false,kind:"",key:"",role:"",acl_actor:""}
+}
+priv fn user_standing(s:board.db.sqlite.Scope,uid:str)->Standing needs {sql.Db} fails {sql.Error} {
+    let .Some(m)=board.db.sqlite.membership(s,uid)? else {return no_standing()}
+    let .Some(a)=board.db.sqlite.delegated_human_actor(s,uid)? else {return no_standing()}
+    if !m.active||!a.active||!board.db.sqlite.auth_user_active(s,uid)? {return no_standing()}
+    Standing{admitted:true,kind:"user",key:uid.clone(),role:m.role.clone(),acl_actor:a.actor_id.clone()}
+}
+priv fn app_standing(s:board.db.sqlite.Scope,client:str)->Standing needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+    let .Some(actor)=board.db.sqlite.board_app_key(s,client)? else {return no_standing()}
+    // A named app is the verified installation/binding's standing, not one
+    // particular bearer. Consent and individual issued scopes still narrow
+    // it at operation time. Expired/revoked installations cannot admit.
+    let .Some(a)=board.db.sqlite.auth_actor(s,actor)? else {return no_standing()}
+    if !a.active {return no_standing()}
+    for row in board.db.sqlite.active_task_grants(s,actor)? {
+        let snap=try {board.auth.agents.current_grant(s,row.grant_id)?} catch {
+            board.auth.agents.Error.InvalidInput|board.auth.agents.Error.InvalidCredential|board.auth.agents.Error.AuthRequired|board.auth.agents.Error.ExpiredCredential|board.auth.agents.Error.RevokedCredential|board.auth.agents.Error.NotFound|board.auth.agents.Error.Forbidden|board.auth.agents.Error.AuthUnavailable|board.auth.agents.Error.Conflict=>continue,
+            _=>?,
+        }
+        if snap.actor_id!=actor {continue}
+        if snap.on_behalf_of_user_id is .Some(uid) {
+            let us=user_standing(s,uid)?
+            if us.admitted {return Standing{admitted:true,kind:"app",key:actor.clone(),role:us.role.clone(),acl_actor:us.acl_actor.clone()}}
+        } else {
+            let .Some(service)=board.db.sqlite.service_identity(s,actor)? else {continue}
+            if service.active {return Standing{admitted:true,kind:"app",key:actor.clone(),role:service.role.clone(),acl_actor:actor.clone()}}
+        }
+    }
+    no_standing()
+}
+priv fn standing_mask(role:str)->i64 {
+    match role {
+        "owner"|"admin"=>63i64,
+        "member"=>31i64,
+        "viewer"=>1i64,
+        _=>0i64,
+    }
+}
+priv fn explain_board_grant(p:board.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    let pairs=query(req,["channel","user","app"],["project","environment","github","workflow","branch","event","oidc","claim","audience"])?
+    let path=q(pairs,"channel")??fail Error.InvalidRequest
+    let user=q(pairs,"user");let app=q(pairs,"app")
+    if !board.workspaces.valid_path(path)||(user.is_some()&&app.is_some()) {fail Error.InvalidRequest}
+    if user is .Some(id) {if id==""||id.len()>200u64 {fail Error.InvalidRequest}}
+    if app is .Some(id) {if id==""||id.len()>2048u64 {fail Error.InvalidRequest}}
+    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->http.Response {
+        let ctx=board.workspaces.browser_context(s,p,rid)?
+        let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
+        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+        let lists=m.role=="owner"||(m.role=="admin"&&(board.auth.policy.board_at_pattern(ctx.board_access,"*")&board.auth.policy.CAN_MANAGE)!=0i64)
+        if (user.is_some()||app.is_some())&&!lists {fail board.workspaces.Error.Forbidden}
+        let stand=if user is .Some(uid) {user_standing(s,uid)?} else if app is .Some(client) {app_standing(s,client)?} else {user_standing(s,p.user_id)?}
+        let hidden=false
+        if board.db.sqlite.channel_path(s,path)? is .Some(ch) {
+            if ch.visibility!="workspace" {if !stand.admitted||!board.db.sqlite.channel_access(s,ch.channel_id,stand.acl_actor)? {hidden=true}}
+        }
+        let decided=board.auth.governance.explain(s,stand.kind,stand.key,stand.admitted&&!hidden,path)?
+        let cap=standing_mask(stand.role)
+        let w=std.json.Writer.new();w.begin_object();w.field_str("channel",path);w.field("pattern",decided.pattern);w.field("over",decided.over);w.field("level",decided.level)
+        w.key("grants");w.begin_array()
+        // The provenance names fellow principals. Never return it to a
+        // caller who cannot list grants, even for their own explanation.
+        if lists {for g in board.db.sqlite.list_board_grants(s)? {if contains(decided.grant_ids,g.grant_id) {grant_view(mut w,s,g)?}}}
+        w.end_array();w.field_bool("capped",(decided.mask&cap)!=decided.mask)
+        w.field("can",board.auth.policy.can_verbs(decided.mask&cap));w.end_object()
+        reply(200u16,w.finish())
+    })?
+}

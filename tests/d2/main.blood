@@ -25,9 +25,13 @@ priv fn add_person(scope:board.db.postgres.Scope,ws:str,which:str) needs {sql.Db
 priv fn append(scope:board.db.postgres.Scope,id:str,kind:str,subject:str,actor:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
     let _=board.db.postgres.append_event(scope,board.db.postgres.EventInput {event_id:id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"fixture"})?
 }
-priv fn message(scope:board.db.postgres.Scope,ws:str,id:str,channel:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
-    board.db.postgres.insert_message(scope,board.db.postgres.NewMessage {message_id:id.clone(),channel_id:channel.clone(),thread_id:"thread-${id}",root_id:.None,reply_to_id:.None,actor_id:"${ws}-a",credential_id:"${ws}-ca",grant_id:.None,on_behalf_of_user_id:.None,text:"original"})?
-    board.db.postgres.put_search(scope,id,"t666f6f")?
+priv fn message(scope:board.db.postgres.Scope,ws:str,id:str,channel:str,legacy:bool=false) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+    board.db.postgres.insert_message(scope,board.db.postgres.NewMessage {message_id:id.clone(),channel_id:channel.clone(),thread_id:"thread-${id}",root_id:.None,reply_to_id:.None,actor_id:"${ws}-a",credential_id:"${ws}-ca",grant_id:.None,on_behalf_of_user_id:.None,text:if id=="private-doc" {"prefixFOOsuffix Crème @[old-profile/child] @UnknownTyped"} else {"prefixFOOsuffix"}})?
+    if legacy {
+        let now=board.db.postgres.clock_ms(scope)
+        let (statement,args)=(sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,terms,updated_ms) VALUES($ws,$channel,$id,'t6f6c64',$now)").build(.Postgres)?
+        let _=sql.Db.run(sql.TxScope.In(board.db.postgres.scope_transaction_id(scope)),.Exec,statement,args.view_of(),0u64)?
+    } else {board.db.postgres.put_search(scope,id)?}
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
@@ -35,23 +39,35 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
-    for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration(),board.db.postgres.board_grants_migration()] { for s in batch {
+    for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration(),board.db.postgres.board_grants_migration(),board.db.postgres.schema_registry_migration()] { for s in batch {
         let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
     } }
     sql.Db.commit(id)?
     closed=true
 }
+priv fn upgrade_search() needs {sql.Db} fails {sql.Error} {
+    if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+    defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+    let id=sql.Db.begin(.Immediate)?
+    let committed=false
+    defer {if !committed {let _=(try sql.Db.rollback(id)).ok()}}
+    for ddl in board.db.searchnorm.migration(true) {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
+    board.db.searchnorm.backfill(id)?
+    sql.Db.commit(id)?
+    committed=true
+}
+
 priv fn seed(ws:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
     board.db.postgres.create_workspace(ws,ws,"Fixture",maintenance(),|scope:board.db.postgres.Scope| -> () {
         add_person(scope,ws,"a")?
         add_person(scope,ws,"b")?
         board.db.postgres.insert_channel(scope,"public","public","workspace")?
         board.db.postgres.insert_channel(scope,"hidden","hidden","restricted")?
-        message(scope,ws,"task","public")?
+        message(scope,ws,"task","public",true)?
         board.db.postgres.insert_task(scope,"task","${ws}-ua","${ws}-a","ready",.None)?
-        message(scope,ws,"dependent","public")?
+        message(scope,ws,"dependent","public",true)?
         board.db.postgres.insert_task(scope,"dependent","${ws}-ua","${ws}-a","ready",.None)?
-        message(scope,ws,"private-doc","hidden")?
+        message(scope,ws,"private-doc","hidden",true)?
         append(scope,"${ws}-created","task.created","task","${ws}-a")?
     })?
 }
@@ -90,6 +106,7 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
         "identity"=>sql.scalar<str>("SHOW data_directory",[])?,
         "schema"=>{schema()?;"OK"},
         "seed"=>{seed(ws)?;"OK"},
+        "upgrade-search"=>{upgrade_search()?;"OK"},
         "inspect"=>inspect(ws)?,
         "claim"=>{
             let won=board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> bool {
@@ -116,6 +133,7 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
             board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> () {
                 let .Some(m)=board.db.postgres.message(s,"task")? else {fail sql.Error.NotFound}
                 if !board.db.postgres.update_message(s,"task",m.revision,text)? {fail board.db.postgres.Error.Conflict}
+                board.db.postgres.put_search(s,"task")?
                 append(s,"${ws}-${text}","message.updated","task",actor)?
                 if i.action=="hold" {
                     std.sys.Stdio.eprintln("HELD")
@@ -137,7 +155,7 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
         },
         "search"=>{
             board.db.postgres.read(ws,|s:board.db.postgres.Scope| -> str {
-                let hit=board.db.postgres.search_human(s,"${ws}-u${who}",actor,"t666f6f",board.db.postgres.TimelineKey {ms:9223372036854775807i64,id:""},100i64)?
+                let hit=board.db.postgres.search_human(s,"${ws}-u${who}",actor,"foo",board.db.postgres.TimelineKey {ms:9223372036854775807i64,id:""},100i64)?
                 let names:Vec<str>=[]
                 for h in hit.view_of(){names.push(h.message_id.clone())}
                 std.json.encode(names)

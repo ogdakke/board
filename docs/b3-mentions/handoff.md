@@ -63,11 +63,13 @@ B2 creator/edit author is A2/A3 verified. In D1 writer:
   consume A3 mention.write on actual persisted message. Remove stale
   relations on edit; insert only newly mentioned actors. Recipient's visibility
   rechecked in same transaction; never send notifications to self.
-- newly mentioned recipients follow the actual thread (un-exclude if left);
-  create/update their thread inbox item (recipient+root key) with mention
-  reason, preserve existing reasons/earliest unread, increment unread_count,
-  clear snooze, CAS version. Removing textual mention removes relation;
-  historical already-delivered notification remains historical, not retracted.
+- On a **new post**, mentioned recipients follow the actual thread
+  (un-exclude if left); create/update their thread inbox item (recipient+root
+  key) with mention reason, preserve existing reasons/earliest unread,
+  increment unread_count, clear snooze, CAS version. Editing prose (including
+  removing or re-adding a mention) changes only the current relation, not
+  passive news/follows. Historical already-delivered notification remains
+  historical, not retracted or duplicated.
 - E1 emits message.created/updated as usual, then one recipient-only
   inbox.changed event for each newly changed inbox. Same D1 transaction,
   event version from actual persisted recipient item, sender from verified

@@ -331,7 +331,7 @@ class H1(unittest.TestCase):
         self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{"status":"done"})
         self.assertEqual([m["id"] for m in self.req(posts+"?channel=general&label=status")["messages"]],[a])
         self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status%3Ddone"))["threads"]],[a])
-        self.error(self.route("/threads?channel=general&label=status&text=a"),501,"unsupported_feature")
+        self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status&text=a"))["threads"]],[a])
         self.assertEqual(self.req(label,{"unset":["status"]}),{"ok":True});self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{})
         body={"channel":"general","id":"plan","tasks":[{"text":"last","needs":[{"key":"one"},b]},{"key":"one","text":"first","labels":{"area":"ci"}}]}
         self.error(tasks+"/batch",404,"not_found",body)
@@ -371,8 +371,9 @@ class H1(unittest.TestCase):
         search=self.req(self.route("/threads?channel=abc&text=needle"))
         self.assertEqual([row["message"]["id"] for row in search["threads"]],[visible["id"]])
         self.assertIsNone(search["older"])
-        self.assertEqual(self.req(self.route("/threads?channel=def&text=needle")),{"threads":[],"older":None})
-        self.error(self.route("/threads"),501,"unsupported_feature")
+        empty=self.req(self.route("/threads?channel=def&text=needle"))
+        self.assertEqual((empty["threads"],empty["older"]),([],None));self.assertTrue(empty["cursor"])
+        self.assertEqual([row["message"]["id"] for row in self.req(self.route("/threads"))["threads"]],[visible["id"]])
         # Absent and real foreign workspaces are indistinguishable, including
         # where D1 cannot sample a workspace clock for the absent workspace.
         self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")

@@ -33,6 +33,7 @@ priv struct Input {
     after:Option<str>,
     limit:Option<i64>,
     agent:Option<str>,
+    needs_ids:Option<Vec<str>>,
     owner:Option<str>,
     grant:Option<str>,
     scopes:Option<Vec<str>>,
@@ -42,6 +43,9 @@ priv struct Input {
     access:Option<str>,
     operation:Option<str>,
     task_id:Option<str>,
+    task_needs_filter:Option<str>,
+    task_labels_filter:Option<Vec<str>>,
+    task_latest:Option<bool>,
     credential_id:Option<str>,
     channel:Option<str>,
     transport:Option<str>,
@@ -219,6 +223,19 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             }
             o
         },
+        "fixture_owner_list"=>{
+            let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            for text in input.task_labels_filter??[] {
+                let label=try {board.messages.label_filter(text)?} catch {_=>return error_output("LABEL_FILTER")}
+                labels.push(label)
+            }
+            let filter=board.tasks.Filter{channel:input.path.clone(),state:"open",owner:input.owner.clone(),by:input.agent.clone(),assigned:.None,needs:input.task_needs_filter.clone(),labels,latest:input.task_latest??false}
+            let page=try {board.tasks.list(h,board.auth.trust.new_token()?,need(input.workspace)?,filter,.None,input.limit??50i64)?} catch {_=>return error_output("OWNER_LIST")}
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(page))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
         "fixture_owner_queue"=>{
             let h=board.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let claim=try {board.tasks.claim_ready(h,board.auth.trust.new_token()?,need(input.workspace)?,input.path,30000i64,.None)?} catch {
@@ -252,7 +269,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let ws=need(input.workspace)?
             let path=need(input.path)?
             let actor=input.agent.clone()
-            let t=try {board.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
+            let t=try {board.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},input.needs_ids??[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
             let o=empty();o.message_id=.Some(t.task.id.clone());o
         },
         "mcp_auth"=>{

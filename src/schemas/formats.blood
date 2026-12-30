@@ -1,0 +1,94 @@
+namespace board.schemas
+// Finite lexical scans for the pinned upstream ajv-formats 2.1.1 full-mode
+// behavior. Syntax only: a URI is never contacted, no client regular expressions.
+priv fn alpha(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}
+priv fn digit(c:u8)->bool {c>=48u8&&c<=57u8}
+priv fn alnum(c:u8)->bool {alpha(c)||digit(c)}
+priv fn hex(c:u8)->bool {digit(c)||(c>=65u8&&c<=70u8)||(c>=97u8&&c<=102u8)}
+priv fn in_bytes(set:[u8],c:u8)->bool {for b in set {if b==c {return true}};false}
+priv fn decimal(b:[u8])->Option<i64> {
+    if b.len()==0u64||b.len()>9u64 {return .None};let n=0i64;for c in b {if !digit(c) {return .None};n=n*10i64+(c-48u8).to_i64()};.Some(n)
+}
+priv fn digits(b:[u8])->bool {for c in b {if !digit(c) {return false}};true}
+priv fn slice(b:[u8])->str {std.text.from_utf8_slice(b)??""}
+priv fn is_date(s:str)->bool {
+    let b:[u8]=s;if b.len()!=10u64||b[4u64]!=45u8||b[7u64]!=45u8 {return false}
+    let y=decimal(b[0u64..4u64])?? -1i64;let m=decimal(b[5u64..7u64])??0i64;let d=decimal(b[8u64..10u64])??0i64
+    if y<0i64||m<1i64||m>12i64||d<1i64 {return false};let leap=y%4i64==0i64&&(y%100i64!=0i64||y%400i64==0i64)
+    let max=match m {2i64=>if leap {29i64} else {28i64},4i64|6i64|9i64|11i64=>30i64,_=>31i64};d<=max
+}
+priv fn is_time(s:str)->bool {
+    let b:[u8]=s;if b.len()<8u64||b[2u64]!=58u8||b[5u64]!=58u8 {return false}
+    let h=decimal(b[0u64..2u64])??99i64;let m=decimal(b[3u64..5u64])??99i64;let sec=decimal(b[6u64..8u64])??99i64
+    if !(h<=23i64&&m<=59i64&&sec<=59i64)&&!(h==23i64&&m==59i64&&sec==60i64) {return false}
+    let i=8u64;if i<b.len()&&b[i]==46u8 {i+=1u64;let start=i;while i<b.len()&&digit(b[i]) {i+=1u64};if start==i {return false}}
+    if i==b.len() {return true};if b[i]==90u8||b[i]==122u8 {return i+1u64==b.len()};if b[i]!=43u8&&b[i]!=45u8 {return false};i+=1u64
+    // Upstream accepts any two digits in the offset and optional minutes.
+    if b.len()-i==2u64||b.len()-i==4u64 {return digits(b[i..b.len()])};b.len()-i==5u64&&b[i+2u64]==58u8&&digits(b[i..i+2u64])&&digits(b[i+3u64..b.len()])
+}
+// JavaScript's whitespace character set used by date-time and fence grammar.
+priv fn ws_width(b:[u8])->u64 {
+    if b.len()==0u64 {return 0u64};let c=b[0u64]
+    if c==32u8||(c>=9u8&&c<=13u8) {return 1u64};if c==194u8&&b.len()>=2u64&&b[1u64]==160u8 {return 2u64}
+    if b.len()>=3u64 {let d=b[1u64];let e=b[2u64];if (c==225u8&&d==154u8&&e==128u8)||(c==226u8&&d==128u8&&((e>=128u8&&e<=138u8)||e==168u8||e==169u8||e==175u8))||(c==226u8&&d==129u8&&e==159u8)||(c==227u8&&d==128u8&&e==128u8)||(c==239u8&&d==187u8&&e==191u8) {return 3u64}};0u64
+}
+priv fn is_datetime(s:str)->bool {let b:[u8]=s;if b.len()<19u64||!is_date(slice(b[0u64..10u64])) {return false};let sep=if b[10u64]==84u8||b[10u64]==116u8 {1u64} else {ws_width(b[10u64..b.len()])};sep!=0u64&&is_time(slice(b[10u64+sep..b.len()]))}
+priv fn label_ok(s:str,limit:u64)->bool {let b:[u8]=s;if b.len()==0u64||b.len()>limit||!alnum(b[0u64])||!alnum(b[b.len()-1u64]) {return false};for c in b {if !alnum(c)&&c!=45u8 {return false}};true}
+priv fn is_hostname(s:str)->bool {let trimmed=std.text.strip_suffix(s,".")??s;if trimmed.len()>253u64||trimmed.len()==0u64 {return false};for label in trimmed.split(".") {if !label_ok(label,63u64) {return false}};true}
+priv fn is_email(s:str)->bool {
+    let parts=s.split("@");if parts.len()!=2u64 {return false};let symbols:[u8]="!#$$%&'*+/=?^_`{|}~-"
+    for piece in parts[0u64].split(".") {let raw:[u8]=piece;if raw.len()==0u64 {return false};for c in raw {if !alnum(c)&&!in_bytes(symbols,c) {return false}}}
+    let labels=parts[1u64].split(".");if labels.len()<2u64 {return false};for label in labels {if !label_ok(label,40000u64) {return false}};true
+}
+priv fn is_ipv4(s:str,leading:bool)->bool {
+    let parts=s.split(".");if parts.len()!=4u64 {return false}
+    for p in parts {let b:[u8]=p;if b.len()==0u64||b.len()>3u64 {return false};if !leading&&b.len()>1u64&&b[0u64]==48u8 {return false};let n=decimal(b)??256i64;if n>255i64 {return false}};true
+}
+priv fn hextets(s:str,tail:bool)->Option<u64> {
+    if s=="" {return .Some(0u64)};let groups=s.split(":");let count=0u64
+    for i in 0u64..groups.len() {let raw:[u8]=groups[i];if std.text.contains(groups[i],".") {if !tail||i+1u64!=groups.len()||!is_ipv4(groups[i],false) {return .None};count+=2u64} else {if raw.len()==0u64||raw.len()>4u64 {return .None};for b in raw {if !hex(b) {return .None}};count+=1u64};if count>8u64 {return .None}};.Some(count)
+}
+priv fn is_ipv6(s:str)->bool {if s=="" {return false};let split=s.split("::");if split.len()==1u64 {return hextets(s,true)==.Some(8u64)};if split.len()!=2u64 {return false};let l=hextets(split[0u64],false)??9u64;let r=hextets(split[1u64],true)??9u64;l+r<8u64}
+priv fn is_uuid(s:str)->bool {
+    let raw:[u8]=s;let start=0u64;if raw.len()==45u64 {if !slice(raw[0u64..9u64]).eq_ignore_ascii_case("urn:uuid:") {return false};start=9u64};if raw.len()-start!=36u64 {return false}
+    for i in 0u64..36u64 {let c=raw[start+i];if i==8u64||i==13u64||i==18u64||i==23u64 {if c!=45u8 {return false}} else if !hex(c) {return false}};true
+}
+priv fn uri_unreserved(c:u8)->bool {alnum(c)||in_bytes("-._~",c)}
+priv fn uri_subdelim(c:u8)->bool {in_bytes("!$$&'()*+,;=",c)}
+priv fn uri_chars(b:[u8],extra:[u8],percent:bool)->bool {
+    let i=0u64;while i<b.len() {let c=b[i];if percent&&c==37u8 {if i+2u64>=b.len()||!hex(b[i+1u64])||!hex(b[i+2u64]) {return false};i+=3u64} else {if !uri_unreserved(c)&&!uri_subdelim(c)&&!in_bytes(extra,c) {return false};i+=1u64}};true
+}
+priv fn ipvfuture(s:str)->bool {let b:[u8]=s;if b.len()<4u64||(b[0u64]!=86u8&&b[0u64]!=118u8) {return false};let i=1u64;while i<b.len()&&hex(b[i]) {i+=1u64};if i==1u64||i+1u64>=b.len()||b[i]!=46u8 {return false};uri_chars(b[i+1u64..b.len()],":",false)}
+priv fn authority(b:[u8])->bool {
+    let at:Option<u64>=.None;for i in 0u64..b.len() {if b[i]==64u8 {if at.is_some() {return false};at=.Some(i)}}
+    let host_at=0u64;if at is .Some(a) {if !uri_chars(b[0u64..a],":",true) {return false};host_at=a+1u64};let host=b[host_at..b.len()]
+    if host.len()>0u64&&host[0u64]==91u8 {
+        let end=1u64;while end<host.len()&&host[end]!=93u8 {end+=1u64};if end==host.len() {return false};let address=slice(host[1u64..end]);if !is_ipv6(address)&&!ipvfuture(address) {return false};if end+1u64==host.len() {return true};return host[end+1u64]==58u8&&digits(host[end+2u64..host.len()])
+    }
+    let colon=host.len();for i in 0u64..host.len() {if host[i]==58u8 {colon=i;break}};if !uri_chars(host[0u64..colon],"",true) {return false};colon==host.len()||digits(host[colon+1u64..host.len()])
+}
+// The pinned full-mode URI grammar also accepts a single-slash authority
+// (including bracketed IP literals), and a double-slash sequence parsed as
+// a path rather than as an invalid authority. Preserve those observable
+// reference behaviors without invoking a URL resolver.
+priv fn uri_hierarchy(h:[u8])->bool {
+    if h.len()==0u64 {return false}
+    if uri_chars(h,":@/",true) {return true}
+    if h[0u64]!=47u8 {return false}
+    for prefix in [1u64,2u64] {
+        if prefix>h.len()||(prefix==2u64&&h[1u64]!=47u8) {continue}
+        let at=prefix;while at<h.len()&&h[at]!=47u8 {at+=1u64}
+        if authority(h[prefix..at])&&uri_chars(h[at..h.len()],":@/",true) {return true}
+    };false
+}
+priv fn is_uri(s:str)->bool {
+    let b:[u8]=s;if b.len()==0u64||!alpha(b[0u64]) {return false};let i=1u64
+    while i<b.len()&&b[i]!=58u8 {if !alnum(b[i])&&!in_bytes("+.-",b[i]) {return false};i+=1u64};if i==b.len() {return false};i+=1u64
+    let path=i;while i<b.len()&&b[i]!=63u8&&b[i]!=35u8 {i+=1u64};if !uri_hierarchy(b[path..i]) {return false}
+    if i<b.len()&&b[i]==63u8 {i+=1u64;let q=i;while i<b.len()&&b[i]!=35u8 {i+=1u64};if !uri_chars(b[q..i],":@/?",true) {return false}}
+    if i<b.len()&&b[i]==35u8 {i+=1u64;return uri_chars(b[i..b.len()],":@/?",true)};i==b.len()
+}
+
+pub fn matches_format(kind:str,s:str)->bool {
+    match kind {"date"=>is_date(s),"time"=>is_time(s),"date-time"=>is_datetime(s),"email"=>is_email(s),"uri"=>is_uri(s),"uuid"=>is_uuid(s),"hostname"=>is_hostname(s),"ipv4"=>is_ipv4(s,true),"ipv6"=>is_ipv6(s),_=>false}
+}

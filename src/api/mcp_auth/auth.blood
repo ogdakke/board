@@ -168,11 +168,21 @@ priv fn describe_list(items:Vec<str>,sep:str)->str {
     for item in items {if output.len()>0u64 {output.push(sep)};output.push(item)}
     output
 }
+// Display/select actual requested verbs, not the implied all-mask from a
+// manage permission. Manage is an explicit wildcard-only choice and then
+// expands to all *requested* channel actions at the policy boundary.
+priv fn consent_verb_cap(scopes:Vec<str>)->i64 {
+    let normal:Vec<str>=[];let manage=0i64
+    for scope in scopes {if scope=="workspace:manage" {manage=board.auth.policy.CAN_MANAGE} else {normal.push(scope.clone())}}
+    board.auth.policy.can_from_scopes(normal) | manage
+}
 priv fn can_controls(key:str,label:str,cap:i64)->str {
     let html="<div data-can-row><label><input type=\"checkbox\" data-can-selected value=\"${escaped(key)}\" disabled> ${escaped(label)}</label><span>"
     for verb in board.auth.policy.can_verbs(cap) {
         let bit=board.auth.policy.can_verb(verb)
-        html.push("<label><input type=\"checkbox\" data-bit=\"${bit}\" checked> ${escaped(verb)}</label>")
+        let checked=if verb=="manage" {""} else {" checked"}
+        let caption=if verb=="manage" {"register shared schemas (includes all requested channel actions)"} else {verb.clone()}
+        html.push("<label><input type=\"checkbox\" data-bit=\"${bit}\"${checked}> ${escaped(caption)}</label>")
     }
     html.push("</span></div>");html
 }
@@ -253,7 +263,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
     let destination=callback_origin(query)?
     let body="<h1>Authorize an unverified app</h1><p>The app calls itself <strong>${escaped(review.client_name)}</strong>. Only continue if you started this connection and trust the callback at <strong>${escaped(destination)}</strong>.</p><p>Requested permissions:</p><ul>"
     for scope in review.requested_scopes {
-        let label=match scope {"board:read"=>"Read selected channels and their files","message:write"=>"Write messages in selected channels, and edit or delete its own","task:read"=>"Read tasks in selected channels","actor:read"=>"Discover channel participants","interaction:write"=>"React to messages, and notify people and agents with mentions","task:work"=>"Claim and finish tasks","task:manage"=>"Create tasks, and change, assign, cancel or reopen its own","attachment:write"=>"Upload files to selected channels","inbox:read"=>"Read this agent’s inbox","inbox:write"=>"Mark this agent’s notifications read","events:read"=>"Read authorized changes",_=>"Requested permission"}
+        let label=match scope {"board:read"=>"Read selected channels and their files","message:write"=>"Write messages in selected channels, and edit or delete its own","task:read"=>"Read tasks in selected channels","actor:read"=>"Discover channel participants","interaction:write"=>"React to messages, and notify people and agents with mentions","task:work"=>"Claim and finish tasks","task:manage"=>"Create tasks, and change, assign, cancel or reopen its own","attachment:write"=>"Upload files to selected channels","inbox:read"=>"Read this agent’s inbox","inbox:write"=>"Mark this agent’s notifications read","events:read"=>"Read authorized changes","workspace:manage"=>"Register immutable shared schemas, only when approved for all channels (*)",_=>"Requested permission"}
         body.push("<li><strong>${escaped(scope)}</strong> — ${label}</li>")
     }
     body.push("</ul>")
@@ -263,7 +273,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
             let choice=review.choices[i]
             let descriptions:Vec<str>=[]
             for line in choice.can {
-                let verbs=board.auth.policy.can_verbs(line.permissions & board.auth.policy.can_from_scopes(review.requested_scopes))
+                let verbs=board.auth.policy.can_verbs(line.permissions & consent_verb_cap(review.requested_scopes))
                 let rights=if verbs.len()>0u64 {describe_list(verbs,", ")} else {"none"}
                 descriptions.push("${line.pattern}: ${rights}")
             }
@@ -283,7 +293,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
                     let current_scopes=escaped(describe_list(old.scopes,", "))
                     body.push("<p>Current access in <strong>${escaped(old.workspace_name)}</strong> (${current_scopes}):</p><ul>")
                     for line in old.can {
-                        let verbs=board.auth.policy.can_verbs(line.permissions & board.auth.policy.can_from_scopes(old.scopes))
+                        let verbs=board.auth.policy.can_verbs(line.permissions & consent_verb_cap(old.scopes))
                         let rights=if verbs.len()>0u64 {describe_list(verbs,", ")} else {"none"}
                         body.push("<li>${escaped(line.pattern)}: ${escaped(rights)}</li>")
                     }
@@ -296,12 +306,12 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
         body.push("</select></label>")
         for i in 0u64..review.enrollments.len() {
             let e=review.enrollments[i];body.push("<fieldset data-workspace=\"${i}\" hidden><legend>Channels in ${escaped(e.workspace_name)}</legend>")
-            let cap=board.auth.policy.can_from_scopes(review.requested_scopes)
+            let cap=consent_verb_cap(review.requested_scopes)
             body.push(can_controls("x","All current and future channels (*)",cap))
             for j in 0u64..e.channels.len() {
                 let ch=e.channels[j]
-                body.push(can_controls("e${j}","Only ${ch.path}",cap))
-                body.push(can_controls("s${j}","${ch.path} and all descendants",cap))
+                body.push(can_controls("e${j}","Only ${ch.path}",cap & 31i64))
+                body.push(can_controls("s${j}","${ch.path} and all descendants",cap & 31i64))
             }
             body.push("</fieldset>")
         }
@@ -376,7 +386,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
                 let choice=review.enrollments[index]
                 let selected:Vec<board.auth.mcp.EnrollmentSelection>=[]
                 let seen:Vec<str>=[]
-                let cap=board.auth.policy.can_from_scopes(review.requested_scopes)
+                let cap=consent_verb_cap(review.requested_scopes)
                 for item in raw_channels.split(",") {
                     let parts=item.split(":")
                     if parts.len()!=2u64||parts[0].len()>4u64||parts[1].len()>2u64||selected.len()>=64u64 {fail Error.InvalidRequest}
@@ -386,6 +396,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
                     let bits=try {std.num.parse_i64(parts[1])?} catch {_=>fail Error.InvalidRequest}
                     if bits<0i64||bits>63i64||(bits & cap)!=bits {fail Error.InvalidRequest}
                     if key=="x" {selected.push(board.auth.mcp.EnrollmentSelection{channel:.None,subtree:false,mask:bits});continue}
+                    if (bits & board.auth.policy.CAN_MANAGE)!=0i64 {fail Error.InvalidRequest}
                     let sub=key.starts_with("s")
                     if !sub&&!key.starts_with("e") {fail Error.InvalidRequest}
                     let index_text=std.text.strip_prefix(key,if sub {"s"} else {"e"})??fail Error.InvalidRequest

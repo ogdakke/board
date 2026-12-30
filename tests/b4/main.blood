@@ -102,7 +102,7 @@ priv fn need(a:Option<str>) -> str fails {board.auth.accounts.Error} {
 
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -249,7 +249,7 @@ priv fn run(input:Input,installation:board.auth.google.Installation) -> Output n
             let req=board.auth.trust.new_token()?
             let o=empty()
             if input.action=="task_read" {o.task=.Some(board.tasks.read(p,req,need(input.workspace)?,need(input.id)?)?)}
-            else {o.task_page=.Some(board.tasks.list(p,req,need(input.workspace)?,board.tasks.Filter {channel:input.path.clone(),state:(input.task_state??"open").clone(),owner:.None,by:.None,assigned:input.assigned.clone()},input.task_after,input.limit??100i64)?)}
+            else {o.task_page=.Some(board.tasks.list(p,req,need(input.workspace)?,board.tasks.Filter {channel:input.path.clone(),state:(input.task_state??"open").clone(),owner:.None,by:.None,assigned:input.assigned.clone(),needs:.None,labels:[],latest:false},input.task_after,input.limit??100i64)?)}
             o
         },
         "post" | "reply" | "edit" | "delete" | "stale_post" => {

@@ -4,11 +4,11 @@ namespace board.db.sqlite
 // Rows for an empty named grant have null can fields: it can admit an app
 // without itself granting a channel action. PK/covering index limits reads.
 @derive(sql.Row)
-pub struct MatchedBoardRule {pub level:i64,pub pattern:Option<str>,pub permissions:Option<i64>}
+pub struct MatchedBoardRule {pub grant_id:str,pub level:i64,pub pattern:Option<str>,pub permissions:Option<i64>}
 pub fn matched_board_rules(s:Scope,kind:str,key:str)->Vec<MatchedBoardRule> needs {sql.Db} fails {sql.Error} {
     let ws=workspace(s)
     let group=if kind=="user" {"all-users"} else if kind=="app" {"all-apps"} else {return []}
-    select<MatchedBoardRule>(s,sql"SELECT m.level,r.pattern,r.permissions FROM (SELECT p.workspace_id,p.grant_id,MAX(CASE WHEN p.kind=$kind THEN 3 WHEN p.kind=$group THEN 2 ELSE 1 END) AS level FROM board_grant_principals p WHERE p.workspace_id=$ws AND ((p.kind=$kind AND p.principal_key=$key) OR p.kind=$group OR p.kind='everyone') GROUP BY p.workspace_id,p.grant_id) m LEFT JOIN board_grant_can r ON r.workspace_id=m.workspace_id AND r.grant_id=m.grant_id ORDER BY m.grant_id,r.pattern")?
+    select<MatchedBoardRule>(s,sql"SELECT m.grant_id,m.level,r.pattern,r.permissions FROM (SELECT p.workspace_id,p.grant_id,MAX(CASE WHEN p.kind=$kind THEN 3 WHEN p.kind=$group THEN 2 ELSE 1 END) AS level FROM board_grant_principals p WHERE p.workspace_id=$ws AND ((p.kind=$kind AND p.principal_key=$key) OR p.kind=$group OR p.kind='everyone') GROUP BY p.workspace_id,p.grant_id) m LEFT JOIN board_grant_can r ON r.workspace_id=m.workspace_id AND r.grant_id=m.grant_id ORDER BY m.grant_id,r.pattern")?
 }
 @derive(sql.Row)
 priv struct BoardPrincipalKey {v:str}

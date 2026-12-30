@@ -125,8 +125,21 @@ class Gate(unittest.TestCase):
    self.assertEqual(r.g.check_capture(m,c,req,trust,{},products)[0],trace)
    for substitute in ({**c,'traceToolchain':marker},{**c,'relatedArtifacts':c['relatedArtifacts'][1:]},{**c,'relatedArtifacts':[{'artifact':ident,'sha256':'b'*64},c['relatedArtifacts'][1]]},{**c,'traceToolchain':marker.replace('161.0.8219.4','158.0.1')+suffix}):
     with self.assertRaises(r.g.GateError):r.g.check_capture(m,substitute,req,trust,{},products)
+   c3={**c,'adapterVersion':'3'};req3={**req,'adapterVersion':'3'}
+   self.assertEqual(r.g.check_capture(m,c3,req3,trust,{},products)[0],trace)
+   with self.assertRaises(r.g.GateError):r.g.check_capture(m,{**c3,'traceToolchain':marker.replace('161.0.8219.4','158.0.1')+suffix},req3,trust,{},products)
    old={**c,'traceToolchain':marker,'relatedArtifacts':c['relatedArtifacts'][1:]}
    self.assertEqual(r.g.check_capture(m,old,req,{'schemaVersion':1},{},products)[0],trace)
+ def test_v8_projection_gate_requires_actual_format_for_every_snapshot(self):
+  markers={'sqlite':'cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de',
+           'postgres':'448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208'}
+  for backend,marker in markers.items():
+   row={'message':1,'channel':1,'projectionFormat':'unicode17-ecmascript-literal-v1','textLower':'literal · result','updatedMs':123,'mentionCount':0}
+   current={'migrations':[[8,backend,marker]],'searchProjection':[row]}
+   r.g.check_f14_v8_snapshot(current,backend)
+   r.g.check_f14_v8_snapshot({**current,'searchProjection':[]},backend)
+   for bad in ({**current,'migrations':[]},{**current,'migrations':[[8,backend,'0'*64]]},{**current,'migrations':[[8,backend,marker],[8,backend,marker]]},{**current,'searchProjection':[{'message':1,'channel':1,'terms':'legacy','updatedMs':123}]},{**current,'searchProjection':[{**row,'projectionFormat':'legacy'}]}):
+    with self.assertRaises(r.g.GateError):r.g.check_f14_v8_snapshot(bad,backend)
  def test_native_runtime_marker_after_exact_loader(self):
   rc=self.load();self.bind(rc)
   self.assertEqual(rc.runtime_marker(),f'; verified native libpq SHA256={r.g.digest(self.runtime)}; libpqVersion=190000')

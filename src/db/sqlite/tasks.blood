@@ -237,11 +237,32 @@ pub struct TaskPageRow {
     pub created_ms:i64,
 }
 
-pub fn visible_human_task_ids(scope:Scope,user_id:str,actor_id:str,channel_id:str,state:str,owner_filter:str,actor_filter:str,assigned_filter:str,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
+// A single candidate query for human and delegated task listing. The same
+// channel authority, dependency and label predicates run before pagination.
+pub struct TaskSelection {
+    pub channel_id:str,pub subtree:str,pub state:str,pub owner:str,pub by:str,
+    pub assigned:str,pub needs:str,pub labels:Vec<LabelMatch>,pub latest:bool,
+    pub after:TimelineKey,pub limit:i64,
+}
+pub fn task_list_rows(scope:Scope,viewer:Viewer,f:TaskSelection)->Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(f.limit)?
     let ws=scope.workspace_id
     let now=scope.now_ms
-    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id CROSS JOIN (SELECT $actor_id AS actor, $channel_id AS ch, $state AS st, $owner_filter AS own, $actor_filter AS creator, $assigned_filter AS assignee, CAST($now AS BIGINT) AS tick) f JOIN memberships me ON me.workspace_id=t.workspace_id AND me.user_id=$user_id AND me.active=${db_bool(true)} JOIN users u ON u.user_id=me.user_id AND u.active=${db_bool(true)} JOIN actors a ON a.actor_id=f.actor AND a.user_id=u.user_id AND a.kind='human' AND a.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=f.actor WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_human_read_channels(scope,user_id)}) AND (f.ch='' OR c.channel_id=f.ch) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=f.tick THEN 'ready' ELSE t.state END)=f.st) AND (f.own='' OR t.owner_user_id=f.own) AND (f.creator='' OR t.by_actor_id=f.creator) AND (f.assignee='' OR t.assigned_actor_id=f.assignee) AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+    let visible=viewer_channels(scope,viewer)?
+    let labels=sql"1=1"
+    for label in f.labels {labels=sql"($labels AND ${labeled(scope,sql"m.message_id",.Some(label.clone()))})"}
+    // The dependency lookup is an uncorrelated same-workspace set. Caller
+    // verifies that exact prerequisite is currently readable before use.
+    let needs=if f.needs=="" {sql"1=1"} else {sql"t.root_message_id IN (SELECT task_id FROM task_dependencies WHERE workspace_id=$ws AND depends_on_id=${f.needs})"}
+    // Activity means creation time of the last non-deleted reply, or the root.
+    // Avoid a correlated joined subquery (unsupported by shipped bSQLite).
+    let activity=if f.latest {sql"LEFT JOIN (SELECT root_id,MAX(created_ms) AS last_ms FROM messages WHERE workspace_id=$ws AND root_id IS NOT NULL AND deleted=${db_bool(false)} GROUP BY root_id) live ON live.root_id=t.root_message_id"} else {sql""}
+    let order=if f.latest {sql"COALESCE(live.last_ms,m.created_ms) DESC,m.created_ms DESC,t.root_message_id DESC"} else {sql"m.created_ms,t.root_message_id"}
+    let page=if f.latest {sql"1=1"} else {sql"(m.created_ms>${f.after.ms} OR (m.created_ms=${f.after.ms} AND t.root_message_id>${f.after.id}))"}
+    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id $activity CROSS JOIN (SELECT CAST(${f.state} AS TEXT) AS st, CAST(${f.owner} AS TEXT) AS own, CAST(${f.by} AS TEXT) AS creator, CAST(${f.assigned} AS TEXT) AS assignee, CAST($now AS BIGINT) AS tick) q WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN ($visible) AND (${f.channel_id}='' OR m.channel_id=${f.channel_id}) AND (${f.subtree}='' OR c.path=${f.subtree} OR substr(c.path,1,length(${f.subtree})+1)=(${f.subtree} || '/')) AND (q.st='all' OR (q.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=q.tick THEN 'ready' ELSE t.state END)=q.st) AND (q.own='' OR t.owner_user_id=q.own) AND (q.creator='' OR t.by_actor_id=q.creator) AND (q.assignee='' OR t.assigned_actor_id=q.assignee) AND $labels AND $needs AND $page ORDER BY $order LIMIT ${f.limit}")?
+}
+pub fn visible_human_task_ids(scope:Scope,user_id:str,actor_id:str,channel_id:str,state:str,owner_filter:str,actor_filter:str,assigned_filter:str,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
+    task_list_rows(scope,.Human{user_id:user_id.clone(),actor_id:actor_id.clone()},TaskSelection{channel_id:channel_id.clone(),subtree:"",state:state.clone(),owner:owner_filter.clone(),by:actor_filter.clone(),assigned:assigned_filter.clone(),needs:"",labels:[],latest:false,after:after.clone(),limit})?
 }
 
 // Claim-ready is a work queue, not a read listing. The same candidate set is

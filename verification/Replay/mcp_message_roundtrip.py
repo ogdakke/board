@@ -6,14 +6,25 @@ readback support the selected current-agent message model projection.
 """
 from __future__ import annotations
 import argparse,pathlib,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,receipt_digest)
 P=pathlib.Path
 CASES={f'f14.{b}.mcp-http.message-roundtrip':b for b in ('sqlite','postgres')}
 OPS=['board_post','board_post','board_post','board_reply','board_thread_get','board_thread_get']
 CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 AUTH={'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'board-access','credentialRevoked':False,'resourceMatches':True,'issuerMatches':True,'clientMatches':True,'scopes':['board:read','message:write']}
 CATALOG=['board_channel_messages','board_channels_list','board_post','board_reply','board_thread_get','board_workspace_get']
+V8_HTTP_CATALOG=['board_attachment_download_url', 'board_attachment_get', 'board_channel_messages', 'board_channels_list', 'board_guide', 'board_message_delete', 'board_message_edit', 'board_post', 'board_reply', 'board_schema_get', 'board_schemas_list', 'board_search', 'board_thread_get', 'board_typing', 'board_typing_list', 'board_workspace_get']
+V8_STDIO_CATALOG=['board_channel_messages', 'board_channels_list', 'board_guide', 'board_message_delete', 'board_message_edit', 'board_post', 'board_reply', 'board_schema_get', 'board_schemas_list', 'board_search', 'board_thread_get', 'board_workspace_get']
+V8_EMPTY_DECORATIONS={"reactions":[],"attachments":[],"labels":[],"blocks":[],"reactions_more":False}
 SDK={'scope':'actual official MCP SDK response','sdk':'2.6.0','protocol':'2026-07-28','catalog':CATALOG,'methods':['server/discover','tools/list','tools/call'],'statuses':[200,200,200]}
+def selected_sdk(snapshot,backend,legacy,stdio=False):
+ # Preserve historical catalog grammar; require the full actual authorized
+ # catalog for the selected current projection format.
+ if current_projection(snapshot['migrations'],backend):
+  return dict(legacy,catalog=V8_STDIO_CATALOG if stdio else V8_HTTP_CATALOG)
+ return legacy
+def require_current_dcr(snapshot,backend,observed,expected):
+ require(not current_projection(snapshot['migrations'],backend) or same(observed,expected),'current delegated capture requires exact DCR bootstrap')
 BOOT={'scope':'actual native provision + signed fixture owner consent/PKCE','operatorProvisioned':True,'ownerAuthenticated':True,'grantCreated':True,'consentApproved':True,'wrongPkceRejected':True,'tokenIssued':True}
 DCR_BOOT={**{k:v for k,v in BOOT.items() if k!='operatorProvisioned'},
           'scope':BOOT['scope'].replace('actual native provision','actual DCR registration'),
@@ -27,7 +38,7 @@ def load(path,db):
  raw=path.read_bytes();require(0<len(raw)<=1024*1024,'trace bound');lines=raw.splitlines();require(len(lines)==23 and all(0<len(x)<=128*1024 for x in lines),'mandatory MCP trace count')
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and h['runId'].startswith('f14-'+db+'-mcp-http-message-roundtrip-'),'backend/scenario/header mismatch')
- marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite/local';require(type(h['toolchain']) is str and marker in h['toolchain'] and 'actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP' in h['toolchain'] and 'mcp-http message-roundtrip v2 per-operation independent DB readback; no edit tool' in h['toolchain'],'SDK/adapter marker missing')
+ marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite/local';require(type(h['toolchain']) is str and marker in h['toolchain'] and 'actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP' in h['toolchain'] and ('mcp-http message-roundtrip v3 per-operation independent DB readback; selected post/reply/read only' if current_projection(rows[1]['observation']['migrations'],db) else 'mcp-http message-roundtrip v2 per-operation independent DB readback; no edit tool') in h['toolchain'],'SDK/adapter marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None
  for i,r in enumerate(rows,1):
@@ -47,6 +58,7 @@ def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH,reply_finge
  a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated authority')
  for k in ('messages','eventLog','receipts','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'head/migrations invalid')
+ v8=current_projection(s['migrations'],db)
  if prior is not None:
   require(a['checkedAt']>=prior['authority']['checkedAt'] and same(a['credentialUntil'],prior['authority']['credentialUntil']) and same(a['grantUntil'],prior['authority']['grantUntil']) and s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'authority/clock/migration/event prefix reversed')
  msgs=[];byid={};threads={}
@@ -64,11 +76,14 @@ def snapshot(s,db,epoch,channel,key_text,prior=None,*,authority=AUTH,reply_finge
   fields(r,{'actor','digest','key','operation','result'},'receipt fields');k=r['key'];mid=r['result'];require(same(r['actor'],22) and r['operation']=='post.create' and pos(k) and k not in keys and k in key_text and pos(mid) and mid in byid and ((byid[mid]['root'] is not None and hexsha(reply_fingerprints[k]) and r['digest']==reply_fingerprints[k]) if k in reply_fingerprints else (byid[mid]['root'] is None and r['digest']==receipt_digest(channel['path'],key_text[k]))),'wrong delegated receipt fingerprint/actor/result');keys.add(k);receipt.append({'actor':22,'key':k,'result':mid})
  require(len(receipt)<=1+len(reply_fingerprints),'duplicate receipt');receipt.sort(key=lambda r:r['key']);projection=[]
  for q in s['searchProjection']:
-  fields(q,{'message','channel','terms','updatedMs'},'search fields');mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and same(q['channel'],channel['id']) and same(q['updatedMs'],byid[mid]['createdMs']) and q['terms']==literal_terms(byid[mid]['text']),'invalid search projection');projection.append(mid)
+  fields(q,V8_FIELDS if v8 else {'message','channel','terms','updatedMs'},'search fields');mid=q['message'];require(pos(mid) and mid in byid and mid not in projection and same(q['channel'],channel['id']) and same(q['updatedMs'],byid[mid]['createdMs']) and (current_projection_matches(q,byid[mid]['text']) if v8 else q['terms']==literal_terms(byid[mid]['text'])),'invalid search projection');projection.append(mid)
  require(set(projection)==set(byid),'projection completeness');return {'messages':msgs,'events':events,'receipts':receipt,'projection':sorted(projection)}
 
 def wire(v,s,channel):
- fields(v,MSG|{'thread','createdMs','onBehalfMatchesOwner'},'delegated public fields');m=next((x for x in s['messages'] if same(x['id'],v['id'])),None);require(m is not None and same(v['onBehalfMatchesOwner'],True) and v['channel']==channel['path'],'public delegation mismatch')
+ v8=current_projection(s['migrations'],s['migrations'][0][1])
+ fields(v,MSG|{'thread','createdMs','onBehalfMatchesOwner'}|({'decorations'} if v8 else set()),'delegated public fields')
+ if v8:require(same(v['decorations'],V8_EMPTY_DECORATIONS),'unexpected selected public decorations')
+ m=next((x for x in s['messages'] if same(x['id'],v['id'])),None);require(m is not None and same(v['onBehalfMatchesOwner'],True) and v['channel']==channel['path'],'public delegation mismatch')
  require(all(same(v[k],m[k]) for k in (MSG-{'channel'})|{'thread','createdMs'}),'public read contradicts independent SQL')
  return {k:m[k] for k in MSG}
 
@@ -78,6 +93,8 @@ def build(path,case):
  authority=DCR_AUTH if same(auth['observation'],DCR_BOOT) else AUTH
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth'],'authenticated empty readback missing')
  prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch');keys={};empty=snapshot(prev,db,epoch,channel,keys,authority=authority);require(empty=={'messages':[],'events':[],'receipts':[],'projection':[]},'bootstrap not empty');done=['oauth','snapshot-initial'];records=[];idx=2;root=None;reply=None;first_key=None;pre=None;read=None
+ require_current_dcr(prev,db,auth['observation'],DCR_BOOT)
+ sdk=selected_sdk(prev,db,SDK)
  for n,op in enumerate(OPS,1):
   if n==6:
    before,barrier=r[idx:idx+2];idx+=2
@@ -85,7 +102,7 @@ def build(path,case):
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(done) and same(barrier['observation'],{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0}),'actual restart missing');done.append('restart')
   inv,res,rb=r[idx:idx+3];idx+=3;oid=f'op{n}';args=inv['args'];o=res['observation'];s=rb['observation']
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==op and same(inv['caller'],{'principal':1,'actor':22,'authEpoch':epoch}) and set(inv['happensAfter'])==set(done) and res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'mandatory SDK op/readback missing')
-  require(all(same(o.get(k),v) for k,v in SDK.items()),'actual SDK protocol/catalog/one-call evidence mismatch')
+  require(all(same(o.get(k),v) for k,v in sdk.items()),'actual SDK protocol/catalog/one-call evidence mismatch')
   if n<=3:
    fields(args,{'channel','text','key'},'MCP post args');require(args['channel']==CHANNEL and pos(args['key']) and args['text']==(CONFLICT if n==3 else ROOT_TEXT),'selected keyed args')
    if n==1:first_key=args['key'];keys[first_key]=ROOT_TEXT

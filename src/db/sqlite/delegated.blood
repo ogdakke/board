@@ -142,20 +142,8 @@ priv fn grant_channels(scope:Scope,grant:str,path_id:str,permissions:i64=1i64) -
 }
 
 pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,want:Option<LabelMatch>,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
-    let ws=scope.workspace_id
-    let now=scope.now_ms
-    select<TaskPageRow>(scope,sql"SELECT t.root_message_id,m.created_ms FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id CROSS JOIN (SELECT CAST($state AS TEXT) AS st) f WHERE t.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN (${grant_channels(scope,grant,channel)?}) AND (f.st='all' OR (f.st='open' AND t.state IN ('waiting','ready','claimed','blocked')) OR (CASE WHEN t.state='claimed' AND t.claim_until_ms<=$now THEN 'ready' ELSE t.state END)=f.st) AND ${labeled(scope,sql"m.message_id",want)} AND (m.created_ms>${after.ms} OR (m.created_ms=${after.ms} AND t.root_message_id>${after.id})) ORDER BY m.created_ms,t.root_message_id LIMIT $limit")?
+    let labels:Vec<LabelMatch>=if want is .Some(label) {[label.clone()]} else {[]}
+    task_list_rows(scope,.Grant(grant.clone()),TaskSelection{channel_id:channel.clone(),subtree:"",state:state.clone(),owner:"",by:"",assigned:"",needs:"",labels,latest:false,after:after.clone(),limit})?
 }
 
-pub fn delegated_search(scope:Scope,grant:str,channel:str,terms:str,before:TimelineKey,limit:i64) -> Vec<SearchHit> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
-    if !valid_terms(terms,32u64,false) {fail Error.InvalidInput}
-    let ws=scope.workspace_id
-    let source=if is_pg() {
-        sql"FROM search_documents d WHERE d.search_vector @@ plainto_tsquery('simple'::regconfig,$terms)"
-    } else {
-        sql"FROM search_fts JOIN search_documents d ON search_fts.rowid=d.doc_no WHERE search_fts MATCH $terms"
-    }
-    select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms $source AND d.workspace_id=$ws AND d.channel_id IN (${grant_channels(scope,grant,channel)?}) AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
-}
+

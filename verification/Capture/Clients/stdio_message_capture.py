@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Actual official SDK MCP stdio message roundtrip, signed disposable local credential.
 No external endpoints, raw bearer/credential IDs/output or synthetic release data.
-The selected catalog has post/reply/thread read, not message editing.
+The selected history exercises post/reply/thread read only, not editing.
 """
 from __future__ import annotations
 import argparse,contextlib,hashlib,importlib.util,json,os,pathlib,re,secrets,shlex,shutil,sqlite3,subprocess,sys,tempfile,uuid
 from types import SimpleNamespace
 from capture import sha,strict,exact,artifact,TRACE_CONTRACTS
+from capture_projection import read_literal_projection
+from capture_delegated import selected_grant,selected_public_message
 P=pathlib.Path;sys.dont_write_bytecode=True
 REDIRECT='http://127.0.0.1:38080/callback';SCOPES=['board:read','message:write'];CHANNEL='f14-mcp';ROOT_TEXT='F14 MCP root';REPLY_TEXT='F14 MCP reply';CONFLICT='F14 MCP conflicting root'
 class StdioSDK:
@@ -57,8 +59,7 @@ class Recorder:
    global_wall=db.execute('SELECT last_wall_ms FROM auth_clock WHERE singleton=1').fetchone()[0];checked=max(clock,global_wall,wall)
    owner=db.execute('SELECT role,active FROM memberships WHERE workspace_id=? AND user_id=?',(ws,self.owner)).fetchall();assert owner==[('owner',1)]
    actor=db.execute('SELECT kind,active,user_id FROM actors WHERE actor_id=?',(self.agent,)).fetchall();assert actor==[('agent',1,None)]
-   grants=q('SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,restricted_channels,expires_ms,revoked_ms FROM delegations WHERE workspace_id=?');assert len(grants)==1;gid,aid,uid,service,scopes,restricted,grant_exp,revoked=grants[0];assert (gid,aid,uid,service,restricted,revoked)==(self.grant,self.agent,self.owner,None,1,None) and sorted(strict(scopes))==sorted(SCOPES)
-   assert db.execute("SELECT channel_id FROM delegation_channels WHERE workspace_id=? AND grant_id=?",(ws,self.grant)).fetchall()==[(self.channel,)]
+   grant_exp=selected_grant(db,ws,self.grant,self.agent,self.owner,self.channel,CHANNEL,SCOPES,3,strict)
    digest=hashlib.sha256(self.token.encode()).hexdigest()
    credentials=db.execute('SELECT c.credential_id,c.actor_id,c.kind,c.audience,c.scopes_json,c.expires_ms,c.revoked_ms,c.workspace_id,c.grant_id FROM credentials c WHERE c.digest_or_issuer_ref=?',(digest,)).fetchall();assert len(credentials)==1;cred,aid,kind,aud,scopes,cred_exp,revoked,cws,cgid=credentials[0];assert (aid,kind,aud,revoked,cws,cgid)==(self.agent,'local-cli',self.origin+'/mcp-stdio',None,ws,self.grant) and sorted(strict(scopes))==sorted(SCOPES)
    assert db.execute('SELECT count(*) FROM mcp_oauth_access WHERE credential_id=?',(cred,)).fetchone()==(0,)
@@ -76,14 +77,13 @@ class Recorder:
    for aid,op,key,dg,ref in q('SELECT actor_id,operation,idempotency_key,request_digest,result_ref FROM idempotency WHERE workspace_id=? ORDER BY operation,idempotency_key'):
     assert key in self.maps['key'] and re.fullmatch('[a-f0-9]{64}',dg)
     receipts.append({'actor':self.sym('actor',aid),'operation':op,'key':self.sym('key',key),'digest':dg,'result':self.sym('message',ref)})
-   search=[{'message':self.sym('message',mid),'channel':self.sym('channel',ch),'terms':terms,'updatedMs':ms} for mid,ch,terms,ms in q('SELECT message_id,channel_id,terms,updated_ms FROM search_documents WHERE workspace_id=? ORDER BY message_id')]
+   search=read_literal_projection(db.execute,ws,self.sym,'postgres' if self.reader else 'sqlite')
    assert q('SELECT count(*) FROM tasks WHERE workspace_id=?')==[(0,)]
    migrations=db.execute('SELECT version,driver,checksum FROM schema_migrations ORDER BY version').fetchall()
   return {'scope':'privileged independent delegated message snapshot, not public event delivery','head':head,'floor':floor,'lastWall':wall,'authEpoch':epoch,'authority':{'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind':'agent','agentActive':True,'grantOwnerMatches':True,'grantUnrestricted':False,'grantChannelsMatch':True,'grantRevoked':False,'credentialMatchesGrant':True,'credentialKind':'local-cli','credentialRevoked':False,'resourceMatches':True,'digestMatches':True,'noOAuthAccessLink':True,'scopes':sorted(SCOPES),'checkedAt':checked,'credentialUntil':cred_exp,'grantUntil':grant_exp},'channels':channels,'messages':messages,'eventLog':events,'receipts':receipts,'searchProjection':search,'migrations':migrations,**({'pgReadback':provenance} if self.reader else {})}
  def public(self,m):
   # The actual SDK response is independently decoded, not substituted with SQL.
-  assert set(m)=={'id','channel','thread_id','root_id','reply_to_id','actor_id','on_behalf_of','text','deleted','created_ms','revision','version'} and m['actor_id']==self.agent
-  return {'id':self.sym('message',m['id']),'channel':m['channel'],'thread':self.sym('thread',m['thread_id']),'root':self.sym('message',m['root_id']),'replyTo':self.sym('message',m['reply_to_id']),'actor':22,'text':m['text'],'revision':m['revision'],'version':m['version'],'deleted':m['deleted'],'createdMs':m['created_ms'],'onBehalfMatchesOwner':m['on_behalf_of']==self.owner}
+  return selected_public_message(m,self.agent,self.owner,self.sym)
 
  def snap(self,label,data,after):
   self.rows.append({'kind':'durableReadback','opId':label,'operation':'readback','args':{},'observation':data,'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':list(after)});self.done.append(label)
@@ -126,7 +126,7 @@ def main():
  sys.path.insert(0,str(repo/'tests/perf'));import bench
  verify_sha=a.revision if release else subprocess.check_output(['git','-C',str(P(__file__).parent),'rev-parse','HEAD'],text=True).strip()
  runid=f'f14-{a.backend}-mcp-stdio-message-roundtrip-{uuid.uuid4().hex}'
- tc='Blood 0.0.26 immutable native artifact; actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP stdio; signed A2 owner-local credential and disposable grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; mcp-stdio message-roundtrip v2 per-operation independent DB readback; no edit tool'
+ tc='Blood 0.0.26 immutable native artifact; actual official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP stdio; signed A2 owner-local credential and disposable grant; '+('PostgreSQL 18.7 TLS/SCRAM' if a.backend=='postgres' else 'SQLite')+'/local; mcp-stdio message-roundtrip v3 per-operation independent DB readback; selected post/reply/read only'
  if release:tc+=rc.runtime_marker()
  header={'version':1,'runId':runid,'layer':'clientCapture','backend':a.backend,'productSha':a.revision,'binarySha256':binary_sha,'verificationSha':verify_sha,'contractSha256':[[k,contracts[k]] for k in TRACE_CONTRACTS],'toolchain':tc}
  with database as (db_env,reader,secrets_db), tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-data-') as td,tempfile.TemporaryDirectory(dir=scratch,prefix='mcp-provider-') as pd:
@@ -171,6 +171,6 @@ def main():
   trace=out/'mcp-stdio.jsonl';trace.write_text(raw);exact(binary,binary_sha)
   if release:
    case_id=f'f14.{a.backend}.mcp-stdio.message-roundtrip';rule=strict((repo/'verification/fresh/policy.json').read_bytes())['requiredCaptures'][case_id];case={'id':case_id,'scenario':'message-roundtrip','adapter':rule['adapter'],'adapterVersion':rule['adapterVersion'],'backend':a.backend,'storage':'local','client':'mcp-stdio','layer':'clientCapture','artifact':'native-release','artifactSha256':binary_sha,'relatedArtifacts':runtime_related,'traceRunId':runid,'traceToolchain':tc,'trace':trace.name,'traceSha256':sha(trace),'recordCount':len(br.rows),'evidenceClass':'release-artifact','status':'captured','command':shlex.join([sys.executable,*sys.argv])};manifest=rc.finish([case]);(out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
-  else:(out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(br.rows),'backend':a.backend,'scope':'actual official MCP STDIO SDK local scoped post/retry/conflict/reply/read/restart; no edit tool'},indent=2)+'\n')
+  else:(out/'diagnostic.json').write_text(json.dumps({'evidenceClass':'local-diagnostic-not-release','productSha':a.revision,'verificationSha':verify_sha,'nativeBinarySha256':binary_sha,'traceSha256':sha(trace),'records':len(br.rows),'backend':a.backend,'scope':'actual official MCP STDIO SDK local scoped post/retry/conflict/reply/read/restart; no edit operation'},indent=2)+'\n')
  print(f'Actual official MCP stdio SDK message roundtrip {a.backend}: {len(br.rows)} raw records; '+('release-format capture' if release else 'local diagnostic'))
 if __name__=='__main__':main()

@@ -8,7 +8,7 @@ const E3:str="ccccccccccccccccccccccccccccccccccccccccccc"
 
 fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
     board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> () {
@@ -47,7 +47,7 @@ priv layer Fixture(id:str, event_id:str, inject:i64): board.events.log.MessageMu
     fn change(scope:board.db.sqlite.Scope, actor:str) -> bool fails { sql.Error,board.db.sqlite.Error,board.events.log.Error } {
         board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage { message_id:id.clone(),channel_id:"public",thread_id:id.clone(),root_id:.None,reply_to_id:.None,actor_id:actor.clone(),credential_id:"ca",grant_id:.None,on_behalf_of_user_id:.None,text:"private content" })?
         if inject==2 { fail board.events.log.Error.Integrity }
-        board.db.sqlite.put_search(scope,id,"t70726976617465")?
+        board.db.sqlite.put_search(scope,id)?
         if inject==3 { fail board.events.log.Error.Integrity }
         true
     }

@@ -8,11 +8,11 @@ No unknown commit, expiry boundary, race, other authorization, or deployment cla
 """
 from __future__ import annotations
 import argparse,datetime,hashlib,json,pathlib,re,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms,native_runtime_base_toolchain)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,OWNER,ATTR,PG_READBACK,literal_terms,native_runtime_base_toolchain)
 P=pathlib.Path
 CASES={f'f14.{db}.{client}.task-lifecycle':db for db in ('sqlite','postgres') for client in ('http','browser')}
 BROWSER_CASES={f'f14.{db}.browser.task-lifecycle' for db in ('sqlite','postgres')}
-BROWSER_ROUTE_PIN='b5d5de9eee30c299ffe8169b5c1ab14bb774798dc052eea3efc72f4f12f472fb'
+BROWSER_ROUTE_PIN='71c21525cb3481c16fabf41cf258dedee9b23b32d91dc0cf28bd4ff74d93f6a8'
 UI=[{'action':'channelDialog','renderedChannel':True},{'action':'taskComposer','renderedText':'F14 task lifecycle'},{'action':'taskClaim','renderedState':'claimed'},{'action':'taskRenew','renderedState':'claimed'},{'action':'browserFetchWrongToken'},{'action':'taskRelease','renderedState':'ready'},{'action':'taskClaim','renderedState':'claimed'},{'action':'browserFetchStaleGeneration'},{'action':'taskComplete','renderedState':'completed','renderedResult':'done'},{'action':'browserReloadAfterRestart','renderedState':'completed','renderedResult':'done'}]
 OPS=['channel.create','task.create','task.claim','task.renew','task.complete','task.release','task.claim','task.complete','task.complete','messages.read']
 SNAP={'scope','head','floor','lastWall','authEpoch','owner','channels','messages','tasks','dependencies','eventLog','searchProjection','receiptCount','migrations'}
@@ -61,6 +61,7 @@ def readback(s,db,epoch,channel=None,prior=None,browser=False):
  require(same(s['channels'],[] if channel is None else [channel]),'durable channel catalog mismatch')
  for k in ('messages','tasks','eventLog','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'head/migration mismatch')
+ v8=current_projection(s['migrations'],db)
  if prior is not None:require(s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'clock/migration/event prefix reversal')
  if browser:
   digest=hashlib.sha256(canonical(['task.create','new','f14-live',TEXT,'[]','null','']).encode()).hexdigest()
@@ -84,7 +85,7 @@ def readback(s,db,epoch,channel=None,prior=None,browser=False):
    kinds={'task.created':'ready','task.claimed':'claimed','task.released':'ready','task.completed':'completed',**({'task.renewed':'claimed'} if browser else {})}
    require(e['kind'] in kinds and e['subjectType']=='task' and same(e['data'],{'state':kinds[e['kind']],'version':i-1}) and (i!=2 or e['kind']=='task.created'),'task event payload/version')
  require(m['version']==len(es)-1 and es[-1]['data']['state']==t['state'],'task/message version or state/event mismatch')
- q=fields(s['searchProjection'][0],{'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and q['terms']==literal_terms(TEXT) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
+ q=fields(s['searchProjection'][0],V8_FIELDS if v8 else {'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and (current_projection_matches(q,TEXT) if v8 else q['terms']==literal_terms(TEXT)) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
  if prior and prior['tasks']:require(same(s['searchProjection'],prior['searchProjection']) and same(m['thread'],prior['messages'][0]['thread']),'search/thread changed')
  caller={'principal':1,'actor':11,'authEpoch':epoch};claim=None if t['state']!='claimed' else {'actor':11,'epoch':t['epoch'],'token':t['claimToken'],'until':t['untilMs']}
  return {'workspace':1,'task':t['message'],'status':t['state'],'epoch':t['epoch'],'claim':claim,'assigned':None,'workers':[caller],'managers':[caller],'deleters':[caller],'lastWall':s['lastWall']}

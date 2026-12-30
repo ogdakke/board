@@ -6,8 +6,8 @@ SQL CAS/event time; no deadline boundary/race/unknown commit claim.
 """
 from __future__ import annotations
 import argparse,pathlib,re,subprocess
-from message_roundtrip import (require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
-from mcp_message_roundtrip import (AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
+from message_roundtrip import (current_projection,current_projection_matches,V8_FIELDS,require,Rejected,nat,pos,hexsha,same,canonical,sha,strict,fields,TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,PG_READBACK,literal_terms,run_oracle)
+from mcp_message_roundtrip import (require_current_dcr,AUTH,BOOT,CHANNEL,DCR_AUTH,DCR_BOOT)
 from task_lifecycle import check_source_pins,EVENT_MAP
 P=pathlib.Path
 CASES={f'f14.{b}.cli.task-lifecycle':b for b in ('sqlite','postgres')}
@@ -21,7 +21,7 @@ def load(path,db,scenario):
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and re.fullmatch('f14-'+db+'-cli-'+scenario+'-[a-f0-9]{32}',h['runId']),'backend/scenario/header mismatch')
  marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite';root=P(__file__).resolve().parents[2]
- base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+' v2 per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
+ base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[2]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
  release_suffix=r'; CLI bundle mode=release; CLI package SHA256='+sha(root/'cli/package.json')+r'; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
  require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI/helper/lock/runtime marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
@@ -46,6 +46,7 @@ def readback(s,db,epoch,channel,prior=None,*,authority=TASK_AUTH):
  a=fields(s['authority'],set(authority)|{'checkedAt','credentialUntil','grantUntil'},'authority snapshot');require(all(same(a[k],v) for k,v in authority.items()) and all(nat(a[k]) for k in ('checkedAt','credentialUntil','grantUntil')) and s['lastWall']<=a['checkedAt']<a['credentialUntil']<=a['grantUntil'],'inactive/expired/substituted delegated task authority')
  for k in ('messages','tasks','eventLog','searchProjection','migrations'):require(type(s[k]) is list,'snapshot collection invalid')
  require(s['head']==len(s['eventLog']) and len(s['tasks'])==len(s['messages'])==len(s['searchProjection'])==1 and len(s['eventLog'])>=2 and bool(s['migrations']) and all(type(m) is list and len(m)==3 and pos(m[0]) and m[1]==db and hexsha(m[2]) for m in s['migrations']),'selected one-task/head/migrations invalid')
+ v8=current_projection(s['migrations'],db)
  if prior is not None:require(a['checkedAt']>=prior['authority']['checkedAt'] and same(a['credentialUntil'],prior['authority']['credentialUntil']) and same(a['grantUntil'],prior['authority']['grantUntil']) and s['lastWall']>=prior['lastWall'] and same(s['migrations'],prior['migrations']) and len(s['eventLog'])>=len(prior['eventLog']) and same(s['eventLog'][:len(prior['eventLog'])],prior['eventLog']),'authority/clock/migration/event prefix reversed')
  t=fields(s['tasks'][0],{'message','ownerIsCurrent','byActor','assigned','state','epoch','claimActor','claimToken','untilMs','result','reason','blockedKind'},'task fields')
  require(same(t['message'],1) and same(t['ownerIsCurrent'],True) and same(t['byActor'],11) and t['assigned'] is None and t['state'] in ('ready','claimed','completed') and nat(t['epoch']) and t['reason'] is None and t['blockedKind'] is None and t['result']==('done' if t['state']=='completed' else None),'task identity/authority/state/result')
@@ -62,7 +63,7 @@ def readback(s,db,epoch,channel,prior=None,*,authority=TASK_AUTH):
    kinds={'task.created':'ready','task.claimed':'claimed','task.released':'ready','task.completed':'completed'}
    require(e['kind'] in kinds and e['subjectType']=='task' and same(e['data'],{'state':kinds[e['kind']],'version':i-1}) and (e['kind']=='task.created')==(i==2),'task event actor/payload/version')
  require(m['version']==len(es)-1 and es[-1]['data']['state']==t['state'],'task/message version or state/event mismatch')
- q=fields(s['searchProjection'][0],{'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and q['terms']==literal_terms(TEXT) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
+ q=fields(s['searchProjection'][0],V8_FIELDS if v8 else {'message','channel','terms','updatedMs'},'search fields');require(same(q['message'],m['id']) and same(q['channel'],channel['id']) and (current_projection_matches(q,TEXT) if v8 else q['terms']==literal_terms(TEXT)) and same(q['updatedMs'],es[0]['occurredMs']),'durable search projection')
  if prior:require(same(s['searchProjection'],prior['searchProjection']) and same(m['thread'],prior['messages'][0]['thread']),'search/thread changed')
  caller={'principal':1,'actor':22,'authEpoch':epoch};claim=None if t['state']!='claimed' else {'actor':22,'epoch':t['epoch'],'token':t['claimToken'],'until':t['untilMs']}
  return {'workspace':1,'task':t['message'],'status':t['state'],'epoch':t['epoch'],'claim':claim,'assigned':None,'workers':[caller],'managers':[],'deleters':[],'lastWall':s['lastWall']}
@@ -76,13 +77,14 @@ def wire(o,s,channel,proof=None,claim=False):
  if claim:require(same(o['symbolicClaimToken'],t['claimToken']),'protected proof symbolic token digest not SQL claim')
 
 def build(path,case):
- require(case in CASES,'unsupported CLI case');root=P(__file__).resolve().parents[2];check_source_pins(root);require(sha(root/'src/mcp/tools/tools.blood')=='44040374045c2ec3ae45795dde6c56bc4d822fb8ccc7a33a0fdd04c7bf6feb47' and sha(root/'cli/client.mjs')=='78e0292ab848c96cacf63db41a0e5cf061b787c934f83c62595b21e5b098932f','reviewed delegated task scope/lease parser/protected proof implementation changed');db=CASES[case];r=load(path,db,'task-lifecycle');auth,seed,initial=r[:3]
+ require(case in CASES,'unsupported CLI case');root=P(__file__).resolve().parents[2];check_source_pins(root);require(sha(root/'src/mcp/tools/tools.blood')=='c76d4932d43b07a4b536572f5795da76b529e53d9c28f191cedb52ba716d9ac2' and sha(root/'cli/client.mjs')=='a22170ef31f133f0c57066d92e757b00f6a917244d628e23d3d899652245af01','reviewed delegated task scope/lease parser/protected proof implementation changed');db=CASES[case];r=load(path,db,'task-lifecycle');auth,seed,initial=r[:3]
  require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and (same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)) or same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))),'actual native CLI + OAuth setup missing')
  authority=DCR_TASK_AUTH if same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True)) else TASK_AUTH
  require(seed['kind']=='barrier' and seed['opId']=='owner-preseed' and seed['operation']=='owner.task.create' and seed['happensAfter']==['oauth'] and same(seed['observation'],{'scope':'actual signed owner HTTP task preseed, not CLI creation','status':200,'task':1}),'owner preseed must not be relabeled CLI creation')
  require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==['oauth','owner-preseed'],'initial independent task readback missing')
  prev=initial['observation'];epoch=prev['authEpoch'];require(pos(epoch),'invalid current authority');channel=fields(prev['channels'][0],{'id','path','visibility'},'channel');require(pos(channel['id']) and channel['path']==CHANNEL and channel['visibility']=='workspace','channel mismatch')
  state=readback(prev,db,epoch,channel,authority=authority);require(state['status']=='ready' and state['epoch']==0 and state['claim'] is None and len(prev['eventLog'])==2 and prev['eventLog'][-1]['occurredMs']==prev['lastWall'],'owner preseed ready state missing')
+ require_current_dcr(prev,db,auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))
  initial_state=state;done=['oauth','owner-preseed','snapshot-initial'];steps=[];idx=3;first=None;second=None;caller={'principal':1,'actor':22,'authEpoch':epoch};pre=None
  for n,op in enumerate(OPS,1):
   if n==9:
