@@ -9,7 +9,7 @@ priv fn schedule_target(target:board.schedules.Target)->PostTarget fails {Error}
         .Thread(parent)=>{if !valid_id(parent) {fail Error.InvalidRequest};.Reply{parent_id:parent.clone(),after:.None}},
     }
 }
-priv fn schedule_binding(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,attribution:board.auth.policy.ActorAttribution)->board.db.sqlite.DurableWorkBinding needs {sql.Db} fails {Error,board.db.sqlite.Error,sql.Error} {
+priv fn capture_work_binding(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,attribution:board.auth.policy.ActorAttribution)->board.db.sqlite.DurableWorkBinding needs {sql.Db} fails {Error,board.db.sqlite.Error,sql.Error} {
     let .Some(p)=ctx.principal else {fail Error.Corrupt}
     if p.actor_id!=attribution.actor_id||p.grant_id!=attribution.grant_id||p.credential_id!=attribution.credential_id||p.kind!=attribution.kind {fail Error.Corrupt}
     let kind=match p.kind {.Human=>"human",.Agent=>"agent",.Service=>"service"}
@@ -39,7 +39,7 @@ priv fn capture_schedule_row(scope:board.db.sqlite.Scope,ctx:board.auth.policy.A
     valid_text_inner(prepared.text,false)?
     let timing=try {board.schedules.validate(timing,board.db.sqlite.clock_ms(scope))?} catch {_=>fail Error.InvalidRequest}
     let blind=schedule_permissions(ctx,channel,id,b.actor.actor_id,labels,mention)?
-    let binding=schedule_binding(scope,ctx,b.actor)?
+    let binding=capture_work_binding(scope,ctx,b.actor)?
     let frozen:Vec<board.schedules.Label>=[]
     for l in labels {frozen.push(board.schedules.Label{key:l.key.clone(),value:l.value.clone()})}
     board.db.sqlite.insert_scheduled_post(scope,binding,id,b.channel_id,b.root_id,blind,prepared.text,frozen,prepared.recipients,no_sync,timing)?

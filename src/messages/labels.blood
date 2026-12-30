@@ -64,9 +64,7 @@ priv fn validate_labels(set:Vec<LabelView>) fails {Error} {
     }
 }
 priv fn label_kind(key:str) -> board.auth.policy.LabelKind fails {Error} {
-    if std.text.starts_with(key,"board.author.") {return board.auth.policy.LabelKind.AuthorOnly}
-    if std.text.starts_with(key,"board.") {fail Error.ReservedLabel}
-    board.auth.policy.LabelKind.Ordinary
+    board.auth.policy.classify_label(key) ?? fail Error.ReservedLabel
 }
 // The task state is told by the task itself, which also knows an ended lease.
 priv fn label_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Vec<LabelView> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {

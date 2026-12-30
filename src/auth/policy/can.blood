@@ -145,3 +145,33 @@ pub fn board_at_pattern(a:BoardAccess,pattern:str)->i64 {
     }
     resolve_lines(a.lines,pattern,"",CAN_ALL)
 }
+
+// Symbolic grant mask at a canonical rule spot. Anchored legacy rules are
+// checked against the actual stored channel separately; they cannot become
+// path rules or revive after rename/reuse.
+pub fn grant_at_pattern(g:Grant,pattern:str)->i64 {
+    if !can_valid_pattern(pattern) {return 0i64}
+    let admitted=false
+    for line in g.can {if line.level>1i64 {admitted=true}}
+    if !admitted {return 0i64}
+    let lines:Vec<CanLine>=[]
+    for r in g.can {
+        if r.anchor_id.is_some() {continue}
+        if pattern=="*"&&r.pattern!="*" {continue}
+        if pattern.ends_with("/")&&!r.pattern.ends_with("/")&&r.pattern!="*" {continue}
+        lines.push(r.clone())
+    }
+    let path=if pattern.ends_with("/") {std.text.strip_suffix(pattern,"/")??""} else {pattern.clone()}
+    resolve_lines(lines,path,"",CAN_ALL)
+}
+pub fn decision_spots(board:BoardAccess,grant:Option<Grant>)->Vec<str> {
+    let spots:Vec<str>=["*"]
+    for r in board.lines {if !has(spots,r.pattern) {spots.push(r.pattern.clone())}}
+    if grant is .Some(g) {for r in g.can {if r.anchor_id.is_none()&&!has(spots,r.pattern) {spots.push(r.pattern.clone())}}}
+    spots
+}
+pub fn combined_at_pattern(board:BoardAccess,grant:Option<Grant>,pattern:str)->i64 {
+    let mask=board_at_pattern(board,pattern)
+    if grant is .Some(g) {return mask & grant_at_pattern(g,pattern)}
+    mask
+}

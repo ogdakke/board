@@ -104,6 +104,29 @@ pub fn human_scheduled_posts(s:Scope,user_id:str,actor_id:str,channel_id:str,roo
     let ws=workspace(s)
     select<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p JOIN channels c ON c.workspace_id=p.workspace_id AND c.channel_id=p.channel_id LEFT JOIN channel_access a ON a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id WHERE p.workspace_id=$ws AND (p.next_ms IS NOT NULL OR ${db_bool(include_all)}=${db_bool(true)}) AND ($channel_id='' OR p.channel_id=$channel_id) AND ($root_id='' OR p.root_id=$root_id) AND (c.visibility='workspace' OR a.actor_id IS NOT NULL) AND (p.channel_id IN (${board_human_read_channels(s,user_id)}) OR (p.creator_actor_id=$actor_id AND p.blind=${db_bool(true)} AND p.channel_id IN (${board_channels_for(s,"user",user_id,2i64)}))) ORDER BY p.created_ms,p.schedule_id LIMIT $limit")?
 }
+// Internal page key, never a transport cursor. Role/scope booleans come from
+// the revalidated caller, actual board rules, grant masks and private ACLs
+// are applied before LIMIT. No hidden or disallowed own schedule can consume
+// a page position. Each returned row is checked again by the domain permit.
+pub struct ScheduleFilter {pub channel_id:str,pub root_id:str,pub by:str,pub by_actor_only:bool,pub include_all:bool,pub after_ms:i64,pub after_id:str,pub limit:i64}
+priv fn schedule_filter(s:Scope,f:ScheduleFilter)->sql.Query {
+    let ws=workspace(s)
+    sql"p.workspace_id=$ws AND (p.next_ms IS NOT NULL OR ${db_bool(f.include_all)}=${db_bool(true)}) AND (${f.channel_id}='' OR p.channel_id=${f.channel_id}) AND (${f.root_id}='' OR p.root_id=${f.root_id}) AND (${f.by}='' OR p.creator_actor_id=${f.by} OR (${db_bool(f.by_actor_only)}=${db_bool(false)} AND EXISTS(SELECT 1 FROM actors x WHERE x.actor_id=p.creator_actor_id AND lower(x.handle)=lower(${f.by})))) AND (p.created_ms>${f.after_ms} OR (p.created_ms=${f.after_ms} AND p.schedule_id>${f.after_id}))"
+}
+pub fn human_schedule_page(s:Scope,user_id:str,actor_id:str,read_allowed:bool,post_allowed:bool,f:ScheduleFilter)->Vec<ScheduledPost> needs {sql.Db} fails {Error,sql.Error} {
+    check_limit(f.limit)?
+    if !read_allowed&&!post_allowed {return []}
+    select<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p JOIN channels c ON c.workspace_id=p.workspace_id AND c.channel_id=p.channel_id LEFT JOIN channel_access a ON a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id WHERE ${schedule_filter(s,f)} AND (c.visibility='workspace' OR a.actor_id IS NOT NULL) AND ((${db_bool(read_allowed)}=${db_bool(true)} AND p.channel_id IN (${board_human_read_channels(s,user_id)})) OR (${db_bool(post_allowed)}=${db_bool(true)} AND p.creator_actor_id=$actor_id AND p.blind=${db_bool(true)} AND p.channel_id IN (${board_channels_for(s,"user",user_id,2i64)}))) ORDER BY p.created_ms,p.schedule_id LIMIT ${f.limit}")?
+}
+priv fn schedule_grant_channels(s:Scope,gid:str,actor_id:str,required:i64)->sql.Query needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s);let now=clock_ms(s)
+    sql"SELECT c.channel_id FROM channels c JOIN delegations g ON g.workspace_id=c.workspace_id LEFT JOIN actors h ON h.user_id=g.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=COALESCE(h.actor_id,g.service_actor_id) JOIN grant_can_channels dc ON dc.workspace_id=c.workspace_id AND dc.grant_id=g.grant_id AND dc.channel_id=c.channel_id WHERE c.workspace_id=$ws AND g.grant_id=$gid AND g.actor_id=$actor_id AND g.revoked_ms IS NULL AND g.expires_ms>$now AND (dc.permissions & $required)=$required AND c.channel_id IN (${board_channels_for(s,"app",actor_id,required)}) AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL)"
+}
+pub fn delegated_schedule_page(s:Scope,gid:str,actor_id:str,read_allowed:bool,post_allowed:bool,f:ScheduleFilter)->Vec<ScheduledPost> needs {sql.Db} fails {Error,sql.Error} {
+    check_limit(f.limit)?
+    if !read_allowed&&!post_allowed {return []}
+    select<ScheduledPost>(s,sql"SELECT ${schedule_fields()} FROM scheduled_posts p WHERE ${schedule_filter(s,f)} AND ((${db_bool(read_allowed)}=${db_bool(true)} AND p.channel_id IN (${schedule_grant_channels(s,gid,actor_id,1i64)?})) OR (${db_bool(post_allowed)}=${db_bool(true)} AND p.creator_actor_id=$actor_id AND p.blind=${db_bool(true)} AND p.channel_id IN (${schedule_grant_channels(s,gid,actor_id,2i64)?}))) ORDER BY p.created_ms,p.schedule_id LIMIT ${f.limit}")?
+}
 // Actual caller authorization precedes these CAS operations. Preserve a
 // canceled or already fired schedule during races; no retry overwrites
 // the newer state. A worker can record only the message posted in THIS

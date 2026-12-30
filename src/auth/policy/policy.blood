@@ -316,23 +316,33 @@ fn scope_permitted(ctx: AuthContext, p: Principal, scope: str) -> bool {
     true
 }
 
+// One shared channel decision for the request policy and a private durable
+// operation. Visibility and effective intersection differ: disjoint nonzero
+// board/grant masks may still make an attempted operation return NotFound.
+priv struct ChannelFacts {visible:bool,mask:i64}
+priv fn channel_facts(access:BoardAccess,grant:Option<Grant>,kind:PrincipalKind,actor:str,user:Option<str>,ws:str,ch:Channel)->ChannelFacts {
+    let denied=ChannelFacts{visible:false,mask:0i64}
+    if ch.workspace_id!=ws {return denied}
+    let board=board_can_at(access,ws,ch.path)
+    if board==0i64 {return denied}
+    let held=CAN_ALL
+    if kind!=PrincipalKind.Human {
+        let .Some(g)=grant else {return denied}
+        if g.workspace_id!=ws {return denied}
+        held=can_resolve(g.can,ch.path,ch.id,CAN_ALL)
+        if held==0i64 {return denied}
+    }
+    let visible=if ch.visibility=="workspace" {true} else if ch.visibility!="restricted" {false} else if kind==PrincipalKind.Service {has(ch.explicit_services,actor)} else if user is .Some(uid) {has(ch.explicit_users,uid)} else {false}
+    ChannelFacts{visible,mask:if visible {board & held} else {0i64}}
+}
 // All tenant reads evaluate this before any visible-target privilege denial.
 // Browser owner/admin access to restricted channels is never implicit.
-fn channel_visible(ctx: AuthContext, p: Principal, ws: str, id: Option<str>, channel: Option<Channel>) -> bool {
-    if id.is_none() { return channel.is_none() }
-    let .Some(ch) = channel else { return false }
-    if ch.workspace_id != ws || !has_opt(id,ch.id) { return false }
-    if p.kind != PrincipalKind.Human {
-        let .Some(g) = ctx.grant else { return false }
-        if g.workspace_id != ws { return false }
-        if can_resolve(g.can,ch.path,ch.id,CAN_ALL)==0i64 {return false}
-    }
-    if board_can_at(ctx.board_access,ws,ch.path)==0i64 {return false}
-    if ch.visibility == "workspace" { return true }
-    if ch.visibility != "restricted" { return false }
-    if p.kind == PrincipalKind.Service { return has(ch.explicit_services,p.actor_id) }
-    let .Some(u) = ctx.user else { return false }
-    has(ch.explicit_users,u.id)
+fn channel_visible(ctx: AuthContext,p: Principal,ws:str,id:Option<str>,channel:Option<Channel>)->bool {
+    if id.is_none() {return channel.is_none()}
+    let .Some(ch)=channel else {return false}
+    if !has_opt(id,ch.id) {return false}
+    let uid:Option<str>=if ctx.user is .Some(u) {.Some(u.id.clone())} else {.None}
+    channel_facts(ctx.board_access,ctx.grant,p.kind,p.actor_id,uid,ws,ch).visible
 }
 fn global_operation(op: str) -> bool {
     op == "workspace.create" || op == "skills.read" || op == "session.revoke_self"
@@ -600,8 +610,8 @@ fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthErr
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
     if t.channel is .Some(ch) {
-        let access=board_can_at(ctx.board_access,ch.workspace_id,ch.path)
-        if ctx.grant is .Some(g) {access=access & can_resolve(g.can,ch.path,ch.id,CAN_ALL)}
+        let uid:Option<str>=if ctx.user is .Some(u) {.Some(u.id.clone())} else {.None}
+        let access=channel_facts(ctx.board_access,ctx.grant,p.kind,p.actor_id,uid,ch.workspace_id,ch).mask
         let required=operation_mask(op)
         if required<0i64||(access & required)!=required {
             if (access & CAN_READ)==0i64 {return .Some(.NotFound)}
@@ -642,4 +652,43 @@ pub fn authorize_event(ctx: AuthContext, operation: str, target: Target, underly
     }
     if check_rule(ctx,p,target,underlying_operation) is .Some(e) { return .Denied(e) }
     make_permit(ctx,p,target,operation,.Some(underlying_operation.clone()))
+}
+
+// The ordinary post and durable authorizer address the same label kinds.
+pub fn classify_label(key:str)->Option<LabelKind> {
+    if std.text.starts_with(key,"board.author.") {return .Some(LabelKind.AuthorOnly)}
+    if std.text.starts_with(key,"board.") {return .None}
+    .Some(LabelKind.Ordinary)
+}
+// A scope/role prefilter for authorization-before-LIMIT SQL. The caller must
+// still consume the concrete channel's actual permit on each candidate.
+pub fn channel_scope_candidate(ctx:AuthContext,ws:str,op:str)->bool {
+    if revalidate(ctx).is_some()||ctx.board_access.workspace_id!=ws||!ctx.board_access.admitted {return false}
+    let .Some(p)=ctx.principal else {return false}
+    let .Some(r)=rule(op) else {return false}
+    channel_required(op)&&(p.kind==PrincipalKind.Human||r.delegates)&&effective_role(ctx,p,ws)>=r.min_role&&scope_permitted(ctx,p,r.scope)
+}
+// Pure current policy input from the durable authorizer. It is not a request
+// AuthContext or a reusable permit, and cannot authorize any other operation.
+pub struct DurableChannelFacts {
+    pub workspace_id:str,pub actor_id:str,pub kind:PrincipalKind,pub user_id:Option<str>,
+    pub role:str,pub captured_scopes:Vec<str>,pub grant:Option<Grant>,pub board_access:BoardAccess,
+}
+@derive(Copy,Eq)
+pub enum DurableVerb {Read,Post,Reply,Mention,Discover,Label(LabelKind)}
+pub fn durable_channel_allowed(a:DurableChannelFacts,ch:Channel,verb:DurableVerb)->bool {
+    if a.actor_id==""||a.workspace_id==""||!known_scopes(a.captured_scopes) {return false}
+    if a.kind==PrincipalKind.Human {if a.grant.is_some()||a.user_id.is_none() {return false}}
+    else {let .Some(g)=a.grant else {return false};if g.actor_id!=a.actor_id||g.workspace_id!=a.workspace_id||g.revoked||!known_scopes(g.scopes) {return false}}
+    let op=match verb {
+        .Read=>"channel.read",.Post=>"message.create",.Reply=>"message.reply",.Mention=>"mention.write",
+        .Discover=>if a.kind==PrincipalKind.Human {"actor.list"} else {"actor.discover"},
+        .Label(k)=>{if k==LabelKind.SystemOwned {return false};if k==LabelKind.AuthorOnly&&!has(a.captured_scopes,"message:write") {return false};"label.write"},
+    }
+    let .Some(r)=rule(op) else {return false}
+    if role_rank(a.role)<r.min_role||(!r.delegates&&a.kind!=PrincipalKind.Human)||!has(a.captured_scopes,r.scope) {return false}
+    if a.grant is .Some(g) {if !has(g.scopes,r.scope) {return false}}
+    let c=channel_facts(a.board_access,a.grant,a.kind,a.actor_id,a.user_id,a.workspace_id,ch)
+    let required=operation_mask(op)
+    c.visible&&required>=0i64&&(c.mask & required)==required
 }

@@ -16,6 +16,15 @@ pub fn watch_registration(s:Scope,actor:str)->Option<WatchRegistration> needs {s
     let ws=workspace(s)
     one<WatchRegistration>(s,sql"SELECT registrant_actor_id,grant_id,client_id,upper_scopes_json,registration_hash,activated_seq,updated_ms FROM watch_registrations WHERE workspace_id=$ws AND registrant_actor_id=$actor")?
 }
+pub fn watch_registrations_page(s:Scope,after_actor:str,limit:i64)->Vec<WatchRegistration> needs {sql.Db} fails {Error,sql.Error} {
+    if limit<1i64||limit>101i64||after_actor.len()>256u64 {fail Error.InvalidInput}
+    let ws=workspace(s)
+    select<WatchRegistration>(s,sql"SELECT registrant_actor_id,grant_id,client_id,upper_scopes_json,registration_hash,activated_seq,updated_ms FROM watch_registrations WHERE workspace_id=$ws AND registrant_actor_id>$after_actor ORDER BY registrant_actor_id LIMIT $limit")?
+}
+pub fn all_private_channels_visible(s:Scope,actor_id:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=workspace(s)
+    scalar<i64>(s.transaction_id,sql"SELECT count(*) FROM channels c WHERE c.workspace_id=$ws AND c.visibility='restricted' AND NOT EXISTS(SELECT 1 FROM channel_access a WHERE a.workspace_id=c.workspace_id AND a.channel_id=c.channel_id AND a.actor_id=$actor_id)")?==0i64
+}
 pub fn watch_specs(s:Scope,actor:str)->Vec<StoredWatchSpec> needs {sql.Db} fails {sql.Error,Error} {
     let ws=workspace(s)
     let specs=select<StoredWatchSpec>(s,sql"SELECT watcher_id,tail,compiled_json FROM watch_specs WHERE workspace_id=$ws AND registrant_actor_id=$actor ORDER BY watcher_id LIMIT 65")?

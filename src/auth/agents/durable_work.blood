@@ -1,0 +1,107 @@
+namespace board.auth.agents
+
+// A server-only permit for exactly one persisted scheduled draft/ordinal in
+// one live workspace writer. No fake credential, HTTP parameter, or event
+// delivery path can manufacture it. This module DOES NOT execute a send.
+pub struct DurablePostPermit {
+    priv transaction_id:u64,
+    priv workspace_id:str,
+    priv tick:board.schedules.Tick,
+    priv row:board.db.sqlite.ScheduledPost,
+    priv actor:board.auth.policy.ActorAttribution,
+    priv thread_id:Option<str>,
+    priv labels:Vec<board.schedules.Label>,
+    priv recipients:Vec<str>,
+}
+pub enum DurablePostDecision {Stale,Early,ThreadDeleted,Revoked,Ready(DurablePostPermit)}
+pub struct AuthorizedScheduledDraft {
+    pub row:board.db.sqlite.ScheduledPost,
+    pub actor:board.auth.policy.ActorAttribution,
+    pub thread_id:Option<str>,
+    pub labels:Vec<board.schedules.Label>,
+    pub recipients:Vec<str>,
+}
+priv struct DurableIdentity { facts:board.auth.policy.DurableChannelFacts,human_actor:Option<str> }
+priv fn durable_identity(s:board.db.sqlite.Scope,row:board.db.sqlite.ScheduledPost)->DurableIdentity needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    let ws=board.db.sqlite.workspace(s)
+    let scopes=try {std.json.decode<Vec<str>>(row.captured_scopes_json)?} catch {_=>fail Error.AuthUnavailable}
+    if row.creator_kind=="human" {
+        let .Some(uid)=row.creator_user_id else {fail Error.InvalidCredential}
+        let .Some(a)=board.db.sqlite.auth_actor(s,row.creator_actor_id)? else {fail Error.RevokedCredential}
+        if a.kind!="human"||!a.active||a.user_id!=.Some(uid.clone()) {fail Error.RevokedCredential}
+        let m=membership(s,uid)?
+        let facts=board.auth.policy.DurableChannelFacts{workspace_id:ws.clone(),actor_id:a.actor_id.clone(),kind:.Human,user_id:.Some(uid.clone()),role:m.role.clone(),captured_scopes:scopes,grant:.None,board_access:board.auth.governance.load(s,"user",uid,true)?}
+        return DurableIdentity{facts,human_actor:.Some(a.actor_id.clone())}
+    }
+    let .Some(gid)=row.grant_id else {fail Error.RevokedCredential}
+    let (g,r)=live_grant(s,gid)?
+    if g.actor_id!=row.creator_actor_id||r.actor.kind!=row.creator_kind||g.owner_user_id!=row.creator_user_id {fail Error.RevokedCredential}
+    let role=if r.owner is .Some(m) {m.role.clone()} else if r.service is .Some(service) {service.role.clone()} else {fail Error.RevokedCredential}
+    let facts=board.auth.policy.DurableChannelFacts{workspace_id:ws.clone(),actor_id:g.actor_id.clone(),kind:r.kind,user_id:g.owner_user_id.clone(),role,captured_scopes:scopes,grant:.Some(g),board_access:board.auth.governance.load(s,"app",row.creator_actor_id,true)?}
+    DurableIdentity{facts,human_actor:r.human_actor.clone()}
+}
+priv fn durable_channel(s:board.db.sqlite.Scope,identity:DurableIdentity,row:board.db.sqlite.Channel)->board.auth.policy.Channel needs {sql.Db} fails {sql.Error,Error} {
+    let acl_users:Vec<str>=[];let acl_services:Vec<str>=[]
+    if row.visibility=="restricted" {
+        if identity.facts.kind==board.auth.policy.PrincipalKind.Service {
+            if board.db.sqlite.channel_access(s,row.channel_id,identity.facts.actor_id)? {acl_services.push(identity.facts.actor_id.clone())}
+        } else {
+            let .Some(actor)=identity.human_actor else {fail Error.RevokedCredential}
+            let .Some(uid)=identity.facts.user_id else {fail Error.RevokedCredential}
+            if board.db.sqlite.channel_access(s,row.channel_id,actor)? {acl_users.push(uid.clone())}
+        }
+    }
+    board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(s),id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),explicit_users:acl_users,explicit_services:acl_services}
+}
+// Caller must already hold the same workspace writer and global identity
+// barrier as ordinary message/inbox writes. Only the due-send domain will
+// eventually call this. A failed database read is never a grant denial or
+// permission to send; propagate unavailable/corrupt states and fail closed.
+pub fn authorize_due_schedule_current(s:board.db.sqlite.Scope,tick:board.schedules.Tick)->DurablePostDecision needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    board.db.sqlite.require_global_identity_stability(s)?
+    let .Some(row)=board.db.sqlite.scheduled_post(s,tick.id)? else {return .Stale}
+    let now=board.db.sqlite.clock_ms(s)
+    let state=board.db.sqlite.scheduled_state(row)
+    let preliminary=try {board.schedules.due(state,tick,now,true,true)?} catch {_=>fail Error.AuthUnavailable}
+    if preliminary is .Stale {return .Stale}
+    if preliminary is .Early {return .Early}
+    let thread:Option<str>=.None
+    if row.root_id is .Some(root) {
+        let .Some(m)=board.db.sqlite.message(s,root)? else {return .ThreadDeleted}
+        if m.deleted {return .ThreadDeleted}
+        if m.root_id.is_some()||m.channel_id!=row.channel_id {fail board.db.sqlite.Error.Corrupt}
+        thread=.Some(m.thread_id.clone())
+    }
+    if !board.db.sqlite.schedule_binding_live(s,row)? {return .Revoked}
+    let .Some(ch)=board.db.sqlite.channel(s,row.channel_id)? else {return .Revoked}
+    let principal=try {durable_identity(s,row)?} catch {
+        Error.NotFound|Error.InvalidCredential|Error.RevokedCredential|Error.ExpiredCredential=>return .Revoked,
+        _=>?,
+    }
+    let channel=durable_channel(s,principal,ch)?
+    if !board.auth.policy.durable_channel_allowed(principal.facts,channel,if row.root_id.is_some() {board.auth.policy.DurableVerb.Reply} else {board.auth.policy.DurableVerb.Post}) {return .Revoked}
+    let labels=board.db.sqlite.frozen_scheduled_labels(row)?
+    for label in labels {
+        let kind=board.auth.policy.classify_label(label.key) ?? fail board.db.sqlite.Error.Corrupt
+        if !board.auth.policy.durable_channel_allowed(principal.facts,channel,.Label(kind)) {return .Revoked}
+    }
+    let recipients=board.db.sqlite.frozen_scheduled_mentions(row)?
+    if recipients.len()>0u64 {
+        if !board.auth.policy.durable_channel_allowed(principal.facts,channel,.Discover)||!board.auth.policy.durable_channel_allowed(principal.facts,channel,.Mention) {return .Revoked}
+        // Never re-resolve unresolved prose or notify a target that cannot now
+        // see this channel. The ordinary post writer checks these exact IDs
+        // again when it applies their relation under the same identity barrier.
+        for actor in recipients {if !inbox_recipient(s,ch.channel_id,actor)? {return .Revoked}}
+    }
+    let attribution=board.auth.policy.ActorAttribution{actor_id:row.creator_actor_id.clone(),kind:principal.facts.kind,on_behalf_of_user_id:if principal.facts.kind==board.auth.policy.PrincipalKind.Human {.None} else {row.creator_user_id.clone()},credential_id:row.creator_credential_id.clone(),grant_id:row.grant_id.clone()}
+    .Ready(DurablePostPermit{transaction_id:board.db.sqlite.scope_transaction_id(s),workspace_id:board.db.sqlite.workspace(s),tick:tick.clone(),row:row.clone(),actor:attribution,thread_id:thread,labels,recipients})
+}
+// Eventually consumed by the ordinary post mutation, never by HTTP. Re-read
+// the durable row/current authority even inside this writer before exposing
+// the frozen payload. This function performs no post, marker or event write.
+pub fn consume_due_schedule_current(s:board.db.sqlite.Scope,move permit:DurablePostPermit,tick:board.schedules.Tick)->Option<AuthorizedScheduledDraft> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+    if permit.transaction_id!=board.db.sqlite.scope_transaction_id(s)||permit.workspace_id!=board.db.sqlite.workspace(s)||permit.tick!=tick {return .None}
+    let .Ready(current)=authorize_due_schedule_current(s,tick)? else {return .None}
+    if current.row.schedule_id!=permit.row.schedule_id||current.row.channel_id!=permit.row.channel_id||current.row.root_id!=permit.row.root_id||current.thread_id!=permit.thread_id||current.row.creator_actor_id!=permit.row.creator_actor_id||current.row.creator_credential_id!=permit.row.creator_credential_id||current.row.grant_id!=permit.row.grant_id||current.row.client_id!=permit.row.client_id||current.row.captured_scopes_json!=permit.row.captured_scopes_json||current.row.blind!=permit.row.blind||current.row.text!=permit.row.text||current.row.no_sync!=permit.row.no_sync||current.labels!=permit.labels||current.recipients!=permit.recipients {return .None}
+    .Some(AuthorizedScheduledDraft{row:current.row.clone(),actor:current.actor.clone(),thread_id:current.thread_id.clone(),labels:current.labels.clone(),recipients:current.recipients.clone()})
+}

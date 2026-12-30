@@ -1,0 +1,137 @@
+namespace board.messages
+
+// Internal domain methods, not exposed by HTTP/MCP before scheduler support.
+// A view contains only schedule data a current caller may see, never stored
+// credential, grant, client, or frozen recipient identity metadata.
+@derive(Copy,Eq,Show)
+pub enum ScheduleError {InvalidInput,NotFound,Forbidden,Ended,NotRepeating,Conflict,Unavailable}
+@derive(std.Json)
+pub struct ScheduleView {
+    pub id:str,pub channel:str,pub re:Option<str>,pub text:str,pub labels:Vec<board.schedules.Label>,pub no_sync:bool,
+    pub by:str,pub created_ms:i64,pub first_ms:i64,pub every_ms:Option<i64>,pub until_ms:Option<i64>,pub times:Option<i64>,
+    pub sent:i64,pub next_ms:Option<i64>,pub last:Option<str>,pub state:str,pub canceled_reason:Option<str>,pub canceled_by:Option<str>,
+}
+@derive(std.Json)
+pub struct SchedulePage {pub schedules:Vec<ScheduleView>,pub next:Option<board.messages.ScheduleKey>}
+@derive(std.Json)
+pub struct ScheduleKey {pub ms:i64,pub id:str}
+@derive(std.Json)
+pub struct ScheduleChange {pub schedule:ScheduleView,pub changed:bool}
+pub struct ScheduleQuery {pub channel:Option<str>=.None,pub re:Option<str>=.None,pub by:Option<str>=.None,pub include_all:bool=false,pub after:Option<ScheduleKey>=.None,pub limit:i64=50i64}
+priv fn schedule_ctx(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    match who {.Browser(p)=>board.workspaces.browser_context(s,p,rid)?,.Delegated(v)=>board.auth.agents.revalidate(s,v,rid)?}
+}
+priv fn schedule_locks(who:board.events.delivery.Access,ws:str)->board.db.sqlite.AuthLocks fails {ScheduleError} {
+    match who {.Browser(p)=>board.auth.accounts.auth_locks(p),.Delegated(v)=>{if board.auth.agents.verified_workspace(v)!=ws {fail ScheduleError.NotFound};board.auth.agents.auth_locks(v)}}
+}
+priv fn schedule_channel_target(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,ch:board.db.sqlite.Channel)->board.auth.policy.Target needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,sql.Error} {
+    let .Some(p)=ctx.principal else {fail board.auth.agents.Error.AuthRequired}
+    if p.kind==board.auth.policy.PrincipalKind.Human {board.workspaces.channel_target(s,ctx,ch)?} else {board.auth.agents.channel_target(s,ctx,ch.channel_id)?}
+}
+priv fn schedule_can(ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target,op:str)->bool fails {board.workspaces.Error,board.auth.policy.AuthError} {
+    try {let _=board.workspaces.consume(ctx,op,t)?;true} catch {board.auth.policy.AuthError.Forbidden|board.auth.policy.AuthError.NotFound=>false,_=>?}
+}
+priv fn schedule_blind_text(text:str,own:str)->str fails {Error,board.interactions.MentionError} {
+    let tokens=board.interactions.mention_tokens(text)?;let bytes:[u8]=text
+    let out=std.bytes.Bytes.new();let at=0u64
+    for tok in tokens {
+        if !tok.exact||tok.value==own {continue}
+        if tok.start<at||tok.end>bytes.len() {fail Error.Corrupt}
+        out.push_bytes(bytes[at..tok.start]);out.push_str("@…");at=tok.end
+    }
+    out.push_bytes(bytes[at..bytes.len()]);try {out.into_str()?} catch {_=>fail Error.Corrupt}
+}
+// Caller has already consumed actual current read or exact blind creator
+// post rights in this transaction. Blind metadata is limited to its own
+// draft: no unrelated actor atom in text, no hidden root or canceler ID.
+priv fn schedule_view(row:board.db.sqlite.ScheduledPost,ch:board.db.sqlite.Channel,readable:bool,own:str)->ScheduleView fails {Error,board.interactions.MentionError,board.db.sqlite.Error} {
+    let text=if readable {row.text.clone()} else {schedule_blind_text(row.text,own)?}
+    let canceled_by:Option<str>=if readable||row.canceled_by_actor_id==.Some(own.clone()) {row.canceled_by_actor_id.clone()} else {.None}
+    ScheduleView{id:row.schedule_id.clone(),channel:ch.path.clone(),re:if readable {row.root_id.clone()} else {.None},text,labels:board.db.sqlite.frozen_scheduled_labels(row)?,no_sync:row.no_sync,by:row.creator_actor_id.clone(),created_ms:row.created_ms,first_ms:row.first_ms,every_ms:row.every_ms,until_ms:row.until_ms,times:row.times,sent:row.sent,next_ms:row.next_ms,last:row.last_message_id.clone(),state:board.schedules.state_name(board.db.sqlite.scheduled_state(row)),canceled_reason:row.canceled_reason.clone(),canceled_by}
+}
+priv struct ScheduleAccess {ch:board.db.sqlite.Channel,target:board.auth.policy.Target,readable:bool,creator:bool,actor:str}
+priv fn schedule_access(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,row:board.db.sqlite.ScheduledPost)->ScheduleAccess needs {sql.Db} fails {ScheduleError,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+    let .Some(ch)=board.db.sqlite.channel(s,row.channel_id)? else {fail ScheduleError.NotFound}
+    let .Some(p)=ctx.principal else {fail ScheduleError.NotFound}
+    let target=schedule_channel_target(s,ctx,ch)?
+    let readable=schedule_can(ctx,target,"channel.read")?
+    // Profile hierarchy is supplied by the actual future profile authority;
+    // never infer parent/child rights from actor ID or a caller string here.
+    let creator=p.actor_id==row.creator_actor_id&&(readable||row.blind)&&schedule_can(ctx,target,"message.create")?
+    ScheduleAccess{ch,target,readable,creator,actor:p.actor_id.clone()}
+}
+pub fn list_scheduled(who:board.events.delivery.Access,rid:str,ws:str,q:ScheduleQuery)->SchedulePage needs {sql.Db} fails {ScheduleError,Error,board.interactions.MentionError,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    let _=schedule_locks(who,ws)?
+    if q.limit<1i64||q.limit>100i64 {fail ScheduleError.InvalidInput}
+    if q.by is .Some(by) {if by==""||by.len()>256u64||by.ends_with("/") {fail ScheduleError.InvalidInput}}
+    if q.channel is .Some(path) {if !board.workspaces.valid_path(path) {fail ScheduleError.InvalidInput}}
+    if q.re is .Some(id) {if !valid_id(id) {fail ScheduleError.InvalidInput}}
+    let key=q.after??ScheduleKey{ms:-1i64,id:""}
+    if key.ms< -1i64||key.id.len()>128u64||(key.ms>=0i64&&key.id=="") {fail ScheduleError.InvalidInput}
+    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->SchedulePage {
+        let ctx=schedule_ctx(s,who,rid)?
+        let .Some(p)=ctx.principal else {fail ScheduleError.Forbidden}
+        let channel="";let root=""
+        if q.channel is .Some(path) {
+            let .Some(ch)=board.db.sqlite.channel_path(s,path)? else {return SchedulePage{schedules:[],next:.None}}
+            let t=schedule_channel_target(s,ctx,ch)?
+            if !schedule_can(ctx,t,"channel.read")?&&!schedule_can(ctx,t,"message.create")? {return SchedulePage{schedules:[],next:.None}}
+            channel=ch.channel_id.clone()
+        }
+        if q.re is .Some(id) {
+            let m=find_message(s,id)?;let r=root_of(s,m)?
+            let .Some(ch)=board.db.sqlite.channel(s,r.channel_id)? else {fail ScheduleError.NotFound}
+            let t=schedule_channel_target(s,ctx,ch)?;t.object_id=.Some(r.message_id.clone());t.owner_actor_id=.Some(r.actor_id.clone())
+            if !schedule_can(ctx,t,"message.read")? {fail ScheduleError.NotFound}
+            root=r.message_id.clone()
+        }
+        let by=match q.by {.Some("me")=>p.actor_id.clone(),.Some(a)=>a.clone(),.None=>""}
+        let read=board.auth.policy.channel_scope_candidate(ctx,ws,"channel.read")
+        let post=board.auth.policy.channel_scope_candidate(ctx,ws,"message.create")
+        let filter=board.db.sqlite.ScheduleFilter{channel_id:channel,root_id:root,by,by_actor_only:q.by==.Some("me"),include_all:q.include_all,after_ms:key.ms,after_id:key.id.clone(),limit:q.limit+1i64}
+        let rows=if p.kind==board.auth.policy.PrincipalKind.Human {
+            let .Some(uid)=p.user_id else {fail ScheduleError.Forbidden}
+            board.db.sqlite.human_schedule_page(s,uid,p.actor_id,read,post,filter)?
+        } else {
+            let .Some(gid)=p.grant_id else {fail ScheduleError.Forbidden}
+            board.db.sqlite.delegated_schedule_page(s,gid,p.actor_id,read,post,filter)?
+        }
+        let views:Vec<ScheduleView>=[];let next:Option<ScheduleKey>=.None
+        for row in rows {
+            let a=schedule_access(s,ctx,row)?
+            if !a.readable&&!a.creator {fail ScheduleError.Unavailable} // SQL and policy must agree before the page
+            if views.len()>=q.limit.to_u64() {let prior=views[views.len()-1u64];next=.Some(ScheduleKey{ms:prior.created_ms,id:prior.id.clone()});break}
+            views.push(schedule_view(row,a.ch,a.readable,a.actor)?)
+        }
+        SchedulePage{schedules:views,next}
+    })?
+}
+pub fn manage_scheduled(who:board.events.delivery.Access,rid:str,ws:str,id:str,every:Option<str>)->ScheduleChange needs {sql.Db} fails {ScheduleError,Error,board.interactions.MentionError,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+    if !valid_id(id) {fail ScheduleError.InvalidInput}
+    let locks=schedule_locks(who,ws)?
+    board.db.sqlite.write_authorized(ws,locks,|s:board.db.sqlite.Scope|->ScheduleChange {
+        let ctx=schedule_ctx(s,who,rid)?
+        let .Some(row)=board.db.sqlite.scheduled_post(s,id)? else {fail ScheduleError.NotFound}
+        let a=schedule_access(s,ctx,row)?
+        let changed=false
+        if every is .Some(raw) {
+            if !a.creator {if a.readable {fail ScheduleError.Forbidden};fail ScheduleError.NotFound}
+            for label in board.db.sqlite.frozen_scheduled_labels(row)? {
+                let t=a.target.clone();t.object_id=.Some(id.clone());t.owner_actor_id=.Some(a.actor.clone());t.label_kind=.Some(label_kind(label.key)?)
+                let _=board.workspaces.consume(ctx,"label.write",t)?
+            }
+            let now=board.db.sqlite.clock_ms(s)
+            let timing=try {board.schedules.update(board.db.sqlite.scheduled_state(row),raw,now)?} catch {
+                board.schedules.Error.Ended=>fail ScheduleError.Ended,
+                board.schedules.Error.NotRepeating=>fail ScheduleError.NotRepeating,
+                _=>fail ScheduleError.InvalidInput,
+            }
+            if timing.timing.every!=row.every_ms {if !board.db.sqlite.update_scheduled_cadence(s,row,timing)? {fail ScheduleError.Conflict};changed=true}
+        } else {
+            if !a.creator&&!schedule_can(ctx,a.target,"channel.update")? {if a.readable {fail ScheduleError.Forbidden};fail ScheduleError.NotFound}
+            if row.next_ms.is_some() {if !board.db.sqlite.cancel_scheduled_post(s,row,a.actor,"canceled")? {fail ScheduleError.Conflict};changed=true}
+        }
+        let .Some(fresh)=board.db.sqlite.scheduled_post(s,id)? else {fail ScheduleError.Unavailable}
+        ScheduleChange{schedule:schedule_view(fresh,a.ch,a.readable,a.actor)?,changed}
+    })?
+}
