@@ -144,9 +144,8 @@ the client disconnected.
   terminal pair; ordinary response over-limit -> correlated internal error.
   Producers must bound constructed values before returning them. Request
   deadline 30s (max 300s), stream deadline 5min (max 1h), keepalive 15s.
-  Rate buckets: 120 accepted authenticated requests per verified principal per
-  fixed 60s window, cap 1024 subjects with expiration and fail closed at cap;
-  default 4 active streams per principal / 64 server-wide. R2/global reverse
+  No per-principal request-count quota. The separate simultaneous-stream bounds
+  default to 4 active streams per principal / 64 server-wide. R2/global reverse
   proxy must also bound unauthenticated traffic; no IP-as-identity, no
   cross-instance global quota claim. Native Pull backpressure and close
   lifecycle tested; no independent unbounded transport queue.
@@ -176,7 +175,9 @@ Observed native Linux x86_64 Blood 0.0.26 / Clang 19.1.7:
   subscription binding, revoked event never emitted, producer cleanup;
   independent streams same ID/different principal, duplicate active ID denial,
   per-principal quota, socket RST cancels only originating stream; response and
-  SSE frame bounds; per-principal 120 default/40 fixture fixed-window rate.
+  SSE frame bounds. The historical per-principal request quota exercised in this
+  run has since been removed; the current TCP test checks repeated authenticated
+  calls above the former quota.
 - Initial native build with Registry capture failed as above (fixed).
 - M1's existing advisory lint is outside M2 ownership. Cloud shared memory
   pressure occasionally killed full-workspace checks with exit 137; final

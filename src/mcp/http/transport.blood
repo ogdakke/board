@@ -15,11 +15,8 @@ pub struct Settings {
     pub request_ms: u64 = 30_000u64,
     pub stream_ms: u64 = 300_000u64,
     pub heartbeat_ms: u64 = 15_000u64,
-    pub max_rate_subjects: u64 = 1024u64,
-    pub requests_per_minute: u64 = 120u64,
     pub max_streams_per_subject: u64 = 4u64,
     pub max_streams: u64 = 64u64,
-    pub rate_window_ms: u64 = 60_000u64,
 }
 
 @derive(Copy)
@@ -49,9 +46,6 @@ pub fn Config.new(move settings: Settings) -> Config fails { InvalidSettings } {
        settings.request_ms < 1000u64 || settings.request_ms > 300_000u64 ||
        settings.stream_ms < 1000u64 || settings.stream_ms > 3_600_000u64 ||
        settings.heartbeat_ms < 100u64 || settings.heartbeat_ms > settings.stream_ms ||
-       settings.max_rate_subjects == 0u64 || settings.max_rate_subjects > 10_000u64 ||
-       settings.requests_per_minute == 0u64 || settings.requests_per_minute > 10_000u64 ||
-       settings.rate_window_ms != 60_000u64 ||
        settings.max_streams == 0u64 || settings.max_streams > 256u64 ||
        settings.max_streams_per_subject == 0u64 || settings.max_streams_per_subject > settings.max_streams ||
        settings.trusted_origins.len() > 32u64 {
@@ -406,11 +400,6 @@ priv fn preflight(req: http.Request, origin: str) -> http.Response {
         .with_header("Vary","Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
 }
 
-priv struct Rate {
-    key: str,
-    began: u64,
-    count: u64,
-}
 priv struct Active {
     connection: http.ConnId,
     flight: u64,
@@ -423,7 +412,6 @@ priv struct Active {
     terminated: bool = false,
 }
 priv struct State {
-    rates: Vec<Rate> = [],
     streams: Vec<Active> = [],
 }
 pub struct TransportState {
@@ -443,37 +431,12 @@ pub fn TransportState.shutdown(s: TransportState) needs { Backend } {
         let found: Vec<str> = []
         for stream in state.streams { found.push(stream.producer_ref.clone()) }
         state.streams.clear()
-        state.rates.clear()
         found
     })
     for ref in refs { Backend.close(ref) }
 }
 pub fn TransportState.active_count(s: TransportState) -> u64 {
     std.sync.Shared.with_mutex(s.inner, |mut state: State| -> u64 { state.streams.len() })
-}
-priv fn rate_allow(s: TransportState, c: Config, key: str, now: u64) -> bool {
-    let window_ns = c.settings.rate_window_ms * 1_000_000u64
-    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> bool {
-        let i = 0u64
-        while i < state.rates.len() {
-            let item = state.rates.get(i) ?? return false
-            if now < item.began || now-item.began >= window_ns {
-                let _ = state.rates.try_remove(i)
-            } else { i += 1u64 }
-        }
-        for j in 0u64..state.rates.len() {
-            let item = state.rates.get(j) ?? return false
-            if item.key == key {
-                if item.count >= c.settings.requests_per_minute { return false }
-                let replacement = Rate { key:key.clone(), began:item.began, count:item.count + 1u64 }
-                state.rates.set(j,replacement) ?? return false
-                return true
-            }
-        }
-        if state.rates.len() >= c.settings.max_rate_subjects { return false }
-        state.rates.push(Rate { key:key.clone(), began:now, count:1u64 })
-        true
-    })
 }
 priv fn active_ids(s: TransportState, key: str) -> Vec<board.mcp.protocol.RpcId> {
     std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Vec<board.mcp.protocol.RpcId> {
@@ -620,9 +583,6 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         _ => return .Reply(auth_error(c,origin,auth)),
     }
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
-    if !rate_allow(s,c,principal.access.principal_key,clock) {
-        return .Reply(plain_status(429u16,origin).with_header("Retry-After","60"))
-    }
     let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
     if !bounded_nesting(raw) { return .Reply(parse_failure(c,origin)) }
     let parsed = board.mcp.protocol.decode(raw)

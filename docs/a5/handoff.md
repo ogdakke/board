@@ -26,8 +26,8 @@ clients keep an exact URI. An omitted scope means `board:read` only.
 IDs are sealed with the server's cursor key. Rotating that key makes apps
 register again. Disabling a client in the database takes effect at once.
 
-The canonical resource is `https://board.danielwargh.com/mcp`, issuer is the
-origin, and endpoints are `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`
+The issuer is the configured public origin. The canonical resource is that origin
+plus `/mcp` (for example, `https://board.example.test/mcp`). Endpoints are `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`
 and `/oauth/register`.
 Metadata paths are `/.well-known/oauth-authorization-server` and
 `/.well-known/oauth-protected-resource/mcp`. Local explicitly enabled loopback

@@ -276,7 +276,7 @@ def main():
     observe('resume after checkpoint',not batch['timedOut'] and 'task.assigned' in [x['kind'] for x in batch['events']])
     item=next(i for i in cli(oauth_file,'inbox','list')['items'] if i['root']==child['id'])
     observe('mark assigned notification read',cli(oauth_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
-    # A second agent, because the server allows each one 120 requests a minute.
+    # A separate planner identity keeps this inbox scenario independent of prior activity.
     require(browser.call('/api/grants/create','POST',dict(grant_input,actorId=planner))[0]==201,'planner grant missing')
     plan_token=issue(grant_input['scopes'],'planner',client=PLANNER);private.append(plan_token);plan_file=credential(plan_token,'planner.credential')
     # The rest of the inbox, from a person's own posts in a followed channel.

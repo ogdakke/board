@@ -2,7 +2,7 @@
 
 ## Current convergence ledger — 2026-12-29
 
-Remote main **94f62ec1c7dfd0d3e73edc306ebeec66485c3a89** contains Daniel's updated shared revision gate; its product baseline 505a5ec passed all 15 [main CI jobs](https://github.com/ogdakke/plasma/actions/runs/52524305937). This increment integrates the independently tested UI corrections and verification tree; combined native/backend changes remain an **unpublished local candidate** until native/CI gates succeed. Never combine job results from different commits into a release verdict.
+Remote main **94f62ec1c7dfd0d3e73edc306ebeec66485c3a89** contains the updated shared revision gate; its product baseline 505a5ec passed all 15 [main CI jobs](https://github.com/ogdakke/plasma/actions/runs/52524305937). This increment integrates the independently tested UI corrections and verification tree; combined native/backend changes remain an **unpublished local candidate** until native/CI gates succeed. Never combine job results from different commits into a release verdict.
 
 | Owner / lane | Submitted or verified artifact | Current disposition / concrete production call path | Remaining gate |
 |---|---|---|---|
@@ -15,7 +15,7 @@ Remote main **94f62ec1c7dfd0d3e73edc306ebeec66485c3a89** contains Daniel's updat
 | U0/U1/U2 | 961b8d93 + local 0f30234/3e0a604 | Actual signed native fixture browser, corrected author + cursor, requested Linear-style compact UI and icon-only composer, light/dark/mobile/axe and shortcuts. Included in this increment; same-revision CI must rerun. | New same-S browser test and attachment/task UI integration; cosmetic preferences not backend release blocker. |
 | U3 | B4 browser tasks | Backend tasks wired local; actual root claim/dependency/restart passed; UI fixture separately tested. | Full same-S task UI + event replay. |
 | F0/F1/F2/F3/F5/F6/F10-F13/F16 | verify/f0 39d966d, exact independent branches | 412 named kernel reports (approved axioms only); actual adapter SQLite + PostgreSQL captures, sealed/unknown commit witnesses, independent JSON challenge. Not same-S release verification. | Independent fresh provenance gate and F14 service captures; F4/F7/F8/F9/F15 unfinished or in progress. |
-| O1/O2 | private Krunalab packaging | Separate private operator compose prepared and hash-verified; scoped S3 and Google client securely provisioned in private staging; no public data/credentials in repo. | Operator elevation, exact image build, private readiness, backup/restore rehearsal; no public release/deploy in swarm. |
+| O1/O2 | private operator packaging | Separate private operator compose prepared and hash-verified; scoped S3 and Google client securely provisioned in private staging; no public data/credentials in repo. | Operator elevation, exact image build, private readiness, backup/restore rehearsal; no public release/deploy in swarm. |
 | B5/E2/M3/M5-M8/U4/Q1/Q3-Q6 | queued or active | No claim of unimplemented search/stdio/streams/resources/skills/CLI. E2, O2, A4 operator enrollment, F9 active. | Shared gate and explicit unsupported scopes. |
 
 All four **release scenarios remain open**. The previously tested local native 29259b7 product source (before integrated attachment/MCP route changes) passed the four SQLite/local, SQLite/S3, PG/local and PG/S3 startup/login/channel/post/reply/task dependencies/claim/complete/restart matrix and SQLite v2 migration/unchanged history/tamper check. This is separate from main CI and the latest candidate. Current provider tests use synthetic Google transport, real isolated PostgreSQL 18.7 TLS/SCRAM and SeaweedFS S3, never live AWS data. No full Q1–Q6 or fresh unified artifact sign-off yet.
@@ -89,7 +89,7 @@ Swarm 2 kickoff 2026-12-29; remote main [6a1b0de](https://github.com/ogdakke/pla
 3. Browser ready task, claim race, finish and reconnect replay.
 4. PostgreSQL/S3 shared two-process deployment and Q1–Q6 same revision.
 
-No deployment/public release in this swarm. Cloudflare board.danielwargh.com reserved, tunnel only returns 404; operator confirmed Google client setup. Real Google verification pending integrated private service. Pending-wiring diagnostics are tracked individually; remove as actual callers land.
+No deployment/public release in this swarm. At this checkpoint the private staging tunnel returned only 404; the operator had configured a Google client. Real Google verification pending integrated private service. Pending-wiring diagnostics are tracked individually; remove as actual callers land.
 
 ## Performance gate (user requested 13:50 Helsinki)
 

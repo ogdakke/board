@@ -302,12 +302,14 @@ class NativeM2(unittest.TestCase):
                 pass
         finally:res.close();conn.close()
         self.assertEqual(self.server.wait_closed(1),(1,1))
-    def test_rate_limit_per_verified_principal(self):
-        for _ in range(40):
-            self.assertEqual(self.server.get()[0],200)
-        st,h,b=self.server.get();self.assertEqual(st,429)
-        self.assertEqual(h["retry-after"],"60")
-        self.assertEqual(self.server.get(token="fixture-b")[0],200)
+    def test_no_fixed_request_budget_per_verified_principal(self):
+        # Exercise only the MCP transport (not deployment-wide ingress admission).
+        # The same credential must still work beyond the former 120-call limit.
+        for ident in range(1,129):
+            status,_,body=self.server.get(body=call("ping",ident))
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(body),{"jsonrpc":"2.0","id":ident,"result":{"resultType":"complete"}})
+        self.assertEqual(self.server.get(token="invalid")[0],401)
     def test_no_authorizer_fails_closed(self):
         deny=Server(deny=True)
         self.addCleanup(deny.stop)

@@ -16,8 +16,8 @@ loopback flag plus the independent cursor key format. Root wires
 Worker body plan. `worker_head` is optional pure ingress validation and performs
 no provider I/O. Root invokes `handle_worker` only from actual bounded workers
 with a freshly opened authoritative SQL connection (SQLite or isolated libpq
-physical connection), configured A5 helper and shared TransportState for rate
-limits; no calls on ingress reactor. No backend when absent -> fail closed.
+physical connection), configured A5 helper and shared TransportState for active
+streams; no calls on ingress reactor. No backend when absent -> fail closed.
 
 Authentication is actual A5 opaque bearer validation (Authlib, maintained
 helper), not a browser cookie or fabricated principal. Registry is M4's real

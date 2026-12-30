@@ -1,14 +1,14 @@
 # Board deployment and Google sign-in
 
-Production target (operator selected): **https://board.danielwargh.com**.
-A Cloudflare Tunnel is reserved for the Krunalab deployment. Until the actual
-authenticated service is ready, keep the tunnel on a static 404 route and do
-not publish any local listener or private network route. The service is not
-yet deployed.
+Choose the canonical HTTPS origin for your instance, for example
+`https://board.example.test`. Substitute your own hostname in the examples
+below. Terminate TLS at a trusted HTTPS ingress or reverse proxy. If you
+use Cloudflare Tunnel, expose only the intended service after authentication
+and readiness checks pass, not the private network.
 
 Google Auth Platform:
 - Production: a dedicated Board OAuth Web application client in the production
-  project; exact redirect `https://board.danielwargh.com/auth/google/callback`.
+  project; exact redirect `https://board.example.test/auth/google/callback`.
 - Local development: dedicated client in a separate development project,
   exact redirect `http://127.0.0.1:8080/auth/google/callback`. Use a literal
   loopback bind only and keep invitations/revocation enabled locally too.

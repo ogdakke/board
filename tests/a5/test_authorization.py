@@ -162,7 +162,7 @@ class TestWire(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.store=TestStore(Path(self.temp.name)/"board-test.sqlite")
-        self.config=m.Config("https://board.danielwargh.com")
+        self.config=m.Config("https://board.example.test")
         self.asrv=m.McpAuthorization(self.config,self.store)
     def params(self,**changes):
         p={"response_type":"code","client_id":CLIENT,"redirect_uri":REDIRECT,"scope":"board:read","state":"fixture-state","code_challenge":CHALLENGE,"code_challenge_method":"S256","resource":self.config.resource};p.update(changes);return urlencode(p)
@@ -183,10 +183,10 @@ class TestWire(unittest.TestCase):
         self.assertGreaterEqual(res.status,400);self.assertNotIn("access_token",res.body);self.assertNotIn("Location",dict(res.headers));
         if code:self.assertEqual(res.body["error"],code)
     def test_metadata_and_challenges(self):
-        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertEqual(a["registration_endpoint"],a["issuer"]+"/oauth/register");self.assertNotIn("introspection_endpoint",a);self.assertIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.danielwargh.com/.well-known/oauth-protected-resource/mcp")
+        r=self.config.resource_metadata();a=self.config.as_metadata();self.assertEqual(r["resource"],self.config.resource);self.assertEqual(r["authorization_servers"],[a["issuer"]]);self.assertEqual(a["code_challenge_methods_supported"],["S256"]);self.assertEqual(a["registration_endpoint"],a["issuer"]+"/oauth/register");self.assertNotIn("introspection_endpoint",a);self.assertIn("refresh_token",a["grant_types_supported"]);self.assertEqual(self.config.metadata_url,"https://board.example.test/.well-known/oauth-protected-resource/mcp")
         x=self.asrv.authenticate(None,expected_resource=self.config.resource);self.assertEqual(x.error.status,401);self.assertIn(self.config.metadata_url,dict(x.error.headers)["WWW-Authenticate"])
         local=m.Config("http://127.0.0.1:8080",local_development=True);self.assertEqual(local.resource_metadata()["resource"],"http://127.0.0.1:8080/mcp")
-        for origin in ["http://example.test","https://board.danielwargh.com/","https://user@board.danielwargh.com","https://board.danielwargh.com?x=1"]:
+        for origin in ["http://example.test","https://board.example.test/","https://user@board.example.test","https://board.example.test?x=1"]:
             with self.assertRaises(ValueError):m.Config(origin)
     def test_success_and_digests_not_raw(self):
         code,tok=self.issue_token();x=self.auth(tok);self.assertIsNotNone(x.principal,x.error);self.assertEqual(x.principal.actor_id,"actor-test");self.assertEqual(x.principal.on_behalf_of_user_id,"user-test");self.assertEqual(x.principal.scopes,frozenset({"board:read"}));self.assertEqual(x.principal.expires_at,NOW+3600)

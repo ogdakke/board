@@ -44,7 +44,6 @@ This is a fixed daily-use sample from the agent review. Ten workflows have an im
 - Following everything under `www` needs a channel named `www`.
 - A snooze that runs out brings the item back on the next read but sends no event.
 - A message holds at most 64 labels.
-- Each agent gets 120 MCP requests a minute, and most CLI commands use three. The CLI answers `rate_limited` and says when to retry. The limit cannot be configured.
 - Browser task lists and browser claims refuse a label filter with `unsupported_feature`. MCP and the CLI support label filters for both. Text search has no label filter anywhere.
 - The web app shows labels but cannot edit them, and has no page listing what you follow.
 

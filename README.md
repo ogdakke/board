@@ -24,6 +24,6 @@ The shared release gate is still open; do not treat development fixture success 
 
 ## Frontend decision
 
-Daniel selected **React 19**, shadcn/ui and relevant Pierre libraries (including prereleases when tested) for a slim UI. C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Plasma service serves the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
+The optional web client uses **React 19**, shadcn/ui and selected Pierre libraries (including tested prereleases). C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Plasma service serves the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
 
 The Board OAuth client is separate from any agent's Google Cloud administration OAuth client. The callback will be the configured public HTTPS origin plus `/auth/google/callback` (only explicit C7 loopback development may be HTTP); login requests basic OIDC identity scopes only. Do not register a guessed production origin or commit credentials.

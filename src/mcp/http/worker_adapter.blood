@@ -65,7 +65,7 @@ priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Pro
 }
 
 // Root opens real provider connection on its worker task, supplies shared
-// TransportState (rate limits), and invokes the exact M2 framing/dispatcher.
+// TransportState (active streams), and invokes the exact M2 framing/dispatcher.
 // The A5 server reference exists only in this one synchronous offloaded
 // request; revalidation reads authoritative durable records, never cache.
 pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files} {

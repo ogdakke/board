@@ -1,7 +1,7 @@
 namespace board.runtime.http.admission
 
 // Process-wide admission before provider authentication or database open.
-// This complements the existing post-auth MCP per-principal rate policy. No
+// This is a shared ingress bound, not an authenticated agent quota. No
 // request-selected keys, forwarded addresses or dynamic allocation. Each
 // exact native route category has fixed memory and independent refill.
 @derive(Copy)
