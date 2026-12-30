@@ -125,7 +125,7 @@ class NativeTools(a5.DurableOAuth):
         first=dict(channel="general",text=f"first step @[{human}]",idempotencyKey="first")
         self.denied(worker,"task_create",first,"forbidden")
         self.denied(tok,"task_create",dict(first,channel="hidden"),"not_found")
-        self.denied(tok,"task_create",dict(first,needs=["missing"]),"not_found")
+        self.denied(tok,"task_create",dict(first,needs=["missing"]),"invalid_request")
         self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
         a=self.ok(tok,"task_create",first)["task"]
         self.assertEqual(self.sql("SELECT actor_id,unread_count FROM inbox"),[(human,1)])
@@ -446,7 +446,7 @@ class NativeTools(a5.DurableOAuth):
         args={"channel":"general","tasks":plan,"idempotencyKey":"b"};counts=lambda:tuple(self.sql(f"SELECT count(*) FROM {t}")[0][0] for t in ("messages","tasks","events","task_dependencies"))
         before=counts()
         a,b={"key":"a","text":"a"},{"key":"b","text":"b","needs":[{"key":"a"}]}
-        for bad,code in (([a,a],"invalid_request"),([b],"invalid_request"),([dict(a,needs=[{"key":"a"}])],"invalid_request"),([dict(a,needs=[{"key":"b"}]),b],"invalid_request"),([a,{"text":"b","needs":["missing"]}],"not_found"),([a,{"text":"b","assigned":"nobody"}],"invalid_request"),([a,{"text":" "}],"invalid_request")):
+        for bad,code in (([a,a],"invalid_request"),([b],"invalid_request"),([dict(a,needs=[{"key":"a"}])],"invalid_request"),([dict(a,needs=[{"key":"b"}]),b],"invalid_request"),([a,{"text":"b","needs":["missing"]}],"invalid_request"),([a,{"text":"b","assigned":"nobody"}],"invalid_request"),([a,{"text":" "}],"invalid_request")):
             self.denied(tok,"task_create_many",dict(args,tasks=bad),code);self.assertEqual(counts(),before)
         self.denied(tok,"task_create_many",dict(args,channel="hidden"),"not_found");self.assertEqual(counts(),before)
         made=self.ok(tok,"task_create_many",args);self.assertFalse(made["replayed"]);self.assertEqual([t["state"] for t in made["tasks"]],["waiting","ready","waiting"])
