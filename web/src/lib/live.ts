@@ -4,11 +4,25 @@ import { useEffect, useRef } from "react"
  * event carried no channel. `reset` means refresh everything open. */
 export type LiveBatch = {reset:boolean;channels:Set<string>;channelList:boolean;inbox:boolean;tasks:boolean}
 type Listener = (batch:LiveBatch)=>void
-type Session = {url:string;owner:object;end?:()=>void;source?:EventSource;failures:number;timer?:number}
+type Session = {
+  url:string
+  owner:object
+  end?:()=>void
+  source?:EventSource
+  failures:number
+  timer?:number
+  /** The stream has opened at least once. */
+  opened:boolean
+  /** The next reconnect cannot resume, so everything must be refreshed. */
+  needFull:boolean
+  /** A reset arrived; refresh once the browser has reopened the stream. */
+  resetNext:boolean
+  /** Last-Event-ID the browser holds for this connection chain; empty when none. */
+  cursor:string
+}
 
 const BURST_MS = 200
 const HIDDEN_REFRESH_MS = 5*60*1000
-const RESET_REOPEN_MS = 500
 const MAX_BACKOFF_MS = 30000
 
 const listeners = new Set<Listener>()
@@ -42,16 +56,22 @@ function absorb(raw:string){
   const channel=typeof e.channelId==="string"&&e.channelId!==""?e.channelId:"*"
   queue(b=>{
     if(kind.startsWith("message.")||kind.startsWith("task."))b.channels.add(channel)
+    // A deleted message can leave the inbox, so the inbox must be read again.
+    if(kind==="message.deleted")b.inbox=true
     if(kind.startsWith("task."))b.tasks=true
     if(kind==="inbox.changed")b.inbox=true
     if(kind.startsWith("channel."))b.channelList=true
   })
 }
+function stopSource(s:Session){
+  s.source?.close()
+  s.source=undefined
+}
 function clearSession(){
   const s=session
   if(!s)return
   session=null
-  s.source?.close()
+  stopSource(s)
   if(s.timer!==undefined)clearTimeout(s.timer)
   document.removeEventListener("visibilitychange",onVisibility)
   if(burst!==undefined){clearTimeout(burst);burst=undefined}
@@ -63,29 +83,70 @@ function onVisibility(){
   hiddenAt=null
   if(since!==null&&Date.now()-since>=HIDDEN_REFRESH_MS)queue(b=>{b.reset=true})
 }
+/** Starts a fresh connection. A new EventSource cannot send Last-Event-ID, so
+ * every reconnect after the first one must refresh everything. */
 function attach(s:Session){
   if(session!==s)return
   s.timer=undefined
+  if(s.opened)s.needFull=true
+  s.cursor=""
   const source=new EventSource(s.url)
   s.source=source
-  source.addEventListener("open",()=>{if(session===s)s.failures=0})
-  source.addEventListener("envelope",event=>{if(session===s)absorb((event as MessageEvent<string>).data)})
-  source.addEventListener("reset",()=>{
-    if(session!==s)return
-    queue(b=>{b.reset=true})
-    // The server ends the stream after a reset. Reopen without the expired cursor.
-    source.close()
-    s.source=undefined
-    s.timer=window.setTimeout(()=>attach(s),RESET_REOPEN_MS)
+  // MessageEvent.lastEventId is the browser's buffer at dispatch time.
+  const track=(event:Event)=>{const id=(event as MessageEvent<string>).lastEventId;if(id)s.cursor=id}
+  source.addEventListener("open",()=>{
+    if(session!==s||s.source!==source)return
+    s.failures=0
+    const reconnect=s.opened
+    s.opened=true
+    // The browser reconnects by itself with Last-Event-ID after a lifetime end or a
+    // dropped connection, so no refresh is needed. Refresh when the cursor is gone.
+    if(reconnect&&(s.needFull||s.resetNext||s.cursor===""))queue(b=>{b.reset=true})
+    s.needFull=false
+    s.resetNext=false
+  })
+  source.addEventListener("envelope",event=>{track(event);if(session===s&&s.source===source)absorb((event as MessageEvent<string>).data)})
+  source.addEventListener("reset",event=>{
+    track(event)
+    if(session!==s||s.source!==source)return
+    // Do not close: the server ends this stream and the browser reconnects from the
+    // fresh cursor. The refresh waits for that open, so it reads state after the reopen.
+    s.resetNext=true
+  })
+  source.addEventListener("closed",event=>{
+    track(event)
+    if(session!==s||s.source!==source)return
+    const reason=readReason((event as MessageEvent<string>).data)
+    stopSource(s)
+    if(reason==="session_ended"){
+      clearSession()
+      s.end?.()
+      return
+    }
+    if(reason==="access_lost"){
+      // Access is gone for good. Refresh so the views show that, and stop.
+      queue(b=>{b.reset=true})
+      clearSession()
+      return
+    }
+    // unavailable, or anything the server adds later: back off, then reconnect.
+    schedule(s)
   })
   source.addEventListener("error",()=>{
-    if(session!==s||source.readyState!==EventSource.CLOSED)return
+    if(session!==s||s.source!==source||source.readyState!==EventSource.CLOSED)return
     // The browser only auto-retries while CONNECTING. A closed source means the
     // server refused the request, so check why before retrying.
-    source.close()
-    s.source=undefined
+    stopSource(s)
     void probe(s)
   })
+}
+function readReason(data:string):string{
+  try{const v=JSON.parse(data) as {reason?:unknown};return typeof v.reason==="string"?v.reason:""}catch{return ""}
+}
+function schedule(s:Session){
+  s.failures+=1
+  const delay=Math.min(MAX_BACKOFF_MS,1000*2**Math.min(s.failures,5))+Math.random()*500
+  s.timer=window.setTimeout(()=>attach(s),delay)
 }
 async function probe(s:Session){
   const c=new AbortController()
@@ -99,9 +160,7 @@ async function probe(s:Session){
   if(status===404){clearSession();return}
   if(status===401){const end=s.end;clearSession();end?.();return}
   if(status===403){queue(b=>{b.reset=true});clearSession();return}
-  s.failures+=1
-  const delay=Math.min(MAX_BACKOFF_MS,1000*2**Math.min(s.failures,5))+Math.random()*500
-  s.timer=window.setTimeout(()=>attach(s),delay)
+  schedule(s)
 }
 
 /** Opens one event stream for a workspace. A later call for another workspace
@@ -110,7 +169,7 @@ async function probe(s:Session){
 function open(url:string,owner:object,end?:()=>void){
   if(session?.owner===owner&&session.url===url)return
   clearSession()
-  const s:Session={url,owner,end,failures:0}
+  const s:Session={url,owner,end,failures:0,opened:false,needFull:false,resetNext:false,cursor:""}
   session=s
   document.addEventListener("visibilitychange",onVisibility)
   attach(s)

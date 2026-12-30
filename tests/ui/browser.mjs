@@ -70,5 +70,60 @@ try {
  console.log("PASS: fail closed, sign-in, channels, threads/post/reply, Markdown/highlights/diffs/tree, search, inbox, claim proof loss, workspace isolation, mobile and public pages.");
 } finally{await browser?.close();await fixture.close()}
 
+// Live updates over the workspace event stream: envelopes, resets, reconnects and close frames.
+{
+  const live=await makeFixture();
+  let lb;
+  const until=async(check,ms=15000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error("timed out waiting for the live stream");await new Promise(r=>setTimeout(r,50))}};
+  const paths=()=>live.recorded.map(r=>r.path);
+  const threads=()=>paths().filter(p=>p==="/fixture/w1/threads").length;
+  const inboxes=()=>paths().filter(p=>p.startsWith("/fixture/w1/me/inbox")).length;
+  const env=(id,kind,channelId,subject)=>`id: ${id}\nevent: envelope\ndata: ${JSON.stringify({schemaVersion:1,id,kind,workspaceId:"w1",channelId,actorId:"agent-1",occurredAt:"2026-12-30T10:00:00Z",subject:{type:"message",id:subject},data:{}})}\n\n`;
+  try {
+    lb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
+    const page=await (await lb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(live.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build").waitFor();
+    await until(()=>live.stream.count()>=1);
+    // An envelope for a new message refreshes the open channel.
+    live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
+    live.stream.send(env("c1","message.created","engineering","live-1"));
+    await page.getByText("Live arrival").waitFor({timeout:5000});
+    // A reset reopens the stream from its fresh cursor, and the refresh comes after that reopen.
+    let opened=live.stream.count(),seen=threads();
+    live.stream.send("id: c2\nevent: reset\ndata: {\"reason\":\"cursor_expired\"}\n\n");live.stream.end();
+    await until(()=>live.stream.count()>opened);
+    assert.equal(live.stream.lastIds().at(-1),"c2","the reconnect resumes from the reset cursor");
+    await until(()=>threads()>seen);
+    assert(paths().lastIndexOf("/fixture/w1/threads")>paths().lastIndexOf("/fixture/w1/events/stream"),"the refresh follows the reopen");
+    // An unavailable close reconnects after back-off, without a cursor, and refreshes.
+    opened=live.stream.count();seen=threads();
+    live.stream.send("event: closed\ndata: {\"reason\":\"unavailable\"}\n\n");live.stream.end();
+    await until(()=>live.stream.count()>opened);
+    assert.equal(live.stream.lastIds().at(-1),"","a new connection cannot resume, so it starts without a cursor");
+    await until(()=>threads()>seen);
+    // A deleted message can leave the inbox, so the inbox is read again.
+    await page.getByRole("link",{name:"Inbox",exact:true}).click();
+    await page.getByRole("heading",{name:"Inbox",exact:true}).waitFor();
+    seen=inboxes();
+    live.stream.send(env("c3","message.deleted","engineering","r2"));
+    await until(()=>inboxes()>seen);
+    // A closed session shows sign-in and does not reconnect.
+    opened=live.stream.count();
+    live.setSigned(false);
+    live.stream.send("event: closed\ndata: {\"reason\":\"session_ended\"}\n\n");
+    await page.getByRole("button",{name:/Continue with Google/}).waitFor();
+    await new Promise(r=>setTimeout(r,2500));
+    assert.equal(live.stream.count(),opened,"a session that ended does not reconnect");
+    assert.deepEqual(errors,[],"no page errors during live updates");
+    console.log("PASS: live updates: envelopes refresh quietly, resets reopen before refreshing, unavailable reconnects without a cursor, deleted messages refresh the inbox, and a closed session shows sign-in without reconnecting.");
+  } finally {
+    // Fixture state is module-wide, so sign back in before the next suite uses it.
+    live.setSigned(true);
+    await lb?.close();await live.close()
+  }
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");

@@ -272,6 +272,13 @@ export function InboxView({ctx}:{ctx:Context}){
   function refresh(){if(blocked)refreshAction.run(s=>ctx.api.inbox(s,state),fresh=>{accept(fresh);action.clear()});else reload()}
   const [extra,setExtra]=useState<Inbox["items"]>([]),[cursor,setCursor]=useState<string|null|undefined>(),[snoozing,setSnoozing]=useState<string>()
   useEffect(()=>{setExtra([]);setCursor(undefined);setSnoozing(undefined)},[view.kind,state])
+  // A snooze ends with no event, so read the inbox again just after the first one in view ends.
+  const wakeAt=Math.min(...(view.kind==="value"?view.data.items.concat(extra):[]).map(i=>i.snoozed?Date.parse(i.snoozed):NaN).filter(t=>t>Date.now()))
+  useEffect(()=>{
+    if(!Number.isFinite(wakeAt))return
+    const t=window.setTimeout(()=>quiet(),Math.min(wakeAt-Date.now()+250,2147483647))
+    return()=>clearTimeout(t)
+  },[wakeAt])
   function change(fn:(signal:AbortSignal)=>Promise<unknown>){if(!busy)action.run(fn,reload)}
   return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} disabled={refreshAction.busy} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header>
   <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,label])=><Button key={value} size="sm" variant={state===value?"secondary":"ghost"} aria-pressed={state===value} disabled={blocked} onClick={()=>setState(value)}>{label}</Button>)}</div>

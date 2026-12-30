@@ -25,6 +25,15 @@ const operations=["channels","threads","searchThreads","message","tasks","inboxI
 let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
+// Test-only workspace event stream. Tests drive frames through fixture.stream.
+const streams=[],streamIds=[];let streamRefusal=0;
+function liveStream(req,res){
+  if(streamRefusal)return failure(res,streamRefusal,"unavailable");
+  res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-store"});
+  res.write(": open\n\n");
+  streams.push(res);streamIds.push(req.headers["last-event-id"]??"");
+  req.on("close",()=>{const i=streams.indexOf(res);if(i>=0)streams.splice(i,1)});
+}
 const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".css":"text/css",".wasm":"application/wasm",".svg":"image/svg+xml",".png":"image/png"};
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
@@ -45,6 +54,7 @@ export async function makeFixture(){
       if(!signed)return failure(res,401,"unauthorized")
       const m=pathname.match(/^\/fixture\/(w[12])(\/.*)$/);if(!m)return failure(res,404,"not_found")
       const [_,w,resource]=m;const data=w==="w1"?roots:secondary;
+      if(resource==="/events/stream"&&req.method==="GET")return liveStream(req,res);
       if(req.method==="POST"){
         if(req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
         if(resource==="/attachments"){
@@ -103,5 +113,5 @@ export async function makeFixture(){
       res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
   });await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,recorded,close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
+  return {origin:"http://127.0.0.1:"+server.address().port,recorded,addRoot:(id,channel,text)=>roots.push(msg(id,channel,text)),stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
 }
