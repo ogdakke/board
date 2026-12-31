@@ -848,6 +848,21 @@ class HttpOAuth(unittest.TestCase):
         body=dict(client_name="Fixture client",redirect_uris=[REDIRECT]);body.update(changes)
         r=self.request("/oauth/register",method="POST",body=json.dumps(body),ctype="application/json",auth=False)
         self.assertIn("no-store",r["headers"]);return self.json_response(r,status)
+    def test_refresh_with_empty_optional_form_values_and_exact_binding(self):
+        q,verifier=self.query()
+        code=self.code(self.authorize(q),q)["code"][0]
+        old=self.json_response(self.exchange(q,code,verifier))
+        f=dict(grant_type="refresh_token",client_id=q["client_id"],refresh_token=old["refresh_token"],scope="",resource="")
+        form=lambda body:self.form("/oauth/token",body,auth=False)
+        self.assertEqual(self.json_response(form(dict(f,resource=ORIGIN+"/wrong")),400)["error"],"invalid_request")
+        self.assertEqual(self.json_response(form(urlencode(f)+"&resource="),400)["error"],"invalid_request")
+        self.assertEqual(self.json_response(form(dict(f,client_id="")),400)["error"],"invalid_request")
+        new=self.json_response(form(f))
+        self.assertEqual(new["scope"],q["scope"])
+        self.assertNotEqual(new["refresh_token"],old["refresh_token"])
+        self.assertEqual(self.m2(new["access_token"])["actor"],self.agent)
+        self.assertIsNone(self.m2(new["access_token"],"https://other.invalid/mcp")["actor"])
+
     def test_legacy_client_is_not_authority(self):
         # An upgrade need not destroy old rows; they cannot authorize or exchange.
         old="retired-client"
