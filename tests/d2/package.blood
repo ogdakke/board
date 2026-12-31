@@ -2,7 +2,7 @@ Package {
  name:"board"
  src:"src"
  entry:"board.main"
- toolchain:"0.0.26"
+ toolchain:"0.0.28"
  ffi:Ffi {
     symbols:["board_d2_open","board_d2_close","board_d2_begin","board_d2_end","board_d2_run","board_d2_frame_copy","board_d2_frame_free"]
     common:Link {c_sources:["src/db/postgres/libpq.c"], include_dirs:["vendor/libpq/include"]}

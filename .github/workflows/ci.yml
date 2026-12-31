@@ -44,6 +44,8 @@ jobs:
             sh toolchain/prepare-libpq.sh
           fi
           echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
+      - name: Install native CLI link dependency
+        run: sudo apt-get install -y libcurl4-openssl-dev
       - name: Root build bundle provenance controls
         run: python3 tests/coordinator/test_root_artifact.py
       - name: Native root checks
@@ -53,6 +55,7 @@ jobs:
           blood --frozen test --engine native
           python3 tests/coordinator/lint_gate.py
           blood --frozen build -o "$RUNNER_TEMP/board"
+          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/board" --scratch "$RUNNER_TEMP"
       - name: Pack exact same-run native binary and libpq
         id: pack
         run: |
@@ -148,7 +151,7 @@ jobs:
           curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
           test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
           tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
-          node "$RUNNER_TEMP/pg-fixture/package/scripts/hydrate-symlinks.js"
+          python3 tests/d2/hydrate.py "$RUNNER_TEMP/pg-fixture/package"
           fi
           if [[ "${{ matrix.lane }}" == *-s3 ]]; then
           curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/seaweed/weed.tar.gz"
@@ -217,7 +220,7 @@ jobs:
       - name: Toolchain and concurrent HTTP proof
         run: sh tests/c1/run.sh
       - name: Domain contract fixtures
-        run: node --test tests/c2/contract.test.mjs tests/c2/guide.test.mjs
+        run: python3 -m unittest discover -s tests/c2 -p "test_*.py" -v
       - name: Durable event contract fixtures
         run: python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
       - name: Authentication library feasibility
@@ -910,7 +913,7 @@ jobs:
           curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/qa-pg/pg.tgz"
           test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/qa-pg/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
           tar -xzf "$RUNNER_TEMP/qa-pg/pg.tgz" -C "$RUNNER_TEMP/qa-pg"
-          node "$RUNNER_TEMP/qa-pg/package/scripts/hydrate-symlinks.js"
+          python3 tests/d2/hydrate.py "$RUNNER_TEMP/qa-pg/package"
           curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/qa-seaweed/weed.tar.gz"
           printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/qa-seaweed/weed.tar.gz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/qa-seaweed/weed.tar.gz" -C "$RUNNER_TEMP/qa-seaweed" weed

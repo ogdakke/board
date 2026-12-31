@@ -5,7 +5,7 @@ producer=${1:?immutable product checkout}
 out=${2:?absolute output path}
 variant=${3:-actual}
 case "$out" in /*) ;; *) echo absolute output required >&2; exit 2;; esac
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) exit 2;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) exit 2;; esac
 umask 077
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT HUP INT TERM

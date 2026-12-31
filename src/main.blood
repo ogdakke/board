@@ -1,7 +1,7 @@
 namespace board
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native, board.db.postgres.Native } {
+    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native, board.db.postgres.Native, board.cli.Native } {
         if board.cli.is_client() {return board.cli.run()?}
         match board.runtime.config.load_host() {
             .Valid(config) => {

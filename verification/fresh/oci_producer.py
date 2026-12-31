@@ -115,7 +115,7 @@ def image_readback(tag,env,scratch,board_sha,lib_sha,lib_version,static):
     g.require(re.fullmatch('[0-9a-f]{64}',cid) is not None,'invalid package inspection container')
     dest=scratch/'image-contents';dest.mkdir(mode=0o700)
     try:
-        checked(['docker','cp',cid+':/usr/local/bin/board',str(dest/'board')],env)
+        checked(['docker','cp',cid+':/usr/local/bin/plasma',str(dest/'board')],env)
         checked(['docker','cp',cid+':/opt/board/lib/libpq.so.5',str(dest/'libpq.so.5')],env)
         (dest/'web').mkdir(mode=0o700)
         checked(['docker','cp',cid+':/opt/board/web/.',str(dest/'web')],env)
@@ -136,7 +136,7 @@ def package(root,native,web,out,candidate,board_sha,lib_sha,lib_version,web_sha,
         static=stage(root,ctx,native,web,board_sha,lib_sha,web_sha,web_tree)
         g.require(not tag_exists(tag,env),'OCI temporary image tag already exists')
         try:
-            build=['docker','build','--platform','linux/amd64','--tag',tag]
+            build=['docker','build','--target','with-web','--platform','linux/amd64','--tag',tag]
             for k,v in {'SOURCE_SHA':candidate,'BOARD_SHA256':board_sha,'LIBPQ_SHA256':lib_sha,'LIBPQ_VERSION':str(lib_version),'WEB_TREE_SHA256':web_tree}.items():build+=['--build-arg',k+'='+v]
             checked(build+[str(ctx)],env,timeout=1800)
             checked(['docker','image','save','--output',str(archive),tag],env,timeout=300)

@@ -20,10 +20,10 @@ def load(path,db,scenario):
  raw=path.read_bytes();require(0<len(raw)<=1024*1024,'trace bound');lines=raw.splitlines();require(len(lines)==33 and all(0<len(x)<=128*1024 for x in lines),'mandatory MCP trace count')
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and re.fullmatch('f14-'+db+'-cli-'+scenario+'-[a-f0-9]{32}',h['runId']),'backend/scenario/header mismatch')
- marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite';root=P(__file__).resolve().parents[2]
- base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[2]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
- release_suffix=r'; CLI bundle mode=release; CLI package SHA256='+sha(root/'cli/package.json')+r'; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
- require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI/helper/lock/runtime marker missing')
+ marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite'
+ base='Blood 0.0.28 immutable native artifact; native Plasma CLI; C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[2]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback'
+ release_suffix=r'; CLI binary SHA256='+h['binarySha256']+r'(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
+ require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI artifact/runtime marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None
  for i,r in enumerate(rows,1):
@@ -76,8 +76,19 @@ def wire(o,s,channel,proof=None,claim=False):
  require(same(v['claim'],{'actor':22,'untilMs':t['untilMs']} if t['state']=='claimed' else None),'CLI safe current claim differs')
  if claim:require(same(o['symbolicClaimToken'],t['claimToken']),'protected proof symbolic token digest not SQL claim')
 
+CLI_SOURCE_PINS={
+ 'src/cli/common.blood':'d65e47429f2237477ff8c4d4a6200edbfcc26a37922a03ff8459c47f8703d420',
+ 'src/cli/commands.blood':'774ecc43aff193072fbac674aeafd9272ca99c314d9436e3fe02da78150d28d4',
+ 'src/cli/workflows.blood':'2956b13c44ebbade055e0470165880b7434c01ed4544bdeabfe8f67569671af2',
+ 'src/cli/native.c':'9a52b62f5353ddccf9ac177a370e029e5eb8654ceb3d0702ae982bf86729651f',
+ 'src/mcp/tools/tools.blood':'a468155b36f707ac03213be342784780aa368e7cb8740bad7b1a1f9bb2f6b630',
+}
+def check_cli_source_pins(root):
+ require(all(sha(root/path)==pin for path,pin in CLI_SOURCE_PINS.items()),
+         'reviewed delegated task scope/lease parser/protected proof implementation changed')
+
 def build(path,case):
- require(case in CASES,'unsupported CLI case');root=P(__file__).resolve().parents[2];check_source_pins(root);require(sha(root/'src/mcp/tools/tools.blood')=='eda547a24745ef14568ea4551e7c87996f9d21d16abb3d78959ab99b29204083' and sha(root/'cli/client.mjs')=='a22170ef31f133f0c57066d92e757b00f6a917244d628e23d3d899652245af01','reviewed delegated task scope/lease parser/protected proof implementation changed');db=CASES[case];r=load(path,db,'task-lifecycle');auth,seed,initial=r[:3]
+ require(case in CASES,'unsupported CLI case');root=P(__file__).resolve().parents[2];check_source_pins(root);check_cli_source_pins(root);db=CASES[case];r=load(path,db,'task-lifecycle');auth,seed,initial=r[:3]
  require(auth['kind']=='barrier' and auth['opId']=='oauth' and auth['operation']=='oauth.bootstrap' and auth['happensAfter']==[] and (same(auth['observation'],dict(BOOT,nativeCliAuthenticatedStatus=True)) or same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True))),'actual native CLI + OAuth setup missing')
  authority=DCR_TASK_AUTH if same(auth['observation'],dict(DCR_BOOT,nativeCliAuthenticatedStatus=True)) else TASK_AUTH
  require(seed['kind']=='barrier' and seed['opId']=='owner-preseed' and seed['operation']=='owner.task.create' and seed['happensAfter']==['oauth'] and same(seed['observation'],{'scope':'actual signed owner HTTP task preseed, not CLI creation','status':200,'task':1}),'owner preseed must not be relabeled CLI creation')

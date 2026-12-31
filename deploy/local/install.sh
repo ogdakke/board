@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds Plasma from this checkout and installs it for the current user on an
 # Apple silicon Mac: the program in ~/.local/share/plasma, `plasma` in
-# ~/.local/bin. Board data in ~/.plasma is never touched. Run again to update.
+# ~/.local/bin. Data in ~/.plasma is never touched. Run again to update.
 #
-#   sh deploy/local/install.sh
+#   sh deploy/local/install.sh [--with-web]
 #
 # BLOOD   a matching Blood compiler, if one is already unpacked
 set -eu
@@ -14,7 +14,11 @@ dest=$share/plasma
 bin=$HOME/.local/bin/plasma
 die() { echo "install: $1" >&2; exit 1; }
 [ "$(uname -sm)" = 'Darwin arm64' ] || die 'this installer is for Apple silicon Macs'
-for need in cc npm curl openssl install_name_tool codesign; do command -v "$need" >/dev/null || die "$need is missing"; done
+with_web=false
+case ${1:-} in '') ;; --with-web) with_web=true; shift ;; *) die 'usage: sh deploy/local/install.sh [--with-web]' ;; esac
+[ "$#" -eq 0 ] || die 'usage: sh deploy/local/install.sh [--with-web]'
+if "$with_web"; then command -v npm >/dev/null || die 'npm is required to build the optional web UI'; fi
+for need in cc curl openssl install_name_tool codesign; do command -v "$need" >/dev/null || die "$need is missing"; done
 ssl=${OPENSSL_PREFIX:-}
 if [ -z "$ssl" ]; then
     for at in /opt/homebrew/opt/openssl@4 /opt/homebrew/opt/openssl@3; do [ ! -f "$at/lib/libcrypto.a" ] || { ssl=$at; break; }; done
@@ -58,20 +62,24 @@ cp "$work/include/libpq-fe.h" "$work/include/postgres_ext.h" "$src/vendor/libpq/
 cp "$work/pg/package/native/lib/libpq.5.dylib" "$src/vendor/libpq/lib/libpq.dylib"
 cp -RL "$ssl/include/openssl" "$src/vendor/ssl/include/openssl"
 cp "$ssl/lib/libcrypto.a" "$src/vendor/ssl/lib/"
-(cd "$src" && "$blood" pkg fetch && "$blood" --frozen build -o board) > "$work/build.log" 2>&1 || { grep -v '^ld: warning' "$work/build.log" >&2; die 'the server did not build'; }
+(cd "$src" && "$blood" pkg fetch && "$blood" --frozen build -o plasma-native) > "$work/build.log" 2>&1 || { grep -v '^ld: warning' "$work/build.log" >&2; die 'the server did not build'; }
 
-echo 'install: building the web client'
-mkdir "$work/web"
-(cd "$root/web" && tar cf - --exclude node_modules --exclude dist .) | tar xf - -C "$work/web"
-(cd "$work/web" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error && npm run check && npm run build) > "$work/web.log" 2>&1 || { tail -30 "$work/web.log" >&2; die 'the web client did not build'; }
+if "$with_web"; then
+    echo 'install: building the web client'
+    mkdir "$work/web"
+    (cd "$root/web" && tar cf - --exclude node_modules --exclude dist .) | tar xf - -C "$work/web"
+    (cd "$work/web" && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error && npm run check && npm run build) > "$work/web.log" 2>&1 || { tail -30 "$work/web.log" >&2; die 'the web client did not build'; }
+fi
 
 out=$work/out
 mkdir -p "$out/bin" "$out/lib"
 
-cp "$src/board" "$out/bin/board"
+cp "$src/plasma-native" "$out/bin/plasma-native"
 cp "$root/deploy/local/plasma" "$out/bin/plasma"
-cp -R "$work/web/dist" "$out/web"
-rm -rf "$out/web/.vite"
+if "$with_web"; then
+    cp -R "$work/web/dist" "$out/web"
+    rm -rf "$out/web/.vite"
+fi
 # The client library and everything it loads in turn from the same package.
 bundle() { # file name
     [ ! -f "$out/lib/$1" ] || return 0
@@ -79,10 +87,10 @@ bundle() { # file name
     for next in $(otool -L "$out/lib/$1" | sed -n 's|^[[:space:]]*@rpath/\([^ ]*\).*|\1|p' | sort -u); do bundle "$next"; done
 }
 bundle libpq.5.dylib
-install_name_tool -add_rpath @loader_path/../lib "$out/bin/board" 2>/dev/null
-codesign --force --sign - "$out/bin/board" 2>/dev/null
+install_name_tool -add_rpath @loader_path/../lib "$out/bin/plasma-native" 2>/dev/null
+codesign --force --sign - "$out/bin/plasma-native" 2>/dev/null
 chmod -R u+rwX,go+rX,go-w "$out"
-chmod 755 "$out/bin/board" "$out/bin/plasma"
+chmod 755 "$out/bin/plasma-native" "$out/bin/plasma"
 (cd "$root" && git rev-parse HEAD 2>/dev/null || echo unknown) > "$out/.plasma-install"
 # Runs the program once: a missing library or a wrong setting shows here, before
 # anything already installed is replaced.

@@ -2,7 +2,7 @@
 # Builds actual M1 source and the synthetic fixture driver as a separate package.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) echo 'Blood 0.0.26 required' >&2; exit 2 ;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) echo 'Blood 0.0.28 required' >&2; exit 2 ;; esac
 export BLOOD_TOOLCHAIN=local
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
@@ -15,7 +15,7 @@ Package {
     name: "m1_fixture"
     src: "src"
     entry: "fixture.main"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }
 MANIFEST
 (

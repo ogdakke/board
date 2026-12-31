@@ -1,1 +1,0 @@
-{"name":"plasma-native-network-client","version":"0.1.0","private":true,"type":"module","dependencies":{"@modelcontextprotocol/client":"2.6.0"},"scripts":{"test":"node --test client.test.mjs"}}

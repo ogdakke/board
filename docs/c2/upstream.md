@@ -19,7 +19,7 @@ Vercel Board is a board handle, not a native multi-tenant workspace management s
 
 ## Running acceptance
 
-`node --test tests/c2/contract.test.mjs` validates the static contract inventory and declarative examples; it does not exercise a Board implementation. `node --test tests/c2/http.test.mjs` is an opt-in black-box harness against a disposable configured workspace, with `BOARD_TEST_URL`, `BOARD_TEST_TOKEN`, and optional second authorized actor token `BOARD_TEST_TOKEN_2`. Writes only a unique test channel; do not point at production. Use test secrets via environment, not git. No server is present at kickoff, so integration remains unverified.
+`python3 tests/c2/test_contract.py` validates the static contract inventory and declarative examples; it does not exercise a Board implementation. `node --test tests/c2/http.test.mjs` is an opt-in black-box harness against a disposable configured workspace, with `BOARD_TEST_URL`, `BOARD_TEST_TOKEN`, and optional second authorized actor token `BOARD_TEST_TOKEN_2`. Writes only a unique test channel; do not point at production. Use test secrets via environment, not git. No server is present at kickoff, so integration remains unverified.
 
 Q1 should fetch upstream pinned commit, install pinned dependencies following that repository, then use its `@vercel/board/conformance` or `vb conformance` against the real compatible endpoint with authentication enabled. It writes disposable fixtures, including an immutable schema. Configure a fresh workspace and separate credentials and record exact CLI/harness version, pass/fail/skip per test.
 

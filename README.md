@@ -8,7 +8,7 @@ See [swarm.md](swarm.md) for lane ownership and integration gates.
 
 ## Development
 
-Blood compiler: v0.0.26, upstream commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d`. HTTP library and transitive dependencies are pinned in `package.lock`.
+Blood compiler: v0.0.28, upstream commit `c3b7430d145ebedb7248e0b92a86780d14c8c211`. HTTP library and transitive dependencies are pinned in `package.lock`.
 
 Run from the root with the pinned Blood toolchain, Clang 16+, Python 3, and maintained libpq >=17 with headers. Install Blood into a new directory with `sh toolchain/install.sh NEW_INSTALL_DIR` and add it to your PATH. Prepare libpq with `sh toolchain/prepare-libpq.sh`.
 
@@ -23,6 +23,8 @@ Every production module belongs to the single root package, under `src/<swarm pa
 The shared release gate is still open; do not treat development fixture success as production sign-off. Upstream explicitly warns its native crypto/TLS/JWT implementations are unaudited; authentication and security-sensitive production operations must use a maintained trusted implementation through an explicit boundary. No unauthenticated fallback will be shipped.
 
 ## Frontend decision
+
+The native `plasma client` and headless server run without Node.js. The macOS installer builds the core by default. Pass `--with-web` to build and install the browser UI. The default OCI target contains the headless service. Build the `with-web` target to package an independently built UI.
 
 The optional web client uses **React 19**, shadcn/ui and selected Pierre libraries (including tested prereleases). C9's Preact probe is historical feasibility evidence, not the selected production stack. Keep Vite and TypeScript as build-time tooling; the native Plasma service serves the static output without a Node or Vercel runtime. Preserve accessible responsive interactions in [the design contract](design/v1.md). No user-facing application capabilities are claimed by isolated UI fixtures.
 

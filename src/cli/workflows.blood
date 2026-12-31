@@ -1,0 +1,204 @@
+namespace board.cli
+
+priv fn pause_until(end:u64,delay:u64) needs {Native} {
+    let now=Native.millis(0)
+    if now<end {
+        let left=end-now
+        Native.pause(if left<delay {left} else {delay})
+    }
+}
+priv fn replay(c:Connection,a:Arguments,tail:bool)->std.json.Value needs {Native} fails {Failure} {
+    if tail {options(a,["cursor","start","kind","limit","timeout"])?}
+    else {options(a,["cursor","start","kind","limit"])?}
+    let start=opt(a,"start")
+    let cursor=opt(a,"cursor")
+    if start.is_some()==cursor.is_some() {fail usage()}
+    if start is .Some(s) {if !has(["checkpoint","retained"],s) {fail usage()}}
+    if cursor is .Some(s) {bounded(s,5500u64)?}
+    let limit:Option<i64>=if opt(a,"limit") is .Some(s) {.Some(integer(s,1i64,50i64)?)} else {.None}
+    let kind:Option<str>=if opt(a,"kind") is .Some(s) {.Some(id(s)?)} else {.None}
+    let end=Native.millis(0)+(if tail {integer(opt(a,"timeout")??"15",1i64,25i64)?.to_u64()*1000u64} else {0u64})
+    let delay=250u64
+    loop {
+        let args=std.json.object()
+        if cursor is .Some(s) {args.push("cursor",text(s))}
+        else {args.push("start",text(start??""))}
+        if kind is .Some(s) {args.push("kind",text(s))}
+        if limit is .Some(n) {args.push("limit",number(n))}
+        let result=call(c,"board_events_replay",args.finish())?
+        if !tail {return result}
+        let events=get(result,"events")
+        let done=Native.millis(0)>=end
+        if events.len()>0u64 || done {
+            return object([("events",events.clone()),("cursor",get(result,"cursor")),("timedOut",flag(events.len()==0u64))])
+        }
+        cursor=.Some(member(result,"cursor"))
+        pause_until(end,delay)
+        if delay<2000u64 {delay*=2u64}
+    }
+}
+priv fn wait_reply(c:Connection,a:Arguments)->std.json.Value needs {Native} fails {Failure} {
+    options(a,["after","timeout"])?
+    if a.words.len()!=2u64 {fail usage()}
+    let root=id(a.words[1])?
+    let anchor=id(value(a,"after"))?
+    let end=Native.millis(0)+integer(opt(a,"timeout")??"15",1i64,25i64)?.to_u64()*1000u64
+    let delay=300u64
+    let timeout=object([("reply",.Null),("timedOut",flag(true))])
+    loop {
+        let cursor=""
+        let seen:Vec<str>=[]
+        let found=anchor==root
+        loop {
+            let args=std.json.object()
+            args.push("id",text(root));args.push("limit",number(50i64))
+            if cursor!="" {args.push("cursor",text(cursor))}
+            let result=call(c,"board_thread_get",args.finish())?
+            if member(get(result,"root"),"id")!=root {fail usage()}
+            let replies=get(result,"replies")
+            for i in 0u64..replies.len() {
+                let item=at(replies,i)
+                if found {return object([("reply",item),("timedOut",flag(false))])}
+                if member(item,"id")==anchor {found=true}
+            }
+            cursor=member(result,"nextCursor")
+            if cursor=="" {break}
+            if has(seen,cursor) {fail protocol()}
+            seen.push(cursor.clone())
+            if Native.millis(0)>=end {return timeout}
+        }
+        if !found {fail Failure{status:66u8,code:"invalid_after",message:"The anchor is not in this thread."}}
+        if Native.millis(0)>=end {return timeout}
+        pause_until(end,delay)
+        delay=if delay<1000u64 {delay*2u64} else {2000u64}
+        if Native.millis(0)>=end {return timeout}
+    }
+}
+
+priv fn digest(data:[u8])->str needs {board.auth.trust.Native} fails {Failure} {
+    (try board.auth.trust.sha256(data)).ok()??fail uncertain()
+}
+priv fn random_token()->str needs {board.auth.trust.Native} fails {Failure} {
+    (try board.auth.trust.new_token()).ok()??fail uncertain()
+}
+priv fn lease_proof(origin:str,binding:str,workspace:str,task:std.json.Value,token:str,epoch:i64,confirmed:bool)->std.json.Value {
+    object([("version",number(1i64)),("origin",text(origin)),("credential_digest",text(binding)),("workspace",text(workspace)),
+        ("id",task.clone()),("token",text(token)),("epoch",number(epoch)),("state",text(if confirmed {"confirmed"} else {"pending"}))])
+}
+priv fn task_work(c:Connection,a:Arguments,session:Session,op:str)->std.json.Value needs {Native,board.auth.trust.Native} fails {Failure} {
+    let ready=op=="claim-ready"
+    if a.words.len()!=(if ready {2u64} else {3u64}) || value(a,"proof-file")=="" {fail usage()}
+    let target=if ready {""} else {id(a.words[2])?}
+    let path=value(a,"proof-file")
+    let operation=if ready {"claim_ready"} else {op}
+    let name="board_task_${operation}"
+    if !has(c.tools,name) {fail denied()}
+    let ws=member(workspace(c)?,"id")
+    let bind=if session.family!="" {session.family} else {session.token}
+    let hash=digest("plasma-cli-lease\x00${bind}")?
+    let args=std.json.object()
+    if !ready {args.push("id",text(target))}
+    if op=="claim" || ready {
+        if ready {
+            options(a,["proof-file","lease-seconds","channel","label","from"])?
+            if opt(a,"channel") is .Some(s) {args.push("channel",text(channel_tree(s)?))}
+            if opt(a,"label") is .Some(s) {args.push("label",text(bounded(s,4096u64)?))}
+            let from=all(a,"from")
+            if from.len()>0u64 {args.push("from",selectors(from,20u64,128u64,true)?)}
+        }
+        else {options(a,["proof-file","lease-seconds"])?}
+        args.push("lease",number(integer(opt(a,"lease-seconds")??"900",30i64,3600i64)?))
+        lock(path)?
+        defer unlock(path)
+        if present(path)? {fail Failure{status:75u8,code:"proof_exists",message:"Existing proof or pending claim; reconcile before retry."}}
+        let secret=random_token()?
+        args.push("token",text(secret))
+        store(path,lease_proof(c.origin,hash,ws,if ready {.Null} else {text(target)},secret,0i64,false),true)?
+        let result=try {call(c,name,args.finish())?} catch {
+            Failure {status,code,message}=>{
+                if code=="rate_limited" {remove(path)?}
+                fail Failure{status,code,message}
+            }
+        }
+        let claim=if ready {get(result,"claim")} else {result}
+        if ready && claim.is_null() {remove(path)?;return object([("task",.Null)])}
+        let task=get(claim,"task")
+        let task_id=member(task,"id")
+        let epoch=get(claim,"epoch").as_i64()??0i64
+        if member(claim,"token")!=secret || task_id=="" || !ready && task_id!=target ||
+            epoch<1i64 || get(task,"epoch").as_i64()!=.Some(epoch) || member(task,"state")!="claimed" ||
+            std.text.contains(std.json.encode(task),secret) {fail protocol()}
+        store(path,lease_proof(c.origin,hash,ws,text(task_id),secret,epoch,true),false)?
+        return object([("task",task)])
+    }
+    match op {
+        "renew"=>{options(a,["proof-file","lease-seconds"])?;if opt(a,"lease-seconds") is .Some(s) {args.push("lease",number(integer(s,30i64,3600i64)?))}},
+        "release"=>options(a,["proof-file"])?,
+        "complete"=>{options(a,["proof-file","result"])?;if opt(a,"result") is .Some(s) {args.push("result",text(details(s,4000u64)?))}},
+        "fail" | "block"=>{
+            if op=="block" {options(a,["proof-file","reason","kind"])?} else {options(a,["proof-file","reason"])?}
+            args.push("reason",text(details(value(a,"reason"),4000u64)?))
+            if opt(a,"kind") is .Some(s) {args.push("kind",text(details(s,4000u64)?))}
+        },
+        _=>fail unsupported(),
+    }
+    lock(path)?
+    defer unlock(path)
+    let bytes=read_file(path,8192u64,true)?
+    let proof=(try std.json.Value.parse_bytes(bytes.view_of())).ok()??fail config()
+    let secret=member(proof,"token")
+    let epoch=get(proof,"epoch").as_i64()??0i64
+    if proof!=lease_proof(c.origin,hash,ws,text(target),secret,epoch,true) || !token_format(secret) || epoch<1i64 {
+        fail Failure{status:75u8,code:"proof_unavailable",message:"No confirmed proof for this exact credential and task. Reconcile before retry."}
+    }
+    args.push("epoch",number(epoch));args.push("token",text(secret))
+    let result=call(c,name,args.finish())?
+    let task=get(result,"task")
+    if member(task,"id")!=target || get(task,"epoch").as_i64()!=.Some(epoch) ||
+        std.text.contains(std.json.encode(result),secret) {fail protocol()}
+    if op!="renew" {remove(path)?}
+    result
+}
+
+priv fn transfer(c:Connection,seal:std.json.Value,method:str,data:[u8],limit:u64)->Response needs {Native} fails {Failure} {
+    let url="${c.origin}/mcp/files"
+    let ticket=member(get(seal,"headers"),"X-Board-Transfer")
+    if member(seal,"url")!=url || member(seal,"method")!=method || !url_token(ticket,5500u64) {fail protocol()}
+    let headers="Cache-Control: no-store\nX-Board-Transfer: ${ticket}"
+    if method=="PUT" {headers.push("\nContent-Type: application/octet-stream")}
+    let response=request(url,method,headers,data,limit,300_000u64)?
+    http_error(response,true)?
+    response
+}
+priv fn transfer_file(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native,std.sys.Fs,board.auth.trust.Native} fails {Failure} {
+    let max=max_file
+    if op=="upload" {
+        options(a,["channel","name","type"])?
+        let parts=std.text.split(target,"/")
+        let args=std.json.object()
+        args.push("channel",text(channel(value(a,"channel"))?))
+        args.push("name",text(opt(a,"name")??parts[parts.len()-1u64].clone()))
+        if opt(a,"type") is .Some(s) {args.push("mediaType",text(id(s)?))}
+        let data=read_file(target,max,false)?
+        args.push("size",number(data.len().to_i64()));args.push("sha256",text(digest(data.view_of())?))
+        let made=call(c,"board_attachment_upload_url",args.finish())?
+        let response=transfer(c,get(made,"transfer"),"PUT",data.view_of(),65_536u64)?
+        let saved=json_response(response)?
+        check_value(saved,"attachment")?
+        if member(saved,"id")!=member(made,"attachment_id") || get(saved,"size").as_u64()!=.Some(data.len()) {fail protocol()}
+        return object([("attachment",saved)])
+    }
+    options(a,["output"])?
+    let path=bounded(value(a,"output"),65_536u64)?
+    if (try std.sys.Fs.exists(path)).ok()??false {fail Failure{status:64u8,code:"output_exists",message:"Output file already exists."}}
+    let made=call(c,"board_attachment_download_url",object([("id",text(id(target)?))]))?
+    let attachment=get(made,"attachment")
+    let size=get(attachment,"size").as_u64()??fail protocol()
+    let checksum=member(made,"sha256")
+    if member(attachment,"id")!=target || size>max || !board.storage.local.valid_sha256(checksum) {fail protocol()}
+    let response=transfer(c,get(made,"transfer"),"GET",b"",size)?
+    let bytes=response.body.view_of()
+    if bytes.len()!=size || digest(bytes)?!=checksum {fail protocol()}
+    output_file(path,bytes)?
+    object([("attachment",attachment),("sha256",text(checksum)),("output",text(path))])
+}

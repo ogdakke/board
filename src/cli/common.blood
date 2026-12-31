@@ -1,0 +1,198 @@
+namespace board.cli
+
+pub shareable extern service Native {
+    fn request(url:[u8],method:[u8],headers:[u8],body:[u8],limit:u64,timeout:u64,mut status:i32,mut flags:i32,mut retry:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_http"
+    fn read(path:[u8],cap:u64,protected:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_read"
+    fn copy(frame:u64,mut out:[u8])->i32 = "plasma_cli_copy"
+    fn free(frame:u64)->() = "plasma_cli_free"
+    fn store(path:[u8],op:i32,data:[u8])->i32 = "plasma_cli_store"
+    fn output(path:[u8],data:[u8])->i32 = "plasma_cli_output"
+    fn millis(wall:i32)->u64 = "plasma_cli_millis"
+    fn pause(ms:u64)->() = "plasma_cli_pause"
+}
+
+priv struct Failure { status:u8, code:str, message:str }
+priv const cap:u64=1_048_576u64
+priv const max_file:u64=104_857_600u64
+priv const safe_max:i64=9_007_199_254_740_991i64
+
+priv fn usage()->Failure {Failure {status:64u8,code:"usage",message:"Invalid client command or options."}}
+priv fn config()->Failure {Failure {status:78u8,code:"invalid_config",message:"Missing or unsafe protected client credential/configuration."}}
+priv fn protocol()->Failure {Failure {status:75u8,code:"protocol",message:"Invalid MCP response; verify mutation outcome before retry."}}
+priv fn unsupported()->Failure {Failure {status:69u8,code:"unsupported",message:"Operation is not supported by the client."}}
+priv fn denied()->Failure {Failure {status:77u8,code:"forbidden",message:"Credential does not authorize this operation."}}
+priv fn missing()->Failure {Failure {status:66u8,code:"not_found",message:"Resource not found or not visible."}}
+priv fn uncertain()->Failure {Failure {status:75u8,code:"unavailable",message:"Operation unavailable or outcome uncertain; verify before retry."}}
+
+priv fn text(s:str)->std.json.Value {.Str{value:s.clone()}}
+priv fn number(n:i64)->std.json.Value {std.json.Value.from_i64(n)}
+priv fn flag(b:bool)->std.json.Value {.Bool{value:b}}
+priv fn object(fields:[(str,std.json.Value)])->std.json.Value {
+    let out=std.json.object()
+    for (key,value) in fields {out.push(key,value)}
+    out.finish()
+}
+priv fn array(values:[std.json.Value])->std.json.Value {
+    let out=std.buf.new<std.json.Value>()
+    for value in values {out.push(value.clone())}
+    .List{items:out}
+}
+priv fn get(v:std.json.Value,key:str)->std.json.Value {(try v.get(key)).ok()??.Null}
+priv fn member(v:std.json.Value,key:str)->str {get(v,key).as_str()??""}
+priv fn at(v:std.json.Value,i:u64)->std.json.Value {(try v.at(i)).ok()??.Null}
+priv fn has(values:[str],key:str)->bool {
+    for s in values {if s==key {return true}}
+    false
+}
+priv fn has_json(values:std.json.Value,key:str)->bool {
+    if !values.is_array() {return false}
+    for i in 0u64..values.len() {if at(values,i).as_str()==.Some(key.clone()) {return true}}
+    false
+}
+priv fn add_fields(mut target:std.json.ObjectBuilder,source:std.json.Value) {
+    if source is .Object{keys,values} {
+        for i in 0u64..keys.len() {target.push(keys.get(i),values.get(i))}
+    }
+}
+
+priv struct Arguments { words:Vec<str>, options:Map<str,Vec<str>> }
+priv fn globals()->Vec<str> {["local-development","server","credential-file","workspace","json"]}
+priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
+    let args:Vec<str>=[];let i=1u64;let total=0u64
+    while std.sys.Env.arg_bytes(i) is .Some(bytes) {
+        let a=std.text.from_utf8_slice(bytes.view_of()) ?? fail usage()
+        total+=a.len
+        if i>64u64 || total>65_536u64 {fail usage()}
+        args.push(a)
+        i+=1u64
+    }
+    if args==["--help"] {return Arguments{words:["help"],options:Map.new<str,Vec<str>>()}}
+    let options=Map.new<str,Vec<str>>();let words:Vec<str>=[];let pos=0u64
+    let allowed:Vec<str>=["revision","emoji","attach","name","type","output","version","start","assigned","needs","client-id","redirect-uri","scope","channel","root","parent","after","text","file-text","id","limit","cursor","lease-seconds","result","reason","kind","state","query","timeout","proof-file","label","labels","set","unset","if","until","thread","file-tasks","by","mentions","from","re","schema","description","owner","for","latest"]
+    while pos<args.len() {
+        let arg=args[pos].clone()
+        if (try std.text.strip_prefix(arg,"--")).ok() is .Some(key) {
+            if !has(globals(),key) && !has(allowed,key) {fail usage()}
+            let values=options.get_cloned_str(key)??[]
+            if values.len()>0u64 && key!="label" && key!="from" {fail usage()}
+            if has(["json","local-development","latest"],key) {values.push("true")}
+            else {
+                pos+=1u64
+                if pos>=args.len() {fail usage()}
+                values.push(args[pos].clone())
+            }
+            options.insert(key,values)
+        } else {words.push(arg)}
+        pos+=1u64
+    }
+    let command=std.text.join(words," ")
+    if (options.get_cloned_str("label")??[]).len()>1u64 && !has(["search","task list","tasks list"],command) {fail usage()}
+    if (options.get_cloned_str("from")??[]).len()>1u64 && command!="task claim-ready" {fail usage()}
+    Arguments{words,options}
+}
+priv fn all(a:Arguments,key:str)->Vec<str> {a.options.get_cloned_str(key)??[]}
+priv fn opt(a:Arguments,key:str)->Option<str> {
+    let values=all(a,key)
+    if values.len()==0u64 {.None} else {.Some(values[0].clone())}
+}
+priv fn value(a:Arguments,key:str)->str {opt(a,key)??""}
+priv fn options(a:Arguments,allowed:[str]) fails {Failure} {
+    for (k,_) in a.options.entries() {
+        if !has(globals(),k) && !has(allowed,k) {fail usage()}
+    }
+}
+priv fn bounded(s:str,max:u64)->str fails {Failure} {
+    if s=="" || s.len>max || std.text.contains(s,"\x00") {fail usage()}
+    s.clone()
+}
+priv fn id(s:str)->str fails {Failure} {bounded(s,128u64)?}
+priv fn integer(s:str,min:i64,max:i64)->i64 fails {Failure} {
+    if s=="" {fail usage()}
+    let n=0i64
+    let bytes:[u8]=s
+    for c in bytes {
+        if c<48u8 || c>57u8 || n>safe_max/10i64 {fail usage()}
+        n=n*10i64+(c-48u8).to_i64()
+    }
+    if n<min || n>max {fail usage()}
+    n
+}
+priv fn channel(s:str)->str fails {Failure} {
+    if !board.workspaces.valid_path(s) {fail usage()}
+    s.clone()
+}
+priv fn channel_tree(s:str)->str fails {Failure} {
+    channel((try std.text.strip_suffix(s,"/")).ok()??s)?
+    s.clone()
+}
+priv fn details(s:str,max:u64)->str fails {Failure} {
+    if std.text.trim(s)=="" {fail usage()}
+    bounded(s,max)?
+}
+priv fn token_format(s:str)->bool {
+    if s.len<32u64 || s.len>4096u64 {return false}
+    let padding=false
+    let bytes:[u8]=s
+    for c in bytes {
+        if c==61u8 {padding=true;continue}
+        if padding || !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==45u8||c==46u8||c==95u8||c==126u8||c==43u8||c==47u8) {return false}
+    }
+    std.text.byte(s,0u64)!=61u8
+}
+priv fn copy_frame(frame:u64,n:u64)->std.bytes.Bytes needs {Native} {
+    defer Native.free(frame)
+    let out=std.bytes.Bytes.with_capacity(n);out.resize(n,0u8)
+    Native.copy(frame,mut out.slice_mut(0u64,n))
+    out
+}
+priv fn read_file(path:str,max:u64,protected:bool)->std.bytes.Bytes needs {Native} fails {Failure} {
+    let frame=0u64;let n=0u64
+    let rc=Native.read(path,max,if protected {1} else {0},mut frame,mut n)
+    if rc!=0 {
+        if protected {fail config()}
+        if rc==2 && max==max_file {fail Failure{status:64u8,code:"too_large",message:"File exceeds this server's upload limit."}}
+        fail usage()
+    }
+    copy_frame(frame,n)
+}
+priv fn input_text(a:Arguments)->str needs {Native} fails {Failure} {
+    if opt(a,"text").is_some()==opt(a,"file-text").is_some() {fail usage()}
+    let s=if opt(a,"text").is_some() {value(a,"text")} else {
+        let data=read_file(value(a,"file-text"),40_000u64,false)?
+        std.text.from_utf8_slice(data.view_of()) ?? fail usage()
+    }
+    details(s,40_000u64)?
+}
+priv fn input_json(raw:str)->std.json.Value fails {Failure} {
+    (try std.json.Value.parse(raw)).ok() ?? fail usage()
+}
+priv fn read_json(body:[u8])->std.json.Value fails {Failure} {
+    (try std.json.Value.parse_bytes(body)).ok() ?? fail protocol()
+}
+priv fn lock(path:str) needs {Native} fails {Failure} {
+    let result=Native.store(path,0,b"")
+    if result==2 {fail Failure{status:75u8,code:"proof_busy",message:"Protected store locked; reconcile existing operation before retry."}}
+    if result!=0 {fail config()}
+}
+priv fn unlock(path:str) needs {Native} {Native.store(path,1,b"");()}
+priv fn present(path:str)->bool needs {Native} fails {Failure} {
+    let result=Native.store(path,2,b"")
+    if result==1 {fail config()}
+    result==2
+}
+priv fn store(path:str,data:std.json.Value,create:bool) needs {Native} fails {Failure} {
+    let wire=std.json.encode(data)
+    if Native.store(path,if create {4} else {5},"${wire}\n")!=0 {fail uncertain()}
+}
+priv fn remove(path:str) needs {Native} fails {Failure} {
+    if Native.store(path,3,b"")!=0 {fail uncertain()}
+}
+
+priv fn url_token(s:str,max:u64)->bool {
+    if s.len==0u64 || s.len>max {return false}
+    let bytes:[u8]=s
+    for c in bytes {
+        if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==45u8||c==95u8) {return false}
+    }
+    true
+}

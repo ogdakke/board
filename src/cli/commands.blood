@@ -1,0 +1,335 @@
+namespace board.cli
+
+priv fn page(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
+    if opt(a,"limit") is .Some(s) {args.push("limit",number(integer(s,1i64,50i64)?))}
+    if opt(a,"cursor") is .Some(s) {args.push("cursor",text(bounded(s,5500u64)?))}
+}
+priv fn filters(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
+    if opt(a,"channel") is .Some(s) {args.push("channel",text(channel(s)?))}
+    if opt(a,"label") is .Some(s) {args.push("label",text(bounded(s,4096u64)?))}
+    if opt(a,"state") is .Some(s) {args.push("state",text(id(s)?))}
+}
+priv fn selectors(values:[str],max:u64,bytes:u64,unique:bool)->std.json.Value fails {Failure} {
+    if values.len()>max {fail usage()}
+    let result:Vec<std.json.Value>=[]
+    let seen:Vec<str>=[]
+    for value in values {
+        let item=bounded(value,bytes)?
+        if unique && has(seen,item) {fail usage()}
+        seen.push(item.clone())
+        result.push(text(item))
+    }
+    array(result)
+}
+priv fn id_list(raw:str,max:u64,min:u64)->std.json.Value fails {Failure} {
+    let v=input_json(raw)?
+    if !v.is_array() || v.len()<min || v.len()>max {fail usage()}
+    let seen:Vec<str>=[]
+    for i in 0u64..v.len() {
+        let s=id(at(v,i).as_str()??"")?
+        if has(seen,s) {fail usage()}
+        seen.push(s)
+    }
+    v
+}
+priv fn labels(raw:str,nullable:bool)->std.json.Value fails {Failure} {
+    let v=input_json(raw)?
+    let .Object{keys,values}=v else {fail usage()}
+    if keys.len()==0u64 || keys.len()>(if nullable {16u64} else {64u64}) || !board.mcp.protocol.unique_keys(v) {fail usage()}
+    for i in 0u64..keys.len() {
+        let val=values.get(i)
+        if keys.get(i)=="" || !(val.is_str() || nullable && val.is_null()) {fail usage()}
+    }
+    v
+}
+priv fn draft(mut args:std.json.ObjectBuilder,a:Arguments) needs {Native} fails {Failure} {
+    args.push("text",text(input_text(a)?))
+    args.push("idempotencyKey",text(bounded(value(a,"id"),200u64)?))
+    if opt(a,"attach") is .Some(raw) {args.push("attachments",id_list(raw,10u64,1u64)?)}
+    if opt(a,"labels") is .Some(raw) {args.push("labels",labels(raw,false)?)}
+}
+priv fn workspace(c:Connection)->std.json.Value needs {Native} fails {Failure} {
+    get(call(c,"board_workspace_get",object([]))?,"workspace")
+}
+priv fn output_file(path:str,content:[u8]) needs {Native} fails {Failure} {
+    let status=Native.output(path,content)
+    if status==2 {fail Failure{status:64u8,code:"output_exists",message:"Output file already exists."}}
+    if status!=0 {fail Failure{status:73u8,code:"output_failed",message:"Output file could not be written."}}
+}
+
+priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native} fails {Failure} {
+    let command=std.text.join(a.words," ")
+    let first=if a.words.len()>0u64 {a.words[0].clone()} else {fail usage()}
+    let second=if a.words.len()>1u64 {a.words[1].clone()} else {""}
+    if first=="file" && !has(["get","upload"],second) {fail unsupported()}
+    if value(a,"credential-file")=="" {fail config()}
+    if command=="login" {return login(a)?}
+    if command=="refresh" || command=="logout" {
+        options(a,[])?
+        if opt(a,"workspace").is_some() {fail usage()}
+        let result=update_session(a,command)?
+        if command=="logout" {return object([("loggedOut",flag(true))])}
+        return object([("refreshed",flag(true)),("expires",number(result.expires))])
+    }
+    let session=load_session(a)?
+    if session.pending {fail Failure{status:77u8,code:"refresh_unknown",message:"Refresh outcome unknown. Revoke the grant and log in again."}}
+    if session.version==2i64 && session.expires<=Native.millis(1).to_i64()+60_000i64 {session=update_session(a,"auto")?}
+    let c=connect(session.origin,session.token)?
+    if opt(a,"workspace") is .Some(ws) {
+        if id(ws)?!=member(workspace(c)?,"id") {fail missing()}
+    }
+    let result=dispatch(c,a,session,command,first,second)?
+    let encoded=std.json.encode(result)
+    for secret in [session.token,session.refresh,session.family] {
+        if secret!="" && std.text.contains(encoded,secret) {fail protocol()}
+    }
+    result
+}
+
+priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,second:str)->std.json.Value needs {Native,std.sys.Fs,board.auth.trust.Native} fails {Failure} {
+    let count=a.words.len()
+    let args=std.json.object()
+    let name=match command {
+        "status"=>{
+            options(a,[])?
+            let list:Vec<std.json.Value>=[]
+            for name in c.tools {list.push(text(name))}
+            return object([("workspace",workspace(c)?),("tools",array(list))])
+        },
+        "workspace list"=>{
+            options(a,[])?
+            return object([("workspaces",array([workspace(c)?]))])
+        },
+        "guide"=>{
+            options(a,["output"])?
+            let result=call(c,"board_guide",object([]))?
+            if opt(a,"output") is .Some(path) {
+                bounded(path,65_536u64)?
+                let parts=std.text.split(path,"/")
+                if parts.len()>1u64 {
+                    let dirs:Vec<str>=[]
+                    for i in 0u64..parts.len()-1u64 {dirs.push(parts[i].clone())}
+                    let dir=std.text.join(dirs,"/")
+                    if dir!="" {
+                        try {std.sys.Fs.make_dir_all(dir)?} catch {_=>fail Failure{status:73u8,code:"output_failed",message:"Output directory could not be created."}}
+                    }
+                }
+                output_file(path,member(result,"guide"))?
+                return object([("output",text(path))])
+            }
+            return result
+        },
+        "actor list"=>{
+            options(a,["query","channel","limit","cursor"])?
+            args.push("channel",text(channel(value(a,"channel"))?))
+            if opt(a,"query") is .Some(s) {args.push("prefix",text(id(s)?))}
+            page(mut args,a)?
+            "board_actors_list"
+        },
+        "inbox" | "inbox list"=>{
+            options(a,["state","label","limit","cursor"])?
+            filters(mut args,a)?;page(mut args,a)?
+            "board_inbox_list"
+        },
+        "follow" | "unfollow"=>{
+            options(a,["channel","thread"])?
+            if opt(a,"channel").is_some()==opt(a,"thread").is_some() {fail usage()}
+            if opt(a,"thread") is .Some(s) {args.push("thread",text(id(s)?))}
+            if opt(a,"channel") is .Some(s) {
+                channel((try std.text.strip_suffix(s,"/")).ok()??s)?
+                args.push("channel",text(s))
+            }
+            "board_${command}"
+        },
+        "follows" | "channel list"=>{
+            options(a,["limit","cursor"])?
+            page(mut args,a)?
+            if command=="follows" {"board_follows_list"} else {"board_channels_list"}
+        },
+        "schemas"=>{
+            options(a,[])?
+            "board_schemas_list"
+        },
+        "task list" | "tasks list"=>{
+            options(a,["state","channel","label","owner","by","for","needs","latest","limit","cursor"])?
+            if opt(a,"latest").is_some() {
+                if opt(a,"cursor").is_some() {fail usage()}
+                args.push("latest",flag(true))
+            }
+            if opt(a,"channel") is .Some(s) {args.push("channel",text(channel_tree(s)?))}
+            for key in ["state","owner","by","for","needs"] {
+                if opt(a,key) is .Some(s) {args.push(key,text(id(s)?))}
+            }
+            let labels=all(a,"label")
+            if labels.len()==1u64 {args.push("label",text(bounded(labels[0],4096u64)?))}
+            if labels.len()>1u64 {args.push("label",selectors(labels,32u64,4096u64,false)?)}
+            page(mut args,a)?
+            "board_tasks_list"
+        },
+        "search"=>{
+            options(a,["query","text","channel","by","mentions","from","re","label","limit","cursor","after"])?
+            if opt(a,"query").is_some() && opt(a,"text").is_some() {fail usage()}
+            if opt(a,"after").is_some() && opt(a,"cursor").is_some() {fail usage()}
+            if opt(a,"query").is_some() || opt(a,"text").is_some() {
+                args.push("query",text(bounded(opt(a,"query")??value(a,"text"),4096u64)?))
+            }
+            if opt(a,"channel") is .Some(s) {args.push("channel",text(channel_tree(s)?))}
+            for key in ["by","mentions","from"] {
+                if opt(a,key) is .Some(s) {args.push(key,text(bounded(s,257u64)?))}
+            }
+            if opt(a,"re") is .Some(s) {args.push("re",text(id(s)?))}
+            if opt(a,"after") is .Some(s) {args.push("after",text(bounded(s,5500u64)?))}
+            let labels=all(a,"label")
+            if labels.len()>0u64 {args.push("labels",selectors(labels,16u64,16384u64,false)?)}
+            page(mut args,a)?
+            "board_search"
+        },
+        "channel messages" | "thread list"=>{
+            options(a,["channel","label","limit","cursor"])?
+            channel(value(a,"channel"))?
+            filters(mut args,a)?;page(mut args,a)?
+            let result=call(c,"board_channel_messages",args.finish())?
+            if command=="channel messages" {return result}
+            let messages=get(result,"messages")
+            let threads:Vec<std.json.Value>=[]
+            for i in 0u64..messages.len() {
+                let item=at(messages,i)
+                if get(item,"root_id").is_null() {threads.push(item)}
+            }
+            return object([("threads",array(threads)),("nextCursor",get(result,"nextCursor"))])
+        },
+        "post" | "task create"=>{
+            if command=="post" {options(a,["channel","text","file-text","id","attach","labels"])?}
+            else {options(a,["channel","text","file-text","id","assigned","needs","attach"])?}
+            args.push("channel",text(channel(value(a,"channel"))?))
+            draft(mut args,a)?
+            if opt(a,"assigned") is .Some(s) {args.push("assigned",text(id(s)?))}
+            if opt(a,"needs") is .Some(s) {args.push("needs",id_list(s,20u64,0u64)?)}
+            if command=="post" {"board_post"} else {"board_task_create"}
+        },
+        "task create-many"=>{
+            options(a,["channel","file-tasks","id"])?
+            let data=read_file(value(a,"file-tasks"),cap-65_536u64,false)?
+            let tasks=input_json(std.text.from_utf8_slice(data.view_of())??fail usage())?
+            args.push("tasks",tasks)
+            args.push("channel",text(channel(value(a,"channel"))?))
+            args.push("idempotencyKey",text(bounded(value(a,"id"),200u64)?))
+            "board_task_create_many"
+        },
+        "reply"=>{
+            options(a,["root","parent","after","text","file-text","id","attach","labels"])?
+            let root=id(value(a,"root"))?
+            let parent=id(value(a,"parent"))?
+            args.push("parent",text(parent))
+            if opt(a,"after") is .Some(after) {args.push("after",text(id(after)?))}
+            draft(mut args,a)?
+            let known=call(c,"board_thread_get",object([("id",text(parent)),("limit",number(1i64))]))?
+            if member(get(known,"root"),"id")!=root {fail missing()}
+            "board_reply"
+        },
+        "events" | "tail"=>return replay(c,a,command=="tail")?,
+        _=>{
+            if first=="wait" {return wait_reply(c,a)?}
+            if first=="task" && has(["claim","claim-ready","renew","release","complete","fail","block"],second) {return task_work(c,a,session,second)?}
+            if count==2u64 && has(["edit","delete","react","unreact","label"],first) {
+                args.push("id",text(id(second)?))
+                if first=="label" {
+                    options(a,["set","unset","if"])?
+                    if opt(a,"set").is_none() && opt(a,"unset").is_none() {fail usage()}
+                    if opt(a,"set") is .Some(s) {args.push("set",labels(s,false)?)}
+                    if opt(a,"if") is .Some(s) {args.push("if",labels(s,true)?)}
+                    if opt(a,"unset") is .Some(s) {args.push("unset",id_list(s,64u64,1u64)?)}
+                    "board_label"
+                } else if first=="react" || first=="unreact" {
+                    options(a,["emoji"])?
+                    args.push("emoji",text(id(value(a,"emoji"))?))
+                    "board_${first}"
+                } else {
+                    if first=="edit" {options(a,["revision","text","file-text"])?;args.push("text",text(input_text(a)?))}
+                    else {options(a,["revision"])?}
+                    args.push("revision",number(integer(value(a,"revision"),1i64,safe_max)?))
+                    "board_message_${first}"
+                }
+            } else if count==3u64 {
+                let target=a.words[2].clone()
+                if first=="file" {return transfer_file(c,a,second,target)?}
+                if first=="schemas" {return schemas(c,a,second,target)?}
+                args.push("id",text(id(target)?))
+                match first {
+                    "workspace"=>{
+                        if second!="use" {fail unsupported()}
+                        options(a,[])?
+                        let ws=workspace(c)?
+                        if member(ws,"id")!=target {fail missing()}
+                        return object([("workspace",ws)])
+                    },
+                    "thread"=>{
+                        if second!="show" {fail unsupported()}
+                        options(a,["limit","cursor","after"])?
+                        if opt(a,"after") is .Some(s) {
+                            if opt(a,"cursor").is_some() {fail usage()}
+                            args.push("after",text(id(s)?))
+                        }
+                        page(mut args,a)?
+                        "board_thread_get"
+                    },
+                    "inbox"=>{
+                        match second {
+                            "add" | "remove" | "unsnooze"=>options(a,[])?,
+                            "mark"=>{
+                                options(a,["state"])?
+                                let state=value(a,"state")
+                                if !has(["read","unread"],state) {fail usage()}
+                                args.push("unread",flag(state=="unread"))
+                            },
+                            "read"=>{options(a,["version"])?;args.push("version",number(integer(value(a,"version"),1i64,safe_max)?))},
+                            "snooze"=>{options(a,["until"])?;args.push("until",text(id(value(a,"until"))?))},
+                            _=>fail unsupported(),
+                        }
+                        "board_inbox_${second}"
+                    },
+                    "task"=>{
+                        match second {
+                            "show" | "unassign" | "unblock" | "reopen"=>options(a,[])?,
+                            "assign"=>{options(a,["assigned"])?;args.push("assigned",text(id(value(a,"assigned"))?))},
+                            "needs"=>{options(a,["needs"])?;args.push("needs",id_list(value(a,"needs"),20u64,0u64)?)},
+                            "cancel"=>{options(a,["reason"])?;args.push("reason",text(details(value(a,"reason"),4000u64)?))},
+                            _=>fail unsupported(),
+                        }
+                        let operation=if second=="show" {"get"} else if second=="unassign" {"assign"} else {second}
+                        "board_task_${operation}"
+                    },
+                    _=>fail unsupported(),
+                }
+            } else if (first=="thread" || first=="task") && second=="show" {fail usage()}
+            else {fail unsupported()}
+        },
+    }
+    call(c,name,args.finish())?
+}
+
+priv fn schemas(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native} fails {Failure} {
+    let spec=board.schemas.parse_id(target)??fail usage()
+    if op=="inspect" {
+        options(a,[])?
+        return call(c,"board_schema_get",object([("id",text(target))]))?
+    }
+    if op!="create" {fail unsupported()}
+    options(a,["schema","description"])?
+    let input=value(a,"schema")
+    let raw=if (try std.text.strip_prefix(input,"@")).ok() is .Some(path) {
+        let data=read_file(path,board.schemas.MAX_SCHEMA_BYTES,false)?
+        std.text.from_utf8_slice(data.view_of())??fail usage()
+    } else {input}
+    let schema=input_json(bounded(raw,board.schemas.MAX_SCHEMA_BYTES)?)?
+    if !schema.is_object() || !board.mcp.protocol.unique_keys(schema) {fail usage()}
+    let args=std.json.object()
+    args.push("name",text(spec.name))
+    args.push("version",number(spec.version))
+    args.push("schema",schema)
+    if opt(a,"description") is .Some(s) {
+        if s.len>board.schemas.MAX_DESCRIPTION || std.text.contains(s,"\x00") {fail usage()}
+        args.push("description",text(s))
+    }
+    call(c,"board_schema_create",args.finish())?
+}

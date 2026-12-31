@@ -248,7 +248,7 @@ priv fn route_db(config:board.api.board.Config,mcp:Option<board.mcp.http.WorkerC
     .Reply(http.Response.status(404u16))
 }
 priv layer Worker(config:board.api.board.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,typing:board.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,admission:board.runtime.http.admission.Limiter):http.WorkerHandler
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native,std.sys.Stdio} {
+    needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.db.postgres.Native,board.storage.local.Native,std.sys.Stdio} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
         // Public auth/MCP admission precedes expensive DB open/provider authentication.
@@ -355,7 +355,7 @@ priv fn blob_access(owner:view BlobOwner)->BlobAccess from {owner} {
 priv fn close_blob(move owner:BlobOwner) needs {board.storage.local.Native} {
     match move owner {.Local(store)=>board.storage.local.close_store(move store),.Remote {store,probe:_}=>board.storage.s3.close_store(move store)}
 }
-priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.postgres.Native} {
+priv fn check_database(db:Db)->bool needs {std.sys.Random,std.sys.Fs,std.sys.Clock,board.db.postgres.Native} {
     let ok=try {
         match db {
             .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
@@ -374,7 +374,7 @@ priv fn check_database(db:Db)->bool needs {std.sys.Fs,std.sys.Clock,board.db.pos
 }
 // No store means a live transfer holds it. That transfer has its own deadline,
 // so storage is checked on the next free round instead of failing readiness now.
-priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<BlobAccess>)->bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
+priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<BlobAccess>)->bool needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,board.storage.local.Native,board.db.postgres.Native} {
     if !check_database(db) {return false}
     let until=std.sys.Clock.now()+3_000_000_000u64
     let blob_ok=match store {
@@ -388,7 +388,7 @@ priv fn check_dependencies(config:board.api.admin.Config,db:Db,store:Option<Blob
     let auth_ok=config.local.is_some() || ((try board.auth.google.readiness(config.installation,config.google)).ok() ?? false)
     auth_ok && match db {.Pg {config:_,flag}=>flag.get()==1u64,_=>true}
 }
-priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.storage.local.Native,board.db.postgres.Native} {
+priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db,store:SharedBlob) needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.storage.local.Native,board.db.postgres.Native} {
     // Printed once when a dependency check starts failing, so the owner sees which
     // check it was, not only that the board stopped.
     let failing=false
@@ -408,7 +408,7 @@ priv fn monitor(c:board.runtime.http.Control,config:board.api.admin.Config,db:Db
 }
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:board.runtime.http.Control,
     config:board.api.board.Config,db:Db,host:str,store:SharedBlob,limits:board.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>,mcp:Option<board.mcp.http.WorkerConfig>,state:board.mcp.http.TransportState,upload_limit:u64)
-    -> bool needs {std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.sys.Stdio,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
+    -> bool needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,std.sys.Stdio,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
     let timeout=limits.request_ms*1000000u64
     let admission=board.runtime.http.admission.Limiter.new(std.sys.Clock.now())
     defer board.runtime.http.admission.Limiter.release(move admission)
@@ -437,7 +437,7 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:boar
     }
 }
 priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,mcp:Option<board.mcp.http.WorkerConfig>,move db:Db,move db_owner:DbOwner)
-    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
     errdefer drop_db(move db)
     errdefer {let _=close_db(move db_owner)}
@@ -481,7 +481,7 @@ priv fn with_resources(config:board.runtime.config.ValidatedConfig,api:board.api
     }
 }
 priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api.board.Config,c:board.runtime.http.Control,limits:board.runtime.http.Limits,mcp:Option<board.mcp.http.WorkerConfig>)
-    -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.storage.local.Native,board.db.migrate.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {board.runtime.pg_config.Error,board.db.migrate.Error,board.storage.local.Error,board.storage.s3.Error,board.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,board.runtime.http.LimitError} {
     let auto=config.migrations==.Auto
     match config.database {
@@ -523,7 +523,7 @@ priv fn with_providers(config:board.runtime.config.ValidatedConfig,api:board.api
         },
     }
 }
-pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native,board.db.migrate.Native,board.storage.local.Native,board.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
     fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let oidc=config.oidc ?? return 78u8
@@ -557,7 +557,7 @@ pub fn serve(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.F
     if code!=0u8 {std.sys.Stdio.write_err_bytes("serve: STOPPED_UNCLEAN\n")?}
     code
 }
-pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
+pub fn bootstrap(config:board.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let oidc=config.oidc ?? return 78u8
     if oidc.sign_in_key.is_some() {std.sys.Stdio.write_err_bytes("bootstrap: NOT_NEEDED_FOR_LOCAL_SIGN_IN\n")?;return 78u8}

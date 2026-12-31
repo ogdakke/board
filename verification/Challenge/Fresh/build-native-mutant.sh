@@ -11,7 +11,7 @@ out=$3
 case "$out" in /*) ;; *) echo absolute external output required >&2; exit 2;; esac
 test "$(git -C "$root" rev-parse HEAD)" = "$candidate"
 test -z "$(git -C "$root" status --porcelain --untracked-files=no)"
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) exit 2;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) exit 2;; esac
 : "${D2_LIBPQ_INCLUDE:?maintained libpq include required}"
 : "${D2_LIBPQ_SO:?maintained libpq runtime required}"
 : "${A2_PYTHON:?pinned fixture Python required}"

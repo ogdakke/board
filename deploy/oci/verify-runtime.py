@@ -29,18 +29,25 @@ def webtree(root):
     for p,d in sorted(files.items()):h.update((p.as_posix()+'\0'+d+'\n').encode())
     return h.hexdigest(),len(files),total
 def main():
-    require(len(sys.argv)==5,'runtime verification arguments')
-    expected_board,expected_lib,ver,expected_web=sys.argv[1:]
-    require(all(re.fullmatch('[0-9a-f]{64}',s) for s in (expected_board,expected_lib,expected_web)) and re.fullmatch('[0-9]{6}',ver),'invalid expected receipt')
+    require(len(sys.argv) in (4,5),'runtime verification arguments')
+    expected_board,expected_lib,ver=sys.argv[1:4]
+    expected_web=sys.argv[4] if len(sys.argv)==5 else None
+    require(all(re.fullmatch('[0-9a-f]{64}',s) for s in sys.argv[1:3]+sys.argv[4:]) and re.fullmatch('[0-9]{6}',ver),'invalid expected receipt')
     require(os.getuid()==os.getgid()==10001,'expected non-root app identity')
-    board=Path('/usr/local/bin/board');lib=Path('/opt/board/lib/libpq.so.5')
+    board=Path('/usr/local/bin/plasma');lib=Path('/opt/board/lib/libpq.so.5')
     regular(board,0o755);regular(lib,0o644)
     require(digest(board)==expected_board and digest(lib)==expected_lib,'native artifact bytes mismatch')
     pq=ctypes.CDLL(str(lib));pq.PQlibVersion.restype=ctypes.c_int
     require(pq.PQlibVersion()==int(ver) and int(ver)>=170000,'libpq runtime version mismatch')
     linked=subprocess.check_output(['ldd',str(board)],text=True)
     require('/opt/board/lib/libpq.so.5' in linked and 'not found' not in linked,'native runtime link mismatch')
-    tree,count,total=webtree(Path('/opt/board/web'));require(tree==expected_web,'static web tree mismatch')
+    web=Path('/opt/board/web')
+    tree,count,total=None,0,0
+    if expected_web is None:
+        require(not web.exists(),'unexpected static web assets')
+    else:
+        tree,count,total=webtree(web)
+        require(tree==expected_web,'static web tree mismatch')
     for p in ('google','mcp','s3'):
         d=Path('/opt/board/providers')/p
         require(not d.is_symlink() and d.is_dir(),'missing provider')

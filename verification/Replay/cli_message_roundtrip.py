@@ -15,10 +15,10 @@ def load(path,db,scenario):
  raw=path.read_bytes();require(0<len(raw)<=1024*1024,'trace bound');lines=raw.splitlines();require(len(lines)==23 and all(0<len(x)<=128*1024 for x in lines),'mandatory MCP trace count')
  rows=[strict(x) for x in lines];h=fields(rows[0]['header'],HEADER_FIELDS,'header')
  require(same(h['version'],1) and h['backend']==db and h['layer']=='clientCapture' and hexsha(h['productSha'],40) and hexsha(h['verificationSha'],40) and hexsha(h['binarySha256']) and type(h['runId']) is str and re.fullmatch('f14-'+db+'-cli-'+scenario+'-[a-f0-9]{32}',h['runId']),'backend/scenario/header mismatch')
- marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite';root=P(__file__).resolve().parents[2]
- base='Blood 0.0.26 immutable native artifact; actual native U4 CLI; official @modelcontextprotocol/client 2.6.0 C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[1]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback; helper SHA256='+sha(root/'cli/client.mjs')+'; CLI lock SHA256='+sha(root/'cli/package-lock.json')+'; Node v24.24.0'
- release_suffix=r'; CLI bundle mode=release; CLI package SHA256='+sha(root/'cli/package.json')+r'; Node binary SHA256=[0-9a-f]{64}; CLI bundle tree SHA256=[0-9a-f]{64}(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
- require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI/helper/lock/runtime marker missing')
+ marker='PostgreSQL 18.7 TLS/SCRAM' if db=='postgres' else 'SQLite'
+ base='Blood 0.0.28 immutable native artifact; native Plasma CLI; C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+marker+'/local; cli '+scenario+(' v3' if current_projection(rows[1]['observation']['migrations'],db) else ' v2')+' per-operation independent DB readback'
+ release_suffix=r'; CLI binary SHA256='+h['binarySha256']+r'(?:; verified native libpq SHA256=[0-9a-f]{64}; libpqVersion=[1-9][0-9]{5,8})?'
+ require(type(h['toolchain']) is str and (h['toolchain']==base or re.fullmatch(re.escape(base)+release_suffix,h['toolchain'])),'exact native CLI artifact/runtime marker missing')
  pins=h['contractSha256'];require(type(pins) is list and len(pins)==len(TRACE_PINS) and all(type(x) is list and len(x)==2 and x[0] in TRACE_PINS and hexsha(x[1]) for x in pins) and dict(pins)==TRACE_PINS,'unsupported contract pin')
  complete=set();pending=None
  for i,r in enumerate(rows,1):

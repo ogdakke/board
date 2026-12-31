@@ -2,7 +2,7 @@ Package {
     name: "board"
     src: "src"
     entry: "board.probe.main"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     ffi: Ffi {
         symbols: [
             "board_s1_root", "board_s1_lock", "board_s1_dir", "board_s1_stage",

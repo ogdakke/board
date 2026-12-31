@@ -843,7 +843,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             source/web/package-lock.json
-            source/cli/package-lock.json
+            source/tests/mcp-sdk/package-lock.json
           package-manager-cache: false
       - name: Install exact synthetic fixture, browser and SDK dependencies
         run: |
@@ -856,20 +856,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/f14-auth"
           "$RUNNER_TEMP/f14-auth/bin/pip" install -r src/auth/google/requirements.txt 'psycopg[binary]==3.2.13'
           (cd web; npm ci --ignore-scripts --no-audit --no-fund; node node_modules/playwright/cli.js install --with-deps chromium)
-          cp cli/package.json cli/package-lock.json "$RUNNER_TEMP/f14-sdk/"
+          cp tests/mcp-sdk/package.json tests/mcp-sdk/package-lock.json "$RUNNER_TEMP/f14-sdk/"
           (cd "$RUNNER_TEMP/f14-sdk"; npm ci --ignore-scripts --no-audit --no-fund)
-          # Install actual reviewed native CLI helper from exact source lock.
-          # The expected Node binary hash is independently derived from the exact
-          # official release archive verified against both independently pinned SHA256
-          # and the official published checksum row.
-          node_dir="$RUNNER_TEMP/f14-node"
-          mkdir "$node_dir"
-          curl --proto '=https' --proto-redir '=https' -fL --retry 2 'https://nodejs.org/dist/v24.24.0/SHASUMS256.txt' -o "$node_dir/SHASUMS256.txt"
-          curl --proto '=https' --proto-redir '=https' -fL --retry 2 'https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz' -o "$node_dir/node-v24.24.0-linux-x64.tar.xz"
-          (cd "$node_dir"; grep -E '^[0-9a-f]{64}  node-v24[.]24[.]0-linux-x64[.]tar[.]xz$' SHASUMS256.txt > expected; test "$(wc -l < expected)" = 1; test "$(cut -d ' ' -f1 expected)" = 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17'; sha256sum --check expected; tar -xJf node-v24.24.0-linux-x64.tar.xz node-v24.24.0-linux-x64/bin/node)
-          official_node="$node_dir/node-v24.24.0-linux-x64/bin/node"
-          sha256sum "$official_node" | cut -d ' ' -f1 > "$node_dir/node.sha256"
-          sh cli/install.sh "$RUNNER_TEMP/f14-cli" "$official_node" "$(cat "$node_dir/node.sha256")"
 
       - name: Capture actual selected private synthetic F14 cases and independent readbacks
         id: manifest
@@ -880,7 +868,7 @@ jobs:
           BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
         run: |
           umask 077
-          "$RUNNER_TEMP/f14-auth/bin/python" verification/fresh/private_f14.py capture --checkout "$PWD" --candidate "$PLASMA_SOURCE_SHA" --build-dir "$RUNNER_TEMP/f14-artifacts/build" --out "$RUNNER_TEMP/f14" --scratch "$RUNNER_TEMP/f14-private" --fixture-venv "$RUNNER_TEMP/f14-auth" --pg-native "$RUNNER_TEMP/f14-pg/package/native" --sdk-root "$RUNNER_TEMP/f14-sdk" --cli-root "$RUNNER_TEMP/f14-cli" --cli-node-sha256 "$(cat "$RUNNER_TEMP/f14-node/node.sha256")"
+          "$RUNNER_TEMP/f14-auth/bin/python" verification/fresh/private_f14.py capture --checkout "$PWD" --candidate "$PLASMA_SOURCE_SHA" --build-dir "$RUNNER_TEMP/f14-artifacts/build" --out "$RUNNER_TEMP/f14" --scratch "$RUNNER_TEMP/f14-private" --fixture-venv "$RUNNER_TEMP/f14-auth" --pg-native "$RUNNER_TEMP/f14-pg/package/native" --sdk-root "$RUNNER_TEMP/f14-sdk"
           echo "sha=$(sha256sum "$RUNNER_TEMP/f14/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Confirm repository still private (f14-upload)
         env:

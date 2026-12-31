@@ -1,9 +1,9 @@
 #!/bin/sh
-# Requires checksum-verified Blood v0.0.26, Clang >=16 and Python 3.
+# Requires checksum-verified Blood v0.0.28, Clang >=16 and Python 3.
 # Fetch the locked upstream dependencies once, then use frozen builds.
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) echo 'Blood 0.0.26 required; use toolchain/install.sh' >&2; exit 2 ;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) echo 'Blood 0.0.28 required; use toolchain/install.sh' >&2; exit 2 ;; esac
 export BLOOD_TOOLCHAIN=local
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT

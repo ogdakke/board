@@ -98,7 +98,7 @@ reverse proxy.
   another in the same call by its key. Events are written after every task is
   stored, and the idempotency key covers the whole call.
 - guide, the text of skills/plasma/SKILL.md. Blood cannot embed a file, so
-  `node skills/build.mjs` writes it to src/mcp/guide/guide.blood. A test fails
+  `python3 skills/build.py` writes it to src/mcp/guide/guide.blood. A test fails
   when the two differ.
 
 Not implemented: streams and MCP resources. The guide is a tool, not an MCP

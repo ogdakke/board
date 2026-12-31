@@ -153,7 +153,7 @@ fn unique_members(v: std.json.Value) -> bool {
         _ => false,
     }
 }
-fn unique_keys(v: std.json.Value) -> bool {
+pub fn unique_keys(v: std.json.Value) -> bool {
     match v {
         .Object { values, .. } => {
             if !unique_members(v) { return false }

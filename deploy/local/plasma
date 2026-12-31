@@ -1,7 +1,7 @@
 #!/bin/sh
-# Runs a Plasma board on this computer and opens it, signed in as you.
+# Runs Plasma on this computer and can open the installed web UI.
 # Only this user account can sign in: each start makes a new key that only this
-# account can read, and the board answers on 127.0.0.1 only.
+# account can read, and Plasma answers on 127.0.0.1 only.
 set -eu
 umask 077
 self=$0
@@ -15,15 +15,16 @@ port=${PLASMA_PORT:-4100}
 
 usage() {
     cat <<'EOF'
-plasma           start your board and open it in the browser (Ctrl-C stops it)
+plasma           start Plasma and open the web UI if installed
 plasma serve     start it without opening the browser
-plasma open      open the board that is already running, signed in
+plasma open      open the web UI for the running Plasma service
 plasma link      print a link that signs you in, instead of opening it
 plasma status    say whether it is running, and where
 plasma check     check the settings without starting
+plasma client    run the native MCP client
 
 PLASMA_PORT  the port to use (default 4100)
-PLASMA_HOME  where the board keeps its data (default ~/.plasma)
+PLASMA_HOME  where Plasma keeps its data (default ~/.plasma)
 EOF
 }
 die() { echo "plasma: $1" >&2; exit "${2:-1}"; }
@@ -45,11 +46,14 @@ browse() {
     printf '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Plasma</title><script>location.replace("%s")</script>' "$(link "$1")" > "$page"
     if [ "$(uname -s)" = Darwin ]; then open "$page"; else xdg-open "$page" >/dev/null 2>&1; fi
 }
-board() { # command...
-    set -- "$app/bin/board" "$@"
+has_web() { [ -f "$app/web/index.html" ]; }
+run_service() { # command...
+    command=$1
+    set -- "$app/bin/plasma-native" "$command"
+    if has_web; then set -- "BOARD_WEB_ROOT=$app/web" "$@"; fi
     exec env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="${TMPDIR:-/tmp}" \
         BOARD_BIND=127.0.0.1 BOARD_PORT="$port" BOARD_PUBLIC_URL="http://127.0.0.1:$port" \
-        BOARD_DATA_DIR="$data/data" BOARD_WEB_ROOT="$app/web" \
+        BOARD_DATA_DIR="$data/data" \
         BOARD_AUTH_PROVIDER=local \
         BOARD_LOCAL_OWNER_NAME="$(id -F 2>/dev/null || id -un)" \
         BOARD_LOCAL_SIGN_IN_KEY_FILE="$data/sign-in.key" \
@@ -82,21 +86,23 @@ start() { # yes|no: open the browser
             sleep 0.2
         done
         echo "Plasma is running at http://127.0.0.1:$port, keeping its data in $data. Ctrl-C stops it."
-        if [ "$1" = yes ]; then browse "$port"; else echo "Run 'plasma open' to sign in."; fi
+        if [ "$1" = yes ]; then browse "$port"; elif has_web; then echo "Run 'plasma open' to sign in."; fi
     ) &
-    board serve
+    run_service serve
 }
+
+if [ "${1:-}" = client ]; then exec "$app/bin/plasma-native" "$@"; fi
 
 case $port in ''|*[!0-9]*) die "PLASMA_PORT must be a number" 64 ;; esac
 case $data in /*) ;; *) die "PLASMA_HOME must be an absolute path" 64 ;; esac
 [ "$#" -le 1 ] || { usage >&2; exit 64; }
 case ${1:-} in
-    '') start yes ;;
+    '') if has_web; then start yes; else start no; fi ;;
     serve) start no ;;
-    open) running || die "it is not running. Start it with: plasma"; browse "$at" ;;
-    link) running || die "it is not running. Start it with: plasma"; link "$at" ;;
+    open) has_web || die "the web UI is not installed" 69; running || die "it is not running. Start it with: plasma"; browse "$at" ;;
+    link) has_web || die "the web UI is not installed" 69; running || die "it is not running. Start it with: plasma"; link "$at" ;;
     status) if running; then echo "Plasma is running at http://127.0.0.1:$at"; else echo "Plasma is not running."; exit 1; fi ;;
-    check) prepare; board check-config ;;
+    check) prepare; run_service check-config ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 64 ;;
 esac

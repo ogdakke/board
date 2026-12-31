@@ -8,7 +8,7 @@ out=${1:-}
 [ -n "$out" ] || { echo "usage: $0 ABSOLUTE_OUTPUT_PATH" >&2; exit 2; }
 case "$out" in /*) ;; *) echo "absolute output required" >&2; exit 2 ;; esac
 [ -f "$source_root/src/db/sqlite/transaction.blood" ] || { echo "NOT_RUN: actual D1 source missing" >&2; exit 3; }
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) echo "Blood 0.0.26 required" >&2; exit 2 ;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) echo "Blood 0.0.28 required" >&2; exit 2 ;; esac
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 trap 'exit 1' HUP INT TERM

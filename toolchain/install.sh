@@ -10,8 +10,8 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 read_key() { sed -n "s/^$1=//p" "$here/blood.lock"; }
 version=$(read_key version)
 commit=$(read_key commit)
-case "$version" in 0.0.26) ;; *) echo 'Unreviewed version' >&2; exit 2 ;; esac
-case "$commit" in 5e39bf1df33b6f948a10ad29dc8060682bf0233d) ;; *) echo 'Unreviewed commit' >&2; exit 2 ;; esac
+case "$version" in 0.0.28) ;; *) echo 'Unreviewed version' >&2; exit 2 ;; esac
+case "$commit" in c3b7430d145ebedb7248e0b92a86780d14c8c211) ;; *) echo 'Unreviewed commit' >&2; exit 2 ;; esac
 case "$(uname -sm)" in
     'Linux x86_64') platform=linux-x86_64; hash=$(read_key linux_x86_64_sha256) ;;
     'Linux aarch64'|'Linux arm64') platform=linux-arm64; hash=$(read_key linux_arm64_sha256) ;;

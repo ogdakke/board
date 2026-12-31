@@ -30,8 +30,8 @@ def main():
  with socket.socket() as listener:
   listener.bind(('127.0.0.1',0))
   REDIRECT=f'http://127.0.0.1:{listener.getsockname()[1]}/callback'
- p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--weed',type=P,help='SeaweedFS binary: store files on S3 instead of local disk');p.add_argument('--client-root',type=P,required=True);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
- a.client_root=a.client_root.resolve();a.repo=a.repo.resolve();a.binary=a.binary.resolve();a.venv=a.venv.resolve();a.out=a.out.resolve();a.scratch=a.scratch.resolve()
+ p=argparse.ArgumentParser();p.add_argument('--revision',required=True);p.add_argument('--sha256',required=True);p.add_argument('--build-kind',choices=['dev','optimized'],required=True);p.add_argument('--backend',choices=['sqlite','postgres'],default='sqlite');p.add_argument('--pg-native',type=P);p.add_argument('--weed',type=P,help='SeaweedFS binary: store files on S3 instead of local disk');p.add_argument('--sdk-root',type=P);p.add_argument('--repo',type=P,required=True);p.add_argument('--binary',type=P,required=True);p.add_argument('--venv',type=P,required=True);p.add_argument('--out',type=P,required=True);p.add_argument('--scratch',type=P,required=True);a=p.parse_args()
+ a.sdk_root=a.sdk_root.resolve() if a.sdk_root else None;a.repo=a.repo.resolve();a.binary=a.binary.resolve();a.venv=a.venv.resolve();a.out=a.out.resolve();a.scratch=a.scratch.resolve()
  os.umask(0o077)
  require(subprocess.check_output(['git','-C',a.repo,'rev-parse','HEAD'],text=True).strip()==a.revision,'source revision mismatch')
  require(not subprocess.check_output(['git','-C',a.repo,'status','--porcelain'],text=True).strip(),'source tree not pristine')
@@ -173,7 +173,7 @@ def main():
     protected=root/'proofs';protected.mkdir(mode=0o700);proof_file=protected/'lease.json'
     private=[read_token,write_token,task_token]
     def cli(cf,*args,expect=0,error=None):
-     argv=[str(binary),'client',*args,'--client-root',str(a.client_root),'--local-development','--server',browser.origin,'--credential-file',str(cf),'--json']
+     argv=[str(binary),'client',*args,'--local-development','--server',browser.origin,'--credential-file',str(cf),'--json']
      minimal={'PATH':env['PATH'],'HOME':str(root),'LD_LIBRARY_PATH':env['LD_LIBRARY_PATH']}
      require(not any(t in ' '.join(argv) or t in str(minimal) for t in private),'raw credential in CLI argv or env')
      op=subprocess.run(argv,cwd=root,env=minimal,capture_output=True,timeout=60)
@@ -191,7 +191,7 @@ def main():
     # browser clicks and the upstream Google transport are fixtures.
     import selectors
     oauth_file=protected/'oauth.json'
-    login_args=[str(binary),'client','login','--client-root',str(a.client_root),'--local-development','--server',browser.origin,'--credential-file',str(oauth_file),'--scope','board:read message:write task:read task:work task:manage actor:read interaction:write inbox:read inbox:write events:read attachment:write']
+    login_args=[str(binary),'client','login','--local-development','--server',browser.origin,'--credential-file',str(oauth_file),'--scope','board:read message:write task:read task:work task:manage actor:read interaction:write inbox:read inbox:write events:read attachment:write']
     with subprocess.Popen(login_args,cwd=root,env={'PATH':env['PATH'],'HOME':str(root),'LD_LIBRARY_PATH':env['LD_LIBRARY_PATH']},stdout=subprocess.PIPE,stderr=subprocess.PIPE) as login:
      try:
       with selectors.DefaultSelector() as selector:
@@ -215,23 +215,24 @@ def main():
       if login.poll() is None:login.kill()
     actor=fetch('SELECT actor_id FROM mcp_oauth_clients WHERE client_id=?',(dynamic_id,))[0][0]
     # Any standard MCP app: only the server URL, no client ID, no secret.
-    sdk_env={'PATH':env['PATH'],'HOME':str(root)}
-    with subprocess.Popen([str(a.client_root/'bin/node'),str(a.repo/'tests/coordinator/sdk_login.mjs'),str(a.client_root),resource,'board:read message:write'],cwd=root,env=sdk_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as sdk:
-     try:
-      with selectors.DefaultSelector() as selector:
-       selector.register(sdk.stdout,selectors.EVENT_READ);require(selector.select(20),'SDK did not request consent')
-      link=urlsplit(sdk.stdout.readline().strip().decode())
-      if not link.query:raise Failure('SDK authorization failed: '+sdk.stderr.read(400).decode('utf-8','replace'))
-      # A desktop app may listen on another port at its next login (RFC 8252).
-      s,raw,_=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode());require(s==200 and 'review' in pg.inputs,'SDK consent form unavailable')
-      observe('consent warns about a self-registered app',b'unverified app' in raw and b'http://localhost:53682' in raw)
-      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
-      loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),'invalid SDK approval redirect')
-      out,err=sdk.communicate((loc+'\n').encode(),timeout=45)
-      if sdk.returncode:raise Failure(err.decode('utf-8','replace')[:400])
-      observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete','board_typing'})
-     finally:
-      if sdk.poll() is None:sdk.kill()
+    if a.sdk_root:
+     sdk_env={'PATH':env['PATH'],'HOME':str(root)}
+     with subprocess.Popen([shutil.which('node') or 'node',str(a.repo/'tests/coordinator/sdk_login.mjs'),str(a.sdk_root),resource,'board:read message:write'],cwd=root,env=sdk_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as sdk:
+      try:
+       with selectors.DefaultSelector() as selector:
+        selector.register(sdk.stdout,selectors.EVENT_READ);require(selector.select(20),'SDK did not request consent')
+       link=urlsplit(sdk.stdout.readline().strip().decode())
+       if not link.query:raise Failure('SDK authorization failed: '+sdk.stderr.read(400).decode('utf-8','replace'))
+       # A desktop app may listen on another port at its next login (RFC 8252).
+       s,raw,_=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode());require(s==200 and 'review' in pg.inputs,'SDK consent form unavailable')
+       observe('consent warns about a self-registered app',b'unverified app' in raw and b'http://localhost:53682' in raw)
+       s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
+       loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),'invalid SDK approval redirect')
+       out,err=sdk.communicate((loc+'\n').encode(),timeout=45)
+       if sdk.returncode:raise Failure(err.decode('utf-8','replace')[:400])
+       observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete','board_typing'})
+      finally:
+       if sdk.poll() is None:sdk.kill()
     auth=json.loads(oauth_file.read_text());private.extend([auth['token'],auth['refresh'],auth['family']])
     st=cli(read_file,'status');observe('native CLI actual authenticated status',st.get('workspace',{}).get('id')==ws and set(st.get('tools',[]))==READ_TOOLS)
     w=cli(read_file,'workspace','list');observe('native CLI workspace list exact single grant',w['workspaces']==[st['workspace']])

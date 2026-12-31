@@ -739,3 +739,44 @@ pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.
     }
     .InvalidParams
 }
+
+// Compare the protocol-facing schema shape while allowing metadata such as
+// descriptions to evolve independently of the client.
+priv fn client_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if lookup(actual,"type")!=.Some(jstr("object")) || lookup(actual,"additionalProperties")!=.Some(jbool(false)) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys,..}=target else {return false}
+    if !properties.is_object() || properties.len()!=keys.len() {return false}
+    for i in 0u64..keys.len() {if lookup(properties,keys.get(i)).is_none() {return false}}
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    if !required.is_array() || required.len()!=needed.len() {return false}
+    for i in 0u64..needed.len() {
+        let item=(try needed.at(i)).ok()??.Null
+        let found=false
+        for j in 0u64..required.len() {if (try required.at(j)).ok()==.Some(item.clone()) {found=true}}
+        if !found {return false}
+    }
+    true
+}
+pub fn client_descriptor(name:str,actual:std.json.Value)->bool {
+    for spec in specs() {
+        if spec.name==name {
+            return lookup(lookup(actual,"annotations")??.Null,"readOnlyHint")==.Some(jbool(spec.read)) &&
+                client_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
+                client_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
+        }
+    }
+    true
+}
+pub fn client_arguments(name:str,args:std.json.Value)->bool {
+    for spec in specs() {if spec.name==name {return validate_args(spec,args)}}
+    false
+}
+pub fn client_result(name:str,args:std.json.Value)->bool {
+    for spec in specs() {
+        if spec.name==name {return args.len()==spec.output.len() && allowed_keys(args,spec.output)}
+    }
+    false
+}

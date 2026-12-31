@@ -1,0 +1,260 @@
+namespace board.cli
+
+priv struct Session {
+    version:i64, origin:str, token:str, refresh:str, family:str,
+    expires:i64, client:str, scope:str, pending:bool,
+}
+
+priv fn origin(raw:str,development:bool)->str fails {Failure} {
+    let url=(try std.url.parse(raw)).ok()??fail config()
+    if url.origin()!=raw || url.userinfo!="" || url.query.is_some() || url.fragment.is_some() {fail config()}
+    if development {
+        if url.scheme!="http" || url.host!="127.0.0.1" || (url.port??0u16)==0u16 {fail config()}
+    } else if url.scheme!="https" {fail config()}
+    raw.clone()
+}
+
+priv fn load_session(a:Arguments)->Session needs {Native} fails {Failure} {
+    let bytes=read_file(value(a,"credential-file"),8192u64,true)?
+    let raw=std.text.from_utf8_slice(bytes.view_of())??fail config()
+    let session=if raw.starts_with("{") {
+        let v=(try std.json.Value.parse(raw)).ok()??fail config()
+        if !board.mcp.protocol.unique_keys(v) || get(v,"version").as_i64()!=.Some(2i64) || !get(v,"scope").is_str() {fail config()}
+        Session{version:2i64,origin:member(v,"server"),token:member(v,"token"),refresh:member(v,"refresh"),
+            family:member(v,"family"),expires:get(v,"expires").as_i64()??fail config(),client:member(v,"client"),
+            scope:member(v,"scope"),pending:get(v,"refreshPending").as_bool()??false}
+    } else {
+        let lines=std.text.split((try std.text.strip_suffix(raw,"\n")).ok()??raw,"\n")
+        if lines.len()!=3u64 || lines[0]!="plasma-access-v1" {fail config()}
+        Session{version:1i64,origin:lines[1].clone(),token:lines[2].clone(),refresh:"",family:"",expires:0i64,client:"",scope:"",pending:false}
+    }
+    if !token_format(session.token) || session.version==2i64 &&
+        (!token_format(session.refresh) || !token_format(session.family) || session.client=="") {fail config()}
+    origin(session.origin,opt(a,"local-development").is_some())?
+    if (opt(a,"server").is_some() || opt(a,"local-development").is_some()) && value(a,"server")!=session.origin {fail config()}
+    session
+}
+
+priv fn session_json(s:Session)->std.json.Value {
+    let fields=std.json.object()
+    add_fields(mut fields,object([("version",number(s.version)),("server",text(s.origin)),("token",text(s.token)),
+        ("refresh",text(s.refresh)),("family",text(s.family)),("expires",number(s.expires)),("client",text(s.client)),("scope",text(s.scope))]))
+    if s.pending {fields.push("refreshPending",flag(true))}
+    fields.finish()
+}
+priv fn form(pairs:[(str,str)])->str {
+    let out=""
+    for (key,value) in pairs {
+        if out!="" {out.push("&")}
+        std.url.encode_form(mut out,key)
+        out.push("=")
+        std.url.encode_form(mut out,value)
+    }
+    out
+}
+priv fn oauth_request(url:str,kind:str,body:str)->std.json.Value needs {Native} fails {Failure} {
+    let method=if kind=="metadata" {"GET"} else {"POST"}
+    let header=if kind=="registration" {"application/json"} else {"application/x-www-form-urlencoded"}
+    let response=request(url,method,"Accept: application/json\nCache-Control: no-store\nContent-Type: ${header}",body,cap,10_000u64)?
+    if response.status!=(if kind=="registration" {201} else {200}) {
+        fail Failure{status:if response.status>=500 {75u8} else {77u8},code:"oauth_rejected",message:"OAuth request rejected or unavailable."}
+    }
+    if kind=="revoke" {return .Null}
+    json_response(response)?
+}
+priv fn metadata(server:str)->std.json.Value needs {Native} fails {Failure} {
+    let meta=oauth_request("${server}/.well-known/oauth-authorization-server","metadata","")?
+    if member(meta,"issuer")!=server || get(meta,"authorization_response_iss_parameter_supported").as_bool()!=.Some(true) ||
+        !has_json(get(meta,"code_challenge_methods_supported"),"S256") || !get(meta,"scopes_supported").is_array() {fail protocol()}
+    for key in ["authorization_endpoint","token_endpoint","revocation_endpoint","registration_endpoint"] {
+        let v=(try meta.get(key)).ok()
+        if key=="registration_endpoint" && v.is_none() {continue}
+        let endpoint=(v??.Null).as_str()??fail protocol()
+        let url=(try std.url.parse(endpoint)).ok()??fail protocol()
+        if url.origin()!=server || !endpoint.starts_with("${server}/") || url.userinfo!="" ||
+            url.fragment.is_some() || url.query.is_some() || std.text.contains(endpoint,"\\") {fail protocol()}
+    }
+    meta
+}
+priv fn normalized_scope(raw:str)->str fails {Failure} {
+    let scopes:Vec<str>=[]
+    for scope in std.text.split_whitespace(raw) {if !has(scopes,scope) {scopes.push(scope.clone())}}
+    if scopes.len()==0u64 {fail protocol()}
+    scopes.sort()
+    std.text.join(scopes," ")
+}
+priv fn rotated(s:Session,tokens:std.json.Value)->Session needs {Native} fails {Failure} {
+    let token=member(tokens,"access_token")
+    let refresh=member(tokens,"refresh_token")
+    let expires=get(tokens,"expires_in").as_i64()??0i64
+    let now=Native.millis(1).to_i64()
+    if !token_format(token) || !token_format(refresh) || refresh==s.refresh ||
+        !member(tokens,"token_type").eq_ignore_ascii_case("bearer") || expires<1i64 || expires>(safe_max-now)/1000i64 ||
+        normalized_scope(member(tokens,"scope"))?!=s.scope {fail protocol()}
+    Session{token,refresh,expires:now+expires*1000i64,pending:false,..s.clone()}
+}
+priv fn update_session(a:Arguments,operation:str)->Session needs {Native} fails {Failure} {
+    let path=value(a,"credential-file")
+    lock(path)?
+    defer unlock(path)
+    let session=load_session(a)?
+    if session.version!=2i64 {fail unsupported()}
+    if operation=="auto" && session.expires>Native.millis(1).to_i64()+60_000i64 {return session}
+    let meta=metadata(session.origin)?
+    if operation=="logout" {
+        oauth_request(member(meta,"revocation_endpoint"),"revoke",form([
+            ("client_id",session.client.clone()),("token",session.refresh.clone()),("token_type_hint","refresh_token")]))?
+        remove(path)?
+        return session
+    }
+    if session.pending {fail config()}
+    store(path,session_json(Session{pending:true,..session.clone()}),false)?
+    let tokens=oauth_request(member(meta,"token_endpoint"),"token",form([
+        ("grant_type","refresh_token"),("client_id",session.client.clone()),("refresh_token",session.refresh.clone()),("resource","${session.origin}/mcp")]))?
+    let next=rotated(session,tokens)?
+    store(path,session_json(next),false)?
+    next
+}
+priv fn challenge(verifier:str)->str needs {board.auth.trust.Native} fails {Failure} {
+    let hex=digest(verifier)?
+    let bytes=std.bytes.Bytes.with_capacity(32u64)
+    for i in 0u64..32u64 {
+        let raw:[u8]=hex
+        let part=std.text.from_utf8_slice(raw[i*2u64..i*2u64+2u64])??fail uncertain()
+        let n=(try std.num.parse_u64_radix(part,16u8)).ok()??fail uncertain()
+        bytes.push_byte(n.to_u8())
+    }
+    std.enc.base64_str(bytes.view_of(),.UrlNoPad)
+}
+
+priv fn callback_query(raw:str,host:str,path:str,issuer:str,state:str)->Option<str> {
+    let lines=std.text.split(raw,"\r\n")
+    if lines.len()<2u64 {return .None}
+    let words=std.text.split(lines[0]," ")
+    if words.len()!=3u64 || words[0]!="GET" || words[2]!="HTTP/1.1" {return .None}
+    let host_seen=false
+    for i in 1u64..lines.len() {
+        let line=lines[i]
+        if line=="" {break}
+        let pair=(try std.text.split_once(line,":")).ok()??return .None
+        if pair.before.eq_ignore_ascii_case("host") {
+            if host_seen || std.text.trim(pair.after)!=host {return .None}
+            host_seen=true
+        }
+    }
+    if !host_seen {return .None}
+    let pair=(try std.text.split_once(words[1],"?")).ok()??return .None
+    if pair.before!=path || std.text.contains(pair.after,"#") {return .None}
+    let query=Map.new<str,str>()
+    let index=0u64
+    while index<pair.after.len {
+        let param=(try std.url.next_param(pair.after,mut index)).ok()??return .None
+        if query.get_cloned_str(param.key).is_some() {return .None}
+        query.insert(param.key,param.value)
+    }
+    if query.get_cloned_str("state")!=.Some(state.clone()) || query.get_cloned_str("iss")!=.Some(issuer.clone()) {return .None}
+    if query.get_cloned_str("error").is_some() {return .Some("")}
+    .Some(query.get_cloned_str("code")??"")
+}
+
+priv fn callback_ready(fd:std.os.Fd,timeout:u64)->bool needs {std.sys.Poll} fails {std.sys.IoError} {
+    let poll=std.sys.Poll.open()?
+    defer {std.sys.Poll.close(mut poll)??()}
+    std.sys.Poll.register_fd(mut poll,fd.borrow(),std.sys.Token{raw:1u64},std.sys.Interest.of(.Readable))?
+    let events:Vec<std.sys.PollEvent>=[]
+    std.sys.Poll.wait(mut poll,mut events,.Some(timeout*1_000_000u64))?>0u64
+}
+
+priv fn callback_client(fd:std.os.Fd,host:str,path:str,issuer:str,state:str,end:u64)->Option<str> needs {Native,std.sys.Net,std.sys.Poll} fails {std.sys.IoError} {
+    let data=std.bytes.Bytes.with_capacity(8192u64)
+    let result:Option<str>=.None
+    while data.len()<8192u64 {
+        let now=Native.millis(0)
+        if now>=end || !callback_ready(fd,end-now)? {break}
+        let n=std.sys.Net.recv_upto(fd,mut data,8192u64-data.len())?
+        if n==0u64 {break}
+        let raw=std.text.from_utf8_slice(data.view_of())??""
+        if std.text.contains(raw,"\r\n\r\n") {result=callback_query(raw,host,path,issuer,state);break}
+    }
+    let status=if result.is_some() {"200 OK"} else {"400 Bad Request"}
+    let message=if result.is_none() {"Invalid callback."} else if result==.Some("") {"Authorization declined."} else {"Return to the Plasma CLI to check the result."}
+    std.sys.Net.send(fd,"HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${message.len}\r\n\r\n${message}")??()
+    result
+}
+
+priv fn consent(listener:std.os.Fd,host:str,path:str,issuer:str,state:str)->str needs {Native,std.sys.Net,std.sys.Poll} fails {Failure} {
+    let end=Native.millis(0)+180_000u64
+    loop {
+        let now=Native.millis(0)
+        if now>=end || !((try callback_ready(listener,end-now)).ok()??false) {
+            fail Failure{status:75u8,code:"timeout",message:"Authorization timed out."}
+        }
+        let fd=(try std.sys.Net.accept(listener)).ok()??fail uncertain()
+        defer std.sys.Net.close_quiet(move fd)
+        let until=Native.millis(0)+5000u64
+        let result=(try callback_client(fd,host,path,issuer,state,if until<end {until} else {end})).ok()??.None
+        if result is .Some(code) {
+            if code=="" {fail Failure{status:77u8,code:"denied",message:"Authorization declined."}}
+            return code
+        }
+    }
+}
+priv fn login(a:Arguments)->std.json.Value needs {Native,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native} fails {Failure} {
+    options(a,["client-id","redirect-uri","scope"])?
+    if value(a,"server")=="" || opt(a,"workspace").is_some() ||
+        opt(a,"client-id").is_some()!=opt(a,"redirect-uri").is_some() {fail usage()}
+    let server=origin(value(a,"server"),opt(a,"local-development").is_some())?
+    let scope=normalized_scope(opt(a,"scope")??"board:read")?
+    let path=value(a,"credential-file")
+    let client=opt(a,"client-id")??""
+    if opt(a,"client-id").is_some() {id(client)?}
+    let redirect=opt(a,"redirect-uri")??"http://127.0.0.1:0/callback"
+    let url=(try std.url.parse(redirect)).ok()??fail usage()
+    let port=url.port??fail usage()
+    if url.scheme!="http" || url.host!="127.0.0.1" || url.userinfo!="" || url.query.is_some() ||
+        url.fragment.is_some() || url.path=="" || redirect!="http://127.0.0.1:${port}${url.path}" || client!="" && port==0u16 {fail usage()}
+    lock(path)?
+    defer unlock(path)
+    if present(path)? {fail Failure{status:73u8,code:"exists",message:"Credential file already exists."}}
+    let meta=metadata(server)?
+    for item in std.text.split(scope," ") {if !has_json(get(meta,"scopes_supported"),item) {fail unsupported()}}
+    let listener=(try std.sys.Net.listen(std.sys.SocketAddr.localhost(port),std.sys.ListenOptions{reuse_addr:false,backlog:8})).ok()??
+        fail Failure{status:75u8,code:"callback",message:"Cannot bind the registered callback port."}
+    defer std.sys.Net.close_quiet(move listener)
+    let actual=(try std.sys.Net.local_port(listener)).ok()??fail uncertain()
+    let host="127.0.0.1:${actual}"
+    let callback="http://${host}${url.path}"
+    if client=="" {
+        let endpoint=member(meta,"registration_endpoint")
+        if endpoint=="" {fail Failure{status:69u8,code:"registration_unavailable",message:"This server requires a registered client ID and redirect URI."}}
+        let registration=oauth_request(endpoint,"registration",std.json.encode(object([
+            ("client_name",text("Plasma CLI")),("redirect_uris",array([text(callback)])),("token_endpoint_auth_method",text("none")),
+            ("grant_types",array([text("authorization_code"),text("refresh_token")])),("response_types",array([text("code")])),("scope",text(scope)),
+        ])))?
+        client=member(registration,"client_id")
+        if !client_id_valid(client) || (try registration.get("client_secret")).ok().is_some() ||
+            member(registration,"token_endpoint_auth_method")!="none" || get(registration,"redirect_uris")!=array([text(callback)]) ||
+            normalized_scope(member(registration,"scope"))?!=scope {fail protocol()}
+    }
+    let verifier=random_token()?
+    let state=random_token()?
+    let resource="${server}/mcp"
+    let query=form([("client_id",client.clone()),("redirect_uri",callback.clone()),("resource",resource.clone()),("response_type","code"),("scope",scope.clone()),
+        ("state",state.clone()),("code_challenge_method","S256"),("code_challenge",challenge(verifier)?)])
+    let auth=member(meta,"authorization_endpoint")
+    if (try std.sys.Stdio.write_err_bytes("Open this Plasma authorization URL in your browser:\n${auth}?${query}\n")).is_err() {fail uncertain()}
+    let code=consent(listener,host,url.path,server,state)?
+    let tokens=oauth_request(member(meta,"token_endpoint"),"token",form([("client_id",client.clone()),("redirect_uri",callback.clone()),("resource",resource.clone()),
+        ("grant_type","authorization_code"),("code",code),("code_verifier",verifier)]))?
+    let session=rotated(Session{version:2i64,origin:server,token:"",refresh:"",family:random_token()?,expires:0i64,client,scope,pending:false},tokens)?
+    store(path,session_json(session),true)?
+    object([("loggedIn",flag(true)),("server",text(session.origin)),("scope",text(session.scope)),("expires",number(session.expires))])
+}
+priv fn client_id_valid(s:str)->bool {
+    if s.len==0u64 || s.len>2048u64 {return false}
+    let bytes:[u8]=s
+    for c in bytes {
+        if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==45u8||c==95u8||c==46u8||c==126u8) {return false}
+    }
+    true
+}

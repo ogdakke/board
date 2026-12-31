@@ -12,7 +12,7 @@ Package {
  name: "a5_probe"
  src: "src"
  entry: "a5_probe.main"
- toolchain: "0.0.26"
+ toolchain: "0.0.28"
 }
 SPEC
 cd "$tmp"

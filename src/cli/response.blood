@@ -1,0 +1,122 @@
+namespace board.cli
+
+priv fn checked(v:std.json.Value,schema:str) fails {Failure} {
+    let fields=std.text.split(schema," ")
+    if !v.is_object() || v.len()!=fields.len() {fail protocol()}
+    for field in fields {
+        let parts=std.text.split(field,":")
+        let item=(try v.get(parts[0])).ok()??fail protocol()
+        let kind=if parts.len()==1u64 {"s"} else {parts[1].clone()}
+        check_value(item,kind)?
+    }
+}
+priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
+    if kind.starts_with("?") {
+        if !v.is_null() {check_value(v,(try std.text.strip_prefix(kind,"?")).ok()??"")?}
+        return
+    }
+    if kind.starts_with("[") {
+        let parts=std.text.split(kind,",")
+        let each=(try std.text.strip_prefix(parts[0],"[")).ok()??""
+        let max=if parts.len()==1u64 {50i64} else {(try std.num.parse_i64(parts[1])).ok()??50i64}
+        if !v.is_array() || v.len()>max.to_u64() {fail protocol()}
+        for i in 0u64..v.len() {check_value(at(v,i),each)?}
+        return
+    }
+    match kind {
+        "s"=>{if !v.is_str() {fail protocol()}},
+        "n"=>{let n=v.as_i64()??(-1i64);if n<0i64 || n>safe_max {fail protocol()}},
+        "b"=>{if !v.is_bool() {fail protocol()}},
+        "workspace"=>checked(v,"id slug name created_ms:n")?,
+        "channel"=>checked(v,"id path visibility created_ms:n")?,
+        "actor"=>checked(v,"id kind handle name")?,
+        "reaction"=>checked(v,"emoji actor_id")?,
+        "attachment"=>checked(v,"id name type size:n")?,
+        "label"=>checked(v,"key value")?,
+        "message"=>{
+            let shape="id channel thread_id root_id:?s reply_to_id:?s actor_id on_behalf_of:?s text deleted:b created_ms:n revision:n version:n reactions:[reaction reactions_more:b attachments:[attachment labels:[label,500"
+            if (try v.get("blocks")).ok().is_some() {checked(v,"${shape} blocks:[block,500")?}
+            else {checked(v,shape)?}
+        },
+        "block"=>{
+            checked(v,"schema version:n data:record")?
+            let version=get(v,"version").as_i64()??fail protocol()
+            if !board.schemas.valid_name(member(v,"schema")) || version<1i64 || version>99999i64 {fail protocol()}
+        },
+        "schema"=>{
+            checked(v,"id name version:n description:?s schema:record builtIn:b by:?s at:?s")?
+            let id=board.schemas.parse_id(member(v,"id"))??fail protocol()
+            if id.name!=member(v,"name") || get(v,"version").as_i64()!=.Some(id.version) {fail protocol()}
+            if get(v,"builtIn").as_bool()==.Some(true) {
+                if !get(v,"by").is_null() || !get(v,"at").is_null() {fail protocol()}
+            } else {
+                if member(v,"by")=="" || (try std.time.parse_rfc3339(member(v,"at"))).ok().is_none() {fail protocol()}
+            }
+        },
+        "follow"=>checked(v,"kind channel thread:?s followed_ms:n")?,
+        "lease"=>checked(v,"actor until_ms:n")?,
+        "task"=>checked(v,"id channel channel_id owner by assigned:?s needs:[s,512 state epoch:n claim:?lease blocked:?s result:?s reason:?s version:n revision:n created_ms:n text")?,
+        "claim"=>checked(v,"task:task token epoch:n")?,
+        "batch"=>checked(v,"id state")?,
+        "inbox"=>checked(v,"id root reply:?s reasons:[s unread_from:?s unread_count:n unread_task:?s snoozed_until_ms:?n at_ms:n version:n")?,
+        "transfer"=>{
+            checked(v,"method url headers:transfer_headers expires_ms:n")?
+            let ticket=member(get(v,"headers"),"X-Board-Transfer")
+            if !url_token(ticket,5500u64) {fail protocol()}
+        },
+        "transfer_headers"=>checked(v,"X-Board-Transfer")?,
+        "subject"=>checked(v,"type id")?,
+        "record"=>{if !v.is_object() {fail protocol()}},
+        "event"=>{
+            checked(v,"schemaVersion:n id kind workspaceId channelId actorId occurredAt subject:subject data:record")?
+            let subject=member(get(v,"subject"),"type")
+            let event=member(v,"kind")
+            if get(v,"schemaVersion").as_i64()!=.Some(1i64) || !event.starts_with("${subject}.") {fail protocol()}
+            let schema=match subject {
+                "task"=>"version:n state",
+                "inbox"=>"version:n",
+                "message"=>match event {
+                    "message.created"=>"rootId version:n parentId:?s",
+                    "message.reaction.changed" | "message.label.changed"=>"rootId version:n",
+                    _=>"rootId version:n revision:n",
+                },
+                _=>fail protocol(),
+            }
+            checked(get(v,"data"),schema)?
+        },
+        _=>fail protocol(),
+    }
+}
+priv fn validate_output(name:str,v:std.json.Value) fails {Failure} {
+    let shape=match name {
+        "board_guide"=>"guide",
+        "board_workspace_get"=>"workspace:workspace",
+        "board_channels_list"=>"channels:[channel nextCursor:?s",
+        "board_actors_list"=>"actors:[actor nextCursor:?s",
+        "board_events_replay"=>"events:[event cursor",
+        "board_inbox_list"=>"items:[inbox nextCursor:?s",
+        "board_inbox_read" | "board_inbox_mark" | "board_inbox_add" | "board_inbox_snooze" | "board_inbox_unsnooze"=>"item:inbox",
+        "board_inbox_remove" | "board_follow" | "board_unfollow"=>"changed:b",
+        "board_follows_list"=>"follows:[follow nextCursor:?s",
+        "board_task_create_many"=>"tasks:[batch,100 replayed:b",
+        "board_tasks_list"=>"tasks:[task nextCursor:?s",
+        "board_task_claim_ready"=>"claim:?claim",
+        "board_search"=>"messages:[message nextCursor:?s cursor",
+        "board_channel_messages"=>"messages:[message nextCursor:?s",
+        "board_schemas_list"=>"schemas:[schema,502",
+        "board_schema_get"=>"schema:schema",
+        "board_schema_create"=>"schema:schema created:b",
+        "board_thread_get"=>"root:message replies:[message nextCursor:?s",
+        "board_post" | "board_reply"=>"message_id replayed:b",
+        "board_task_create"=>"task:task replayed:b",
+        "board_attachment_upload_url"=>"attachment_id transfer:transfer",
+        "board_attachment_download_url"=>"attachment:attachment sha256 transfer:transfer",
+        "board_message_edit" | "board_message_delete" | "board_react" | "board_unreact" | "board_label"=>"message_id changed:b revision:n version:n",
+        "board_task_cancel" | "board_task_unblock" | "board_task_reopen" | "board_task_assign" | "board_task_needs" |
+        "board_task_get" | "board_task_renew" | "board_task_release" | "board_task_complete" | "board_task_fail" | "board_task_block"=>"task:task",
+        "board_task_claim"=>"task:task token epoch:n",
+        _=>fail protocol(),
+    }
+    checked(v,shape)?
+    if name=="board_events_replay" && member(v,"cursor")=="" {fail protocol()}
+}

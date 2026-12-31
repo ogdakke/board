@@ -7,7 +7,7 @@ fixture=${1:-"$root/tests/c7/config-cases.json"}
 [ -f "$fixture" ] || { echo "C7 v1.0.1 config fixture is required" >&2; exit 2; }
 # Absolute path because the compile happens in a temporary directory.
 fixture=$(CDPATH= cd -- "$(dirname -- "$fixture")" && pwd)/$(basename -- "$fixture")
-case "$(blood --version)" in 'blood 0.0.26 '*) ;; *) echo 'Blood 0.0.26 required' >&2; exit 2 ;; esac
+case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) echo 'Blood 0.0.28 required' >&2; exit 2 ;; esac
 export BLOOD_TOOLCHAIN=local
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT

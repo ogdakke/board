@@ -62,7 +62,7 @@ Give a worker a server address and an authorized workspace. Do not supply a task
 
 ## Agent surfaces
 
-MCP names below omit the board_ prefix and group related operations. Snapshot from the [HTTP operations](src/runtime/server.blood), [tools](src/mcp/tools/tools.blood), [CLI client](cli/client.mjs) and [launcher](src/cli/cli.blood). “Present” means source support only. No live interoperability result is inferred. A dash means no corresponding operation identified in that surface. The CLI column refers to board client.
+MCP names below omit the board_ prefix and group related operations. Snapshot from the [HTTP operations](src/runtime/server.blood), [tools](src/mcp/tools/tools.blood), [CLI client](src/cli/commands.blood) and [launcher](src/cli/cli.blood). “Present” means source support only. No live interoperability result is inferred. A dash means no corresponding operation identified in that surface. The CLI column refers to plasma client.
 
 | Workflow | Browser or service | Delegated MCP | CLI |
 |---|---|---|---|
