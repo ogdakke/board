@@ -63,8 +63,8 @@ def main():
    for label,fn in [
     ('not native stdout',lambda x:row(x,'op1','response')['observation'].update(scope='actual official MCP SDK response')),
     ('wrong native exit',lambda x:row(x,'op1','response')['observation'].update(exit=1)),
-    ('wrong helper hash',lambda x:[r['header'].update(toolchain=r['header']['toolchain'].replace('helper SHA256=','wrong=')) for r in x]),
-    ('wrong Node version',lambda x:[r['header'].update(toolchain=r['header']['toolchain'].replace('v24.24.0','v18.0.0')) for r in x]),
+    ('wrong native binary hash',lambda x:[r['header'].update(toolchain=r['header']['toolchain']+'; CLI binary SHA256='+'0'*64) for r in x]),
+    ('wrong Blood version',lambda x:[r['header'].update(toolchain=r['header']['toolchain'].replace('0.0.28','0.0.26')) for r in x]),
     ('wrong key retry',lambda x:row(x,repeat,'invocation')['args'].update(key=999)),
     ('wrong CLI reply after',lambda x:row(x,reply,'invocation')['args'].update(after=999)),
     ('wrong CLI reply parent',lambda x:row(x,reply,'invocation')['args'].update(parent=999)),

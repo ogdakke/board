@@ -76,7 +76,7 @@ def main():
     ('proof retained on completion',lambda x:row(x,'op8','response')['observation'].update(protectedProof='unchanged-confirmed')),
     ('invented CLI token in task public result',lambda x:row(x,'op9','response')['observation']['task'].update(token='secret')),
     ('wrong final restart',lambda x:row(x,'restart','barrier')['observation'].update(firstExit=1)),
-    ('wrong native Node pin',lambda x:[r['header'].update(toolchain=r['header']['toolchain'].replace('v24.24.0','v18.0.0')) for r in x]),
+    ('wrong native binary hash',lambda x:[r['header'].update(toolchain=r['header']['toolchain']+'; CLI binary SHA256='+'0'*64) for r in x]),
    ]:mutate(rows,label,fn,case,counts)
   sq=fixture('sqlite');pg=fixture('postgres');S='f14.sqlite.cli.task-lifecycle';G='f14.postgres.cli.task-lifecycle';w=run(S,sq,True,'authored-sq');p=run(G,pg,True,'authored-pg');assert w.read_bytes()==p.read_bytes();count.append('authored dual-backend delegated task lease')
   run(S,sq,True,'same exact witness',w);count.append('exact supplied witness')
