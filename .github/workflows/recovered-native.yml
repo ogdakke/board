@@ -29,11 +29,15 @@ jobs:
       - uses: ./.github/actions/pinned-blood
       - name: Verified maintained libpq (reuse existing runner installation)
         run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
           if ! sh toolchain/prepare-libpq.sh; then
             sudo apt-get update
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-            sudo apt-get install -y libpq-dev libcurl4-openssl-dev
+            sudo apt-get install -y libpq-dev
             sh toolchain/prepare-libpq.sh
           fi
           echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
@@ -44,7 +48,7 @@ jobs:
           curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
           test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
           tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
-          node "$RUNNER_TEMP/pg-fixture/package/scripts/hydrate-symlinks.js"
+          python3 tests/d2/hydrate.py "$RUNNER_TEMP/pg-fixture/package"
           echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
       - name: Actual disposable SeaweedFS 4.59
         if: matrix.lane == 'attachment'

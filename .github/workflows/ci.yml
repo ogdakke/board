@@ -36,6 +36,10 @@ jobs:
           cache-writer: "true"
       - name: Verify maintained libpq (reuse existing runner installation when valid)
         run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
           if ! sh toolchain/prepare-libpq.sh; then
             sudo apt-get update
             sudo apt-get install -y postgresql-common
@@ -44,12 +48,6 @@ jobs:
             sh toolchain/prepare-libpq.sh
           fi
           echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
-      - name: Ensure native CLI link dependency
-        run: |
-          if ! pkg-config --exists libcurl; then
-            sudo apt-get update
-            sudo apt-get install -y libcurl4-openssl-dev
-          fi
       - name: Root build bundle provenance controls
         run: python3 tests/coordinator/test_root_artifact.py
       - name: Native root checks
@@ -683,6 +681,10 @@ jobs:
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
       - name: Verify maintained headers and exact fixture runtime compatibility
         run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
           if ! sh toolchain/prepare-libpq.sh; then
             sudo apt-get update
             sudo apt-get install -y postgresql-common

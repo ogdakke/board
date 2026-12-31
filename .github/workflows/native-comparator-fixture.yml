@@ -21,11 +21,15 @@ jobs:
       - uses: ./.github/actions/pinned-blood
       - name: Verify maintained libpq
         run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
           if ! sh toolchain/prepare-libpq.sh; then
             sudo apt-get update
             sudo apt-get install -y postgresql-common
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-            sudo apt-get install -y libpq-dev libcurl4-openssl-dev
+            sudo apt-get install -y libpq-dev
             sh toolchain/prepare-libpq.sh
           fi
           echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"

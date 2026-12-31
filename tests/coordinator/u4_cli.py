@@ -268,13 +268,13 @@ def main():
     create=('task','create','--channel','integration','--id','step-two','--text','follow up','--needs',json.dumps([tid]))
     child=cli(oauth_file,*create)['task']
     observe('create dependent task with replay',child['state']=='waiting' and cli(oauth_file,*create)['replayed'])
-    observe('assign own task',cli(oauth_file,'task','assign',child['id'],'--assigned',actor)['task']['assigned']==actor)
+    observe('assign own task to another actor',cli(oauth_file,'task','assign',child['id'],'--assigned',planner)['task']['assigned']==planner)
     batch=cli(oauth_file,'tail','--cursor',checkpoint,'--timeout','2')
     observe('resume after checkpoint',not batch['timedOut'] and 'task.assigned' in [x['kind'] for x in batch['events']])
-    item=next(i for i in cli(oauth_file,'inbox','list')['items'] if i['root']==child['id'])
-    observe('mark assigned notification read',cli(oauth_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
-    # A separate planner identity keeps this inbox scenario independent of prior activity.
     plan_token=issue(grant_input['scopes'],'planner',client=PLANNER);private.append(plan_token);plan_file=credential(plan_token,'planner.credential')
+    item=next((i for i in cli(plan_file,'inbox','list')['items'] if i['root']==child['id']),None)
+    observe('assignment reaches the recipient inbox',item is not None and item['unread_task']=='assigned')
+    observe('mark assigned notification read',cli(plan_file,'inbox','read',item['id'],'--version',str(item['version']))['item']['unread_task'] is None)
     # The rest of the inbox, from a person's own posts in a followed channel.
     person=lambda text:browser.json_call(base+'/messages','POST',{'channel':'integration','text':text})['message']['id']
     boxed=lambda *o:[i['root'] for i in cli(plan_file,'inbox','list',*o)['items']]
@@ -306,7 +306,7 @@ def main():
     observe('upload own evidence',(up['name'],up['type'],up['size'])==('evidence.bin','application/pdf',len(raw)) and fetch('SELECT status FROM attachments WHERE attachment_id=?',(att,))==[('staged',)])
     cli(read_file,'file','upload',str(evidence),'--channel','integration',expect=77,error='forbidden');cli(oauth_file,'file','upload',str(evidence),'--channel','no-such-channel',expect=66,error='not_found')
     big=root/'big.bin';big.write_bytes(bytes(26214401));before=fetch('SELECT count(*) FROM attachments');cli(oauth_file,'file','upload',str(big),'--channel','integration',expect=64,error='too_large');observe('oversize file leaves no record',fetch('SELECT count(*) FROM attachments')==before)
-    edge=root/'edge.bin';edge.write_bytes(os.urandom(26214400));full=cli(oauth_file,'file','upload',str(edge),'--channel','integration')['attachment'];cli(oauth_file,'file','get',full['id'],'--output',str(root/'edge.out'));observe('file at the exact 25 MiB default limit round trip',(root/'edge.out').read_bytes()==edge.read_bytes())
+    edge=root/'edge.bin';edge.write_bytes(os.urandom(26214400));full=cli(oauth_file,'file','upload',str(edge),'--channel','integration')['attachment'];cli(oauth_file,'file','get',full['id'],'--output',str(root/'edge.out'));observe('file at the exact configured 25 MiB limit round trip',(root/'edge.out').read_bytes()==edge.read_bytes())
     cli(write_file,'post','--channel','integration','--text','not my file','--id','u4-steal','--attach',json.dumps([att]),expect=66,error='not_found');cli(write_file,'file','get',att,'--output',str(root/'staged.bin'),expect=66,error='not_found')
     proofargs=('reply','--root',mid,'--parent',mid,'--text','evidence attached','--id','u4-evidence','--attach',json.dumps([att]));linked=cli(oauth_file,*proofargs)
     observe('link evidence and replay',not linked['replayed'] and cli(oauth_file,*proofargs)=={'message_id':linked['message_id'],'replayed':True})
