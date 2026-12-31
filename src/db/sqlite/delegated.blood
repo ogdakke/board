@@ -36,7 +36,7 @@ pub fn replace_grant_can(scope:Scope,id:str,lines:Vec<CanRow>) needs {sql.Db} fa
     let ws=scope.workspace_id
     if lines.len()>64u64 {fail Error.InvalidInput}
     let .Some(g)=auth_grant(scope,id)? else {fail Error.InvalidInput}
-    if g.revoked_ms.is_some() || g.expires_ms<=scope.now_ms {fail Error.InvalidInput}
+    if g.revoked_ms.is_some() || (g.expires_ms is .Some(end) && end<=scope.now_ms) {fail Error.InvalidInput}
     for l in lines {
         if l.pattern=="" || l.pattern.len()>2049u64 || l.level<1 || l.level>3 || l.permissions<0 || l.permissions>63 || ((l.permissions & 28)!=0 && (l.permissions & 1)==0) || ((l.permissions & 32)!=0 && l.permissions!=63) {fail Error.InvalidInput}
         if l.anchor_id is .Some(cid) {

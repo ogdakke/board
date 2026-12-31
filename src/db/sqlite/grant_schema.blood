@@ -12,3 +12,12 @@ pub fn grant_can_migration() -> Vec<str> {
         "CREATE VIEW grant_can_channels AS SELECT r.workspace_id,r.grant_id,c.channel_id,MAX(r.permissions & 1)+MAX(r.permissions & 2)+MAX(r.permissions & 4)+MAX(r.permissions & 8)+MAX(r.permissions & 16)+MAX(r.permissions & 32) AS permissions FROM grant_can_rules r JOIN channels c ON c.workspace_id=r.workspace_id AND ((r.basis='id' AND r.anchor_id=c.channel_id) OR (r.basis='path' AND (r.pattern='*' OR r.pattern=c.path OR (substr(r.pattern,length(r.pattern),1)='/' AND (c.path=substr(r.pattern,1,length(r.pattern)-1) OR substr(c.path,1,length(r.pattern))=r.pattern))))) JOIN (SELECT DISTINCT workspace_id,grant_id FROM grant_can_rules WHERE level>1) a ON a.workspace_id=r.workspace_id AND a.grant_id=r.grant_id LEFT JOIN grant_can_rules s ON s.workspace_id=r.workspace_id AND s.grant_id=r.grant_id AND ((s.basis='id' AND s.anchor_id=c.channel_id) OR (s.basis='path' AND (s.pattern='*' OR s.pattern=c.path OR (substr(s.pattern,length(s.pattern),1)='/' AND (c.path=substr(s.pattern,1,length(s.pattern)-1) OR substr(c.path,1,length(s.pattern))=s.pattern))))) AND (CASE WHEN s.basis='id' OR s.pattern=c.path THEN 10000 WHEN s.pattern='*' THEN 0 ELSE 4+4*length(s.pattern) END+s.level)>(CASE WHEN r.basis='id' OR r.pattern=c.path THEN 10000 WHEN r.pattern='*' THEN 0 ELSE 4+4*length(r.pattern) END+r.level) WHERE s.workspace_id IS NULL GROUP BY r.workspace_id,r.grant_id,c.channel_id",
     ]
 }
+
+// V9: no expiry is a typed durable flag, never a timestamp sentinel.
+// Original V1–8 rows default to finite and keep their original boundary.
+pub fn grant_lifetime_migration() -> Vec<str> {
+    ["ALTER TABLE delegations ADD COLUMN persistent INTEGER NOT NULL DEFAULT 0 CHECK(persistent IN (0,1) AND (NOT persistent OR (expires_ms=0 AND owner_user_id IS NOT NULL AND service_actor_id IS NULL)))"]
+}
+pub fn refresh_lifetime_migration() -> Vec<str> {
+    ["ALTER TABLE mcp_oauth_refresh_families ADD COLUMN persistent INTEGER NOT NULL DEFAULT 0 CHECK(persistent IN (0,1) AND (NOT persistent OR issued_at IS NOT NULL))"]
+}

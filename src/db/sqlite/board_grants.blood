@@ -124,6 +124,6 @@ priv fn board_human_read_channels(scope:Scope,user_id:str)->sql.Query {
 }
 priv fn board_grant_channels(scope:Scope,id:str,required:i64=1i64)->sql.Query needs {sql.Db} fails {sql.Error} {
     let .Some(grant)=auth_grant(scope,id)? else {return sql"SELECT channel_id FROM channels WHERE 1=0"}
-    if grant.revoked_ms.is_some()||grant.expires_ms<=scope.now_ms {return sql"SELECT channel_id FROM channels WHERE 1=0"}
+    if grant.revoked_ms.is_some()||(grant.expires_ms is .Some(end) && end<=scope.now_ms) {return sql"SELECT channel_id FROM channels WHERE 1=0"}
     board_channels_for(scope,"app",grant.actor_id,required)
 }

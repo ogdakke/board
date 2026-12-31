@@ -8,7 +8,7 @@ const E3:str="ccccccccccccccccccccccccccccccccccccccccccc"
 
 fn setup() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.grant_lifetime_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
     board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> () {

@@ -5,7 +5,7 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.grant_lifetime_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -164,7 +164,7 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } 
         assert board.db.sqlite.authorization_epoch(scope)?==epoch+2
         board.db.sqlite.insert_actor(scope,board.db.sqlite.Actor { actor_id:"agent",kind:"agent",user_id:.None,handle:"agent",display_name:"Agent",avatar:.None,active:true })?
         let now=board.db.sqlite.clock_ms(scope)
-        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:now+60000,revoked_ms:.None })?
+        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:.Some(now+60000),revoked_ms:.None })?
         assert board.db.sqlite.add_grant_channel(scope,"grant","public")?
         assert board.db.sqlite.auth_grant_channel(scope,"grant","public")?
         let migrated=board.db.sqlite.grant_can(scope,"grant")?
@@ -248,7 +248,7 @@ fn verify_board_grants() needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} 
         let agent=board.db.sqlite.BoardGrantPrincipal{kind:"app",principal_key:"agent"}
         board.db.sqlite.store_board_grant(scope,board.db.sqlite.BoardGrant{grant_id:"app",principals:[agent.clone()],can:[can_read.clone()],updated_by_actor_id:.None,updated_ms:.None},true,"a")?
         let tick=board.db.sqlite.clock_ms(scope)
-        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:"governance-probe",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:false,expires_ms:tick+60000,revoked_ms:.None})?
+        board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:"governance-probe",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:false,expires_ms:.Some(tick+60000),revoked_ms:.None})?
         assert board.db.sqlite.delegated_tasks(scope,"governance-probe","","all",.None,board.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==1u64
         // Narrow named app to write-only: no delegated list/read candidates.
         let post=board.db.sqlite.BoardGrantRule{pattern:"public",permissions:2i64,written:2i64}

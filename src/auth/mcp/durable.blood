@@ -3,7 +3,7 @@ namespace board.auth.mcp
 @derive(std.Json)
 priv struct ClientWire {client_id:str,display_name:str,redirect_uris:Vec<str>,scopes:Vec<str>,active:bool}
 @derive(std.Json)
-priv struct GrantWire {grant_id:str,actor_id:str,kind:str,workspace_id:str,scopes:Vec<str>,expires_at:i64,on_behalf_of_user_id:Option<str>}
+priv struct GrantWire {grant_id:str,actor_id:str,kind:str,workspace_id:str,scopes:Vec<str>,expires_at:Option<i64>,on_behalf_of_user_id:Option<str>}
 @derive(std.Json)
 priv struct ConsentWire {approved:bool,grant:Option<GrantWire>}
 @derive(std.Json)
@@ -11,7 +11,7 @@ priv struct CodeWire {digest:str,client_id:str,redirect_uri:str,scopes:Vec<str>,
 @derive(std.Json)
 priv struct AccessWire {digest:str,credential_id:str,client_id:str,code_digest:str,grant_id:str,actor_id:str,kind:str,workspace_id:str,on_behalf_of_user_id:Option<str>,audience:str,issuer:str,scopes:Vec<str>,issued_at:i64,expires_at:i64,revoked:bool,now:i64}
 @derive(std.Json)
-priv struct RefreshWire {digest:str,client_id:str,code_digest:str,grant_id:str,actor_id:str,kind:str,workspace_id:str,on_behalf_of_user_id:Option<str>,audience:str,issuer:str,scopes:Vec<str>,generation:i64,issued_at:i64,expires_at:i64,consumed:bool,revoked:bool,now:i64}
+priv struct RefreshWire {digest:str,client_id:str,code_digest:str,grant_id:str,actor_id:str,kind:str,workspace_id:str,on_behalf_of_user_id:Option<str>,audience:str,issuer:str,scopes:Vec<str>,generation:i64,issued_at:i64,expires_at:Option<i64>,consumed:bool,revoked:bool,now:i64}
 @derive(std.Json)
 priv struct PreviewWire {client_id:str,display_name:str,scopes:Vec<str>,audience:str,request_digest:str}
 @derive(std.Json)
@@ -45,7 +45,7 @@ priv fn subset(scopes:Vec<str>,ceiling:Vec<str>) -> bool {
     true
 }
 priv fn grant_wire(s:board.auth.agents.GrantSnapshot) -> GrantWire {
-    GrantWire{grant_id:s.grant_id.clone(),actor_id:s.actor_id.clone(),kind:s.kind.clone(),workspace_id:s.workspace_id.clone(),scopes:s.scopes.clone(),expires_at:s.expires_ms/1000i64,on_behalf_of_user_id:s.on_behalf_of_user_id.clone()}
+    GrantWire{grant_id:s.grant_id.clone(),actor_id:s.actor_id.clone(),kind:s.kind.clone(),workspace_id:s.workspace_id.clone(),scopes:s.scopes.clone(),expires_at:if s.expires_ms is .Some(end) {.Some(end/1000i64)} else {.None},on_behalf_of_user_id:s.on_behalf_of_user_id.clone()}
 }
 priv fn get_live(g:board.db.sqlite.GlobalScope,ws:str,id:str) -> Option<GrantWire> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
     try {
@@ -98,7 +98,7 @@ priv fn durable_dispatch(g:board.db.sqlite.GlobalScope,config:Config,op:str,a:st
             let c=decode<CodeWire>(field(a,"code")?)?
             let .Some(s)=get_live(g,c.workspace_id,c.grant_id)? else {fail Error.AuthUnavailable}
             let .Some(cl)=board.db.sqlite.oauth_client(g,c.client_id)? else {fail Error.AuthUnavailable}
-            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.code_challenge_method!="S256"||c.consumed||c.issued_at!=now||c.expires_at>s.expires_at||c.expires_at<=now {fail Error.AuthUnavailable}
+            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.code_challenge_method!="S256"||c.consumed||c.issued_at!=now||(s.expires_at is .Some(end) && c.expires_at>end)||c.expires_at<=now {fail Error.AuthUnavailable}
             board.db.sqlite.oauth_save_code(g,code_row(c))?
             // New v3 consent only. Existing v2 code rows never gain a marker.
             board.db.sqlite.oauth_mark_refresh(g,c.digest,config.origin)?
@@ -120,7 +120,7 @@ priv fn durable_dispatch(g:board.db.sqlite.GlobalScope,config:Config,op:str,a:st
             if eligible!=(refresh is .Some(_)) {return json(false)?}
             let .Some(s)=get_live(g,c.workspace_id,c.grant_id)? else {return json(false)?}
             let .Some(cl)=board.db.sqlite.oauth_client(g,c.client_id)? else {return json(false)?}
-            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.consumed||c.code_challenge_method!="S256"||t.client_id!=c.client_id||t.code_digest!=c.digest||t.actor_id!=c.actor_id||t.kind!=c.kind||t.grant_id!=c.grant_id||t.workspace_id!=c.workspace_id||t.on_behalf_of_user_id!=c.on_behalf_of_user_id||t.scopes!=c.scopes||t.issuer!=config.origin||t.audience!=resource||t.revoked||t.issued_at!=now||t.expires_at<=now||t.expires_at-now>config.token_ttl.to_i64()||t.expires_at>s.expires_at||t.expires_at>9223372036854775i64 {return json(false)?}
+            if !bound(c,s,cl)||!subset(c.scopes,string_list(cl.scopes_json)?)||c.resource!=resource||c.consumed||c.code_challenge_method!="S256"||t.client_id!=c.client_id||t.code_digest!=c.digest||t.actor_id!=c.actor_id||t.kind!=c.kind||t.grant_id!=c.grant_id||t.workspace_id!=c.workspace_id||t.on_behalf_of_user_id!=c.on_behalf_of_user_id||t.scopes!=c.scopes||t.issuer!=config.origin||t.audience!=resource||t.revoked||t.issued_at!=now||t.expires_at<=now||t.expires_at-now>config.token_ttl.to_i64()||(s.expires_at is .Some(end) && t.expires_at>end)||t.expires_at>9223372036854775i64 {return json(false)?}
             if !board.db.sqlite.oauth_take_code(g,code_row(c))? {return json(false)?}
             board.db.sqlite.oauth_workspace(g,c.workspace_id,|scope:board.db.sqlite.Scope| -> () {
                 board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:t.credential_id.clone(),actor_id:t.actor_id.clone(),kind:"board-access",audience:t.audience.clone(),scopes_json:std.json.encode(t.scopes),expires_ms:t.expires_at*1000i64,revoked_ms:.None,workspace_id:.Some(t.workspace_id.clone()),grant_id:.Some(t.grant_id.clone())},t.digest)?
@@ -128,7 +128,7 @@ priv fn durable_dispatch(g:board.db.sqlite.GlobalScope,config:Config,op:str,a:st
             board.db.sqlite.oauth_link_access(g,t.credential_id,t.code_digest,t.client_id,t.issuer,t.issued_at)?
             if refresh is .Some(d) {
                 let maximum=now+2592000i64
-                let expiry=if s.expires_at<maximum {s.expires_at} else {maximum}
+                let expiry:Option<i64>=if s.expires_at is .Some(end) {.Some(if end<maximum {end} else {maximum})} else {.None}
                 board.db.sqlite.oauth_start_refresh(g,c.digest,c.client_id,config.origin,d,expiry)?
             }
             json(true)?
@@ -142,10 +142,10 @@ priv fn durable_dispatch(g:board.db.sqlite.GlobalScope,config:Config,op:str,a:st
             let t=decode<AccessWire>(field(a,"token")?)?
             let next=str_field(a,"refresh_digest")?
             let .Some(r)=board.db.sqlite.oauth_refresh(g,old.digest,old.client_id)? else {return json(false)?}
-            if std.json.encode(refresh_wire(r,now)?)!=std.json.encode(old)||old.consumed||old.revoked||old.now!=now||old.issued_at>now||old.expires_at<=now||old.audience!=resource||old.issuer!=config.origin {return json(false)?}
+            if std.json.encode(refresh_wire(r,now)?)!=std.json.encode(old)||old.consumed||old.revoked||old.now!=now||old.issued_at>now||(old.expires_at is .Some(end) && end<=now)||old.audience!=resource||old.issuer!=config.origin {return json(false)?}
             let .Some(s)=get_live(g,old.workspace_id,old.grant_id)? else {return json(false)?}
             let .Some(cl)=board.db.sqlite.oauth_client(g,old.client_id)? else {return json(false)?}
-            if !cl.active||cl.actor_id!=s.actor_id||old.actor_id!=s.actor_id||old.kind!=s.kind||old.grant_id!=s.grant_id||old.workspace_id!=s.workspace_id||old.on_behalf_of_user_id!=s.on_behalf_of_user_id||!subset(old.scopes,s.scopes)||!subset(old.scopes,string_list(cl.scopes_json)?)||t.client_id!=old.client_id||t.code_digest!=old.code_digest||t.actor_id!=old.actor_id||t.kind!=old.kind||t.grant_id!=old.grant_id||t.workspace_id!=old.workspace_id||t.on_behalf_of_user_id!=old.on_behalf_of_user_id||t.scopes!=old.scopes||t.issuer!=config.origin||t.audience!=resource||t.revoked||t.issued_at!=now||t.expires_at<=now||t.expires_at-now>config.token_ttl.to_i64()||t.expires_at>s.expires_at||t.expires_at>old.expires_at||t.expires_at>9223372036854775i64 {return json(false)?}
+            if !cl.active||cl.actor_id!=s.actor_id||old.actor_id!=s.actor_id||old.kind!=s.kind||old.grant_id!=s.grant_id||old.workspace_id!=s.workspace_id||old.on_behalf_of_user_id!=s.on_behalf_of_user_id||!subset(old.scopes,s.scopes)||!subset(old.scopes,string_list(cl.scopes_json)?)||t.client_id!=old.client_id||t.code_digest!=old.code_digest||t.actor_id!=old.actor_id||t.kind!=old.kind||t.grant_id!=old.grant_id||t.workspace_id!=old.workspace_id||t.on_behalf_of_user_id!=old.on_behalf_of_user_id||t.scopes!=old.scopes||t.issuer!=config.origin||t.audience!=resource||t.revoked||t.issued_at!=now||t.expires_at<=now||t.expires_at-now>config.token_ttl.to_i64()||(s.expires_at is .Some(end) && t.expires_at>end)||(old.expires_at is .Some(end) && t.expires_at>end)||t.expires_at>9223372036854775i64 {return json(false)?}
             if !board.db.sqlite.oauth_rotate_refresh(g,r,next)? {return json(false)?}
             board.db.sqlite.oauth_workspace(g,old.workspace_id,|scope:board.db.sqlite.Scope| -> () {
                 board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:t.credential_id.clone(),actor_id:t.actor_id.clone(),kind:"board-access",audience:t.audience.clone(),scopes_json:std.json.encode(t.scopes),expires_ms:t.expires_at*1000i64,revoked_ms:.None,workspace_id:.Some(t.workspace_id.clone()),grant_id:.Some(t.grant_id.clone())},t.digest)?
@@ -403,7 +403,7 @@ pub fn authorize_enrollment_reviewed(inst:Installation,config:Config,h:board.aut
                     if board.auth.agents.displayable_can(s,ctx,old.can)?.len()!=old.can.len() {fail Error.InvalidInput}
                     if !board.auth.agents.revoke_grant_in_scope(s,h,rid,old.grant_id)? {fail Error.InvalidInput}
                 }
-                board.auth.agents.create_can_grant_in_scope(s,h,rid,board.auth.agents.GrantRequest{actor_id:c.actor_id.clone(),owner_user_id:.Some(h.user_id.clone()),scopes:p.scopes.clone(),channel_ids:.None,ttl_ms:2592000000i64},lines)?
+                board.auth.agents.create_persistent_can_grant_in_scope(s,h,rid,board.auth.agents.GrantRequest{actor_id:c.actor_id.clone(),owner_user_id:.Some(h.user_id.clone()),scopes:p.scopes.clone(),channel_ids:.None,ttl_ms:0i64},lines)?
             })?
         } catch {board.auth.agents.Error.InvalidInput|board.auth.agents.Error.Forbidden|board.auth.agents.Error.NotFound|board.auth.agents.Error.ExpiredCredential|board.auth.agents.Error.RevokedCredential|board.auth.agents.Error.InvalidCredential|board.auth.policy.AuthError.Forbidden|board.auth.policy.AuthError.NotFound|board.workspaces.Error.Forbidden|board.workspaces.Error.WorkspaceNotFound|Error.InvalidInput=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
         let expires=board.db.sqlite.global_now(g)+300000i64

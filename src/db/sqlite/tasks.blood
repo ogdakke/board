@@ -302,7 +302,7 @@ pub struct WorkGrantId { pub grant_id:str }
 pub fn active_task_grants(scope:Scope,actor_id:str) -> Vec<WorkGrantId> needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
     let now=scope.now_ms
-    let rows=select<WorkGrantId>(scope,sql"SELECT grant_id FROM delegations WHERE workspace_id=$ws AND actor_id=$actor_id AND revoked_ms IS NULL AND expires_ms>$now ORDER BY grant_id LIMIT 501")?
+    let rows=select<WorkGrantId>(scope,sql"SELECT grant_id FROM delegations WHERE workspace_id=$ws AND actor_id=$actor_id AND revoked_ms IS NULL AND (persistent OR expires_ms>$now) ORDER BY grant_id LIMIT 501")?
     if rows.len()>500u64 {fail Error.InvalidInput}
     rows
 }

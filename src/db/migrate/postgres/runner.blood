@@ -83,7 +83,7 @@ priv fn pg_manifest_v7() -> Vec<Migration> {
     })
     plan
 }
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v8() -> Vec<Migration> {
     let plan=pg_manifest_v7()
     plan.push(Migration {
         version: 8,
@@ -93,6 +93,19 @@ priv fn pg_manifest() -> Vec<Migration> {
     })
     plan
 }
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v8()
+    let statements=board.db.postgres.grant_lifetime_migration()
+    for ddl in board.db.postgres.refresh_lifetime_migration() {statements.push(ddl.clone())}
+    plan.push(Migration {
+        version: 9,
+        checksum: "c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f",
+        catalog_hash: "eace46d5829fa72bff127d6dd7dc4beff9bf8e6dc65efd49c80bad9e513e6dd3",
+        statements,
+    })
+    plan
+}
+
 
 
 

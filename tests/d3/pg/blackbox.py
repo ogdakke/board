@@ -24,6 +24,7 @@ from can_fixture import before_v5, after_v5
 from board_grant_fixture import before_v6, after_v6
 from schema_fixture import after_v7, persisted_v7
 from search_fixture import before_v8,repaired_v7,after_v8
+from lifetime_fixture import before_v9,after_v9
 
 def digest(domain, values):
     h=hashlib.sha256(domain.encode()+b"\0")
@@ -265,26 +266,33 @@ def suite(binary, cfg):
     invoke(real,"v7-check","ok 7 0")
     with connect(real) as c:repaired_v7(c,True)
     invoke(real,"production-check")
-    invoke(real,"production","ok 8 1")
+    invoke(real,"v8","ok 8 1")
     invoke(real,"v7-check")
-    invoke(real,"production-check","ok 8 0")
+    invoke(real,"v8-check","ok 8 0")
     assert history(real)[-1]==(8,"postgres","448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208")
-    with connect(real) as c:after_v8(c,True)
+    with connect(real) as c:
+        after_v8(c,True)
+        before_v9(c)
     before=history(real)
-    invoke(real,"production","ok 8 0")
-    assert history(real)==before
+    invoke(real,"production-check")
+    invoke(real,"production","ok 9 1")
+    invoke(real,"v8-check")
+    invoke(real,"production-check","ok 9 0")
+    invoke(real,"production","ok 9 0")
+    assert history(real)==before+[(9,"postgres","c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f")]
+    with connect(real) as c:after_v9(c,psycopg.IntegrityError)
     with connect(real) as c:
         persisted_v7(c)
         after_v8(c,True)
         assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
         c.execute("DROP INDEX board_principal_matching")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
     fresh="d3fresh6";create_db(fresh)
     invoke(fresh,"production-check")
-    invoke(fresh,"production","ok 8 8")
-    invoke(fresh,"production-check","ok 8 0")
+    invoke(fresh,"production","ok 9 9")
+    invoke(fresh,"production-check","ok 9 0")
     with connect(fresh) as c:
         assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 
