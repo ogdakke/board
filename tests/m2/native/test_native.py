@@ -18,7 +18,7 @@ a5=m4.a5
 META=m4.META
 ORIGIN=a5.ORIGIN
 SCOPES=m4.SCOPES
-NAMES=("test_literal_search_filters","test_active_search_cursor","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed")
+NAMES=("test_literal_search_filters","test_active_search_cursor","test_discovery_and_post_provenance","test_explicit_scopes_without_board_read","test_exact_domain_scope_checks","test_inbox_explicit_actions_and_scope","test_revoked_token_and_claim","test_transport_fail_closed","test_legacy_framing_and_revocation","test_official_sdk_dual_era")
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
@@ -371,6 +371,62 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
         self.assertTrue(self.assert_ok(self.admin("revoke_grant",h,ws,grant=g))["changed"])
         self.assertEqual(self.request(token,"tools/list")[0],401)
+
+    def legacy_raw(self,token,message,*,initial=False,extra=None):
+        headers={} if initial else {"MCP-Protocol-Version":"2025-11-25"}
+        headers.update(extra or {})
+        omit=("Mcp-Method","Mcp-Name")+(("MCP-Protocol-Version",) if initial else ())
+        return self.request(token,raw=json.dumps(message).encode(),extra=headers,omit=omit)
+    def test_legacy_framing_and_revocation(self):
+        h,ws,g,ch,hidden=self.setup_live()
+        token=self.issue_scope(h,ws,g,["board:read","message:write"])
+        init={"jsonrpc":"2.0","id":9,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}
+        self.assertEqual(self.legacy_raw(None,init,initial=True)[0],401)
+        self.assertEqual(self.legacy_raw(token,init,initial=True,extra={"Origin":"https://attacker.invalid"})[0],403)
+        status,head,wire=self.legacy_raw(token,init,initial=True)
+        self.assertEqual(status,200)
+        self.assertEqual(wire["result"],{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"Plasma","version":"1.0"}})
+        notify={"jsonrpc":"2.0","method":"notifications/initialized"}
+        self.assertEqual(self.legacy_raw(token,notify)[0],202)
+        self.assertEqual(self.legacy_raw(None,notify)[0],401)
+        self.assertEqual(self.legacy_raw(token,{"jsonrpc":"2.0","id":9,"method":"notifications/initialized"})[0],400)
+        listing={"jsonrpc":"2.0","id":9,"method":"tools/list"}
+        status,head,wire=self.legacy_raw(token,listing)
+        self.assertEqual(status,200)
+        self.assertNotIn("cacheScope",wire["result"])
+        self.assertNotIn("resultType",wire["result"])
+        self.assertEqual({i["name"] for i in wire["result"]["tools"]},{i["name"] for i in self.rpc(token,"tools/list")["result"]["tools"]})
+        self.assertEqual(self.legacy_raw(token,listing,initial=True)[0],400)
+        mixed=dict(listing,params={"_meta":META})
+        self.assertEqual(self.legacy_raw(token,mixed)[0],400)
+        self.assertEqual(self.request(token,"tools/list",extra={"MCP-Protocol-Version":"2025-11-25"})[0],400)
+        self.assertEqual(self.legacy_raw(token,listing,extra={"Mcp-Param-Foo":"bar"})[0],400)
+        self.assertEqual(self.legacy_raw(token,listing,extra={"Mcp-Session-Id":"unknown"})[0],400)
+        self.assertEqual(self.legacy_raw(token,{"jsonrpc":"2.0","id":9,"method":"events/stream"})[0],404)
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(0,)])
+        self.assertTrue(self.assert_ok(self.admin("revoke_grant",h,ws,grant=g))["changed"])
+        self.assertEqual(self.legacy_raw(token,listing)[0],401)
+        self.assertEqual(self.legacy_raw(token,notify)[0],401)
+        self.assertEqual(self.request(token,"tools/list")[0],401)
+    def test_official_sdk_dual_era(self):
+        sdk=os.environ.get("M2_NATIVE_SDK",str(root/"tests"/"mcp-sdk"))
+        if not (Path(sdk)/"node_modules/@modelcontextprotocol/client/package.json").is_file():
+            if os.environ.get("M2_NATIVE_SDK"):self.fail("pinned MCP SDK is required")
+            self.skipTest("local pinned MCP SDK not installed; CI installs it")
+        h,ws,g,ch,hidden=self.setup_live()
+        read=self.issue_scope(h,ws,g,["board:read"])
+        full=self.issue_scope(h,ws,g,["board:read","message:write"])
+        data={"origin":f"http://127.0.0.1:{self.port}","workspace":ws,"read":read,"write":full}
+        p=subprocess.run(["node",str(Path(__file__).with_name("sdk_compat.mjs")),sdk],input=json.dumps(data),text=True,capture_output=True,timeout=180)
+        self.assertNotIn(read,p.stdout+p.stderr);self.assertNotIn(full,p.stdout+p.stderr)
+        self.assertEqual(p.returncode,0,p.stderr)
+        report=json.loads(p.stdout)
+        self.assertEqual([(r["version"],r["kind"]) for r in report],[(v,k) for v in ("2025-11-25","2026-07-28") for k in ("read","write")])
+        ids=[r["mid"] for r in report if r["kind"]=="write"]
+        self.assertEqual(len(set(ids)),2)
+        self.assertEqual(self.sql("SELECT count(*) FROM messages"),[(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='message.created'"),[(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE actor_id=? AND grant_id=? AND on_behalf_of_user_id=?",(self.agent,g,h["user"])),[(2,)])
 
 if __name__=="__main__":
     tests=unittest.TestSuite(NativeMcp(n) for n in NAMES)

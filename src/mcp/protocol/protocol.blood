@@ -1,6 +1,7 @@
 namespace plasma.mcp.protocol
 
 pub const VERSION: str = "2026-07-28"
+pub const LEGACY_HTTP_VERSION: str = "2025-11-25"
 const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
 const CAPS_KEY: str = "io.modelcontextprotocol/clientCapabilities"
 const INFO_KEY: str = "io.modelcontextprotocol/clientInfo"
@@ -102,7 +103,9 @@ fn strings(xs: Vec<str>) -> std.json.Value {
     for x in xs { b.push(jstr(x)) }
     .List { items: b }
 }
-fn supported() -> std.json.Value { strings([VERSION]) }
+fn supported(http_dual: bool = false) -> std.json.Value {
+    if http_dual { strings([VERSION,LEGACY_HTTP_VERSION]) } else { strings([VERSION]) }
+}
 
 fn id_value(id: RpcId) -> std.json.Value {
     match id {
@@ -329,7 +332,7 @@ fn cancellation(v: std.json.Value) -> Decoded {
 
 // Parse one complete JSON object, not NDJSON or concatenated texts. A valid
 // notification (even an unknown one) never receives a response.
-pub fn decode(text: str) -> Decoded {
+pub fn decode(text: str, http_dual: bool = false) -> Decoded {
     let v = try { std.json.decode<std.json.Value>(text)? }
         catch { std.json.Bad { .. } => return .Reject { error: err(.None,-32700,"Parse error",400) } }
     if !v.is_object() || !unique_members(v) { return bad_envelope(.None) }
@@ -368,10 +371,69 @@ pub fn decode(text: str) -> Decoded {
     if requested != VERSION {
         let data = std.json.object()
         data.push("requested",jstr(requested))
-        data.push("supported",supported())
+        data.push("supported",supported(http_dual))
         return .Reject { error: RpcError { id, code: -32022, message:"Unsupported protocol version", data:.Some(data.finish()), http_status:400 } }
     }
     .Call { request: Request { id:request_id.clone(), method:name, params, protocol_version:requested, client_capabilities:caps, client_info:info } }
+}
+
+
+// The earlier Streamable HTTP lifecycle is a distinct, bounded wire format.
+// We are a sessionless 2025-11-25 server: no session ID is minted; optional
+// server-initiated features are not offered. Every POST still authenticates
+// independently and dispatches through the same principal-specific registry.
+// This decoder is selected only by the HTTP binding, never as a recovery from
+// malformed modern metadata. It cannot reach modern-only methods/extensions.
+pub fn decode_legacy_http(text: str, initial: bool) -> Decoded {
+    let v = try { std.json.decode<std.json.Value>(text)? }
+        catch {std.json.Bad { .. } => return .Reject {error:err(.None,-32700,"Parse error",400)} }
+    if !v.is_object() || !unique_keys(v) { return bad_envelope(.None) }
+    let id = find_id(v)
+    let method = str_field(v,"method")
+    if str_field(v,"jsonrpc") != .Some("2.0") || !method.is_some() || has(v,"result") || has(v,"error") {
+        return bad_envelope(id)
+    }
+    let name = method ?? ""
+    if name.is_empty() || (initial && name!="initialize") { return bad_envelope(id) }
+    let params = lookup(v,"params") ?? empty_object()
+    let meta = lookup(params,"_meta") ?? empty_object()
+    if !params.is_object() || !valid_meta_keys(meta) || has(meta,VERSION_KEY) || has(meta,CAPS_KEY) || has(meta,INFO_KEY) {
+        return invalid_params(id)
+    }
+    if lookup(meta,"progressToken") is .Some(token) {
+        if !parse_id(token).is_some() { return invalid_params(id) }
+    }
+    if !has(v,"id") {
+        // There is no session producer or cross-request cancellation binding.
+        // Accept the legal lifecycle notifications as no-ops; never dispatch.
+        if !initial && name=="notifications/initialized" { return .Ignore }
+        if !initial && name=="notifications/cancelled" {
+            if cancellation(v) is .Cancel { .. } { return .Ignore }
+        }
+        return bad_envelope(.None)
+    }
+    let request_id = id ?? return bad_envelope(.None)
+    if name.starts_with("notifications/") { return bad_envelope(id) }
+    let caps = empty_object()
+    let info: Option<std.json.Value> = .None
+    if name=="initialize" {
+        let version = str_field(params,"protocolVersion") ?? return invalid_params(id)
+        if version.is_empty() || version.len()>128u64 { return invalid_params(id) }
+        let offered = lookup(params,"capabilities") ?? .Null
+        let identity = lookup(params,"clientInfo") ?? .Null
+        if !valid_caps(offered) || !valid_info(identity) { return invalid_params(id) }
+        // Per 2025-11-25 version negotiation, counter with the supported
+        // handshake-era revision. 2026-07-28 uses another lifecycle entirely.
+        caps=offered
+        info=.Some(identity)
+    } else {
+        // Version and capability claims in the operation parameters may not
+        // be used to impersonate modern metadata or change permissions.
+        if has(params,"protocolVersion") || has(params,"capabilities") || has(params,"clientInfo") {
+            return invalid_params(id)
+        }
+    }
+    .Call {request:Request {id:request_id.clone(),method:name,params,protocol_version:LEGACY_HTTP_VERSION,client_capabilities:caps,client_info:info}}
 }
 
 fn names_contain(names: Vec<str>, sought: str) -> bool {
@@ -424,7 +486,7 @@ fn allowed_bundle(reg: Registry, access: AccessView, names: Vec<str>) -> bool {
     true
 }
 
-fn discovery(reg: Registry, access: AccessView) -> std.json.Value {
+fn discovery(reg: Registry, access: AccessView, http_dual: bool) -> std.json.Value {
     let caps = std.json.object()
     if allowed_bundle(reg,access,["tools/list","tools/call"]) { caps.push("tools",empty_object()) }
     let resources = allowed_bundle(reg,access,["resources/list","resources/templates/list","resources/read"])
@@ -436,7 +498,7 @@ fn discovery(reg: Registry, access: AccessView) -> std.json.Value {
     if skills { extensions.push(SKILLS,empty_object()) }
     if events || skills { caps.push("extensions",extensions.finish()) }
     let result = std.json.object()
-    result.push("supportedVersions",supported())
+    result.push("supportedVersions",supported(http_dual))
     result.push("capabilities",caps.finish())
     result.push("resultType",jstr("complete"))
     result.push("cacheScope",jstr("private"))
@@ -474,7 +536,7 @@ fn includes_caps(actual: std.json.Value, required: std.json.Value) -> bool {
     }
 }
 
-pub fn route(decoded: Decoded, reg: Registry, access: AccessView, active_ids: Vec<RpcId>) -> Decision {
+pub fn route(decoded: Decoded, reg: Registry, access: AccessView, active_ids: Vec<RpcId>, http_dual: bool = false) -> Decision {
     if access.principal_key.is_empty() { return .Unauthenticated }
     match decoded {
         .Ignore => .Ignore,
@@ -488,12 +550,33 @@ pub fn route(decoded: Decoded, reg: Registry, access: AccessView, active_ids: Ve
             for active in active_ids {
                 if same_id(active,id) { return reject(err(.Some(id),-32600,"Request ID already in flight",400)) }
             }
+            let legacy = request.protocol_version==LEGACY_HTTP_VERSION
+            if legacy {
+                if !http_dual { return reject(err(.Some(id),-32601,"Method not found",404)) }
+                if request.method=="initialize" {
+                    let caps = std.json.object()
+                    // Only the ordinary request/response tools bundle is
+                    // advertised. No stateful streams, sampling or tasks.
+                    if allowed_bundle(reg,access,["tools/list","tools/call"]) { caps.push("tools",empty_object()) }
+                    let info = std.json.object()
+                    info.push("name",jstr("Plasma"))
+                    info.push("version",jstr("1.0"))
+                    let result = std.json.object()
+                    result.push("protocolVersion",jstr(LEGACY_HTTP_VERSION))
+                    result.push("capabilities",caps.finish())
+                    result.push("serverInfo",info.finish())
+                    return .Reply {body:reply(id,result.finish()),http_status:200}
+                }
+                if request.method!="ping" && request.method!="tools/list" && request.method!="tools/call" {
+                    return reject(err(.Some(id),-32601,"Method not found",404))
+                }
+            }
             if request.method == "server/discover" {
-                return .Reply { body:reply(id,discovery(reg,access)),http_status:200 }
+                return .Reply { body:reply(id,discovery(reg,access,http_dual)),http_status:200 }
             }
             if request.method == "ping" {
                 let result = std.json.object()
-                result.push("resultType",jstr("complete"))
+                if !legacy { result.push("resultType",jstr("complete")) }
                 return .Reply { body:reply(id,result.finish()),http_status:200 }
             }
             for m in reg.methods {
@@ -552,6 +635,22 @@ pub fn complete(req: Request, method: Method, result: std.json.Value) -> Decisio
     let validator = method.validate_result
     if !validator(payload) {
         return reject(err(.Some(req.id.clone()),-32603,"Internal error",500))
+    }
+    // Validate the canonical modern producer result before removing only
+    // envelope fields absent in 2025-11-25. Structured tool content and
+    // isError, tool descriptors and annotations are supported in both eras.
+    if req.protocol_version==LEGACY_HTTP_VERSION {
+        let legacy = std.json.object()
+        match payload {
+            .Object{keys,values}=>{
+                for i in 0..keys.len() {
+                    let key=keys.get(i)
+                    if key!="resultType" && key!="cacheScope" && key!="ttlMs" { legacy.push(key,values.get(i)) }
+                }
+            },
+            _=>{},
+        }
+        return .Reply {body:reply(req.id,legacy.finish()),http_status:200}
     }
     .Reply { body:reply(req.id,payload),http_status:200 }
 }

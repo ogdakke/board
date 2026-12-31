@@ -327,7 +327,7 @@ def main():
     winner=json.loads(next(r[1] for r in results if r[0]==200))
     s,out,_,_=rpc(winner['access_token'],'tools/list');observe('refresh reuse revoked winning bearer',s==401 and 'result' not in out,status=s)
     s,b,_=renew_form(winner['refresh_token']);observe('refresh reuse revoked new generation',s==400 and json.loads(b).get('error')=='invalid_grant',status=s)
-    d=result(read,'server/discover');observe('MCP exact scoped discovery',d.get('capabilities')=={'tools':{}} and d.get('supportedVersions')==[VERSION] and d.get('ttlMs')==0 and d.get('cacheScope')=='private',advertised=sorted(d.get('capabilities',{})))
+    d=result(read,'server/discover');observe('MCP exact scoped discovery',d.get('capabilities')=={'tools':{}} and d.get('supportedVersions')==[VERSION,'2025-11-25'] and d.get('ttlMs')==0 and d.get('cacheScope')=='private',advertised=sorted(d.get('capabilities',{})))
     t=result(read,'tools/list');names={x['name'] for x in t['tools']};observe('MCP read tool catalog',names==READ_TOOLS and t.get('cacheScope')=='private' and t.get('ttlMs')==0,tools=sorted(names))
     r=tool(read,'post',{'channel':'integration','text':'unauthorized test'});observe('MCP read token mutation denied',r.get('isError') is True and 'structuredContent' not in r and r.get('content',[{}])[0].get('text')=='forbidden',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
     t=result(full,'tools/list');names={x['name'] for x in t['tools']};observe('MCP write tool catalog',READ_TOOLS<=names and 'board_post' in names,tools=sorted(names))

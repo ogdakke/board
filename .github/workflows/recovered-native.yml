@@ -76,6 +76,11 @@ jobs:
           printf '%s  %s\n' 5f1f428cc8902fd3c3ecacf35dba3c1befe968a37767cc5e25d035764981f039 "$RUNNER_TEMP/m4-schema/core.json" | sha256sum -c
           echo "M4_CORE_SCHEMA=$RUNNER_TEMP/m4-schema/core.json" >> "$GITHUB_ENV"
           echo "M4_SCHEMA_PYTHON=$A2_PYTHON" >> "$GITHUB_ENV"
+      - name: Install exact existing official MCP client SDK for dual-era native test
+        if: matrix.lane == 'mcp-http'
+        run: |
+          npm ci --prefix tests/mcp-sdk --ignore-scripts --no-audit --no-fund
+          echo "M2_NATIVE_SDK=$PWD/tests/mcp-sdk" >> "$GITHUB_ENV"
       - name: Exercise actual compiled fixture and real provider(s)
         run: |
           # No root listener rebuild: the existing optimized native binary

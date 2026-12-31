@@ -194,7 +194,7 @@ class NativeM2(unittest.TestCase):
         self.rpc(400,-32020,duplicate=[("mcp-protocol-version","2026-07-28")])
         old=call();old["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"]="2025-03-26"
         obj=self.rpc(400,-32022,body=old)
-        self.assertEqual(obj["error"]["data"]["supported"],["2026-07-28"])
+        self.assertEqual(obj["error"]["data"]["supported"],["2026-07-28","2025-11-25"])
         self.rpc(400,-32020,body=old,over={"MCP-Protocol-Version":"2026-07-28"})
         for value in ("hello","Hello, 世界"," padded ","line1\nline2","=?base64?literal?="):
             body=call("tools/call",name=value,arguments={})
