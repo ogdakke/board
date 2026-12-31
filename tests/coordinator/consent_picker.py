@@ -41,7 +41,7 @@ def main():
             "BOARD_GOOGLE_CLIENT_ID":"fixture-google","BOARD_GOOGLE_CLIENT_SECRET":secrets.token_urlsafe(32),
             "BOARD_AUTH_SESSION_KEY":secrets.token_urlsafe(32),"BOARD_AUTH_CURSOR_KEY":secrets.token_urlsafe(32),
             "BOARD_MIGRATIONS":"auto","BOARD_REQUEST_TIMEOUT_SECONDS":"30","BLOOD_WORKERS":"8"}
-        bench.operator(binary,"migrate",root,env,60);proof=bench.operator(binary,"bootstrap-owner",root,env,60)
+        bench.operator(binary,"migrate",root,env,60);proof=bench.operator(binary,"bootstrap-owner",root,env,60).decode().strip()
         db=root/"data/board.sqlite3"
         def query(sql):
             with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as conn:return conn.execute(sql).fetchall()
