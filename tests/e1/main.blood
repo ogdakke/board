@@ -36,7 +36,7 @@ fn visible(scope:plasma.db.sqlite.Scope,actor:str,id:str) needs { sql.Db } fails
 priv layer Fixture(id:str, event_id:str, inject:i64): plasma.events.log.MessageMutation needs { sql.Db } {
     fn authorize(scope:plasma.db.sqlite.Scope) -> str fails { sql.Error,plasma.events.log.Error } {
         if inject==1 { fail plasma.events.log.Error.PermissionDenied }
-        board.authorize(scope)?
+        plasma.authorize(scope)?
     }
 
     fn authorize_replay(scope:plasma.db.sqlite.Scope,actor:str,result_ref:str) -> () fails { sql.Error,plasma.events.log.Error } {
