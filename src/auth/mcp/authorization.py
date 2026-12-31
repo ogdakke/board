@@ -385,7 +385,7 @@ class Request(OAuth2Request):
     def form(self): return self.payload.data if self.method == "POST" else {}
 
 
-def _params(raw: str, allowed: set[str], *, ignore_unknown=False) -> dict[str, str]:
+def _params(raw: str, allowed: set[str], *, ignore_unknown=False, empty_as_omitted: frozenset[str] = frozenset()) -> dict[str, str]:
     if not isinstance(raw, str) or len(raw) > MAX_FORM or re.search(r"%(?![0-9A-Fa-f]{2})", raw):
         raise InvalidRequestError()
     try:
@@ -393,16 +393,18 @@ def _params(raw: str, allowed: set[str], *, ignore_unknown=False) -> dict[str, s
     except (ValueError, UnicodeError):
         raise InvalidRequestError() from None
     data = {}
-    unknown = set()
+    seen = set()
     for key, value in items:
+        # Apply duplicate rejection before omitting an empty optional token
+        # parameter (RFC 6749 §3.2), including empty + nonempty duplicates.
+        if key in seen:
+            raise InvalidRequestError()
+        seen.add(key)
         if ignore_unknown and key not in allowed and key != "client_secret":
-            # RFC 6749 section 3.1: ignore unrecognized parameters (for example
-            # OIDC prompt), but a repeated parameter is still an error.
-            if key in unknown:
-                raise InvalidRequestError()
-            unknown.add(key)
             continue
-        if key in data or key not in allowed or not value or len(value) > 2048 or any(ord(c) < 32 or ord(c) >= 127 for c in value):
+        if key in empty_as_omitted and value == "":
+            continue
+        if key not in allowed or not value or len(value) > 2048 or any(ord(c) < 32 or ord(c) >= 127 for c in value):
             raise InvalidRequestError()
         data[key] = value
     return data
@@ -735,7 +737,7 @@ class McpAuthorization:
 
     def token(self, raw_form: str) -> Response:
         try:
-            p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS, ignore_unknown=True)
+            p = _params(raw_form, TOKEN_FIELDS | REFRESH_FIELDS, ignore_unknown=True, empty_as_omitted=frozenset({"resource", "scope"}))
             if p.get("grant_type") == "authorization_code":
                 if set(p) != TOKEN_FIELDS or p["resource"] != self.config.resource or not ID.fullmatch(p["client_id"]) or not CODE.fullmatch(p["code"]) or not _safe_uri(p["redirect_uri"]) or not VERIFIER.fullmatch(p["code_verifier"]):
                     raise InvalidRequestError()

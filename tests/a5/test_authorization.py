@@ -282,6 +282,24 @@ class TestWire(unittest.TestCase):
         self.assertEqual(self.asrv.revoke(urlencode(dict(client_id=CLIENT,token=new,token_type_hint="refresh_token"))).status,200)
         self.assertEqual(self.auth(a).error.status,401);self.assertEqual(self.auth(b).error.status,401)
         self.bad(self.refresh(new),"invalid_grant")
+    def test_refresh_blank_optional_values_keep_exact_original_binding(self):
+        self.issue_token()
+        old = self.last_refresh
+        form = dict(grant_type="refresh_token", client_id=CLIENT, refresh_token=old)
+        self.bad(self.asrv.token(urlencode(dict(form, client_id="", scope="", resource=""))), "invalid_request")
+        self.bad(self.asrv.token(urlencode(dict(form, refresh_token="", scope="", resource=""))), "invalid_request")
+        self.bad(self.asrv.token(urlencode(form) + "&scope=&scope=board%3Aread"), "invalid_request")
+        self.bad(self.asrv.token(urlencode(form) + "&resource=&resource="), "invalid_request")
+        self.bad(self.refresh(old, client_id=OTHER, scope="", resource=""), "invalid_grant")
+        self.bad(self.refresh(old, scope="", resource="https://other.invalid/mcp"), "invalid_request")
+        r = self.refresh(old, scope="", resource="")
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual(r.body["scope"], "board:read")
+        self.assertNotEqual(r.body["refresh_token"], old)
+        self.assertIsNotNone(self.auth(r.body["access_token"]).principal)
+        bad = self.asrv.authenticate("Bearer " + r.body["access_token"], expected_resource="https://other.invalid/mcp")
+        self.assertEqual(bad.error.status, 401)
+
     def test_refresh_concurrent_one_winner_then_family_revoked(self):
         _,a=self.issue_token();rt=self.last_refresh
         with ThreadPoolExecutor(max_workers=2) as pool:
