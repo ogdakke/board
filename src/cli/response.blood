@@ -29,7 +29,7 @@ priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
         "b"=>{if !v.is_bool() {fail protocol()}},
         "workspace"=>checked(v,"id slug name created_ms:n")?,
         "channel"=>checked(v,"id path visibility created_ms:n")?,
-        "actor"=>checked(v,"id kind handle name avatar:?s verified:b")?,
+        "actor"=>checked(v,"id kind handle name")?,
         "reaction"=>checked(v,"emoji actor_id")?,
         "attachment"=>checked(v,"id name type size:n")?,
         "label"=>checked(v,"key value")?,

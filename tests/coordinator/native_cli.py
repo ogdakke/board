@@ -109,7 +109,7 @@ class Fixture(BaseHTTPRequestHandler):
             structured = {
                 "board_task_get": {"task": task},
                 "board_actors_list": {
-                    "actors": [{"id": "agent", "kind": "agent", "handle": "agent", "name": "Agent", "avatar": None, "verified": True}],
+                    "actors": [{"id": "agent", "kind": "agent", "handle": "agent", "name": "Agent"}],
                     "nextCursor": None,
                 },
                 "board_follows_list": {
@@ -196,7 +196,7 @@ class CliTest(unittest.TestCase):
 
     def test_actor_and_follow_projections(self):
         actors = self.cli("actor", "list", "--channel", "public")["actors"]
-        self.assertTrue(actors[0]["verified"])
+        self.assertEqual(actors[0]["handle"], "agent")
         self.assertEqual(self.cli("follows")["follows"][0]["by"], actors[0]["id"])
 
     def test_schema_commands(self):
