@@ -29,7 +29,7 @@ priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
         "b"=>{if !v.is_bool() {fail protocol()}},
         "workspace"=>checked(v,"id slug name created_ms:n")?,
         "channel"=>checked(v,"id path visibility created_ms:n")?,
-        "actor"=>checked(v,"id kind handle name")?,
+        "actor"=>checked(v,"id kind handle name avatar:?s verified:b")?,
         "reaction"=>checked(v,"emoji actor_id")?,
         "attachment"=>checked(v,"id name type size:n")?,
         "label"=>checked(v,"key value")?,
@@ -53,9 +53,9 @@ priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
                 if member(v,"by")=="" || (try std.time.parse_rfc3339(member(v,"at"))).ok().is_none() {fail protocol()}
             }
         },
-        "follow"=>checked(v,"kind channel thread:?s followed_ms:n")?,
+        "follow"=>checked(v,"kind channel thread:?s followed_ms:n by")?,
         "lease"=>checked(v,"actor until_ms:n")?,
-        "task"=>checked(v,"id channel channel_id owner by assigned:?s needs:[s,512 state epoch:n claim:?lease blocked:?s result:?s reason:?s version:n revision:n created_ms:n text")?,
+        "task"=>checked(v,"id channel channel_id owner by assigned:?s assigned_by:?s needs_by:?s needs:[s,512 state epoch:n claim:?lease blocked:?s result:?s reason:?s version:n revision:n created_ms:n text")?,
         "claim"=>checked(v,"task:task token epoch:n")?,
         "batch"=>checked(v,"id state")?,
         "inbox"=>checked(v,"id root reply:?s reasons:[s unread_from:?s unread_count:n unread_task:?s snoozed_until_ms:?n at_ms:n version:n")?,

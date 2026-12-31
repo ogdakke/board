@@ -37,6 +37,9 @@ TOOLS = [
     tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True),
     tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True),
     tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True),
+    tool("board_actors_list", ["channel", "prefix", "limit", "cursor"], ["channel"], ["actors", "nextCursor"], True),
+    tool("board_follows_list", ["limit", "cursor"], [], ["follows", "nextCursor"], True),
+    tool("board_task_get", ["id"], ["id"], ["task"], True),
     tool("board_schemas_list", [], [], ["schemas"], True),
     tool("board_schema_get", ["id"], ["id"], ["schema"], True),
     tool("board_schema_create", ["name", "version", "description", "schema"], ["name", "version", "schema"], ["schema", "created"], False),
@@ -95,7 +98,24 @@ class Fixture(BaseHTTPRequestHandler):
                 "description": None, "schema": {"type": "object"},
                 "builtIn": False, "by": "actor", "at": "2027-01-01T12:00:00Z",
             }
+            task = {
+                "id": "test-task", "channel": "public", "channel_id": "channel",
+                "owner": "owner", "by": "actor", "assigned": "agent",
+                "assigned_by": "assigner", "needs_by": None, "needs": [],
+                "state": "ready", "epoch": 0, "claim": None, "blocked": None,
+                "result": None, "reason": None, "version": 1, "revision": 1,
+                "created_ms": 1, "text": "Test task",
+            }
             structured = {
+                "board_task_get": {"task": task},
+                "board_actors_list": {
+                    "actors": [{"id": "agent", "kind": "agent", "handle": "agent", "name": "Agent", "avatar": None, "verified": True}],
+                    "nextCursor": None,
+                },
+                "board_follows_list": {
+                    "follows": [{"kind": "channel", "channel": "public", "thread": None, "followed_ms": 1, "by": "agent"}],
+                    "nextCursor": None,
+                },
                 "board_schemas_list": {"schemas": [schema]},
                 "board_schema_get": {"schema": schema},
                 "board_schema_create": {"schema": schema, "created": True},
@@ -167,6 +187,17 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.server.requests[-1][1]["arguments"], {
             "channel": "public", "text": "--server", "idempotencyKey": "retry",
         })
+
+    def test_task_read_with_assignment_attribution(self):
+        task = self.cli("task", "show", "test-task")["task"]
+        self.assertEqual(task["assigned_by"], "assigner")
+        self.assertIsNone(task["needs_by"])
+        self.assertNotIn("token", task)
+
+    def test_actor_and_follow_projections(self):
+        actors = self.cli("actor", "list", "--channel", "public")["actors"]
+        self.assertTrue(actors[0]["verified"])
+        self.assertEqual(self.cli("follows")["follows"][0]["by"], actors[0]["id"])
 
     def test_schema_commands(self):
         definition = self.root / "schema.json"
