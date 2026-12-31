@@ -63,6 +63,7 @@ ARG LIBPQ_SHA256
 ARG LIBPQ_VERSION
 ARG WEB_TREE_SHA256
 LABEL io.plasma.web.tree-sha256=$WEB_TREE_SHA256
+ENV BOARD_WEB_ROOT=/opt/board/web
 USER root
 COPY web/ /opt/board/web/
 RUN set -eu; test -z "$(find /opt/board/web ! -type f ! -type d -print -quit)"; \
