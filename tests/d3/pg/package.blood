@@ -1,10 +1,10 @@
 Package {
-    name: "board"
+    name: "plasma"
     src: "src"
-    entry: "board.main"
+    entry: "plasma.main"
     toolchain: "0.0.28"
     ffi: Ffi {
-        symbols: ["board_d3_lock","board_d3_close","board_d3_sha256","board_d2_open","board_d2_close","board_d2_begin","board_d2_end","board_d2_run","board_d2_frame_copy","board_d2_frame_free"]
+        symbols: ["plasma_d3_lock","plasma_d3_close","plasma_d3_sha256","plasma_d2_open","plasma_d2_close","plasma_d2_begin","plasma_d2_end","plasma_d2_run","plasma_d2_frame_copy","plasma_d2_frame_free"]
         common: Link { c_sources: ["src/db/migrate/native.c","src/db/postgres/libpq.c"], include_dirs:["vendor/include"] }
         linux: Link { libs: ["crypto","pq","pthread"],lib_dirs:["vendor/lib"] }
     }

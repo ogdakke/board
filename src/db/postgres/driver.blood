@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 // Only trusted operator configuration. host is the TLS certificate name;
 // hostaddr is its already-resolved numeric IP to bound libpq's worker I/O.
@@ -18,13 +18,13 @@ pub struct Config {
 }
 
 shareable extern service Native {
-    fn open(host:[u8],addr:[u8],port:u32,db:[u8],user:[u8],password:[u8],ca:[u8],connect_ms:u32,statement_ms:u32,lock_ms:u32,tx_ms:u32,mut out:u64) -> i32 = "board_d2_open"
-    fn close(handle:u64) -> () = "board_d2_close"
-    fn begin(handle:u64,mode:i32,mut out:u64) -> i32 = "board_d2_begin"
-    fn end(handle:u64,id:u64,commit:i32) -> i32 = "board_d2_end"
-    fn run(handle:u64,id:u64,kind:i32,sql:[u8],params:[u8],mut affected:i64,mut frame:u64,mut frame_len:u64) -> i32 = "board_d2_run"
-    fn frame_copy(handle:u64,size:u64,mut out:[u8]) -> i32 = "board_d2_frame_copy"
-    fn frame_free(handle:u64) -> () = "board_d2_frame_free"
+    fn open(host:[u8],addr:[u8],port:u32,db:[u8],user:[u8],password:[u8],ca:[u8],connect_ms:u32,statement_ms:u32,lock_ms:u32,tx_ms:u32,mut out:u64) -> i32 = "plasma_d2_open"
+    fn close(handle:u64) -> () = "plasma_d2_close"
+    fn begin(handle:u64,mode:i32,mut out:u64) -> i32 = "plasma_d2_begin"
+    fn end(handle:u64,id:u64,commit:i32) -> i32 = "plasma_d2_end"
+    fn run(handle:u64,id:u64,kind:i32,sql:[u8],params:[u8],mut affected:i64,mut frame:u64,mut frame_len:u64) -> i32 = "plasma_d2_run"
+    fn frame_copy(handle:u64,size:u64,mut out:[u8]) -> i32 = "plasma_d2_frame_copy"
+    fn frame_free(handle:u64) -> () = "plasma_d2_frame_free"
 }
 priv fn check(code:i32) fails {sql.Error} {
     match code {

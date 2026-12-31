@@ -15,13 +15,12 @@ class Controls(unittest.TestCase):
   for client,scenario,expected in [('http','task-lifecycle','task_capture.py'),('browser','message-roundtrip','capture.py'),('mcp-http','message-roundtrip','mcp_message_capture.py'),('stdio','message-roundtrip','stdio_message_capture.py'),('cli','message-roundtrip','cli_message_capture.py'),('cli','restart-readback','cli_message_capture.py'),('cli','task-lifecycle','cli_task_capture.py')]:
    self.assertEqual(f.script_for({'client':client,'scenario':scenario})[0],expected)
   with self.assertRaises(g.GateError):f.script_for({'client':'unknown','scenario':'message-roundtrip'})
- def test_cli_selected_requires_external_reviewed_bundle_and_node_sha(self):
-  with tempfile.TemporaryDirectory() as d:
-   tmp=P(d);scratch=tmp/'scratch';scratch.mkdir();policy={'requiredCaptures':{'cli':{'captureJob':'f14','handler':{},'client':'cli'}}}
-   for bundle,sha in ((None,None),(ROOT,'a'*64),(scratch,'bad')):
-    with self.subTest(bundle=bundle,sha=sha),patch.object(f,'load_build',return_value=(SimpleNamespace(trusted={}),{},policy,{})),self.assertRaises(g.GateError):
-     f.capture(ROOT,{},Mock(),tmp/'build',tmp/'out',scratch,tmp/'venv',tmp/'pg',tmp/'sdk',bundle,sha)
-   self.assertFalse((tmp/'out').exists())
+ def test_cli_capture_uses_same_release_arguments_without_an_sdk(self):
+  for scenario in ('message-roundtrip','restart-readback','task-lifecycle'):
+   with self.subTest(scenario=scenario):
+    script, opts = f.script_for({'client':'cli','scenario':scenario})
+    self.assertTrue(script.startswith('cli_'))
+    self.assertEqual(opts, [] if scenario=='task-lifecycle' else ['--scenario',scenario])
  def test_wrapper_only_metadata_env(self):
   with patch.dict(os.environ,{'PATH':'/usr/bin','GITHUB_TOKEN':'synthetic-test-token','GITHUB_SHA':'b'*40,'AWS_SECRET_ACCESS_KEY':'fixture-denied','BOARD_AUTH_SESSION_KEY':'fixture-denied','PLASMA_SOURCE_SHA':'a'*40},clear=True):
    e=f.environment();self.assertEqual(e['GITHUB_TOKEN'],'synthetic-test-token');self.assertEqual(e['PLASMA_SOURCE_SHA'],'a'*40);self.assertNotIn('AWS_SECRET_ACCESS_KEY',e);self.assertNotIn('BOARD_AUTH_SESSION_KEY',e)

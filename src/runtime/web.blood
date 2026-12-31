@@ -1,4 +1,4 @@
-namespace board.runtime.web
+namespace plasma.runtime.web
 
 // Immutable Vite output only. No path prefix catch-all or request-selected
 // root, no public draft privacy policy, no source maps or directory listing.
@@ -62,10 +62,10 @@ priv fn index(root:str)->Option<str> needs {std.sys.Fs} {
     if std.text.contains(html,"name=\"board-session-endpoint\"") || !std.text.contains(html,"</head>") || !std.text.contains(html,"/board/assets/") {return .None}
     .Some(std.text.replace(html,"</head>","<meta name=\"board-session-endpoint\" content=\"/api/session\" />\n</head>"))
 }
-pub fn ready(root:Option<str>,local:bool)->bool needs {std.sys.Fs,board.auth.trust.Native} {
+pub fn ready(root:Option<str>,local:bool)->bool needs {std.sys.Fs,plasma.auth.trust.Native} {
     let .Some(path)=root else {return true}
-    let mode=if local {board.auth.trust.InstallMode.LocalDevelopment} else {board.auth.trust.InstallMode.Production}
-    if (try board.auth.trust.verify_package_tree(path,mode)).is_err() {return false}
+    let mode=if local {plasma.auth.trust.InstallMode.LocalDevelopment} else {plasma.auth.trust.InstallMode.Production}
+    if (try plasma.auth.trust.verify_package_tree(path,mode)).is_err() {return false}
     if index(path).is_none() {return false}
     (try std.sys.Fs.read_regular_bounded_nofollow("${path}/landing.html",524288u64)).is_ok()
 }

@@ -1,7 +1,7 @@
 # R2 — native HTTP lifecycle (C7 v1.0.1)
 
 Owned module: `src/runtime/http/lifecycle.blood`, namespace
-`board.runtime.http`. Coordinator owns entry point, global routing and
+`plasma.runtime.http`. Coordinator owns entry point, global routing and
 provider registration; this lane does not start a public service or claim
 unimplemented providers. C7 contract revision 5af89a382555cf639478e65be491e3962cf7d81b.
 
@@ -33,7 +33,7 @@ unimplemented providers. C7 contract revision 5af89a382555cf639478e65be491e3962c
   origin/TLS and identity rules remain C3/C6/C7; do not enable native TLS.
   Reserve R2 IDs 4294967293 and 4294967294, and do not duplicate
   `/health/live`, `/health/ready`. Native router checks duplicates. Mount
-  `board.runtime.http.Gate(c, handle, request_timeout_ns)` **outside**
+  `plasma.runtime.http.Gate(c, handle, request_timeout_ns)` **outside**
   the actual producer `http.Exchange` layer. Health JSON is fixed,
   minimal, and no-store; other requests before readiness receive 503 and
   Retry-After 1. Gate checks both head and completed-body stages; application

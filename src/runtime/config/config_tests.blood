@@ -1,4 +1,4 @@
-namespace board.runtime.config
+namespace plasma.runtime.config
 
 priv fn test_env() -> Vec<std.sys.EnvEntryBytes> fails { std.Malformed } {
     std.sys.EnvMap.from([

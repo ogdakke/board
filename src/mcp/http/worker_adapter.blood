@@ -1,4 +1,4 @@
-namespace board.mcp.http
+namespace plasma.mcp.http
 
 // Production one-shot MCP worker adapter. Do not select the streaming
 // ExchangeLayer with a blocking database/provider. Route body plans offload
@@ -6,7 +6,7 @@ namespace board.mcp.http
 // MUST fail closed instead of calling the backend on the reactor.
 pub struct WorkerConfig {
     pub transport:Config,
-    pub auth:board.api.mcp_auth.Config,
+    pub auth:plasma.api.mcp_auth.Config,
     pub cursor_key:str,
 }
 pub fn WorkerConfig.new(c:WorkerConfig)->WorkerConfig fails {InvalidSettings} {
@@ -33,9 +33,9 @@ pub fn worker_head(c:WorkerConfig,meta:http.RequestMeta,req:http.Request)->http.
 // credential reference + actor/workspace hash. Every revalidation and
 // invocation rehydrates the actual durable client/code/resource/grant link;
 // no raw bearer is stored, no global authorization cache, no caller reference.
-priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files,board.typing.Port} {
-    fn registry()->Option<board.mcp.protocol.Registry> {
-        (try board.mcp.protocol.registry(board.mcp.tools.methods())).ok()
+priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Process,plasma.auth.trust.Native,std.sys.Clock,plasma.attachments.Files,plasma.typing.Port} {
+    fn registry()->Option<plasma.mcp.protocol.Registry> {
+        (try plasma.mcp.protocol.registry(plasma.mcp.tools.methods())).ok()
     }
     fn authenticate(bearer:str,audience:str,deadline_ns:u64)->Auth {
         let now=std.sys.Clock.now()
@@ -43,24 +43,24 @@ priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Pro
         // A5 maintained helper has bounded 20s hard process timeout.
         // Leave that budget before admission; root R2 default is 30s.
         if deadline_ns-now<20_000_000_000u64 {return .Unavailable}
-        board.api.mcp_auth.authenticate_mcp(c.auth,bearer,audience,board.mcp.tools.methods(),deadline_ns)
+        plasma.api.mcp_auth.authenticate_mcp(c.auth,bearer,audience,plasma.mcp.tools.methods(),deadline_ns)
     }
     fn revalidate(principal:Verified,audience:str,deadline_ns:u64)->Auth {
-        board.api.mcp_auth.revalidate_mcp(c.auth,principal,audience,board.mcp.tools.methods(),deadline_ns)
+        plasma.api.mcp_auth.revalidate_mcp(c.auth,principal,audience,plasma.mcp.tools.methods(),deadline_ns)
     }
-    fn invoke(principal:Verified,request:board.mcp.protocol.Request,method:board.mcp.protocol.Method,deadline_ns:u64)->Invocation {
+    fn invoke(principal:Verified,request:plasma.mcp.protocol.Request,method:plasma.mcp.protocol.Method,deadline_ns:u64)->Invocation {
         if std.sys.Clock.now()>=deadline_ns || request.method!=method.name {return .Failure{reason:.Internal}}
         if (method.handler_key!="m4/list" && method.handler_key!="m4/call") || !permitted(principal,request.method) {return .Failure{reason:.Internal}}
-        let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return .Failure{reason:.Internal}}
-        let .Some(s)=board.api.mcp_auth.invocation_proof(c.auth,principal,method,rid) else {return .Failure{reason:.Internal}}
+        let rid=try {plasma.auth.trust.new_token()?} catch {plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation=>return .Failure{reason:.Internal}}
+        let .Some(s)=plasma.api.mcp_auth.invocation_proof(c.auth,principal,method,rid) else {return .Failure{reason:.Internal}}
         if std.sys.Clock.now()>=deadline_ns {return .Failure{reason:.Internal}}
-        match board.mcp.tools.invoke(s.proof,rid,c.cursor_key,request) {
+        match plasma.mcp.tools.invoke(s.proof,rid,c.cursor_key,request) {
             .Result{value}=>.Result{value},
             .InvalidParams=>.Failure{reason:.InvalidParams},
             .Internal=>.Failure{reason:.Internal},
         }
     }
-    fn next(_p:Verified,_ref:str,_r:board.mcp.protocol.Request,_deadline:u64)->StreamItem {.Abort}
+    fn next(_p:Verified,_ref:str,_r:plasma.mcp.protocol.Request,_deadline:u64)->StreamItem {.Abort}
     fn close(_ref:str) {}
 }
 
@@ -68,7 +68,7 @@ priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Pro
 // TransportState (active streams), and invokes the exact M2 framing/dispatcher.
 // The A5 server reference exists only in this one synchronous offloaded
 // request; revalidation reads authoritative durable records, never cache.
-pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,board.auth.trust.Native,std.sys.Clock,board.attachments.Files,board.typing.Port} {
+pub fn handle_worker(c:WorkerConfig,s:TransportState,meta:http.RequestMeta,req:http.Request)->http.Outcome needs {sql.Db,std.sys.Process,plasma.auth.trust.Native,std.sys.Clock,plasma.attachments.Files,plasma.typing.Port} {
     if req.path()!=b"/mcp" {return .Reply(plain_status(404u16,""))}
     let origin=allowed_origin(c.transport,req)??return .Reply(plain_status(403u16,""))
     if req.method()==.Options {return .Reply(preflight(req,origin))}

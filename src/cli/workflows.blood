@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 priv fn pause_until(end:u64,delay:u64) needs {Native} {
     let now=Native.millis(0)
@@ -75,17 +75,17 @@ priv fn wait_reply(c:Connection,a:Arguments)->std.json.Value needs {Native} fail
     }
 }
 
-priv fn digest(data:[u8])->str needs {board.auth.trust.Native} fails {Failure} {
-    (try board.auth.trust.sha256(data)).ok()??fail uncertain()
+priv fn digest(data:[u8])->str needs {plasma.auth.trust.Native} fails {Failure} {
+    (try plasma.auth.trust.sha256(data)).ok()??fail uncertain()
 }
-priv fn random_token()->str needs {board.auth.trust.Native} fails {Failure} {
-    (try board.auth.trust.new_token()).ok()??fail uncertain()
+priv fn random_token()->str needs {plasma.auth.trust.Native} fails {Failure} {
+    (try plasma.auth.trust.new_token()).ok()??fail uncertain()
 }
 priv fn lease_proof(origin:str,binding:str,workspace:str,task:std.json.Value,token:str,epoch:i64,confirmed:bool)->std.json.Value {
     object([("version",number(1i64)),("origin",text(origin)),("credential_digest",text(binding)),("workspace",text(workspace)),
         ("id",task.clone()),("token",text(token)),("epoch",number(epoch)),("state",text(if confirmed {"confirmed"} else {"pending"}))])
 }
-priv fn task_work(c:Connection,a:Arguments,session:Session,op:str)->std.json.Value needs {Native,board.auth.trust.Native} fails {Failure} {
+priv fn task_work(c:Connection,a:Arguments,session:Session,op:str)->std.json.Value needs {Native,plasma.auth.trust.Native} fails {Failure} {
     let ready=op=="claim-ready"
     if a.words.len()!=(if ready {2u64} else {3u64}) || value(a,"proof-file")=="" {fail usage()}
     let target=if ready {""} else {id(a.words[2])?}
@@ -170,7 +170,7 @@ priv fn transfer(c:Connection,seal:std.json.Value,method:str,data:[u8],limit:u64
     http_error(response,true)?
     response
 }
-priv fn transfer_file(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native,std.sys.Fs,board.auth.trust.Native} fails {Failure} {
+priv fn transfer_file(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native,std.sys.Fs,plasma.auth.trust.Native} fails {Failure} {
     let max=max_file
     if op=="upload" {
         options(a,["channel","name","type"])?
@@ -195,7 +195,7 @@ priv fn transfer_file(c:Connection,a:Arguments,op:str,target:str)->std.json.Valu
     let attachment=get(made,"attachment")
     let size=get(attachment,"size").as_u64()??fail protocol()
     let checksum=member(made,"sha256")
-    if member(attachment,"id")!=target || size>max || !board.storage.local.valid_sha256(checksum) {fail protocol()}
+    if member(attachment,"id")!=target || size>max || !plasma.storage.local.valid_sha256(checksum) {fail protocol()}
     let response=transfer(c,get(made,"transfer"),"GET",b"",size)?
     let bytes=response.body.view_of()
     if bytes.len()!=size || digest(bytes)?!=checksum {fail protocol()}

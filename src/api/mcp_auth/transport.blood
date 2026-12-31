@@ -1,4 +1,4 @@
-namespace board.api.mcp_auth
+namespace plasma.api.mcp_auth
 
 // M2 worker adapter: only the real registry descriptors supplied by the
 // coordinator contribute to discovery/method projection. A method scope is
@@ -8,7 +8,7 @@ priv fn has_scope(list:Vec<str>,scope:str) -> bool {
     for s in list {if s==scope {return true}}
     false
 }
-priv fn project(s:board.auth.mcp.TransportSession,methods:Vec<board.mcp.protocol.Method>) -> board.mcp.http.Verified needs {board.auth.trust.Native} fails {Error} {
+priv fn project(s:plasma.auth.mcp.TransportSession,methods:Vec<plasma.mcp.protocol.Method>) -> plasma.mcp.http.Verified needs {plasma.auth.trust.Native} fails {Error} {
     let names:Vec<str>=[]
     for m in methods {
         // Tool envelopes carry no data or privilege on their own: the
@@ -16,25 +16,25 @@ priv fn project(s:board.auth.mcp.TransportSession,methods:Vec<board.mcp.protocol
         if m.checks_tool_scope() || (m.required_scope!=""&&has_scope(s.scopes,m.required_scope)) {names.push(m.name.clone())}
     }
     let binding:Vec<str>=[s.workspace_id.clone(),s.actor_id.clone()]
-    let key=try {board.auth.trust.sha256(std.json.encode(binding))?} catch {_=>fail Error.Unavailable}
-    board.mcp.http.Verified{credential_ref:s.credential_ref.clone(),access:board.mcp.protocol.AccessView{principal_key:key,allowed_methods:names}}
+    let key=try {plasma.auth.trust.sha256(std.json.encode(binding))?} catch {_=>fail Error.Unavailable}
+    plasma.mcp.http.Verified{credential_ref:s.credential_ref.clone(),access:plasma.mcp.protocol.AccessView{principal_key:key,allowed_methods:names}}
 }
-pub fn authenticate_mcp(c:Config,bearer:str,audience:str,methods:Vec<board.mcp.protocol.Method>,deadline_ns:u64) -> board.mcp.http.Auth needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native} {
+pub fn authenticate_mcp(c:Config,bearer:str,audience:str,methods:Vec<plasma.mcp.protocol.Method>,deadline_ns:u64) -> plasma.mcp.http.Auth needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
     if !safe_config(c)||audience!="${c.oauth.origin}/mcp" {return .Invalid}
     if std.sys.Clock.now()>=deadline_ns {return .Unavailable}
-    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return .Unavailable}
-    let s=try {board.auth.mcp.transport_initial(c.installation,c.oauth,"Bearer ${bearer}",rid)?} catch {board.auth.mcp.Error.InvalidInput=>return .Invalid,
-        board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .Unavailable}
+    let rid=try {plasma.auth.trust.new_token()?} catch {plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation=>return .Unavailable}
+    let s=try {plasma.auth.mcp.transport_initial(c.installation,c.oauth,"Bearer ${bearer}",rid)?} catch {plasma.auth.mcp.Error.InvalidInput=>return .Invalid,
+        plasma.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>return .Unavailable}
     let p=try {project(s,methods)?} catch {Error.InvalidRequest | Error.Forbidden | Error.Unavailable | Error.TransactionUnavailable | Error.CommitUnknown | Error.ResponseAdapterUnavailable=>return .Unavailable}
     if std.sys.Clock.now()>=deadline_ns {return .Unavailable}
     .Valid{principal:p}
 }
-pub fn revalidate_mcp(c:Config,p:board.mcp.http.Verified,audience:str,methods:Vec<board.mcp.protocol.Method>,deadline_ns:u64) -> board.mcp.http.Auth needs {std.sys.Clock,sql.Db,board.auth.trust.Native} {
+pub fn revalidate_mcp(c:Config,p:plasma.mcp.http.Verified,audience:str,methods:Vec<plasma.mcp.protocol.Method>,deadline_ns:u64) -> plasma.mcp.http.Auth needs {std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
     if !safe_config(c)||audience!="${c.oauth.origin}/mcp" {return .Invalid}
     if std.sys.Clock.now()>=deadline_ns {return .Unavailable}
-    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return .Unavailable}
-    let s=try {board.auth.mcp.transport_reference(c.oauth,p.credential_ref,rid)?} catch {board.auth.mcp.Error.InvalidInput=>return .Invalid,
-        board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .Unavailable}
+    let rid=try {plasma.auth.trust.new_token()?} catch {plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation=>return .Unavailable}
+    let s=try {plasma.auth.mcp.transport_reference(c.oauth,p.credential_ref,rid)?} catch {plasma.auth.mcp.Error.InvalidInput=>return .Invalid,
+        plasma.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>return .Unavailable}
     let current=try {project(s,methods)?} catch {Error.InvalidRequest | Error.Forbidden | Error.Unavailable | Error.TransactionUnavailable | Error.CommitUnknown | Error.ResponseAdapterUnavailable=>return .Unavailable}
     if current.credential_ref!=p.credential_ref||current.access.principal_key!=p.access.principal_key {return .Invalid}
     if std.sys.Clock.now()>=deadline_ns {return .Unavailable}
@@ -42,10 +42,10 @@ pub fn revalidate_mcp(c:Config,p:board.mcp.http.Verified,audience:str,methods:Ve
 }
 // Only a trusted M2 invocation receives the credential reference here.
 // No public endpoint accepts a credential ID or reference as an authenticator.
-pub fn invocation_proof(c:Config,p:board.mcp.http.Verified,method:board.mcp.protocol.Method,rid:str) -> Option<board.auth.mcp.TransportSession> needs {sql.Db,board.auth.trust.Native} {
+pub fn invocation_proof(c:Config,p:plasma.mcp.http.Verified,method:plasma.mcp.protocol.Method,rid:str) -> Option<plasma.auth.mcp.TransportSession> needs {sql.Db,plasma.auth.trust.Native} {
     if !safe_config(c) {return .None}
-    let s=try {board.auth.mcp.transport_reference(c.oauth,p.credential_ref,rid)?} catch {
-        board.auth.mcp.Error.InvalidInput | board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .None
+    let s=try {plasma.auth.mcp.transport_reference(c.oauth,p.credential_ref,rid)?} catch {
+        plasma.auth.mcp.Error.InvalidInput | plasma.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>return .None
     }
     let projection=try {project(s,[method.clone()])?} catch {Error.InvalidRequest | Error.Forbidden | Error.Unavailable | Error.TransactionUnavailable | Error.CommitUnknown | Error.ResponseAdapterUnavailable=>return .None}
     if projection.access.principal_key!=p.access.principal_key||projection.access.allowed_methods.len()!=1u64 {return .None}
@@ -53,11 +53,11 @@ pub fn invocation_proof(c:Config,p:board.mcp.http.Verified,method:board.mcp.prot
 }
 // A sealed file transfer names the credential that minted it. Its live grant,
 // client, workspace and scope are read again here on every use.
-pub enum TransferProof {Valid{proof:board.auth.agents.VerifiedAccess},Invalid,Unavailable}
+pub enum TransferProof {Valid{proof:plasma.auth.agents.VerifiedAccess},Invalid,Unavailable}
 pub fn transfer_proof(c:Config,credential:str,workspace:str,scope:str,rid:str)->TransferProof needs {sql.Db} {
     if !safe_config(c) {return .Unavailable}
-    let s=try {board.auth.mcp.transport_reference(c.oauth,credential,rid)?} catch {board.auth.mcp.Error.InvalidInput=>return .Invalid,
-        board.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>return .Unavailable}
+    let s=try {plasma.auth.mcp.transport_reference(c.oauth,credential,rid)?} catch {plasma.auth.mcp.Error.InvalidInput=>return .Invalid,
+        plasma.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>return .Unavailable}
     if s.workspace_id!=workspace || !has_scope(s.scopes,scope) {return .Invalid}
     .Valid{proof:s.proof}
 }

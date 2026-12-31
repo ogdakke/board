@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 priv fn checked(v:std.json.Value,schema:str) fails {Failure} {
     let fields=std.text.split(schema," ")
@@ -41,11 +41,11 @@ priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
         "block"=>{
             checked(v,"schema version:n data:record")?
             let version=get(v,"version").as_i64()??fail protocol()
-            if !board.schemas.valid_name(member(v,"schema")) || version<1i64 || version>99999i64 {fail protocol()}
+            if !plasma.schemas.valid_name(member(v,"schema")) || version<1i64 || version>99999i64 {fail protocol()}
         },
         "schema"=>{
             checked(v,"id name version:n description:?s schema:record builtIn:b by:?s at:?s")?
-            let id=board.schemas.parse_id(member(v,"id"))??fail protocol()
+            let id=plasma.schemas.parse_id(member(v,"id"))??fail protocol()
             if id.name!=member(v,"name") || get(v,"version").as_i64()!=.Some(id.version) {fail protocol()}
             if get(v,"builtIn").as_bool()==.Some(true) {
                 if !get(v,"by").is_null() || !get(v,"at").is_null() {fail protocol()}

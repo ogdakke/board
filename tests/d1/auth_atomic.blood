@@ -1,131 +1,131 @@
-namespace board.d1_auth_probe
+namespace plasma.d1_auth_probe
 
 const D1:str="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.sqlite.accounts_events_migration(),board.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.searchnorm.migration(false)] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
 
-fn create_actor_and_session(g:board.db.sqlite.GlobalScope,user:str,actor:str,credential:str,subject:str) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    let now=board.db.sqlite.global_now(g)
-    board.db.sqlite.global_insert_user(g,user,"Fixture")?
-    board.db.sqlite.global_insert_actor(g,board.db.sqlite.Actor { actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:"Fixture",avatar:.None,active:true })?
-    board.db.sqlite.link_identity(g,board.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:subject.clone(),user_id:user.clone(),provider:"google" })?
-    board.db.sqlite.create_browser_session(g,board.db.sqlite.Credential { credential_id:credential.clone(),actor_id:actor.clone(),kind:"browser-session",audience:"fixture",scopes_json:"[]",expires_ms:now+120000,revoked_ms:.None,workspace_id:.None,grant_id:.None },D2,D1,now+60000)?
+fn create_actor_and_session(g:plasma.db.sqlite.GlobalScope,user:str,actor:str,credential:str,subject:str) needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    let now=plasma.db.sqlite.global_now(g)
+    plasma.db.sqlite.global_insert_user(g,user,"Fixture")?
+    plasma.db.sqlite.global_insert_actor(g,plasma.db.sqlite.Actor { actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:"Fixture",avatar:.None,active:true })?
+    plasma.db.sqlite.link_identity(g,plasma.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:subject.clone(),user_id:user.clone(),provider:"google" })?
+    plasma.db.sqlite.create_browser_session(g,plasma.db.sqlite.Credential { credential_id:credential.clone(),actor_id:actor.clone(),kind:"browser-session",audience:"fixture",scopes_json:"[]",expires_ms:now+120000,revoked_ms:.None,workspace_id:.None,grant_id:.None },D2,D1,now+60000)?
 }
 
-fn bootstrap() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
-        board.db.sqlite.seed_bootstrap_enrollment(g,D1,board.db.sqlite.global_now(g)+60000)?
+fn bootstrap() needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> () {
+        plasma.db.sqlite.seed_bootstrap_enrollment(g,D1,plasma.db.sqlite.global_now(g)+60000)?
     })?
     // Deliberate failure after writing all identity/session/owner data:
     // actual bootstrap proof and workspace must both be available again.
-    let rolled:Option<u8>=try board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> u8 {
-        assert board.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
-        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () {
-            assert board.db.sqlite.global_now(g)==board.db.sqlite.clock_ms(scope)
+    let rolled:Option<u8>=try plasma.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:plasma.db.sqlite.Scope| -> u8 {
+        assert plasma.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
+        plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+            assert plasma.db.sqlite.global_now(g)==plasma.db.sqlite.clock_ms(scope)
             create_actor_and_session(g,"first-user","first-actor","first-session","first-sub")?
         })?
-        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:"first-member",user_id:"first-user",role:"owner",active:true })?
-        fail board.db.sqlite.Error.Conflict
+        plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership { membership_id:"first-member",user_id:"first-user",role:"owner",active:true })?
+        fail plasma.db.sqlite.Error.Conflict
     })
     assert rolled is .None
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> () {
-        assert board.db.sqlite.user(g,"first-user")? is .None
-        assert board.db.sqlite.identity(g,"https://accounts.google.com","first-sub")? is .None
-        assert board.db.sqlite.lookup_credential(g,D2)? is .None
+    plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> () {
+        assert plasma.db.sqlite.user(g,"first-user")? is .None
+        assert plasma.db.sqlite.identity(g,"https://accounts.google.com","first-sub")? is .None
+        assert plasma.db.sqlite.lookup_credential(g,D2)? is .None
     })?
-    board.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:board.db.sqlite.Scope| -> () {
-        assert board.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
-        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () { create_actor_and_session(g,"first-user","first-actor","first-session","first-sub")? })?
-        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:"first-member",user_id:"first-user",role:"owner",active:true })?
-        assert !board.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
+    plasma.db.sqlite.create_workspace("alpha","alpha","Alpha", |scope:plasma.db.sqlite.Scope| -> () {
+        assert plasma.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
+        plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () { create_actor_and_session(g,"first-user","first-actor","first-session","first-sub")? })?
+        plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership { membership_id:"first-member",user_id:"first-user",role:"owner",active:true })?
+        assert !plasma.db.sqlite.consume_bootstrap_enrollment(scope,D1)?
     })?
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> () {
-        let .Some(s)=board.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
+    plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> () {
+        let .Some(s)=plasma.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
         assert s.csrf_digest==D1 && s.issued_ms==s.last_seen_ms
-        let .Some(i)=board.db.sqlite.identity(g,"https://accounts.google.com","first-sub")? else { fail sql.Error.NotFound }
+        let .Some(i)=plasma.db.sqlite.identity(g,"https://accounts.google.com","first-sub")? else { fail sql.Error.NotFound }
         assert i.user_id=="first-user"
     })?
 }
 
-fn session_and_attempt() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {
-        let now=board.db.sqlite.global_now(g)
-        let .Some(s)=board.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
-        assert board.db.sqlite.refresh_browser_session(g,"first-session",s.idle_until_ms,now+90000)?
-        let .Some(updated)=board.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
+fn session_and_attempt() needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> () {
+        let now=plasma.db.sqlite.global_now(g)
+        let .Some(s)=plasma.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
+        assert plasma.db.sqlite.refresh_browser_session(g,"first-session",s.idle_until_ms,now+90000)?
+        let .Some(updated)=plasma.db.sqlite.browser_session(g,"first-session")? else { fail sql.Error.NotFound }
         assert updated.issued_ms==s.issued_ms && updated.csrf_digest==s.csrf_digest
-        board.db.sqlite.create_login_attempt(g,board.db.sqlite.LoginAttempt { attempt_id:"link-attempt",state_digest:D1,nonce_digest:D2,browser_binding_digest:D1,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"link",initiating_user_id:.Some("first-user"),initiating_credential_id:.Some("first-session"),enrollment_kind:.None,enrollment_digest:.None,enrollment_workspace_id:.None,consumed_ms:.None })?
-        let .Some(a)=board.db.sqlite.login_attempt(g,D1)? else { fail sql.Error.NotFound }
+        plasma.db.sqlite.create_login_attempt(g,plasma.db.sqlite.LoginAttempt { attempt_id:"link-attempt",state_digest:D1,nonce_digest:D2,browser_binding_digest:D1,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"link",initiating_user_id:.Some("first-user"),initiating_credential_id:.Some("first-session"),enrollment_kind:.None,enrollment_digest:.None,enrollment_workspace_id:.None,consumed_ms:.None })?
+        let .Some(a)=plasma.db.sqlite.login_attempt(g,D1)? else { fail sql.Error.NotFound }
         assert a.initiating_credential_id==.Some("first-session")
         a.initiating_credential_id=.Some("wrong-session")
-        assert !board.db.sqlite.consume_login_attempt(g,a)?
+        assert !plasma.db.sqlite.consume_login_attempt(g,a)?
         a.initiating_credential_id=.Some("first-session")
-        assert board.db.sqlite.consume_login_attempt(g,a)?
-        assert !board.db.sqlite.consume_login_attempt(g,a)?
-        board.db.sqlite.create_login_attempt(g,board.db.sqlite.LoginAttempt { attempt_id:"invite-attempt",state_digest:D2,nonce_digest:D1,browser_binding_digest:D2,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"signIn",initiating_user_id:.None,initiating_credential_id:.None,enrollment_kind:.Some("invite"),enrollment_digest:.Some(D1),enrollment_workspace_id:.Some("alpha"),consumed_ms:.None })?
-        let .Some(i)=board.db.sqlite.login_attempt(g,D2)? else { fail sql.Error.NotFound }
+        assert plasma.db.sqlite.consume_login_attempt(g,a)?
+        assert !plasma.db.sqlite.consume_login_attempt(g,a)?
+        plasma.db.sqlite.create_login_attempt(g,plasma.db.sqlite.LoginAttempt { attempt_id:"invite-attempt",state_digest:D2,nonce_digest:D1,browser_binding_digest:D2,encrypted_verifier:"encrypted-fixture",expires_ms:now+60000,redirect_uri:"https://fixture.invalid/callback",intent:"signIn",initiating_user_id:.None,initiating_credential_id:.None,enrollment_kind:.Some("invite"),enrollment_digest:.Some(D1),enrollment_workspace_id:.Some("alpha"),consumed_ms:.None })?
+        let .Some(i)=plasma.db.sqlite.login_attempt(g,D2)? else { fail sql.Error.NotFound }
         assert i.enrollment_workspace_id==.Some("alpha") && i.enrollment_digest==.Some(D1)
         i.enrollment_digest=.Some(D2)
-        assert !board.db.sqlite.consume_login_attempt(g,i)?
+        assert !plasma.db.sqlite.consume_login_attempt(g,i)?
         i.enrollment_digest=.Some(D1)
-        assert board.db.sqlite.consume_login_attempt(g,i)?
-        assert board.db.sqlite.revoke_global_credential(g,"first-session","first-actor")?
-        assert !board.db.sqlite.refresh_browser_session(g,"first-session",now+90000,now+100000)?
+        assert plasma.db.sqlite.consume_login_attempt(g,i)?
+        assert plasma.db.sqlite.revoke_global_credential(g,"first-session","first-actor")?
+        assert !plasma.db.sqlite.refresh_browser_session(g,"first-session",now+90000,now+100000)?
     })?
 }
 
-fn invites() needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.write("alpha",|scope:board.db.sqlite.Scope| -> () {
-        let now=board.db.sqlite.clock_ms(scope)
-        board.db.sqlite.create_invitation(scope,"identity-invite",D1,"member",now+60000,board.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("invite-sub"),verified_email:.None })?
-        board.db.sqlite.create_invitation(scope,"email-invite",D2,"member",now+60000,board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
+fn invites() needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.write("alpha",|scope:plasma.db.sqlite.Scope| -> () {
+        let now=plasma.db.sqlite.clock_ms(scope)
+        plasma.db.sqlite.create_invitation(scope,"identity-invite",D1,"member",now+60000,plasma.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("invite-sub"),verified_email:.None })?
+        plasma.db.sqlite.create_invitation(scope,"email-invite",D2,"member",now+60000,plasma.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
     })?
-    let rolled:Option<u8>=try board.db.sqlite.write("alpha",|scope:board.db.sqlite.Scope| -> u8 {
-        let .Some(i)=board.db.sqlite.lookup_invitation(scope,D1)? else { fail sql.Error.NotFound }
-        assert !board.db.sqlite.consume_invitation(scope,D1,i,board.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("wrong-sub"),verified_email:.None })?
-        assert !board.db.sqlite.consume_invitation(scope,D1,i,board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
-        assert board.db.sqlite.consume_invitation(scope,D1,i,board.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("invite-sub"),verified_email:.None })?
-        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () {
-            board.db.sqlite.global_insert_user(g,"invite-user","Invited")?
-            board.db.sqlite.link_identity(g,board.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:"invite-sub",user_id:"invite-user",provider:"google" })?
+    let rolled:Option<u8>=try plasma.db.sqlite.write("alpha",|scope:plasma.db.sqlite.Scope| -> u8 {
+        let .Some(i)=plasma.db.sqlite.lookup_invitation(scope,D1)? else { fail sql.Error.NotFound }
+        assert !plasma.db.sqlite.consume_invitation(scope,D1,i,plasma.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("wrong-sub"),verified_email:.None })?
+        assert !plasma.db.sqlite.consume_invitation(scope,D1,i,plasma.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
+        assert plasma.db.sqlite.consume_invitation(scope,D1,i,plasma.db.sqlite.InvitationTarget { issuer:.Some("https://accounts.google.com"),subject:.Some("invite-sub"),verified_email:.None })?
+        plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+            plasma.db.sqlite.global_insert_user(g,"invite-user","Invited")?
+            plasma.db.sqlite.link_identity(g,plasma.db.sqlite.Identity { issuer:"https://accounts.google.com",subject:"invite-sub",user_id:"invite-user",provider:"google" })?
         })?
-        board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:"invite-member",user_id:"invite-user",role:"member",active:true })?
-        fail board.db.sqlite.Error.Conflict
+        plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership { membership_id:"invite-member",user_id:"invite-user",role:"member",active:true })?
+        fail plasma.db.sqlite.Error.Conflict
     })
     assert rolled is .None
-    board.db.sqlite.read("alpha",|scope:board.db.sqlite.Scope| -> () {
-        let .Some(i)=board.db.sqlite.lookup_invitation(scope,D1)? else { fail sql.Error.NotFound }
+    plasma.db.sqlite.read("alpha",|scope:plasma.db.sqlite.Scope| -> () {
+        let .Some(i)=plasma.db.sqlite.lookup_invitation(scope,D1)? else { fail sql.Error.NotFound }
         assert i.accepted_ms is .None
-        assert board.db.sqlite.membership(scope,"invite-user")? is .None
-        board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () {
-            assert board.db.sqlite.user(g,"invite-user")? is .None
-            assert board.db.sqlite.identity(g,"https://accounts.google.com","invite-sub")? is .None
+        assert plasma.db.sqlite.membership(scope,"invite-user")? is .None
+        plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+            assert plasma.db.sqlite.user(g,"invite-user")? is .None
+            assert plasma.db.sqlite.identity(g,"https://accounts.google.com","invite-sub")? is .None
         })?
-        let denied:Option<()>=try board.db.sqlite.global_from_workspace(scope,|g:board.db.sqlite.GlobalScope| -> () {
-            board.db.sqlite.global_insert_user(g,"read-denied","Denied")?
+        let denied:Option<()>=try plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+            plasma.db.sqlite.global_insert_user(g,"read-denied","Denied")?
         })
         assert denied is .None
     })?
-    board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> () {
-        let .Some(i)=board.db.sqlite.lookup_invitation(scope,D2)? else { fail sql.Error.NotFound }
-        assert !board.db.sqlite.consume_invitation(scope,D2,i,board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("wrong@fixture.invalid") })?
-        assert board.db.sqlite.consume_invitation(scope,D2,i,board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
-        assert !board.db.sqlite.consume_invitation(scope,D2,i,board.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
+    plasma.db.sqlite.write("alpha", |scope:plasma.db.sqlite.Scope| -> () {
+        let .Some(i)=plasma.db.sqlite.lookup_invitation(scope,D2)? else { fail sql.Error.NotFound }
+        assert !plasma.db.sqlite.consume_invitation(scope,D2,i,plasma.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("wrong@fixture.invalid") })?
+        assert plasma.db.sqlite.consume_invitation(scope,D2,i,plasma.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
+        assert !plasma.db.sqlite.consume_invitation(scope,D2,i,plasma.db.sqlite.InvitationTarget { issuer:.None,subject:.None,verified_email:.Some("invite@fixture.invalid") })?
     })?
 }
 
-pub fn main() -> u8 fails { sql.Error,board.db.sqlite.Error } {
+pub fn main() -> u8 fails { sql.Error,plasma.db.sqlite.Error } {
     provide { std.sys.Host } {
         let args=std.os.args()
         if args.len()!=1 { return 2 }
         provide { sql.sqlite.Open(args[0], .{}) } {
-            board.db.sqlite.configure()?
+            plasma.db.sqlite.configure()?
             initial_schema()?
             bootstrap()?
             session_and_attempt()?

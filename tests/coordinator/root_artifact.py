@@ -6,7 +6,7 @@ archive's self-reported candidate/digests without checking against those.
 """
 import argparse,ctypes,hashlib,io,json,os,pathlib,platform,re,subprocess,tarfile
 
-FILES={"board":128*1024*1024,"libpq.so.5":16*1024*1024,"manifest.json":65536}
+FILES={"plasma":128*1024*1024,"libpq.so.5":16*1024*1024,"manifest.json":65536}
 def sha(data):return hashlib.sha256(data).hexdigest()
 def require(value,reason):
     if not value:raise ValueError(reason)
@@ -29,12 +29,12 @@ def provenance(checkout,candidate,run_id,attempt):
             "bloodLockSha256":sha(content(checkout/"toolchain/blood.lock",65536)),
             "platform":platform.system()+"-"+platform.machine()}
 def pack(binary,libpq,out,ctx,libpq_version):
-    b=content(binary,FILES["board"]);lib=content(libpq,FILES["libpq.so.5"])
+    b=content(binary,FILES["plasma"]);lib=content(libpq,FILES["libpq.so.5"])
     require(type(libpq_version) is int and libpq_version>=170000,"maintained libpq required")
     meta=dict(ctx,binarySha256=sha(b),libpqSha256=sha(lib),libpqVersion=libpq_version)
     require(not out.exists() and not out.is_symlink(),"bundle already exists")
     with tarfile.open(out,"x") as tar:
-        for name,value,mode in [("board",b,0o755),("libpq.so.5",lib,0o644),("manifest.json",(json.dumps(meta,sort_keys=True)+"\n").encode(),0o644)]:
+        for name,value,mode in [("plasma",b,0o755),("libpq.so.5",lib,0o644),("manifest.json",(json.dumps(meta,sort_keys=True)+"\n").encode(),0o644)]:
             info=tarfile.TarInfo(name);info.size=len(value);info.mode=mode;tar.addfile(info,io.BytesIO(value))
     return sha(out.read_bytes())
 def restore(bundle,bundle_sha,out,ctx):
@@ -49,14 +49,14 @@ def restore(bundle,bundle_sha,out,ctx):
     require(set(data)==set(FILES),"incomplete root bundle")
     observed=strict(data["manifest.json"])
     require(type(observed) is dict and type(observed.get("libpqVersion")) is int and observed["libpqVersion"]>=170000,"invalid libpq version provenance")
-    expected=dict(ctx,binarySha256=sha(data["board"]),libpqSha256=sha(data["libpq.so.5"]),libpqVersion=observed["libpqVersion"])
+    expected=dict(ctx,binarySha256=sha(data["plasma"]),libpqSha256=sha(data["libpq.so.5"]),libpqVersion=observed["libpqVersion"])
     require(type(observed) is dict and all(type(observed.get(k)) is int for k in ("schemaVersion","runId","runAttempt")) and observed==expected,"bundle candidate/run/toolchain/member provenance mismatch")
     require(not out.exists() and not out.is_symlink(),"restore destination exists")
     out.mkdir(mode=0o700,parents=False)
     for name,value in data.items():
         p=out/name
         with p.open("xb") as f:f.write(value)
-        p.chmod(0o700 if name=="board" else 0o600)
+        p.chmod(0o700 if name=="plasma" else 0o600)
     return expected
 def actual_libpq_version(path):
     lib=ctypes.CDLL(str(path.resolve()));lib.PQlibVersion.restype=ctypes.c_int

@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // Messages of one channel by position: the board's one event order, which the
 // event feed reads too, so a cursor from either goes on in the other.
@@ -7,29 +7,29 @@ pub struct ChannelPage {pub messages:Vec<MessageView>,pub position:i64}
 // The newest `limit`, or the first `limit` posted after a position. A channel
 // that is not there and one the caller may not see both read as empty: which
 // of the two it is would say that a private channel exists.
-pub fn channel_messages(p:board.auth.accounts.Principal,rid:str,ws:str,path:str,want:Option<board.db.sqlite.LabelMatch>,after:Option<i64>,limit:i64) -> ChannelPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn channel_messages(p:plasma.auth.accounts.Principal,rid:str,ws:str,path:str,want:Option<plasma.db.sqlite.LabelMatch>,after:Option<i64>,limit:i64) -> ChannelPage needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ChannelPage {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        let head=board.db.sqlite.head(scope)?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> ChannelPage {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        let head=plasma.db.sqlite.head(scope)?
         if after is .Some(at) {
-            if at<head.retention_floor || at>head.last_seq {fail board.db.sqlite.Error.CursorExpired}
+            if at<head.retention_floor || at>head.last_seq {fail plasma.db.sqlite.Error.CursorExpired}
         }
-        let found:Option<board.workspaces.AuthorizedChannel>=try {.Some(board.workspaces.authorize_channel(scope,p,rid,path,"channel.read")?)} catch {
-            board.workspaces.Error.ChannelNotFound=>.None,
-            board.auth.policy.AuthError.NotFound=>.None,
+        let found:Option<plasma.workspaces.AuthorizedChannel>=try {.Some(plasma.workspaces.authorize_channel(scope,p,rid,path,"channel.read")?)} catch {
+            plasma.workspaces.Error.ChannelNotFound=>.None,
+            plasma.auth.policy.AuthError.NotFound=>.None,
             _=>?,
         }
         let .Some(auth)=found else {return ChannelPage{messages:[],position:head.last_seq}}
         let position=head.last_seq
-        let rows:Vec<board.db.sqlite.Message>=[]
+        let rows:Vec<plasma.db.sqlite.Message>=[]
         if after is .Some(at) {
-            let posts=board.db.sqlite.channel_posts_after(scope,auth.channel.channel_id,want,at,limit)?
+            let posts=plasma.db.sqlite.channel_posts_after(scope,auth.channel.channel_id,want,at,limit)?
             for e in posts {rows.push(find_message(scope,e.message_id)?)}
             // Cut short: go on from the last one listed.
             if posts.len()==limit.to_u64() {position=posts[posts.len()-1u64].seq}
         } else {
-            for m in board.db.sqlite.latest_channel_messages(scope,auth.channel.channel_id,want,limit)? {rows.push(m.clone())}
+            for m in plasma.db.sqlite.latest_channel_messages(scope,auth.channel.channel_id,want,limit)? {rows.push(m.clone())}
         }
         for m in rows {let _=authorize_message(scope,p,rid,m,"message.read")?}
         ChannelPage{messages:page(scope,p,rid,rows,reaction_budget())?.messages,position:position}
@@ -37,34 +37,34 @@ pub fn channel_messages(p:board.auth.accounts.Principal,rid:str,ws:str,path:str,
 }
 
 // Where a workspace's event order stands, for a page that lists its newest.
-pub fn position(p:board.auth.accounts.Principal,rid:str,ws:str) -> i64 needs {sql.Db} fails {board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> i64 {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        board.db.sqlite.head(scope)?.last_seq
+pub fn position(p:plasma.auth.accounts.Principal,rid:str,ws:str) -> i64 needs {sql.Db} fails {plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> i64 {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        plasma.db.sqlite.head(scope)?.last_seq
     })?
 }
 
 // A message named as a cursor: read on from when it was posted.
-pub fn position_of(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> i64 needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn position_of(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> i64 needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if !valid_id(id) {fail Error.InvalidRequest}
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> i64 {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> i64 {
         let m=find_message(scope,id)?
         let _=authorize_message(scope,p,rid,m,"message.read")?
-        board.db.sqlite.posted_seq(scope,id)? ?? fail board.db.sqlite.Error.CursorExpired
+        plasma.db.sqlite.posted_seq(scope,id)? ?? fail plasma.db.sqlite.Error.CursorExpired
     })?
 }
 // Cheap enough to ask several times a second. It says only that something in
 // the workspace changed; what changed is read, and authorized, separately.
-pub fn position_now(ws:str) -> i64 needs {sql.Db} fails {board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> i64 {board.db.sqlite.head(scope)?.last_seq})?
+pub fn position_now(ws:str) -> i64 needs {sql.Db} fails {plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> i64 {plasma.db.sqlite.head(scope)?.last_seq})?
 }
-pub fn moved(ws:str,past:i64) -> bool needs {sql.Db} fails {board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> bool {board.db.sqlite.head(scope)?.last_seq>past})?
+pub fn moved(ws:str,past:i64) -> bool needs {sql.Db} fails {plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {plasma.db.sqlite.head(scope)?.last_seq>past})?
 }
 
 pub struct FeedFilter {
     pub channel:Option<str>=.None,pub re:Option<str>=.None,pub by:Option<str>=.None,pub mentions:Option<str>=.None,
-    pub labels:Vec<board.db.sqlite.LabelMatch>=[],pub from:Option<str>=.None,pub text:Option<str>=.None,pub all:bool=false,
+    pub labels:Vec<plasma.db.sqlite.LabelMatch>=[],pub from:Option<str>=.None,pub text:Option<str>=.None,pub all:bool=false,
 }
 pub struct FeedEvent {
     pub seq:i64,pub kind:str,pub at_ms:i64,pub actor:Option<ActorView>,pub message:MessageView,
@@ -75,26 +75,26 @@ pub enum FeedStart {Now,After(i64),Last(i64)}
 priv const FEED_SCAN:i64=256i64
 priv const FEED_EVENTS:u64=100u64
 
-priv fn mentions_name(scope:board.db.sqlite.Scope,value:str,me:board.auth.accounts.Principal,text:str) -> bool needs {sql.Db} fails {Error,sql.Error} {
-    let sought=if value=="me" {board.auth.accounts.acting(me)} else {value.clone()}
-    let tokens=try {board.interactions.mention_tokens(text)?} catch {_=>fail Error.Corrupt}
+priv fn mentions_name(scope:plasma.db.sqlite.Scope,value:str,me:plasma.auth.accounts.Principal,text:str) -> bool needs {sql.Db} fails {Error,sql.Error} {
+    let sought=if value=="me" {plasma.auth.accounts.acting(me)} else {value.clone()}
+    let tokens=try {plasma.interactions.mention_tokens(text)?} catch {_=>fail Error.Corrupt}
     for t in tokens {
         if t.exact {
-            let handle=if board.db.sqlite.auth_actor(scope,t.value)? is .Some(a) {a.handle.clone()} else {""}
-            if board.auth.accounts.names(sought,t.value,handle) {return true}
+            let handle=if plasma.db.sqlite.auth_actor(scope,t.value)? is .Some(a) {a.handle.clone()} else {""}
+            if plasma.auth.accounts.names(sought,t.value,handle) {return true}
         } else {
-            if board.auth.accounts.names(sought,t.value,t.value) {return true}
+            if plasma.auth.accounts.names(sought,t.value,t.value) {return true}
             // The name is an ID and the text has that actor's handle as typed.
-            let (id,below)=board.auth.accounts.under(sought)
-            if board.db.sqlite.auth_actor(scope,id)? is .Some(a) {
+            let (id,below)=plasma.auth.accounts.under(sought)
+            if plasma.db.sqlite.auth_actor(scope,id)? is .Some(a) {
                 let as_handle=if below {"${a.handle}/"} else {a.handle.clone()}
-                if board.auth.accounts.names(as_handle,t.value,t.value) {return true}
+                if plasma.auth.accounts.names(as_handle,t.value,t.value) {return true}
             }
         }
     }
     false
 }
-priv fn has_label(labels:Vec<LabelView>,want:board.db.sqlite.LabelMatch) -> bool {
+priv fn has_label(labels:Vec<LabelView>,want:plasma.db.sqlite.LabelMatch) -> bool {
     for l in labels {
         if l.key!=want.key {continue}
         if want.values.len()==0u64 {return true}
@@ -104,20 +104,20 @@ priv fn has_label(labels:Vec<LabelView>,want:board.db.sqlite.LabelMatch) -> bool
 }
 priv fn in_channel(want:Option<str>,path:str) -> bool {
     let .Some(sought)=want else {return true}
-    let (base,below)=board.auth.accounts.under(sought)
+    let (base,below)=plasma.auth.accounts.under(sought)
     path==base || (below && std.text.starts_with(path,"$base/"))
 }
 // Everything but labels, which are matched as they were.
-priv fn feed_match(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,f:FeedFilter,m:MessageView) -> bool needs {sql.Db} fails {Error,sql.Error} {
+priv fn feed_match(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,f:FeedFilter,m:MessageView) -> bool needs {sql.Db} fails {Error,sql.Error} {
     if !in_channel(f.channel,m.channel) {return false}
     if f.re is .Some(id) {if m.id!=id && m.root_id!=.Some(id.clone()) {return false}}
     if f.from is .Some(key) {if key!="board" {return false}}
-    if f.by is .Some(who) {if !board.auth.accounts.names(if who=="me" {board.auth.accounts.acting(p)} else {who.clone()},m.actor_id,m.author.profile.handle) {return false}}
+    if f.by is .Some(who) {if !plasma.auth.accounts.names(if who=="me" {plasma.auth.accounts.acting(p)} else {who.clone()},m.actor_id,m.author.profile.handle) {return false}}
     if f.text is .Some(t) {if !std.text.contains(std.text.lower(m.text),std.text.lower(t)) {return false}}
     if f.mentions is .Some(who) {if !mentions_name(scope,who,p,m.text)? {return false}}
     true
 }
-priv fn shown_labels(states:Vec<board.events.log.LabelState>) -> Vec<LabelView> {
+priv fn shown_labels(states:Vec<plasma.events.log.LabelState>) -> Vec<LabelView> {
     let out:Vec<LabelView>=[]
     for l in states {out.push(LabelView{key:l.key.clone(),value:l.value.clone()})}
     out
@@ -131,35 +131,35 @@ priv fn wire_kind(kind:str,removed:bool) -> Option<str> {
         _=>if std.text.starts_with(kind,"task.") {.Some(kind.clone())} else {.None},
     }
 }
-priv fn feed_event(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,ctx:board.auth.policy.AuthContext,f:FeedFilter,e:board.db.sqlite.StoredEvent) -> Option<FeedEvent> needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn feed_event(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ctx:plasma.auth.policy.AuthContext,f:FeedFilter,e:plasma.db.sqlite.StoredEvent) -> Option<FeedEvent> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if e.kind=="inbox.changed" || (e.kind=="task.renewed" && !f.all) {return .None}
-    let m=board.db.sqlite.message(scope,e.subject_id)? ?? return .None
+    let m=plasma.db.sqlite.message(scope,e.subject_id)? ?? return .None
     // Cheapest first: most events in a busy workspace are for other channels.
-    let ch=board.db.sqlite.channel(scope,m.channel_id)? ?? fail Error.Corrupt
+    let ch=plasma.db.sqlite.channel(scope,m.channel_id)? ?? fail Error.Corrupt
     if !in_channel(f.channel,ch.path) {return .None}
     let t=message_target(scope,ctx,m)?
     for op in ["events.replay","message.read"] {
-        let seen:Option<bool>=try {board.workspaces.consume(ctx,op,if op=="events.replay" {board.workspaces.workspace_target(scope)?} else {t})?;.Some(true)} catch {
-            board.auth.policy.AuthError.NotFound=>.None,
-            board.auth.policy.AuthError.Forbidden=>.None,
+        let seen:Option<bool>=try {plasma.workspaces.consume(ctx,op,if op=="events.replay" {plasma.workspaces.workspace_target(scope)?} else {t})?;.Some(true)} catch {
+            plasma.auth.policy.AuthError.NotFound=>.None,
+            plasma.auth.policy.AuthError.Forbidden=>.None,
             _=>?,
         }
         if seen.is_none() {return .None}
     }
     let shown=view(scope,p,rid,m,reaction_budget())?
     if !feed_match(scope,p,f,shown)? {return .None}
-    let old:Option<board.events.log.EventState>=if board.db.sqlite.event_state(scope,e.seq)? is .Some(row) {.Some(try {std.json.decode<board.events.log.EventState>(row.state_json)?} catch {_=>fail Error.Corrupt})} else {.None}
+    let old:Option<plasma.events.log.EventState>=if plasma.db.sqlite.event_state(scope,e.seq)? is .Some(row) {.Some(try {std.json.decode<plasma.events.log.EventState>(row.state_json)?} catch {_=>fail Error.Corrupt})} else {.None}
     // Events from before states were kept show their message as it is now.
-    let now_labels=shown_labels(board.events.log.label_states(scope,m)?)
+    let now_labels=shown_labels(plasma.events.log.label_states(scope,m)?)
     let (labels,before)=if old is .Some(s) {(shown_labels(s.labels),shown_labels(s.before))} else {(now_labels.clone(),now_labels.clone())}
     if f.labels.len()>0u64 {
-        let root=if m.root_id is .Some(id) {shown_labels(board.events.log.label_states(scope,find_message(scope,id)?)?)} else {[]}
+        let root=if m.root_id is .Some(id) {shown_labels(plasma.events.log.label_states(scope,find_message(scope,id)?)?)} else {[]}
         for want in f.labels {if !has_label(labels,want) && !has_label(before,want) && !has_label(root,want) {return .None}}
     }
     let set:Vec<LabelView>=[];let unset:Vec<str>=[]
     if e.kind=="message.label.changed" {
-        for l in labels {if !has_label(before,board.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {set.push(l.clone())}}
-        for l in before {if !has_label(labels,board.db.sqlite.LabelMatch{key:l.key.clone(),values:[]}) {unset.push(l.key.clone())}}
+        for l in labels {if !has_label(before,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {set.push(l.clone())}}
+        for l in before {if !has_label(labels,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[]}) {unset.push(l.key.clone())}}
     }
     let removed=false;let emoji:Option<str>=.None
     if old is .Some(s) {
@@ -169,29 +169,29 @@ priv fn feed_event(scope:board.db.sqlite.Scope,p:board.auth.accounts.Principal,r
             shown.edited_ms=s.edited_ms
             shown.labels=[]
             for l in labels {if l.key!="board.task" {shown.labels.push(l.clone())}}
-            shown.task=if s.task is .Some(ts) {try {board.tasks.as_it_was(scope,p,rid,m,ts)?} catch {_=>fail Error.Corrupt}} else {.None}
+            shown.task=if s.task is .Some(ts) {try {plasma.tasks.as_it_was(scope,p,rid,m,ts)?} catch {_=>fail Error.Corrupt}} else {.None}
         }
     }
     let kind=wire_kind(e.kind,removed) ?? return .None
-    let actor:Option<ActorView>=if board.db.sqlite.auth_actor(scope,e.actor_id)? is .Some(a) {.Some(actor_view(a))} else {.None}
+    let actor:Option<ActorView>=if plasma.db.sqlite.auth_actor(scope,e.actor_id)? is .Some(a) {.Some(actor_view(a))} else {.None}
     .Some(FeedEvent{seq:e.seq,kind,at_ms:e.occurred_ms,actor,message:shown,set,unset,emoji})
 }
 // Up to 100 events, and where to read on from. A read that stopped short of
 // the end says so by a position below it; nothing is skipped without a scan.
-pub fn feed(p:board.auth.accounts.Principal,rid:str,ws:str,f:FeedFilter,start:FeedStart) -> FeedPage needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> FeedPage {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        let ctx=board.workspaces.browser_context(scope,p,rid)?
-        let head=board.db.sqlite.head(scope)?
+pub fn feed(p:plasma.auth.accounts.Principal,rid:str,ws:str,f:FeedFilter,start:FeedStart) -> FeedPage needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> FeedPage {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let head=plasma.db.sqlite.head(scope)?
         let out:Vec<FeedEvent>=[]
         match start {
             .Now=>FeedPage{events:out,position:head.last_seq},
             .After(at)=>{
-                if at<head.retention_floor || at>head.last_seq {fail board.db.sqlite.Error.CursorExpired}
+                if at<head.retention_floor || at>head.last_seq {fail plasma.db.sqlite.Error.CursorExpired}
                 let position=at
                 for _ in 0u64..16u64 {
                     if position>=head.last_seq || out.len()>=FEED_EVENTS {break}
-                    for e in board.db.sqlite.scan_events(scope,position,FEED_SCAN)?.events {
+                    for e in plasma.db.sqlite.scan_events(scope,position,FEED_SCAN)?.events {
                         position=e.seq
                         if feed_event(scope,p,rid,ctx,f,e)? is .Some(shown) {out.push(shown.clone())}
                         if out.len()>=FEED_EVENTS {break}
@@ -205,7 +205,7 @@ pub fn feed(p:board.auth.accounts.Principal,rid:str,ws:str,f:FeedFilter,start:Fe
                 for _ in 0u64..16u64 {
                     if end<=head.retention_floor || newest.len()>=n.to_u64() {break}
                     let from=if end-FEED_SCAN>head.retention_floor {end-FEED_SCAN} else {head.retention_floor}
-                    let rows=board.db.sqlite.scan_events(scope,from,end-from)?.events
+                    let rows=plasma.db.sqlite.scan_events(scope,from,end-from)?.events
                     let i=rows.len()
                     while i>0u64 && newest.len()<n.to_u64() {
                         i-=1u64

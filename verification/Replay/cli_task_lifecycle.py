@@ -77,11 +77,11 @@ def wire(o,s,channel,proof=None,claim=False):
  if claim:require(same(o['symbolicClaimToken'],t['claimToken']),'protected proof symbolic token digest not SQL claim')
 
 CLI_SOURCE_PINS={
- 'src/cli/common.blood':'d65e47429f2237477ff8c4d4a6200edbfcc26a37922a03ff8459c47f8703d420',
- 'src/cli/commands.blood':'774ecc43aff193072fbac674aeafd9272ca99c314d9436e3fe02da78150d28d4',
- 'src/cli/workflows.blood':'2956b13c44ebbade055e0470165880b7434c01ed4544bdeabfe8f67569671af2',
+ 'src/cli/common.blood':'24b8d9efc4571f40100a05e6c2e724a3c467aa867ecf6a150700d185c3b4e717',
+ 'src/cli/commands.blood':'6eec8e4aca183047ebeb37ce4888f36df8391b9a9687c5be2cb8fc668474fea3',
+ 'src/cli/workflows.blood':'6f3ed2167b66bf73c758247fb6e7ca61d6a80b2cd25271bf700d02005f877722',
  'src/cli/native.c':'9a52b62f5353ddccf9ac177a370e029e5eb8654ceb3d0702ae982bf86729651f',
- 'src/mcp/tools/tools.blood':'a468155b36f707ac03213be342784780aa368e7cb8740bad7b1a1f9bb2f6b630',
+ 'src/mcp/tools/tools.blood':'f9a440e6b5e1a1920c05218d271f2fbb8a196e4db0715eeea16a1a0a5d75f412',
 }
 def check_cli_source_pins(root):
  require(all(sha(root/path)==pin for path,pin in CLI_SOURCE_PINS.items()),

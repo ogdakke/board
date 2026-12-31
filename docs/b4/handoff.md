@@ -52,7 +52,7 @@ principal, permit, state, task owner or epoch override.
   B2 delete permit and revision check, before D1 tombstone, and
   `after_root_edit(scope,id,actor,user_id)` after authorized edit/search/
   mention changes but before E1 finish; both inside same Scope, add
-  `board.tasks.Error` to B2 effect row. No raw proof persisted/returned.
+  `plasma.tasks.Error` to B2 effect row. No raw proof persisted/returned.
   Delete cancels and fences open task before tombstone; non-owner task root
   edit sets blocked/edited and fences current claim.
 

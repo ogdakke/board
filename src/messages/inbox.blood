@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // One actor's own inbox and follows, for a person in the browser and for a
 // delegated agent alike. Nobody reads or changes another actor's. Each call
@@ -9,7 +9,7 @@ pub struct Notification {
     pub unread_count:i64,pub unread_task:Option<str>,pub snoozed_until_ms:Option<i64>,pub at_ms:i64,pub version:i64,
 }
 pub struct InboxPage {pub items:Vec<Notification>,pub next:Option<str>}
-pub struct InboxQuery {pub state:str,pub label:Option<board.db.sqlite.LabelMatch>}
+pub struct InboxQuery {pub state:str,pub label:Option<plasma.db.sqlite.LabelMatch>}
 // A thread is any message in it. A channel ending in / is its whole subtree.
 pub enum FollowTarget {Channel(str),Thread(str)}
 @derive(std.Json)
@@ -20,69 +20,69 @@ pub struct InboxView {pub items:Vec<InboxEntry>,pub unread:i64,pub next:Option<T
 // Two years. A longer snooze is a mistake, or a removal.
 priv const MAX_SNOOZE_MS:i64=63072000000i64
 
-priv struct Reader {ctx:board.auth.policy.AuthContext,actor:str,viewer:board.db.sqlite.Viewer}
-priv fn reader(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv struct Reader {ctx:plasma.auth.policy.AuthContext,actor:str,viewer:plasma.db.sqlite.Viewer}
+priv fn reader(s:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     match who {
-        .Browser(p)=>Reader{ctx:board.workspaces.browser_context(s,p,rid)?,actor:board.auth.accounts.acting(p),viewer:.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:board.workspaces.reach(p)}},
+        .Browser(p)=>Reader{ctx:plasma.workspaces.browser_context(s,p,rid)?,actor:plasma.auth.accounts.acting(p),viewer:.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:plasma.workspaces.reach(p)}},
         .Delegated(v)=>{
-            let ctx=board.auth.agents.revalidate(s,v,rid)?
+            let ctx=plasma.auth.agents.revalidate(s,v,rid)?
             let .Some(g)=ctx.grant else {fail Error.Corrupt}
-            let viewer=board.db.sqlite.Viewer.Grant(g.id.clone())
+            let viewer=plasma.db.sqlite.Viewer.Grant(g.id.clone())
             let actor=g.actor_id.clone()
             Reader{ctx,actor,viewer}
         },
     }
 }
-priv fn reader_locks(who:board.events.delivery.Access) -> board.db.sqlite.AuthLocks {
-    match who {.Browser(p)=>board.auth.accounts.auth_locks(p),.Delegated(v)=>board.auth.agents.auth_locks(v)}
+priv fn reader_locks(who:plasma.events.delivery.Access) -> plasma.db.sqlite.AuthLocks {
+    match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
 }
-priv fn own_target(s:board.db.sqlite.Scope,r:Reader,m:board.db.sqlite.Message) -> board.auth.policy.Target needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,sql.Error} {
+priv fn own_target(s:plasma.db.sqlite.Scope,r:Reader,m:plasma.db.sqlite.Message) -> plasma.auth.policy.Target needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,sql.Error} {
     let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
-    if p.kind==board.auth.policy.PrincipalKind.Human {message_target(s,r.ctx,m)?} else {delegated_target(s,r.ctx,m)?}
+    if p.kind==plasma.auth.policy.PrincipalKind.Human {message_target(s,r.ctx,m)?} else {delegated_target(s,r.ctx,m)?}
 }
 // Reading the inbox at all, before any item is looked up.
-priv fn own_inbox(s:board.db.sqlite.Scope,r:Reader,op:str) needs {sql.Db} fails {board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
-    let t=board.workspaces.workspace_target(s)?
+priv fn own_inbox(s:plasma.db.sqlite.Scope,r:Reader,op:str) needs {sql.Db} fails {plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    let t=plasma.workspaces.workspace_target(s)?
     t.owner_actor_id=.Some(r.actor.clone())
-    let _=board.workspaces.consume(r.ctx,op,t)?
+    let _=plasma.workspaces.consume(r.ctx,op,t)?
 }
-priv fn visible_message(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn visible_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.Message needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     let m=find_message(s,id)?
-    let _=board.workspaces.consume(r.ctx,"message.read",own_target(s,r,m)?)?
+    let _=plasma.workspaces.consume(r.ctx,"message.read",own_target(s,r,m)?)?
     m
 }
 // Inbox tools expose notification metadata, not message content. Require the
 // inbox read scope on the actual channel/message and retain the independent
 // recipient check in notification. Other message consumers still use message.read.
-priv fn inbox_message(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.Message needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn inbox_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.Message needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     let m=find_message(s,id)?
-    let _=board.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+    let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
     m
 }
-priv fn notification(s:board.db.sqlite.Scope,r:Reader,row:board.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
-    if board.db.sqlite.inbox_removed(row) {fail Error.NotInInbox}
+priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    if plasma.db.sqlite.inbox_removed(row) {fail Error.NotInInbox}
     let m=inbox_message(s,r,row.root_id)?
     if m.deleted {fail Error.NotInInbox}
     if row.reply_id is .Some(id) {if find_message(s,id)?.deleted {fail Error.NotInInbox}}
     let t=own_target(s,r,m)?
     t.owner_actor_id=.Some(row.actor_id.clone())
     t.object_id=.Some(row.item_id.clone())
-    let _=board.workspaces.consume(r.ctx,op,t)?
+    let _=plasma.workspaces.consume(r.ctx,op,t)?
     let stored=try {std.json.decode<Vec<str>>(row.reasons_json)?} catch {_=>fail Error.Corrupt}
-    let reasons=try {board.interactions.inbox_reasons(stored,[])?} catch {_=>fail Error.Corrupt}
+    let reasons=try {plasma.interactions.inbox_reasons(stored,[])?} catch {_=>fail Error.Corrupt}
     // A snooze that has run out is over, and brought its item back then.
     let snoozed=row.snoozed_until_ms
     let at=row.at_ms
-    if snoozed is .Some(ms) {if ms<=board.db.sqlite.clock_ms(s) {snoozed=.None;if ms>at {at=ms}}}
+    if snoozed is .Some(ms) {if ms<=plasma.db.sqlite.clock_ms(s) {snoozed=.None;if ms>at {at=ms}}}
     Notification{id:row.item_id.clone(),root:row.root_id.clone(),reply:row.reply_id.clone(),reasons,unread_from:row.unread_from.clone(),unread_count:row.unread_count,unread_task:row.unread_task.clone(),snoozed_until_ms:snoozed,at_ms:at,version:row.version}
 }
 // An ID names the message added by itself, else the item for its thread.
-priv fn named_item(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.InboxItem needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn named_item(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.InboxItem needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     if !valid_id(id) {fail Error.InvalidRequest}
-    let direct=board.db.sqlite.inbox_item(s,r.actor,id)?
-    let found=if direct is .Some(x) && !board.db.sqlite.inbox_removed(x) {direct} else {
+    let direct=plasma.db.sqlite.inbox_item(s,r.actor,id)?
+    let found=if direct is .Some(x) && !plasma.db.sqlite.inbox_removed(x) {direct} else {
         let m=inbox_message(s,r,id)?
-        board.db.sqlite.inbox_item(s,r.actor,m.root_id??m.message_id)?
+        plasma.db.sqlite.inbox_item(s,r.actor,m.root_id??m.message_id)?
     }
     let row=found ?? fail Error.NotInInbox
     let _=notification(s,r,row,"inbox.read_self")?
@@ -90,17 +90,17 @@ priv fn named_item(s:board.db.sqlite.Scope,r:Reader,id:str) -> board.db.sqlite.I
     row
 }
 // Every change raises the item's version and appends its event with it.
-priv fn change_item(s:board.db.sqlite.Scope,r:Reader,next:board.db.sqlite.InboxItem,change:str) -> board.db.sqlite.InboxItem needs {sql.Db,board.auth.trust.Native} fails {Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    if !board.db.sqlite.update_inbox(s,next)? {fail Error.RevisionConflict}
+priv fn change_item(s:plasma.db.sqlite.Scope,r:Reader,next:plasma.db.sqlite.InboxItem,change:str) -> plasma.db.sqlite.InboxItem needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    if !plasma.db.sqlite.update_inbox(s,next)? {fail Error.RevisionConflict}
     let done=next.clone()
     done.version+=1i64
-    let _=board.events.log.append_inbox_change(s,r.actor,done.item_id,done.version,change,r.actor,board.auth.trust.new_token()?)?
+    let _=plasma.events.log.append_inbox_change(s,r.actor,done.item_id,done.version,change,r.actor,plasma.auth.trust.new_token()?)?
     done
 }
-priv fn own_workspace(who:board.events.delivery.Access,ws:str) fails {Error} {
-    if who is .Delegated(v) {if board.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
+priv fn own_workspace(who:plasma.events.delivery.Access,ws:str) fails {Error} {
+    if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
 }
-priv fn own_writer(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn own_writer(s:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let r=reader(s,who,rid)?
     own_inbox(s,r,"inbox.read_self")?
     own_inbox(s,r,"inbox.update_self")?
@@ -110,14 +110,14 @@ priv fn own_writer(s:board.db.sqlite.Scope,who:board.events.delivery.Access,rid:
 priv fn known_state(state:str) fails {Error} {
     if state!="all" && state!="unread" && state!="read" && state!="snoozed" {fail Error.InvalidRequest}
 }
-pub fn inbox_delegated(v:board.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 {fail Error.InvalidRequest}
     known_state(q.state)?
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> InboxPage {
+    plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> InboxPage {
         let r=reader(s,.Delegated(v.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=board.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
+        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let items:Vec<Notification>=[]
         let next:Option<str>=.None
         for row in rows {
@@ -130,15 +130,15 @@ pub fn inbox_delegated(v:board.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,b
 }
 // The browser page also carries what it draws: the thread's first and last
 // message, or the one message that was added by itself.
-pub fn inbox_browser(p:board.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     known_state(q.state)?
     if before is .Some(k) {if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}}
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> InboxView {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxView {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=board.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
+        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
         let items:Vec<InboxEntry>=[]
         let next:Option<ThreadCursor>=.None
         let more=false
@@ -148,7 +148,7 @@ pub fn inbox_browser(p:board.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery
             let item=notification(s,r,row,"inbox.read_self")?
             let first=visible_message(s,r,row.root_id)?
             let last=if row.reply_id is .Some(id) {visible_message(s,r,id)?} else {
-                let latest=board.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
+                let latest=plasma.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
                 if latest.len()!=1u64 {fail Error.Corrupt}
                 latest[0].clone()
             }
@@ -160,13 +160,13 @@ pub fn inbox_browser(p:board.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery
             next=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
         }
         if !more && items.len()<500u64 {next=.None}
-        InboxView{items,unread:board.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next,at:InboxPosition{seq:board.db.sqlite.head(s)?.last_seq,ms:board.db.sqlite.clock_ms(s)}}
+        InboxView{items,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
     })?
 }
-pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,version:i64)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    board.db.sqlite.write_authorized_mentions(board.auth.agents.verified_workspace(v),board.auth.agents.auth_locks(v),true,|s:board.db.sqlite.Scope| -> Notification {
+pub fn acknowledge_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,version:i64)->Notification needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|s:plasma.db.sqlite.Scope| -> Notification {
         let r=own_writer(s,.Delegated(v.clone()),rid)?
-        let .Some(row)=board.db.sqlite.inbox_item(s,r.actor,id)? else {fail Error.MessageNotFound}
+        let .Some(row)=plasma.db.sqlite.inbox_item(s,r.actor,id)? else {fail Error.MessageNotFound}
         let current=notification(s,r,row,"inbox.read_self")?
         let _=notification(s,r,row,"inbox.update_self")?
         if current.version!=version {fail Error.RevisionConflict}
@@ -180,9 +180,9 @@ pub fn acknowledge_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,v
 // Read up to a message, or unread from it on. A thread's root is all of it.
 // An explicit mark-unread keeps the named message if nothing else is unread.
 // Passive news never counts the reader's own posts.
-pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:bool)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn inbox_mark(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,unread:bool)->Notification needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> Notification {
+    plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> Notification {
         let r=own_writer(s,who,rid)?
         let row=named_item(s,r,id)?
         let next=row.clone()
@@ -193,7 +193,7 @@ pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:
             next.unread_count=if unread {1i64} else {0i64}
             next.unread_from=if next.unread_count>0i64 {.Some(id.clone())} else {.None}
         } else if unread {
-            let from=board.db.sqlite.thread_unread(s,m.thread_id,r.actor,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},true)?
+            let from=plasma.db.sqlite.thread_unread(s,m.thread_id,r.actor,plasma.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},true)?
             if from is .Some(x) {next.unread_count=x.total;next.unread_from=.Some(x.message_id.clone())}
             else {next.unread_count=1i64;next.unread_from=.Some(m.message_id.clone())}
         } else if whole {
@@ -203,7 +203,7 @@ pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:
                 let start=find_message(s,first)?
                 // Reading only moves forward: a message before the first new one changes nothing.
                 if m.created_ms>start.created_ms || (m.created_ms==start.created_ms && !(m.message_id<start.message_id)) {
-                    let rest=board.db.sqlite.thread_unread(s,m.thread_id,r.actor,board.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},false)?
+                    let rest=plasma.db.sqlite.thread_unread(s,m.thread_id,r.actor,plasma.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},false)?
                     if rest is .Some(x) {
                         if x.total<row.unread_count {next.unread_count=x.total}
                         next.unread_from=.Some(x.message_id.clone())
@@ -218,12 +218,12 @@ pub fn inbox_mark(who:board.events.delivery.Access,rid:str,ws:str,id:str,unread:
     })?
 }
 // None ends a snooze. The item returns at its time or when anything arrives.
-pub fn inbox_snooze(who:board.events.delivery.Access,rid:str,ws:str,id:str,until:Option<i64>)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn inbox_snooze(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,until:Option<i64>)->Notification needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> Notification {
+    plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> Notification {
         let r=own_writer(s,who,rid)?
         let row=named_item(s,r,id)?
-        let now=board.db.sqlite.clock_ms(s)
+        let now=plasma.db.sqlite.clock_ms(s)
         if until is .Some(ms) {if ms<=now || ms>now+MAX_SNOOZE_MS {fail Error.InvalidRequest}}
         if row.snoozed_until_ms==until {return notification(s,r,row,"inbox.read_self")?}
         let next=row.clone()
@@ -241,46 +241,46 @@ pub fn inbox_snooze(who:board.events.delivery.Access,rid:str,ws:str,id:str,until
 // A thread by its first message, or one reply by itself. Adding is not
 // following. An explicit add starts the item at its newest message, even
 // the reader's own. An existing item preserves unread state and gains a reason.
-pub fn inbox_add(who:board.events.delivery.Access,rid:str,ws:str,id:str)->Notification needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn inbox_add(who:plasma.events.delivery.Access,rid:str,ws:str,id:str)->Notification needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> Notification {
+    plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> Notification {
         let r=own_writer(s,who,rid)?
         let m=inbox_message(s,r,id)?
         if m.deleted {fail Error.MessageDeleted}
         let root=root_of(s,m)?
         if root.deleted {fail Error.MessageDeleted}
-        let old=board.db.sqlite.inbox_item(s,r.actor,id)?
-        if old is .Some(x) {if !board.db.sqlite.inbox_removed(x) {
+        let old=plasma.db.sqlite.inbox_item(s,r.actor,id)?
+        if old is .Some(x) {if !plasma.db.sqlite.inbox_removed(x) {
             let current=notification(s,r,x,"inbox.read_self")?
             for reason in current.reasons {if reason=="added" {return current}}
-            let reasons=try {board.interactions.inbox_reasons(current.reasons,["added"])?} catch {_=>fail Error.Corrupt}
+            let reasons=try {plasma.interactions.inbox_reasons(current.reasons,["added"])?} catch {_=>fail Error.Corrupt}
             let next=x.clone()
             next.reasons_json=std.json.encode(reasons)
             return notification(s,r,change_item(s,r,next,"added")?,"inbox.read_self")?
         }}
         let newest=if m.root_id is .Some(_) {m.clone()} else {
-            let latest=board.db.sqlite.latest_thread_messages(s,id,1i64)?
+            let latest=plasma.db.sqlite.latest_thread_messages(s,id,1i64)?
             if latest.len()!=1u64 {fail Error.Corrupt}
             latest[0].clone()
         }
-        let item=board.db.sqlite.InboxItem{
+        let item=plasma.db.sqlite.InboxItem{
             actor_id:r.actor.clone(),item_id:id.clone(),root_id:root.message_id.clone(),reply_id:if m.root_id is .Some(_) {.Some(id.clone())} else {.None},
             reasons_json:"[\"added\"]",unread_from:.Some(newest.message_id.clone()),unread_count:1i64,unread_task:.None,
-            snoozed_until_ms:.None,at_ms:board.db.sqlite.clock_ms(s),version:1i64,
+            snoozed_until_ms:.None,at_ms:plasma.db.sqlite.clock_ms(s),version:1i64,
         }
         if old is .Some(x) {
             item.version=x.version
             return notification(s,r,change_item(s,r,item,"added")?,"inbox.read_self")?
         }
-        board.db.sqlite.insert_inbox(s,item)?
-        let _=board.events.log.append_inbox_change(s,r.actor,id,1i64,"added",r.actor,board.auth.trust.new_token()?)?
+        plasma.db.sqlite.insert_inbox(s,item)?
+        let _=plasma.events.log.append_inbox_change(s,r.actor,id,1i64,"added",r.actor,plasma.auth.trust.new_token()?)?
         notification(s,r,item,"inbox.read_self")?
     })?
 }
 // False when it was not there. Removing is not unfollowing.
-pub fn inbox_remove(who:board.events.delivery.Access,rid:str,ws:str,id:str)->bool needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn inbox_remove(who:plasma.events.delivery.Access,rid:str,ws:str,id:str)->bool needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> bool {
+    plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> bool {
         let r=own_writer(s,who,rid)?
         let row=try {named_item(s,r,id)?} catch {Error.NotInInbox=>return false,_=>?}
         let next=row.clone()
@@ -293,22 +293,22 @@ pub fn inbox_remove(who:board.events.delivery.Access,rid:str,ws:str,id:str)->boo
 
 priv struct Followed {kind:str,key:str,channel:str,thread:Option<str>}
 // Naming a channel or thread takes read access there now.
-priv fn follow_key(s:board.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Followed needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Followed needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     match what {
         .Thread(id)=>{
             let m=find_message(s,id)?
-            let _=board.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+            let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
             let root=root_of(s,m)?
             if root.deleted {fail Error.MessageDeleted}
             Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
         },
         .Channel(given)=>{
             let path=std.text.strip_suffix(given,"/") ?? given
-            if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
-            let ch=board.db.sqlite.channel_path(s,path)? ?? fail board.workspaces.Error.ChannelNotFound
+            if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
+            let ch=plasma.db.sqlite.channel_path(s,path)? ?? fail plasma.workspaces.Error.ChannelNotFound
             let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
-            let t=if p.kind==board.auth.policy.PrincipalKind.Human {board.workspaces.channel_target(s,r.ctx,ch)?} else {board.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
-            let _=board.workspaces.consume(r.ctx,"inbox.follow_read",t)?
+            let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,r.ctx,ch)?} else {plasma.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
+            let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?
             Followed{kind:if path==given {"channel"} else {"subtree"},key:ch.channel_id.clone(),channel:given.clone(),thread:.None}
         },
     }
@@ -316,36 +316,36 @@ priv fn follow_key(s:board.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follow
 // What is written while the follower cannot read a channel never reaches them.
 // Unfollowing a thread leaves it, so a followed channel brings none of it until
 // they post or are mentioned. The answer says whether anything changed.
-pub fn set_following(who:board.events.delivery.Access,rid:str,ws:str,what:FollowTarget,on:bool)->bool needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn set_following(who:plasma.events.delivery.Access,rid:str,ws:str,what:FollowTarget,on:bool)->bool needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:board.db.sqlite.Scope| -> bool {
+    plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> bool {
         let r=own_writer(s,who,rid)?
         let f=follow_key(s,r,what)?
-        if on || f.kind=="thread" {board.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on,"asked")?} else {board.db.sqlite.remove_follow(s,r.actor,f.kind,f.key)?}
+        if on || f.kind=="thread" {plasma.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on,"asked")?} else {plasma.db.sqlite.remove_follow(s,r.actor,f.kind,f.key)?}
     })?
 }
 // The reader's own follow of exactly this channel or thread, if there is one.
-pub fn following(who:board.events.delivery.Access,rid:str,ws:str,what:FollowTarget)->FollowPage needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn following(who:plasma.events.delivery.Access,rid:str,ws:str,what:FollowTarget)->FollowPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     own_workspace(who,ws)?
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> FollowPage {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> FollowPage {
         let r=reader(s,who,rid)?
         own_inbox(s,r,"inbox.read_self")?
         let f=follow_key(s,r,what)?
         let follows:Vec<FollowView>=[]
-        if board.db.sqlite.follow(s,r.actor,f.kind,f.key)? is .Some(row) {
+        if plasma.db.sqlite.follow(s,r.actor,f.kind,f.key)? is .Some(row) {
             if !row.excluded {follows.push(FollowView{kind:f.kind.clone(),channel:f.channel.clone(),thread:f.thread.clone(),followed_ms:row.followed_ms,by:row.how.clone()})}
         }
         FollowPage{follows,next:.None}
     })?
 }
-pub fn list_following(who:board.events.delivery.Access,rid:str,ws:str,before:Option<ThreadCursor>,limit:i64)->FollowPage needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_following(who:plasma.events.delivery.Access,rid:str,ws:str,before:Option<ThreadCursor>,limit:i64)->FollowPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>100 {fail Error.InvalidRequest}
     own_workspace(who,ws)?
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> FollowPage {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> FollowPage {
         let r=reader(s,who,rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=board.db.sqlite.follow_page(s,r.viewer,r.actor,board.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
+        let rows=plasma.db.sqlite.follow_page(s,r.viewer,r.actor,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let follows:Vec<FollowView>=[]
         let next:Option<ThreadCursor>=.None
         for row in rows {

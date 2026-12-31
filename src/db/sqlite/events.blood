@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // E1 supplies validated producer, payload and actor/policy reference. This
 // storage primitive does not register unimplemented event kinds.

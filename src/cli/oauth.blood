@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 priv struct Session {
     version:i64, origin:str, token:str, refresh:str, family:str,
@@ -19,7 +19,7 @@ priv fn load_session(a:Arguments)->Session needs {Native} fails {Failure} {
     let raw=std.text.from_utf8_slice(bytes.view_of())??fail config()
     let session=if raw.starts_with("{") {
         let v=(try std.json.Value.parse(raw)).ok()??fail config()
-        if !board.mcp.protocol.unique_keys(v) || get(v,"version").as_i64()!=.Some(2i64) || !get(v,"scope").is_str() {fail config()}
+        if !plasma.mcp.protocol.unique_keys(v) || get(v,"version").as_i64()!=.Some(2i64) || !get(v,"scope").is_str() {fail config()}
         Session{version:2i64,origin:member(v,"server"),token:member(v,"token"),refresh:member(v,"refresh"),
             family:member(v,"family"),expires:get(v,"expires").as_i64()??fail config(),client:member(v,"client"),
             scope:member(v,"scope"),pending:get(v,"refreshPending").as_bool()??false}
@@ -115,7 +115,7 @@ priv fn update_session(a:Arguments,operation:str)->Session needs {Native} fails 
     store(path,session_json(next),false)?
     next
 }
-priv fn challenge(verifier:str)->str needs {board.auth.trust.Native} fails {Failure} {
+priv fn challenge(verifier:str)->str needs {plasma.auth.trust.Native} fails {Failure} {
     let hex=digest(verifier)?
     let bytes=std.bytes.Bytes.with_capacity(32u64)
     for i in 0u64..32u64 {
@@ -199,7 +199,7 @@ priv fn consent(listener:std.os.Fd,host:str,path:str,issuer:str,state:str)->str 
         }
     }
 }
-priv fn login(a:Arguments)->std.json.Value needs {Native,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native} fails {Failure} {
+priv fn login(a:Arguments)->std.json.Value needs {Native,std.sys.Stdio,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native} fails {Failure} {
     options(a,["client-id","redirect-uri","scope"])?
     if value(a,"server")=="" || opt(a,"workspace").is_some() ||
         opt(a,"client-id").is_some()!=opt(a,"redirect-uri").is_some() {fail usage()}

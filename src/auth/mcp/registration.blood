@@ -1,4 +1,4 @@
-namespace board.auth.mcp
+namespace plasma.auth.mcp
 
 // Public clients only. Registration issues an opaque, issuer-bound metadata
 // document. A public POST cannot fill the database with actors. The first
@@ -20,7 +20,7 @@ priv fn dcr_list(v:std.json.Value,k:str,absent:Vec<str>)->Vec<str> fails {Error}
     let .Some(x)=(try v.get(k)).ok() else {return absent.clone()}
     try {std.json.decode<Vec<str>>(x.encode())?} catch {_=>fail Error.InvalidInput}
 }
-pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {board.auth.trust.Native} fails {Error} {
+pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {plasma.auth.trust.Native} fails {Error} {
     let v=try {std.json.decode_value_bytes(bytes,8u64)?} catch {_=>fail Error.InvalidInput}
     let .Object{keys,..}=v else {fail Error.InvalidInput}
     let seen:Vec<str>=[]
@@ -49,12 +49,12 @@ pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {boa
         if requested.len()==0u64 {fail Error.InvalidInput}
         scopes=requested
     }
-    let actor=try {board.auth.trust.new_token()?} catch {_=>fail Error.AuthUnavailable}
+    let actor=try {plasma.auth.trust.new_token()?} catch {_=>fail Error.AuthUnavailable}
     validate_registration(actor,name,redirects,scopes)?
     let ticket=Ticket{purpose:"plasma-public-client-v1",issuer:origin.clone(),actor,name:name.clone(),redirects:redirects.clone(),scopes:scopes.clone()}
     let raw=std.json.encode(ticket)
     if raw.len()>1400u64 {fail Error.InvalidInput}
-    let sealed=try {board.auth.trust.seal_cursor(key,raw)?} catch {_=>fail Error.AuthUnavailable}
+    let sealed=try {plasma.auth.trust.seal_cursor(key,raw)?} catch {_=>fail Error.AuthUnavailable}
     let b=std.json.object()
     b.push("client_id",.Str{value:"dcr1-$sealed"})
     b.push("client_name",.Str{value:name})
@@ -69,26 +69,26 @@ pub fn register_public(origin:str,key:str,bytes:[u8])->std.json.Value needs {boa
     b.push("scope",.Str{value:scope})
     b.finish()
 }
-pub fn registration(origin:str,key:str,id:str)->Registration needs {board.auth.trust.Native} fails {Error} {
+pub fn registration(origin:str,key:str,id:str)->Registration needs {plasma.auth.trust.Native} fails {Error} {
     if !id.starts_with("dcr1-") || id.len()<=128u64 {fail Error.InvalidInput}
     let bytes:[u8]=id
     if bytes.len>2048u64 {fail Error.InvalidInput}
     let wire=std.text.from_utf8_slice(bytes[5u64..bytes.len])??fail Error.InvalidInput
     let ticket=try {
-        let raw=board.auth.trust.open_cursor(key,wire)?
+        let raw=plasma.auth.trust.open_cursor(key,wire)?
         std.json.decode_bytes<Ticket>(raw.view_of())?
     } catch {_=>fail Error.InvalidInput}
     if ticket.purpose!="plasma-public-client-v1"||ticket.issuer!=origin||!subset(ticket.scopes,public_scopes()) {fail Error.InvalidInput}
     validate_registration(ticket.actor,ticket.name,ticket.redirects,ticket.scopes)?
     Registration{id:id.clone(),ticket}
 }
-priv fn stage_registration(g:board.db.sqlite.GlobalScope,pending:Option<Registration>) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn stage_registration(g:plasma.db.sqlite.GlobalScope,pending:Option<Registration>) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(r)=pending else {return}
     let t=r.ticket
-    if board.db.sqlite.oauth_client(g,r.id)? is .Some(c) {
+    if plasma.db.sqlite.oauth_client(g,r.id)? is .Some(c) {
         if !c.active||c.actor_id!=t.actor {fail Error.InvalidInput}
         return
     }
-    board.db.sqlite.global_insert_actor(g,board.db.sqlite.Actor{actor_id:t.actor.clone(),kind:"agent",user_id:.None,handle:"mcp-${t.actor}",display_name:t.name.clone(),avatar:.None,active:true})?
-    board.db.sqlite.oauth_register_client(g,board.db.sqlite.OAuthClient{client_id:r.id.clone(),actor_id:t.actor.clone(),display_name:t.name.clone(),redirect_uris_json:std.json.encode(t.redirects),scopes_json:std.json.encode(t.scopes),active:true})?
+    plasma.db.sqlite.global_insert_actor(g,plasma.db.sqlite.Actor{actor_id:t.actor.clone(),kind:"agent",user_id:.None,handle:"mcp-${t.actor}",display_name:t.name.clone(),avatar:.None,active:true})?
+    plasma.db.sqlite.oauth_register_client(g,plasma.db.sqlite.OAuthClient{client_id:r.id.clone(),actor_id:t.actor.clone(),display_name:t.name.clone(),redirect_uris_json:std.json.encode(t.redirects),scopes_json:std.json.encode(t.scopes),active:true})?
 }

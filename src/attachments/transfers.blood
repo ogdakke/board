@@ -1,4 +1,4 @@
-namespace board.attachments
+namespace plasma.attachments
 
 // A transfer moves one exact file over plain HTTP, outside the 1 MiB MCP
 // message bound. A tool mints it, so an agent never needs its own bearer token.
@@ -21,74 +21,74 @@ pub struct Ticket {pub upload:bool,pub credential:str,pub workspace:str,pub id:s
 
 // Same operator secret as cursors, separate derived key: a cursor can never be
 // opened as a ticket, nor a ticket as a cursor.
-priv fn transfer_key(master:str)->str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn transfer_key(master:str)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let raw=[0u8;32]
-    let hex=board.auth.trust.sha256("plasma file transfer v1\n${master}")?
-    let n=try {std.enc.hex_decode(hex,mut raw)?} catch {_=>fail board.auth.trust.Error.Unavailable}
-    if n!=32u64 {fail board.auth.trust.Error.Unavailable}
+    let hex=plasma.auth.trust.sha256("plasma file transfer v1\n${master}")?
+    let n=try {std.enc.hex_decode(hex,mut raw)?} catch {_=>fail plasma.auth.trust.Error.Unavailable}
+    if n!=32u64 {fail plasma.auth.trust.Error.Unavailable}
     std.enc.base64_str(raw,.UrlNoPad)
 }
-priv fn seal(master:str,origin:str,t:Ticket)->TransferRequest needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
-    let ticket=board.auth.trust.seal_cursor(transfer_key(master)?,std.json.encode(t))?
+priv fn seal(master:str,origin:str,t:Ticket)->TransferRequest needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let ticket=plasma.auth.trust.seal_cursor(transfer_key(master)?,std.json.encode(t))?
     TransferRequest{method:if t.upload {"PUT"} else {"GET"},url:"${origin}${TRANSFER_PATH}",headers:TransferHeaders{ticket},expires_ms:t.expires_ms}
 }
 // Proves only that this server minted the ticket. Expiry and the live grant
 // are checked against the database when it is used.
-pub fn open_ticket(master:str,raw:str,direction:Direction)->Option<Ticket> needs {board.auth.trust.Native} {
+pub fn open_ticket(master:str,raw:str,direction:Direction)->Option<Ticket> needs {plasma.auth.trust.Native} {
     let t:Option<Ticket>=try {
-        let bytes=board.auth.trust.open_cursor(transfer_key(master)?,raw)?
-        try {std.json.decode_bytes<Ticket>(bytes.view_of())?} catch {_=>fail board.auth.trust.Error.InvalidInput}
+        let bytes=plasma.auth.trust.open_cursor(transfer_key(master)?,raw)?
+        try {std.json.decode_bytes<Ticket>(bytes.view_of())?} catch {_=>fail plasma.auth.trust.Error.InvalidInput}
     }
     let .Some(x)=t else {return .None}
     if x.upload!=(direction==.Upload) {return .None}
     .Some(x)
 }
-priv fn credential(v:board.auth.agents.VerifiedAccess)->str fails {Error} {
-    let ids=board.auth.agents.auth_locks(v).credential_ids
+priv fn credential(v:plasma.auth.agents.VerifiedAccess)->str fails {Error} {
+    let ids=plasma.auth.agents.auth_locks(v).credential_ids
     if ids.len()!=1u64 {fail Error.Forbidden}
     ids[0].clone()
 }
-pub fn mint(v:board.auth.agents.VerifiedAccess,rid:str,what:Mint,limit:u64,master:str,origin:str)->Transfer needs {sql.Db,board.auth.trust.Native} fails {Error} {
+pub fn mint(v:plasma.auth.agents.VerifiedAccess,rid:str,what:Mint,limit:u64,master:str,origin:str)->Transfer needs {sql.Db,plasma.auth.trust.Native} fails {Error} {
     let who:Caller=.Agent(v.clone())
-    let ws=board.auth.agents.verified_workspace(v)
+    let ws=plasma.auth.agents.verified_workspace(v)
     try {
         match what {
             .Upload(file)=>{
                 if !upload_name_ok(file.name) || !media_ok(file.media) {fail Error.InvalidAttachment}
-                if !board.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
+                if !plasma.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
                 if file.size>limit || file.size>MAX_FILE {fail Error.TooLarge}
-                let now=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->i64 {let _=authorize_upload_channel(scope,who,rid,file.channel)?;board.db.sqlite.clock_ms(scope)})?
-                let id=board.auth.trust.new_token()?
+                let now=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->i64 {let _=authorize_upload_channel(scope,who,rid,file.channel)?;plasma.db.sqlite.clock_ms(scope)})?
+                let id=plasma.auth.trust.new_token()?
                 let request=seal(master,origin,Ticket{upload:true,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:file.channel.clone(),name:file.name.clone(),media:file.media.clone(),size:file.size,sha256:file.sha256.clone(),expires_ms:now+TRANSFER_MS})?
                 Transfer{id,attachment:.None,sha256:file.sha256.clone(),request}
             },
             .Download(id)=>{
-                let row=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Granted {
+                let row=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->Granted {
                     let a=readable(scope,who,rid,id)?
-                    Granted{shown:view_of(a)?,info:stored(a)?,now:board.db.sqlite.clock_ms(scope)}
+                    Granted{shown:view_of(a)?,info:stored(a)?,now:plasma.db.sqlite.clock_ms(scope)}
                 })?
                 let request=seal(master,origin,Ticket{upload:false,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:"",name:row.shown.name.clone(),media:row.shown.media_type.clone(),size:row.info.size,sha256:row.info.sha256.clone(),expires_ms:row.now+TRANSFER_MS})?
                 Transfer{id:id.clone(),attachment:.Some(row.shown.clone()),sha256:row.info.sha256.clone(),request}
             },
         }
     } catch {
-        board.workspaces.Error.InvalidPath | board.db.sqlite.Error.InvalidInput | board.auth.agents.Error.InvalidInput | board.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
-        board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.ChannelNotFound | board.auth.agents.Error.NotFound | board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | sql.Error.NotFound=>fail Error.NotFound,
-        board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.Forbidden | board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>fail Error.Forbidden,
-        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.Corrupt | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>fail Error.Unavailable,
+        plasma.workspaces.Error.InvalidPath | plasma.db.sqlite.Error.InvalidInput | plasma.auth.agents.Error.InvalidInput | plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidRequest,
+        plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.ChannelNotFound | plasma.auth.agents.Error.NotFound | plasma.auth.accounts.Error.NotFound | plasma.auth.policy.AuthError.NotFound | sql.Error.NotFound=>fail Error.NotFound,
+        plasma.workspaces.Error.Forbidden | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>fail Error.Forbidden,
+        plasma.workspaces.Error.InvalidPage | plasma.workspaces.Error.ChannelExists | plasma.workspaces.Error.AuthUnavailable | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.Corrupt | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>fail Error.Unavailable,
         _=>?,
     }
 }
 priv struct Granted {shown:AttachmentView,info:Info,now:i64}
-pub fn transfer_live(t:Ticket)->bool needs {sql.Db} fails {board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(t.workspace,|scope:board.db.sqlite.Scope|->bool {t.expires_ms>board.db.sqlite.clock_ms(scope)})?
+pub fn transfer_live(t:Ticket)->bool needs {sql.Db} fails {plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(t.workspace,|scope:plasma.db.sqlite.Scope|->bool {t.expires_ms>plasma.db.sqlite.clock_ms(scope)})?
 }
 // Repeating a finished upload answers the same attachment, so a lost response
 // is safe to retry. A crash between storage and database settles here too.
-pub fn receive(p:Caller,rid:str,t:Ticket,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    if data.len!=t.size || board.auth.trust.sha256(data)?!=t.sha256 {fail Error.InvalidRequest}
-    let status=board.db.sqlite.read(t.workspace,|scope:board.db.sqlite.Scope|->str {
-        let .Some(a)=board.db.sqlite.attachment(scope,t.id)? else {return ""}
+pub fn receive(p:Caller,rid:str,t:Ticket,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if data.len!=t.size || plasma.auth.trust.sha256(data)?!=t.sha256 {fail Error.InvalidRequest}
+    let status=plasma.db.sqlite.read(t.workspace,|scope:plasma.db.sqlite.Scope|->str {
+        let .Some(a)=plasma.db.sqlite.attachment(scope,t.id)? else {return ""}
         if a.owner_actor_id!=actor_id(p) {fail Error.NotFound}
         a.status.clone()
     })?

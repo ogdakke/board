@@ -1,4 +1,4 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 // What a request says about its caller beyond the credential: the profile it
 // writes as (`x-board-profile`) and the most it may do (`x-board-can`). One
@@ -89,14 +89,14 @@ priv fn avatar_url(s:str) -> bool {
     let rest=if std.text.starts_with(s,"https://") {8u64} else if std.text.starts_with(s,"http://localhost/") || std.text.starts_with(s,"http://localhost:") {7u64} else {return false}
     bs.len>rest && bs[rest]!=47u8
 }
-priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:board.auth.accounts.Principal) -> board.auth.accounts.Principal needs {sql.Db} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     let who=match header(req,"x-board-profile") {
         .Invalid=>fail Error.InvalidProfile,
         .Missing=>p,
         .Value{value}=>if value=="" {p} else {
             let said=parse_profile(value) ?? fail Error.InvalidProfile
             // A read names a profile without making one.
-            try {board.auth.accounts.act_as(p,ws,said.name,said.avatar,writes)?} catch {board.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
+            try {plasma.auth.accounts.act_as(p,ws,said.name,said.avatar,writes)?} catch {plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
         },
     }
     // The name this one replaced. Ignored, it would leave the caller wider
@@ -105,7 +105,7 @@ priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:board.auth.accounts.Pri
     match header(req,"x-board-can") {
         .Invalid=>fail Error.InvalidScope,
         .Missing=>{},
-        .Value{value}=>{who.can=.Some(board.auth.policy.parse_can(value,board.workspaces.valid_path) ?? fail Error.InvalidScope)},
+        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail Error.InvalidScope)},
     }
     who
 }

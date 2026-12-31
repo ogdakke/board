@@ -1,4 +1,4 @@
-namespace board.db.searchnorm
+namespace plasma.db.searchnorm
 
 // Binary searches over the flat, sorted Unicode tables. ECMAScript lowercasing
 // is locale-independent (not casefolding, accent stripping, or normalization).

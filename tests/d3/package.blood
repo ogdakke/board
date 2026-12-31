@@ -1,10 +1,10 @@
 Package {
-    name: "board"
+    name: "plasma"
     src: "src"
-    entry: "board.main"
+    entry: "plasma.main"
     toolchain: "0.0.28"
     ffi: Ffi {
-        symbols: ["board_d3_lock","board_d3_close","board_d3_sha256"]
+        symbols: ["plasma_d3_lock","plasma_d3_close","plasma_d3_sha256"]
         common: Link { c_sources: ["src/db/migrate/native.c"] }
         linux: Link { libs: ["crypto"] }
     }

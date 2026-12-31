@@ -32,15 +32,15 @@ applications, the superuser and underlying storage administrator are trusted.
 The **dedicated** physical D2 Open session, not a reconnecting pool,
 is the guard connection. Register D2's native FFI symbols and
 D3's existing maintained SHA-256 bridge in the root package. With
-`board.db.postgres.Native` and `board.db.migrate.Native`, provide
-`board.db.postgres.Open(config)`. Call:
+`plasma.db.postgres.Native` and `plasma.db.migrate.Native`, provide
+`plasma.db.postgres.Open(config)`. Call:
 
 ```blood
-let (guard, result)=board.db.migrate.acquire_postgres(.Auto)?
-defer { let _=(try board.db.migrate.release_postgres(move guard)).ok() }
+let (guard, result)=plasma.db.migrate.acquire_postgres(.Auto)?
+defer { let _=(try plasma.db.migrate.release_postgres(move guard)).ok() }
 // Keep the Open scope and guard alive while serving; workers use separate
 // connections. Check the guard before reporting ready and continuously.
-board.db.migrate.verify_postgres_guard(guard)?
+plasma.db.migrate.verify_postgres_guard(guard)?
 ```
 
 A migration CLI uses the same adapter with `.Auto` or `.Check`;

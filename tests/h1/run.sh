@@ -10,7 +10,7 @@ mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/src/api" "$TMP/src/events" "$TMP/fi
 cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$ROOT/src/auth/agents" "$ROOT/src/auth/governance" "$ROOT/src/auth/tokens" "$TMP/src/auth/"
 cp -R "$ROOT/src/db/sqlite" "$TMP/src/db/"
 cp -R "$ROOT/src/db/searchnorm" "$TMP/src/db/"
-cp -R "$ROOT/src/api/admin" "$ROOT/src/api/board" "$TMP/src/api/"
+cp -R "$ROOT/src/api/admin" "$ROOT/src/api/plasma" "$TMP/src/api/"
 cp -R "$ROOT/src/workspaces" "$ROOT/src/messages" "$ROOT/src/typing" "$ROOT/src/schemas" "$ROOT/src/tasks" "$ROOT/src/interactions" "$TMP/src/"
 cp -R "$ROOT/src/events/log" "$ROOT/src/events/delivery" "$TMP/src/events/"
 cp "$ROOT/tests/h1/main.blood" "$TMP/src/main.blood"

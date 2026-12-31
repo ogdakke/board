@@ -1,15 +1,15 @@
 Package {
-    name: "board"
+    name: "plasma"
     src: "src"
-    entry: "board.probe.main"
+    entry: "plasma.probe.main"
     toolchain: "0.0.28"
     ffi: Ffi {
         symbols: [
-            "board_s1_root", "board_s1_lock", "board_s1_dir", "board_s1_stage",
-            "board_s1_open","board_s1_size","board_s1_read","board_s1_write",
-            "board_s1_sync","board_s1_publish","board_s1_remove","board_s1_cleanup",
-            "board_s1_close","board_s1_random","board_s1_sha_start","board_s1_sha_update",
-            "board_s1_sha_finish","board_s1_sha_free"
+            "plasma_s1_root", "plasma_s1_lock", "plasma_s1_dir", "plasma_s1_stage",
+            "plasma_s1_open","plasma_s1_size","plasma_s1_read","plasma_s1_write",
+            "plasma_s1_sync","plasma_s1_publish","plasma_s1_remove","plasma_s1_cleanup",
+            "plasma_s1_close","plasma_s1_random","plasma_s1_sha_start","plasma_s1_sha_update",
+            "plasma_s1_sha_finish","plasma_s1_sha_free"
         ]
         common: Link { c_sources: ["src/storage/local/posix.c"] }
         linux: Link { libs: ["crypto"] }

@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // Repository-level backward windows over a real in-memory SQLite. Rows are
 // seeded with raw SQL so that equal created_ms values occur deliberately,
@@ -22,11 +22,11 @@ priv fn seed_statements() -> Vec<str> {
 }
 
 priv fn seed() needs {sql.Db} fails {sql.Error} {
-    for s in board.db.sqlite.initial_schema() {sql.exec_script(s)?}
+    for s in plasma.db.sqlite.initial_schema() {sql.exec_script(s)?}
     for s in seed_statements() {sql.exec_script(s)?}
 }
 
-priv fn ids(rows:Vec<board.db.sqlite.Message>) -> Vec<str> {
+priv fn ids(rows:Vec<plasma.db.sqlite.Message>) -> Vec<str> {
     let out:Vec<str>=[]
     for r in rows {out.push(r.message_id.clone())}
     out
@@ -34,15 +34,15 @@ priv fn ids(rows:Vec<board.db.sqlite.Message>) -> Vec<str> {
 
 // Walks backward from the newest window until an empty page, then returns the
 // collected IDs in ascending display order.
-priv fn walk_thread(scope:board.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn walk_thread(scope:plasma.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let windows:Vec<Vec<str>>=[]
-    let rows=board.db.sqlite.latest_thread_replies(scope,root,limit)?
+    let rows=plasma.db.sqlite.latest_thread_replies(scope,root,limit)?
     loop {
         if rows.len()==0u64 {break}
         windows.push(ids(rows.clone()))
         let oldest_ms=rows[0u64].created_ms
         let oldest_id=rows[0u64].message_id.clone()
-        rows=board.db.sqlite.list_thread_replies_before(scope,root,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+        rows=plasma.db.sqlite.list_thread_replies_before(scope,root,plasma.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
     }
     let out:Vec<str>=[]
     let i=windows.len()
@@ -53,15 +53,15 @@ priv fn walk_thread(scope:board.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> 
     out
 }
 
-priv fn walk_channel(scope:board.db.sqlite.Scope,channel:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn walk_channel(scope:plasma.db.sqlite.Scope,channel:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let windows:Vec<Vec<str>>=[]
-    let rows=board.db.sqlite.latest_channel_messages(scope,channel,.None,limit)?
+    let rows=plasma.db.sqlite.latest_channel_messages(scope,channel,.None,limit)?
     loop {
         if rows.len()==0u64 {break}
         windows.push(ids(rows.clone()))
         let oldest_ms=rows[0u64].created_ms
         let oldest_id=rows[0u64].message_id.clone()
-        rows=board.db.sqlite.list_channel_messages_before(scope,channel,.None,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+        rows=plasma.db.sqlite.list_channel_messages_before(scope,channel,.None,plasma.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
     }
     let out:Vec<str>=[]
     let i=windows.len()
@@ -75,13 +75,13 @@ priv fn walk_channel(scope:board.db.sqlite.Scope,channel:str,limit:i64) -> Vec<s
 test "backward reply windows cover every reply once across equal timestamps" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         seed()?
-        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+        let walked = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
             walk_thread(scope,"root",3i64)?
         })?
         let expected:Vec<str>=["r-02","r-03a","r-03b","r-05","r-06a","r-06b","r-06c","r-09"]
         assert std.json.encode(walked) == std.json.encode(expected)
         // One reply per window is the sharpest test of the boundary key.
-        let walked_one = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+        let walked_one = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
             walk_thread(scope,"root",1i64)?
         })?
         assert std.json.encode(walked_one) == std.json.encode(expected)
@@ -91,7 +91,7 @@ test "backward reply windows cover every reply once across equal timestamps" {
 test "backward channel windows include roots and cover every message once" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         seed()?
-        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+        let walked = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
             walk_channel(scope,"ch",4i64)?
         })?
         let expected:Vec<str>=["root","r-02","r-03a","r-03b","r-05","r-06a","r-06b","r-06c","r-09"]
@@ -102,9 +102,9 @@ test "backward channel windows include roots and cover every message once" {
 test "a backward window at the start of the timeline reports nothing older" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         seed()?
-        let none_older = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> bool {
+        let none_older = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> bool {
             // Oldest reply is r-02 at ms 2; nothing precedes it in its thread.
-            board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:2i64,id:"r-02"},5i64)?.len()==0u64
+            plasma.db.sqlite.list_thread_replies_before(scope,"root",plasma.db.sqlite.TimelineKey{ms:2i64,id:"r-02"},5i64)?.len()==0u64
         })?
         assert none_older
     }

@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Current human actor visibility in one authorized channel. Deliberately
 // excludes user IDs, email, credential, grants and external identities.

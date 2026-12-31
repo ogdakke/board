@@ -1,33 +1,33 @@
-namespace board.auth.governance
+namespace plasma.auth.governance
 
 // Carry the path rules which decided the old channel, not the caller's
 // effective permissions. All writes and the channel rename share one txn.
 @derive(std.Eq)
 pub enum RenameFailure { Nested, Destination, Occupied, Full, Reach }
-fn rule_at(g:board.db.sqlite.BoardGrant,pat:str)->Option<board.db.sqlite.BoardGrantRule> {
+fn rule_at(g:plasma.db.sqlite.BoardGrant,pat:str)->Option<plasma.db.sqlite.BoardGrantRule> {
     for r in g.can {if r.pattern==pat {return .Some(r.clone())}};.None
 }
-fn named(gs:Vec<board.db.sqlite.BoardGrant>,pat:str)->bool {
+fn named(gs:Vec<plasma.db.sqlite.BoardGrant>,pat:str)->bool {
     for g in gs {if rule_at(g,pat).is_some() {return true}};false
 }
-fn same_rules(gs:Vec<board.db.sqlite.BoardGrant>,a:str,b:str)->bool {
+fn same_rules(gs:Vec<plasma.db.sqlite.BoardGrant>,a:str,b:str)->bool {
     for g in gs {
         let first=rule_at(g,a);let second=rule_at(g,b)
         if first.is_some()!=second.is_some() {return false}
         if first is .Some(x) {let .Some(y)=second else {return false};if x.permissions!=y.permissions {return false}}
     };true
 }
-fn named_folders(gs:Vec<board.db.sqlite.BoardGrant>,path:str)->Vec<str> {
+fn named_folders(gs:Vec<plasma.db.sqlite.BoardGrant>,path:str)->Vec<str> {
     let folders:Vec<str>=[]
     let buf=""
     for piece in path.split("/") {buf="${buf}${piece}/";if named(gs,buf) {folders.push(buf.clone())}}
     // broadest first
     folders
 }
-pub fn carry_rename(s:board.db.sqlite.Scope,uid:str,actor:str,role:str,old_path:str,new_path:str) needs {sql.Db} fails {RenameFailure,sql.Error,board.db.sqlite.Error} {
+pub fn carry_rename(s:plasma.db.sqlite.Scope,uid:str,actor:str,role:str,old_path:str,new_path:str) needs {sql.Db} fails {RenameFailure,sql.Error,plasma.db.sqlite.Error} {
     if old_path==new_path {return ()}
-    let ws=board.db.sqlite.workspace(s)
-    let gs=board.db.sqlite.list_board_grants(s)?
+    let ws=plasma.db.sqlite.workspace(s)
+    let gs=plasma.db.sqlite.list_board_grants(s)?
     let left:Vec<str>=[]
     for f in named_folders(gs,old_path) {
         let stem=std.text.strip_suffix(f,"/")??""
@@ -48,29 +48,29 @@ pub fn carry_rename(s:board.db.sqlite.Scope,uid:str,actor:str,role:str,old_path:
     let deciding=if dst.len()>0u64 {dst[dst.len()-1u64].clone()} else {""}
     let carry=nearest!=""&&(deciding==""||!same_rules(gs,nearest,deciding))
     if carry&&named(gs,slot) {fail RenameFailure.Destination}
-    if carry&&board.db.sqlite.has_other_descendant(s,new_path,old_path)? {fail RenameFailure.Occupied}
-    let remove_folder=nearest=="${old_path}/"&&!board.db.sqlite.has_other_descendant(s,old_path,old_path)?
-    let changes:Vec<board.db.sqlite.BoardGrant>=[]
+    if carry&&plasma.db.sqlite.has_other_descendant(s,new_path,old_path)? {fail RenameFailure.Occupied}
+    let remove_folder=nearest=="${old_path}/"&&!plasma.db.sqlite.has_other_descendant(s,old_path,old_path)?
+    let changes:Vec<plasma.db.sqlite.BoardGrant>=[]
     let patterns:Vec<str>=[]
     for g in gs {
         let rules=g.can.clone()
         let own=rule_at(g,old_path);let inherited=rule_at(g,nearest)
-        if own is .Some(r)&&!there {rules.push(board.db.sqlite.BoardGrantRule{pattern:new_path.clone(),written:r.written,permissions:r.permissions});if !has_pattern(patterns,new_path) {patterns.push(new_path.clone())}}
-        if carry && inherited is .Some(r) {rules.push(board.db.sqlite.BoardGrantRule{pattern:slot.clone(),written:r.written,permissions:r.permissions});if !has_pattern(patterns,slot) {patterns.push(slot.clone())}}
+        if own is .Some(r)&&!there {rules.push(plasma.db.sqlite.BoardGrantRule{pattern:new_path.clone(),written:r.written,permissions:r.permissions});if !has_pattern(patterns,new_path) {patterns.push(new_path.clone())}}
+        if carry && inherited is .Some(r) {rules.push(plasma.db.sqlite.BoardGrantRule{pattern:slot.clone(),written:r.written,permissions:r.permissions});if !has_pattern(patterns,slot) {patterns.push(slot.clone())}}
         if rules.len()>64u64 {fail RenameFailure.Full}
-        let keep:Vec<board.db.sqlite.BoardGrantRule>=[]
+        let keep:Vec<plasma.db.sqlite.BoardGrantRule>=[]
         for r in rules {
             if r.pattern==old_path||(remove_folder&&r.pattern==nearest) {if !has_pattern(patterns,r.pattern) {patterns.push(r.pattern.clone())}}
             else {keep.push(r.clone())}
         }
         if own.is_some()||(inherited.is_some()&&(carry||remove_folder)) {
-            changes.push(board.db.sqlite.BoardGrant{grant_id:g.grant_id.clone(),principals:g.principals.clone(),can:keep,updated_by_actor_id:.Some(actor.clone()),updated_ms:.Some(board.db.sqlite.clock_ms(s))})
+            changes.push(plasma.db.sqlite.BoardGrant{grant_id:g.grant_id.clone(),principals:g.principals.clone(),can:keep,updated_by_actor_id:.Some(actor.clone()),updated_ms:.Some(plasma.db.sqlite.clock_ms(s))})
         }
     }
     if changes.len()==0u64 {return ()}
-    let touched:Vec<board.db.sqlite.BoardGrantRule>=[]
-    for pat in patterns {touched.push(board.db.sqlite.BoardGrantRule{pattern:pat.clone(),permissions:0i64,written:0i64})}
-    let reach=board.db.sqlite.BoardGrant{grant_id:"",principals:[],can:touched,updated_by_actor_id:.None,updated_ms:.None}
+    let touched:Vec<plasma.db.sqlite.BoardGrantRule>=[]
+    for pat in patterns {touched.push(plasma.db.sqlite.BoardGrantRule{pattern:pat.clone(),permissions:0i64,written:0i64})}
+    let reach=plasma.db.sqlite.BoardGrant{grant_id:"",principals:[],can:touched,updated_by_actor_id:.None,updated_ms:.None}
     if !may_change(ws,uid,role,gs,gs,.Some(reach),.None,true) {fail RenameFailure.Reach}
-    for g in changes {board.db.sqlite.store_board_grant(s,g,false,actor)?}
+    for g in changes {plasma.db.sqlite.store_board_grant(s,g,false,actor)?}
 }

@@ -1,9 +1,9 @@
-namespace board.auth.mcp
+namespace plasma.auth.mcp
 
 @derive(std.Json)
 pub struct ReviewChoice {
     pub workspace_id:str,pub workspace_name:str,pub grant_id:str,pub actor_id:str,pub actor_name:str,
-    pub expires_ms:i64,pub scopes:Vec<str>,pub can:Vec<board.auth.policy.CanLine>,
+    pub expires_ms:i64,pub scopes:Vec<str>,pub can:Vec<plasma.auth.policy.CanLine>,
 }
 @derive(std.Json)
 pub struct EnrollmentChannel {pub channel_id:str,pub path:str}
@@ -14,22 +14,22 @@ pub struct Review {
     pub client_id:str,pub client_name:str,pub resource:str,pub request_digest:str,pub requested_scopes:Vec<str>,
     pub choices:Vec<ReviewChoice>,pub enrollments:Vec<EnrollmentChoice>,pub expires_ms:i64,
 }
-pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Principal,raw_query:str,rid:str,pending:Option<Registration>=.None) -> Review needs {sql.Db,std.sys.Process} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_review(pending.is_some(),|g:board.db.sqlite.GlobalScope| -> Review {
+pub fn review_durable(inst:Installation,config:Config,h:plasma.auth.accounts.Principal,raw_query:str,rid:str,pending:Option<Registration>=.None) -> Review needs {sql.Db,std.sys.Process} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.global_review(pending.is_some(),|g:plasma.db.sqlite.GlobalScope| -> Review {
         stage_registration(g,pending)?
         let v=invoke_in_transaction(g,inst,config,.Preview,json(QueryArg{raw_query:raw_query.clone()})?)?
         let p=try {decode<PreviewWire>(v)?} catch {_=>fail Error.InvalidInput}
         if p.audience!="${config.origin}/mcp" {fail Error.InvalidInput}
-        let rows=board.db.sqlite.oauth_choices(g,p.client_id,h.user_id)?
+        let rows=plasma.db.sqlite.oauth_choices(g,p.client_id,h.user_id)?
         if rows.len()>32u64 {fail Error.AuthUnavailable}
         let choices:Vec<ReviewChoice>=[]
         for row in rows {
             if row.workspace_name.len()>256u64||row.actor_name.len()>256u64 {fail Error.AuthUnavailable}
             let item=try {
-                board.db.sqlite.oauth_workspace(g,row.workspace_id,|s:board.db.sqlite.Scope| -> Option<ReviewChoice> {
-                    let ctx=board.workspaces.browser_context(s,h,rid)?
-                    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
-                    let grant=board.auth.agents.current_grant(s,row.grant_id)?
+                plasma.db.sqlite.oauth_workspace(g,row.workspace_id,|s:plasma.db.sqlite.Scope| -> Option<ReviewChoice> {
+                    let ctx=plasma.workspaces.browser_context(s,h,rid)?
+                    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+                    let grant=plasma.auth.agents.current_grant(s,row.grant_id)?
                     let .Some(m)=ctx.membership else {return .None}
                     if grant.actor_id!=row.actor_id||!subset(p.scopes,grant.scopes)||m.role=="viewer" {return .None}
                     if grant.kind=="agent" {
@@ -37,14 +37,14 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
                     } else if grant.kind=="service" {
                         if m.role!="owner"&&m.role!="admin" {return .None}
                     } else {return .None}
-                    if board.auth.agents.displayable_can(s,ctx,grant.can)?.len()!=grant.can.len() {return .None}
+                    if plasma.auth.agents.displayable_can(s,ctx,grant.can)?.len()!=grant.can.len() {return .None}
                     .Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:row.grant_id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:grant.expires_ms,scopes:grant.scopes.clone(),can:grant.can.clone()})
                 })?
             } catch {
-                board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden |
-                board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Forbidden |
-                board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden |
-                board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden |
+                plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.Forbidden |
+                plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden |
+                plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden |
+                plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden |
                 sql.Error.NotFound=>.None,
                 _=>fail Error.AuthUnavailable,
             }
@@ -54,25 +54,25 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
         // registered ceiling, regardless of how the client was registered.
         let enrollments:Vec<EnrollmentChoice>=[]
         if subset(p.scopes,public_scopes()) {
-            let candidates=board.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
+            let candidates=plasma.db.sqlite.oauth_enrollment_workspaces(g,p.client_id,h.user_id)?
             if candidates.len()>32u64 {fail Error.AuthUnavailable}
             let count=0u64
             for row in candidates {
                 if row.workspace_name.len()>256u64||row.actor_name.len()>256u64 {fail Error.AuthUnavailable}
                 let item=try {
-                    board.db.sqlite.oauth_workspace(g,row.workspace_id,|s:board.db.sqlite.Scope|->Option<EnrollmentChoice> {
-                        let ctx=board.workspaces.browser_context(s,h,rid)?
-                        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+                    plasma.db.sqlite.oauth_workspace(g,row.workspace_id,|s:plasma.db.sqlite.Scope|->Option<EnrollmentChoice> {
+                        let ctx=plasma.workspaces.browser_context(s,h,rid)?
+                        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
                         let .Some(m)=ctx.membership else {return .None}
                         if m.role!="owner"&&m.role!="admin" {return .None}
                         let prior:Option<ReviewChoice>=.None
                         if row.previous_id is .Some(id) {
-                            let old=board.auth.agents.current_grant(s,id)?
+                            let old=plasma.auth.agents.current_grant(s,id)?
                             if old.kind!="agent"||old.actor_id!=row.actor_id||old.on_behalf_of_user_id!=.Some(h.user_id.clone()) {return .None}
-                            if board.auth.agents.displayable_can(s,ctx,old.can)?.len()!=old.can.len() {return .None}
+                            if plasma.auth.agents.displayable_can(s,ctx,old.can)?.len()!=old.can.len() {return .None}
                             prior=.Some(ReviewChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),grant_id:id.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),expires_ms:old.expires_ms,scopes:old.scopes.clone(),can:old.can.clone()})
                         }
-                        let rows=board.db.sqlite.list_visible_human_channels(s,h.user_id,h.actor_id,"","",500i64)?
+                        let rows=plasma.db.sqlite.list_visible_human_channels(s,h.user_id,h.actor_id,"","",500i64)?
                         // Fail closed on the full bound rather than silently
                         // presenting a partial set as exhaustive authorization.
                         if rows.len()>=500u64 {if prior.is_some() {return .None};fail Error.AuthUnavailable}
@@ -84,15 +84,15 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
                         .Some(EnrollmentChoice{workspace_id:row.workspace_id.clone(),workspace_name:row.workspace_name.clone(),actor_id:row.actor_id.clone(),actor_name:row.actor_name.clone(),channels,previous:prior})
                     })?
                 } catch {
-                    board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden |
-                    board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Forbidden |
-                    board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | sql.Error.NotFound=>.None,
+                    plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.Forbidden |
+                    plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden |
+                    plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | sql.Error.NotFound=>.None,
                     _=>fail Error.AuthUnavailable,
                 }
                 if item is .Some(e) {count+=e.channels.len();if count>500u64 {fail Error.AuthUnavailable};enrollments.push(e.clone())}
             }
         }
-        let now=board.db.sqlite.global_now(g)
+        let now=plasma.db.sqlite.global_now(g)
         let expiry=now+300000i64
         Review{client_id:p.client_id.clone(),client_name:p.display_name.clone(),resource:p.audience.clone(),request_digest:p.request_digest.clone(),requested_scopes:p.scopes.clone(),choices,enrollments,expires_ms:if h.expires_ms<expiry {h.expires_ms} else {expiry}}
     })?
@@ -105,28 +105,28 @@ pub fn review_durable(inst:Installation,config:Config,h:board.auth.accounts.Prin
 // and native credential on every delivery, then a domain writer revalidates
 // the private A4 proof again in its own transaction.
 pub struct TransportSession {
-    pub proof:board.auth.agents.VerifiedAccess,pub credential_ref:str,
+    pub proof:plasma.auth.agents.VerifiedAccess,pub credential_ref:str,
     pub workspace_id:str,pub actor_id:str,pub scopes:Vec<str>,
 }
-priv fn reference_session(g:board.db.sqlite.GlobalScope,config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    let .Some(row)=board.db.sqlite.oauth_access_ref(g,id)? else {fail Error.InvalidInput}
-    let .Some(client)=board.db.sqlite.oauth_client(g,row.client_id)? else {fail Error.InvalidInput}
-    let now=board.db.sqlite.global_now(g)
+priv fn reference_session(g:plasma.db.sqlite.GlobalScope,config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let .Some(row)=plasma.db.sqlite.oauth_access_ref(g,id)? else {fail Error.InvalidInput}
+    let .Some(client)=plasma.db.sqlite.oauth_client(g,row.client_id)? else {fail Error.InvalidInput}
+    let now=plasma.db.sqlite.global_now(g)
     let scopes=string_list(row.scopes_json)?
     if row.credential_id!=id||row.audience!="${config.origin}/mcp"||row.issuer!=config.origin||row.revoked_ms is .Some(_)||row.issued_at>now/1000i64||row.expires_ms<=now||!client.active||client.actor_id!=row.actor_id||!subset(scopes,string_list(client.scopes_json)?) {fail Error.InvalidInput}
     let .Some(grant)=get_live(g,row.workspace_id,row.grant_id)? else {fail Error.InvalidInput}
     if grant.actor_id!=row.actor_id||grant.kind!=row.kind||grant.on_behalf_of_user_id!=row.on_behalf_of_user_id||!subset(scopes,grant.scopes) {fail Error.InvalidInput}
     let proof=try {
-        board.db.sqlite.oauth_workspace(g,row.workspace_id,|s:board.db.sqlite.Scope| -> board.auth.agents.VerifiedAccess {
-            board.auth.agents.verify_mcp_digest(s,row.digest,row.credential_id,row.audience,rid)?
+        plasma.db.sqlite.oauth_workspace(g,row.workspace_id,|s:plasma.db.sqlite.Scope| -> plasma.auth.agents.VerifiedAccess {
+            plasma.auth.agents.verify_mcp_digest(s,row.digest,row.credential_id,row.audience,rid)?
         })?
-    } catch {board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.AuthRequired=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
+    } catch {plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.AuthRequired=>fail Error.InvalidInput,_=>fail Error.AuthUnavailable}
     TransportSession{proof,credential_ref:id.clone(),workspace_id:row.workspace_id.clone(),actor_id:row.actor_id.clone(),scopes}
 }
-pub fn transport_reference(config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> TransportSession {reference_session(g,config,id,rid)?})?
+pub fn transport_reference(config:Config,id:str,rid:str) -> TransportSession needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> TransportSession {reference_session(g,config,id,rid)?})?
 }
-pub fn transport_initial(inst:Installation,config:Config,header:str,rid:str) -> TransportSession needs {sql.Db,std.sys.Process,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn transport_initial(inst:Installation,config:Config,header:str,rid:str) -> TransportSession needs {sql.Db,std.sys.Process,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let result=authenticate_durable(inst,config,.Some(header.clone()),[],rid)?
     let .Some(v)=result.verified else {
         // Preserve distinction between an unavailable authority and bad access.
@@ -135,7 +135,7 @@ pub fn transport_initial(inst:Installation,config:Config,header:str,rid:str) -> 
         if status=="503" {fail Error.AuthUnavailable}
         fail Error.InvalidInput
     }
-    let locks=board.auth.agents.auth_locks(v)
+    let locks=plasma.auth.agents.auth_locks(v)
     if locks.credential_ids.len()!=1u64 {fail Error.AuthUnavailable}
     transport_reference(config,locks.credential_ids[0],rid)?
 }

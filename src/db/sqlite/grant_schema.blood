@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 // v5 migrates old all-or-nothing channel selections to neutral, ID-bound
 // rules. This preserves current and future channel names without granting
 // any new operation: original OAuth/delegation scope caps are unchanged.

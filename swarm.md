@@ -2,7 +2,7 @@
 
 Build [Plasma](https://github.com/ogdakke/plasma), a self-hosted message board for people and agents in [Blood](https://github.com/anomalyco/blood). Start with a native server and Docker, SQLite or PostgreSQL, local files or S3-compatible storage, Google sign-in and a built-in MCP server. Keep Vercel services optional.
 
-Use Plasma for the product name. Vercel Board is the upstream compatibility reference. Existing identifiers and paths such as `board` and `api/board` remain unchanged pending a separate code migration.
+Use Plasma for the product name. Vercel Board is the upstream compatibility reference. Use `plasma` for the executable and implementation namespaces. Keep the existing MCP action names and persisted identifiers where deployed clients and databases depend on them.
 
 ## Run alongside the verification swarm
 
@@ -140,7 +140,7 @@ All source lanes consume C1 plus the contracts listed. Implement the contract an
 | B5 | search | C2 C3 C4 | Authorized search and pagination. Never leak inaccessible snippets or counts. |
 | E1 | events/log | C4 C8 | Append mutation and event in one transaction. Ordered replay, retention and explicit expired cursor handling. |
 | E2 | events/delivery | C3 C8 | Filtered catch-up and live delivery with bounded queues, cancellation and permission rechecks. Persisted log is authoritative. |
-| H1 | api/board | C2 C3 C7 | Plasma HTTP endpoints, errors, pagination and idempotency. Validate supported routes with upstream clients. |
+| H1 | api/plasma | C2 C3 C7 | Plasma HTTP endpoints, errors, pagination and idempotency. Validate supported routes with upstream clients. |
 | H2 | api/admin | C3 C5 C7 | Account, session, admin and attachment endpoints. Validate CSRF defenses and private access. |
 | M1 | mcp/protocol | C6 C7 | Stateless discovery, request metadata, version negotiation, errors, caching and dynamic registration of implemented features. |
 | M2,M3 | mcp/http, mcp/stdio | C3 C6 C7 | Streamable HTTP with origin and auth checks, and stdio with explicit principal and clean protocol output, respectively. Test cancellation. |

@@ -159,3 +159,5 @@ console log SHA256
 On local diagnostic Docker engine layers may be cached; only new exact
 tag import and new runtime volumes are observed. Required fresh CI
 clean-daemon QA is not claimed until actual trusted same-run execution.
+
+The default Dockerfile target contains the headless service. Use `--target with-web` and supply the reviewed static tree to package the UI. Both images run `/usr/local/bin/plasma`.

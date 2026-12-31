@@ -9,7 +9,7 @@ are not production code and cannot register any Board capabilities.
 
 - Actual D1 source at `swarm/d1` commit
   `3a562d29eb18de327ae634803cb2c423c38821b8`, verified checkout. Q2's independent
-  `tests/q2/native/main.blood` invokes real `board.db.sqlite` APIs: configure,
+  `tests/q2/native/main.blood` invokes real `plasma.db.sqlite` APIs: configure,
   initial_schema, create_workspace/read/write, insert, claim, lease_proof,
   finish_claim, append_event, scan_events, update_message. It copies no
   production source or reimplements the native transaction mechanism.

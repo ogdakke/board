@@ -64,8 +64,12 @@ def v8_fixture(old,backend,handler,scenario):
         h['toolchain']=h['toolchain'].replace(
             ' v2 per-operation independent DB readback; no edit tool',
             ' v3 per-operation independent DB readback; selected post/reply/read only',
-        ).replace(' v2 per-operation independent DB readback; helper SHA256=',
-                  ' v3 per-operation independent DB readback; helper SHA256=')
+        )
+        if handler in (cli,task):
+            h['toolchain']=h['toolchain'].replace(
+                ' v2 per-operation independent DB readback',
+                ' v3 per-operation independent DB readback',
+            )
         o=row['observation']
         if row['kind']=='durableReadback':
             o['migrations'].append([8,backend,MARKERS[backend]])
@@ -128,8 +132,8 @@ class DelegatedShape(unittest.TestCase):
         self.assertEqual(http,mcp.V8_HTTP_CATALOG)
         self.assertEqual(local,mcp.V8_STDIO_CATALOG)
         self.assertEqual((len(http),len(local)),(16,12))
-        self.assertIn('board.typing.Port.Live(typing)',(ROOT/'src/runtime/server.blood').read_text())
-        self.assertIn('board.attachments.Files.Unavailable,board.typing.Port.Unavailable',(ROOT/'src/runtime/stdio/stdio.blood').read_text())
+        self.assertIn('plasma.typing.Port.Live(typing)',(ROOT/'src/runtime/server.blood').read_text())
+        self.assertIn('plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable',(ROOT/'src/runtime/stdio/stdio.blood').read_text())
         for name,want,pattern in (
             ('mcp_message_sdk.mjs',http,r'const expected=(\[[^\]]+\]);'),
             ('stdio_message_sdk.mjs',local,r'assert.deepEqual\(catalog,(\[[^\]]+\])\);'),

@@ -1,4 +1,4 @@
-namespace board
+namespace plasma
 // Small enough for the fixture to reach; the real server uses upload.max_bytes.
 priv const UPLOAD_LIMIT:u64=8388608u64
 @derive(std.Json)
@@ -7,31 +7,31 @@ priv struct PgInput {host:str,hostaddr:str,port:u32,database:str,user:str,passwo
 priv struct TenantSeed {workspace:str,owner:str,membership:str,channel:str}
 @derive(std.Json)
 priv struct Input {
-    config:board.auth.google.Config,cursor_key:str,action:str,method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,body_b64:Option<str>,remote:Option<board.storage.s3.Config>,s3_python:Option<str>,s3_helper:Option<str>,pg:Option<PgInput>,tenant:Option<TenantSeed>,
+    config:plasma.auth.google.Config,cursor_key:str,action:str,method:Option<str>,target:Option<str>,headers:Option<str>,body:Option<str>,body_b64:Option<str>,remote:Option<plasma.storage.s3.Config>,s3_python:Option<str>,s3_helper:Option<str>,pg:Option<PgInput>,tenant:Option<TenantSeed>,
 }
 @derive(std.Json)
 priv struct Output {status:u16,headers:str,body:str,binary:Option<str>}
-priv layer Probe(c:board.api.board.Config,access:board.attachments.BlobAccess):http.App needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} {
+priv layer Probe(c:plasma.api.plasma.Config,access:plasma.attachments.BlobAccess):http.App needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
-        board.api.admin.routes(mut b)?
-        board.api.board.routes(mut b)?
-        board.attachments.http.routes(mut b,UPLOAD_LIMIT)?
+        plasma.api.admin.routes(mut b)?
+        plasma.api.plasma.routes(mut b)?
+        plasma.attachments.http.routes(mut b,UPLOAD_LIMIT)?
         b.add_with_plan(.Post,"/fixture/reconcile/{workspace}/{id}",24999u32,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
     }
     fn handle(mut req:http.Request)->http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
-        if board.api.board.owns(req.route_id) {return board.api.board.handle(c,req)}
-        if req.route_id>=board.attachments.http.FIRST && req.route_id<=board.attachments.http.LAST {
-            return board.attachments.http.handle(.Browser(c.admin.clone()),access,req,UPLOAD_LIMIT,0u64,{=>false})
+        if plasma.api.plasma.owns(req.route_id) {return plasma.api.plasma.handle(c,req)}
+        if req.route_id>=plasma.attachments.http.FIRST && req.route_id<=plasma.attachments.http.LAST {
+            return plasma.attachments.http.handle(.Browser(c.admin.clone()),access,req,UPLOAD_LIMIT,0u64,{=>false})
         }
         if req.route_id==24999u32 {
             return try {
-                let p=board.api.admin.authenticate(c.admin,req,true)?
-                let a=board.attachments.reconcile(.Human(p),board.auth.trust.new_token()?,req.param(0u64) ?? "",req.param(1u64) ?? "",access,0u64,{=>false})?
+                let p=plasma.api.admin.authenticate(c.admin,req,true)?
+                let a=plasma.attachments.reconcile(.Human(p),plasma.auth.trust.new_token()?,req.param(0u64) ?? "",req.param(1u64) ?? "",access,0u64,{=>false})?
                 http.Response.json(200u16,a)
-            } catch {board.attachments.Error.UnknownCommit=>http.Response.error_json(503u16,"unknown_commit","unknown_commit"),_=>http.Response.error_json(404u16,"attachment_not_found","attachment_not_found")}
+            } catch {plasma.attachments.Error.UnknownCommit=>http.Response.error_json(503u16,"unknown_commit","unknown_commit"),_=>http.Response.error_json(404u16,"attachment_not_found","attachment_not_found")}
         }
-        board.api.admin.handle(c.admin,req)
+        plasma.api.admin.handle(c.admin,req)
     }
 }
 priv layer Initial:http.App {
@@ -39,10 +39,10 @@ priv layer Initial:http.App {
     fn handle(mut req:http.Request)->http.Response {http.Response.status(404u16)}
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
-    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.sqlite.accounts_events_migration(),board.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
+    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
 }
-priv fn request(input:Input,conf:board.api.admin.Config,access:board.attachments.BlobAccess)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,http.App} {
-    provide {Probe(board.api.board.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()},access)} {
+priv fn request(input:Input,conf:plasma.api.admin.Config,access:plasma.attachments.BlobAccess)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,http.App} {
+    provide {Probe(plasma.api.plasma.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()},access)} {
         if input.body_b64 is .Some(encoded) {
             let data=(try std.enc.base64_decode_vec(encoded,.Standard)).ok() ?? return Output{status:400u16,headers:"",body:"",binary:.None}
             let raw=std.bytes.Bytes.with_capacity(data.len()+4096u64)
@@ -77,53 +77,53 @@ priv fn request(input:Input,conf:board.api.admin.Config,access:board.attachments
         Output{status:r.status,headers,body,binary}
     }
 }
-priv fn dispatch(input:Input,conf:board.api.admin.Config,blob_path:str)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native,http.App} fails {sql.Error,board.db.sqlite.Error,board.auth.accounts.Error,board.storage.local.Error,board.storage.s3.Error} {
+priv fn dispatch(input:Input,conf:plasma.api.admin.Config,blob_path:str)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,http.App} fails {sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.storage.local.Error,plasma.storage.s3.Error} {
     match input.action {
         "init"=>{if sql.Db.dialect()!=.Postgres {schema()?};Output{status:200u16,headers:"",body:"",binary:.None}},
-        "seed"=>{let proof=board.auth.accounts.seed_bootstrap(conf.installation,conf.google)?;Output{status:200u16,headers:"",body:proof.token,binary:.None}},
+        "seed"=>{let proof=plasma.auth.accounts.seed_bootstrap(conf.installation,conf.google)?;Output{status:200u16,headers:"",body:proof.token,binary:.None}},
         // Privileged disposable fixture only. Use the actual V6 workspace
         // creation transaction: it seeds the ordinary default Board grant
         // with the workspace + head, not a bespoke attachment permission.
         "seed_second_tenant"=>{
-            let t=input.tenant ?? fail board.db.sqlite.Error.InvalidInput
-            board.db.sqlite.create_workspace(t.workspace,"tenant-two","Tenant two",|scope:board.db.sqlite.Scope|->(){
-                board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership{membership_id:t.membership.clone(),user_id:t.owner.clone(),role:"owner",active:true})?
-                board.db.sqlite.insert_channel(scope,t.channel,"general","workspace")?
+            let t=input.tenant ?? fail plasma.db.sqlite.Error.InvalidInput
+            plasma.db.sqlite.create_workspace(t.workspace,"tenant-two","Tenant two",|scope:plasma.db.sqlite.Scope|->(){
+                plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership{membership_id:t.membership.clone(),user_id:t.owner.clone(),role:"owner",active:true})?
+                plasma.db.sqlite.insert_channel(scope,t.channel,"general","workspace")?
             })?
             Output{status:200u16,headers:"",body:"",binary:.None}
         },
         _=>{
             if input.remote is .Some(remote) {
-                let blob=board.storage.s3.open_store(remote.clone(),board.storage.s3.Installation{python:(input.s3_python ?? "").clone(),helper:(input.s3_helper ?? "").clone()},board.storage.s3.Limits{staging_quota_bytes:134217728u64,max_concurrent:4u64,operation_timeout_seconds:60u64})?
-                defer board.storage.s3.close_store(move blob)
-                if input.action=="storage_ready" {board.storage.s3.check_ready(board.storage.s3.borrow_store(blob),0u64,{=>false})?;Output{status:200u16,headers:"",body:"",binary:.None}}
-                else {request(input,conf,.Remote(board.storage.s3.borrow_store(blob)))}
+                let blob=plasma.storage.s3.open_store(remote.clone(),plasma.storage.s3.Installation{python:(input.s3_python ?? "").clone(),helper:(input.s3_helper ?? "").clone()},plasma.storage.s3.Limits{staging_quota_bytes:134217728u64,max_concurrent:4u64,operation_timeout_seconds:60u64})?
+                defer plasma.storage.s3.close_store(move blob)
+                if input.action=="storage_ready" {plasma.storage.s3.check_ready(plasma.storage.s3.borrow_store(blob),0u64,{=>false})?;Output{status:200u16,headers:"",body:"",binary:.None}}
+                else {request(input,conf,.Remote(plasma.storage.s3.borrow_store(blob)))}
             } else {
-                let blob=board.storage.local.open_store(board.storage.local.Config{root_path:blob_path.clone(),max_bytes:67108864u64,staging_quota_bytes:134217728u64,max_concurrent:4u64,chunk_bytes:65536u64,operation_timeout_seconds:60u64})?
-                defer board.storage.local.close_store(move blob)
-                if input.action=="storage_ready" {board.storage.local.check_ready(board.storage.local.borrow_store(blob),0u64,{=>false})?;Output{status:200u16,headers:"",body:"",binary:.None}}
-                else {request(input,conf,.Local(board.storage.local.borrow_store(blob)))}
+                let blob=plasma.storage.local.open_store(plasma.storage.local.Config{root_path:blob_path.clone(),max_bytes:67108864u64,staging_quota_bytes:134217728u64,max_concurrent:4u64,chunk_bytes:65536u64,operation_timeout_seconds:60u64})?
+                defer plasma.storage.local.close_store(move blob)
+                if input.action=="storage_ready" {plasma.storage.local.check_ready(plasma.storage.local.borrow_store(blob),0u64,{=>false})?;Output{status:200u16,headers:"",body:"",binary:.None}}
+                else {request(input,conf,.Local(plasma.storage.local.borrow_store(blob)))}
             }
         },
     }
 }
-pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error,board.auth.accounts.Error,board.storage.local.Error,board.storage.s3.Error,board.db.migrate.Error} {
-    provide {std.sys.Host,board.auth.trust.Native,board.storage.local.Native,board.db.postgres.Native,board.db.migrate.Native,Initial} {
+pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.storage.local.Error,plasma.storage.s3.Error,plasma.db.migrate.Error} {
+    provide {std.sys.Host,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.postgres.Native,plasma.db.migrate.Native,Initial} {
         let args=std.os.args();if args.len()!=4u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(16777216u64)?.view_of())?
-        let conf=board.api.admin.Config{providers:[input.config.clone()],google:input.config.clone(),installation:board.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","channelMessages","post","message","delete","upload","attachment"]}
+        let conf=plasma.api.admin.Config{providers:[input.config.clone()],google:input.config.clone(),installation:plasma.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","channelMessages","post","message","delete","upload","attachment"]}
         let out:Output=match input.pg.clone() {
             .Some(pg)=>{
-                let c=board.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
-                provide {board.db.postgres.Open(c)} {
-                    let (guard,version)=board.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
-                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
-                    if version.current_version!=9 {fail board.db.migrate.Error.SchemaMismatch}
-                    board.db.migrate.verify_postgres_guard(guard)?
+                let c=plasma.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {plasma.db.postgres.Open(c)} {
+                    let (guard,version)=plasma.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
+                    if version.current_version!=9 {fail plasma.db.migrate.Error.SchemaMismatch}
+                    plasma.db.migrate.verify_postgres_guard(guard)?
                     dispatch(input,conf,args[3].clone())?
                 }
             },
-            .None=>{provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {board.db.sqlite.configure()?;dispatch(input,conf,args[3].clone())?}},
+            .None=>{provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {plasma.db.sqlite.configure()?;dispatch(input,conf,args[3].clone())?}},
         }
         std.sys.Stdio.write_out(std.json.encode(out))?;0u8
     }

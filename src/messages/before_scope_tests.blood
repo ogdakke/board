@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // Backward windows must stay inside the thread or channel their cursor names.
 // A cursor is only a position: the query filters by thread root or channel, so
@@ -22,12 +22,12 @@ priv fn scope_seed_statements() -> Vec<str> {
 }
 
 priv fn scope_seed() needs {sql.Db} fails {sql.Error} {
-    for s in board.db.sqlite.initial_schema() {sql.exec_script(s)?}
+    for s in plasma.db.sqlite.initial_schema() {sql.exec_script(s)?}
     for s in scope_seed_statements() {sql.exec_script(s)?}
 }
 
 priv fn enc(xs:Vec<str>) -> str {std.json.encode(xs)}
-priv fn scope_ids(rows:Vec<board.db.sqlite.Message>) -> Vec<str> {
+priv fn scope_ids(rows:Vec<plasma.db.sqlite.Message>) -> Vec<str> {
     let out:Vec<str>=[]
     for r in rows {out.push(r.message_id.clone())}
     out
@@ -35,15 +35,15 @@ priv fn scope_ids(rows:Vec<board.db.sqlite.Message>) -> Vec<str> {
 
 // Walks backward one window at a time until a window is empty, then returns
 // every ID once in ascending display order.
-priv fn walk_scope_thread(scope:board.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn walk_scope_thread(scope:plasma.db.sqlite.Scope,root:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let windows:Vec<Vec<str>>=[]
-    let rows=board.db.sqlite.latest_thread_replies(scope,root,limit)?
+    let rows=plasma.db.sqlite.latest_thread_replies(scope,root,limit)?
     loop {
         if rows.len()==0u64 {break}
         windows.push(scope_ids(rows.clone()))
         let oldest_ms=rows[0u64].created_ms
         let oldest_id=rows[0u64].message_id.clone()
-        rows=board.db.sqlite.list_thread_replies_before(scope,root,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+        rows=plasma.db.sqlite.list_thread_replies_before(scope,root,plasma.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
     }
     let out:Vec<str>=[]
     let i=windows.len()
@@ -54,15 +54,15 @@ priv fn walk_scope_thread(scope:board.db.sqlite.Scope,root:str,limit:i64) -> Vec
     out
 }
 
-priv fn walk_scope_channel(scope:board.db.sqlite.Scope,channel:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn walk_scope_channel(scope:plasma.db.sqlite.Scope,channel:str,limit:i64) -> Vec<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let windows:Vec<Vec<str>>=[]
-    let rows=board.db.sqlite.latest_channel_messages(scope,channel,.None,limit)?
+    let rows=plasma.db.sqlite.latest_channel_messages(scope,channel,.None,limit)?
     loop {
         if rows.len()==0u64 {break}
         windows.push(scope_ids(rows.clone()))
         let oldest_ms=rows[0u64].created_ms
         let oldest_id=rows[0u64].message_id.clone()
-        rows=board.db.sqlite.list_channel_messages_before(scope,channel,.None,board.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
+        rows=plasma.db.sqlite.list_channel_messages_before(scope,channel,.None,plasma.db.sqlite.TimelineKey{ms:oldest_ms,id:oldest_id},limit)?
     }
     let out:Vec<str>=[]
     let i=windows.len()
@@ -77,7 +77,7 @@ priv fn walk_scope_channel(scope:board.db.sqlite.Scope,channel:str,limit:i64) ->
 test "thread walk with a page smaller than the thread reaches the first reply" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         scope_seed()?
-        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+        let walked = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
             walk_scope_thread(scope,"root",1i64)?
         })?
         assert enc(walked) == enc(["r-1","r-2","r-3"])
@@ -88,13 +88,13 @@ test "thread walk with a page smaller than the thread reaches the first reply" {
 test "thread window with a cursor from another thread stays in its own thread" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         scope_seed()?
-        let from_root2 = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
-            scope_ids(board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:6i64,id:"s-1"},10i64)?)
+        let from_root2 = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(plasma.db.sqlite.list_thread_replies_before(scope,"root",plasma.db.sqlite.TimelineKey{ms:6i64,id:"s-1"},10i64)?)
         })?
         assert enc(from_root2) == enc(["r-1","r-2","r-3"])
         // A cursor on the other thread's root is also not a reply of this thread.
-        let from_root = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
-            scope_ids(board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:5i64,id:"root2"},10i64)?)
+        let from_root = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(plasma.db.sqlite.list_thread_replies_before(scope,"root",plasma.db.sqlite.TimelineKey{ms:5i64,id:"root2"},10i64)?)
         })?
         assert enc(from_root) == enc(["r-1","r-2","r-3"])
     }
@@ -104,12 +104,12 @@ test "thread window with a cursor from another thread stays in its own thread" {
 test "channel window with a cursor from another channel stays in its own channel" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         scope_seed()?
-        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
-            scope_ids(board.db.sqlite.list_channel_messages_before(scope,"ch",.None,board.db.sqlite.TimelineKey{ms:7i64,id:"c2-1"},10i64)?)
+        let walked = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(plasma.db.sqlite.list_channel_messages_before(scope,"ch",.None,plasma.db.sqlite.TimelineKey{ms:7i64,id:"c2-1"},10i64)?)
         })?
         assert enc(walked) == enc(["root","r-1","r-2","r-3","root2","s-1"])
-        let other = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
-            scope_ids(board.db.sqlite.list_channel_messages_before(scope,"ch2",.None,board.db.sqlite.TimelineKey{ms:9i64,id:"root2"},10i64)?)
+        let other = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
+            scope_ids(plasma.db.sqlite.list_channel_messages_before(scope,"ch2",.None,plasma.db.sqlite.TimelineKey{ms:9i64,id:"root2"},10i64)?)
         })?
         assert enc(other) == enc(["c2root","c2-1"])
     }
@@ -120,7 +120,7 @@ test "channel window with a cursor from another channel stays in its own channel
 test "channel walk in small windows covers only its own channel" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         scope_seed()?
-        let walked = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> Vec<str> {
+        let walked = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> Vec<str> {
             walk_scope_channel(scope,"ch",2i64)?
         })?
         assert enc(walked) == enc(["root","r-1","r-2","r-3","root2","s-1"])
@@ -131,8 +131,8 @@ test "channel walk in small windows covers only its own channel" {
 test "thread window at the first reply reports nothing older" {
     provide {std.sys.Host,sql.sqlite.Memory} {
         scope_seed()?
-        let older = board.db.sqlite.read("ws",|scope:board.db.sqlite.Scope| -> u64 {
-            board.db.sqlite.list_thread_replies_before(scope,"root",board.db.sqlite.TimelineKey{ms:2i64,id:"r-1"},1i64)?.len()
+        let older = plasma.db.sqlite.read("ws",|scope:plasma.db.sqlite.Scope| -> u64 {
+            plasma.db.sqlite.list_thread_replies_before(scope,"root",plasma.db.sqlite.TimelineKey{ms:2i64,id:"r-1"},1i64)?.len()
         })?
         assert older == 0u64
     }

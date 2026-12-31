@@ -1,6 +1,6 @@
 # M4 native delegated tools handoff
 
-The actual producer is board.mcp.tools. No browser principal is constructed
+The actual producer is plasma.mcp.tools. No browser principal is constructed
 from MCP data. The transport must authenticate with A5 authenticate_durable
 (or A4 validated local CLI/stdio credential), retain its private VerifiedAccess
 for the exact request, and use a server-generated unique request id. Never
@@ -66,7 +66,7 @@ Later additions, each with its own scope and the same per-call recheck:
 - react and unreact, one per agent and emoji, no event when nothing changed.
   Message views list at most 20 reactions and set reactions_more beyond that.
 - attachment upload and get. Tools reach storage only through
-  board.attachments.Files. A process without it (stdio) does not list them.
+  plasma.attachments.Files. A process without it (stdio) does not list them.
   The browser and delegated paths share one implementation, including the
   permission recheck after storage I/O. The /mcp body limit is 1 MiB, so
   board_attachment_upload takes at most 720 KiB.

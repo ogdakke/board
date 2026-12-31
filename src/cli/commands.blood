@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 priv fn page(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
     if opt(a,"limit") is .Some(s) {args.push("limit",number(integer(s,1i64,50i64)?))}
@@ -35,7 +35,7 @@ priv fn id_list(raw:str,max:u64,min:u64)->std.json.Value fails {Failure} {
 priv fn labels(raw:str,nullable:bool)->std.json.Value fails {Failure} {
     let v=input_json(raw)?
     let .Object{keys,values}=v else {fail usage()}
-    if keys.len()==0u64 || keys.len()>(if nullable {16u64} else {64u64}) || !board.mcp.protocol.unique_keys(v) {fail usage()}
+    if keys.len()==0u64 || keys.len()>(if nullable {16u64} else {64u64}) || !plasma.mcp.protocol.unique_keys(v) {fail usage()}
     for i in 0u64..keys.len() {
         let val=values.get(i)
         if keys.get(i)=="" || !(val.is_str() || nullable && val.is_null()) {fail usage()}
@@ -57,7 +57,7 @@ priv fn output_file(path:str,content:[u8]) needs {Native} fails {Failure} {
     if status!=0 {fail Failure{status:73u8,code:"output_failed",message:"Output file could not be written."}}
 }
 
-priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.Stdio,std.sys.Net,std.sys.Poll,board.auth.trust.Native} fails {Failure} {
+priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.Stdio,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native} fails {Failure} {
     let command=std.text.join(a.words," ")
     let first=if a.words.len()>0u64 {a.words[0].clone()} else {fail usage()}
     let second=if a.words.len()>1u64 {a.words[1].clone()} else {""}
@@ -86,7 +86,7 @@ priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.St
     result
 }
 
-priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,second:str)->std.json.Value needs {Native,std.sys.Fs,board.auth.trust.Native} fails {Failure} {
+priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,second:str)->std.json.Value needs {Native,std.sys.Fs,plasma.auth.trust.Native} fails {Failure} {
     let count=a.words.len()
     let args=std.json.object()
     let name=match command {
@@ -309,7 +309,7 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
 }
 
 priv fn schemas(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native} fails {Failure} {
-    let spec=board.schemas.parse_id(target)??fail usage()
+    let spec=plasma.schemas.parse_id(target)??fail usage()
     if op=="inspect" {
         options(a,[])?
         return call(c,"board_schema_get",object([("id",text(target))]))?
@@ -318,17 +318,17 @@ priv fn schemas(c:Connection,a:Arguments,op:str,target:str)->std.json.Value need
     options(a,["schema","description"])?
     let input=value(a,"schema")
     let raw=if (try std.text.strip_prefix(input,"@")).ok() is .Some(path) {
-        let data=read_file(path,board.schemas.MAX_SCHEMA_BYTES,false)?
+        let data=read_file(path,plasma.schemas.MAX_SCHEMA_BYTES,false)?
         std.text.from_utf8_slice(data.view_of())??fail usage()
     } else {input}
-    let schema=input_json(bounded(raw,board.schemas.MAX_SCHEMA_BYTES)?)?
-    if !schema.is_object() || !board.mcp.protocol.unique_keys(schema) {fail usage()}
+    let schema=input_json(bounded(raw,plasma.schemas.MAX_SCHEMA_BYTES)?)?
+    if !schema.is_object() || !plasma.mcp.protocol.unique_keys(schema) {fail usage()}
     let args=std.json.object()
     args.push("name",text(spec.name))
     args.push("version",number(spec.version))
     args.push("schema",schema)
     if opt(a,"description") is .Some(s) {
-        if s.len>board.schemas.MAX_DESCRIPTION || std.text.contains(s,"\x00") {fail usage()}
+        if s.len>plasma.schemas.MAX_DESCRIPTION || std.text.contains(s,"\x00") {fail usage()}
         args.push("description",text(s))
     }
     call(c,"board_schema_create",args.finish())?

@@ -1,4 +1,4 @@
-namespace board.auth.mcp
+namespace plasma.auth.mcp
 
 @derive(std.Json)
 priv struct RedirectReply {status:u16,body:std.json.Value,headers:Vec<Vec<str>>}

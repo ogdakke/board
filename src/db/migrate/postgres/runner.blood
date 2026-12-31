@@ -1,4 +1,4 @@
-namespace board.db.migrate
+namespace plasma.db.migrate
 
 // Dedicated PostgreSQL 18 application database, one physical guard session.
 // Do not use pooled/reconnecting sessions: session advisory locks are the gate.
@@ -6,7 +6,7 @@ pub linear struct PostgresGuard { priv backend:i64 }
 priv const PG_HISTORY:str="CREATE TABLE schema_migrations(version BIGINT PRIMARY KEY CHECK(version>0), driver TEXT COLLATE \"C\" NOT NULL CHECK(driver='postgres'), checksum TEXT COLLATE \"C\" NOT NULL CHECK(length(checksum)=64), applied_ms BIGINT NOT NULL CHECK(applied_ms>=0))"
 priv fn pg_manifest_v1() -> Vec<Migration> {
     let ss:Vec<str>=[PG_HISTORY]
-    for s in board.db.postgres.initial_schema() { ss.push(s.clone()) }
+    for s in plasma.db.postgres.initial_schema() { ss.push(s.clone()) }
     [Migration { version:1, checksum:"1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d",catalog_hash:"5019fbe0a5409c3616e218b9cc78afdf6f7c837ed3949b71f79383e9185a2314",statements:ss }]
 }
 priv fn pg_manifest_v2() -> Vec<Migration> {
@@ -59,7 +59,7 @@ priv fn pg_manifest_v5() -> Vec<Migration> {
         version: 5,
         checksum: "ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb",
         catalog_hash: "dd74709ab22e4bbaa5ce587fcb7762063a1aef95f44462f044bf7bbf31cccd12",
-        statements:board.db.postgres.grant_can_migration(),
+        statements:plasma.db.postgres.grant_can_migration(),
     })
     plan
 }
@@ -69,7 +69,7 @@ priv fn pg_manifest_v6() -> Vec<Migration> {
         version: 6,
         checksum: "297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9",
         catalog_hash: "e98158dc63f98815f9f745b0a2a57dc20a83aa7dd58590018377dfabaa9ee5c3",
-        statements:board.db.postgres.board_grants_migration(),
+        statements:plasma.db.postgres.board_grants_migration(),
     })
     plan
 }
@@ -79,7 +79,7 @@ priv fn pg_manifest_v7() -> Vec<Migration> {
         version: 7,
         checksum: "2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5",
         catalog_hash: "1cd539f7fd21e7236016c6574042c52389447c360df182d1124a6fbd5667cf4b",
-        statements:board.db.postgres.schema_registry_migration(),
+        statements:plasma.db.postgres.schema_registry_migration(),
     })
     plan
 }
@@ -89,7 +89,7 @@ priv fn pg_manifest_v8() -> Vec<Migration> {
         version: 8,
         checksum: "448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208",
         catalog_hash: "c09b740aab6d64a7a84ea4dc4d278b3316e19a80f235322e0bd83bb9fb153678",
-        statements:board.db.searchnorm.migration(true),
+        statements:plasma.db.searchnorm.migration(true),
     })
     plan
 }
@@ -100,7 +100,7 @@ priv fn pg_manifest() -> Vec<Migration> {
         version: 9,
         checksum: "aa1a203f7adcf81cbf32a9752652a217a65121ecc5e01307bb652fb47a9a19c0",
         catalog_hash: "1591aed5ddbc96f50d3f3cc04cee61970233dfc9264a2fba91b5f3e5234df382",
-        statements:board.db.postgres.accounts_events_migration(),
+        statements:plasma.db.postgres.accounts_events_migration(),
     })
     plan
 }
@@ -203,7 +203,7 @@ priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native
         let m=plan[i]
         let n=0u64
         for st in m.statements {Observer.phase("postgres statement ${n}");let _=pg_exec(id,st,[])?;n+=1}
-        if m.version==8 {Observer.phase("native literal search backfill");board.db.searchnorm.backfill(id)?}
+        if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
         let ms=pg_scalar<i64>(id,"SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",[])?
         if ms<0 {fail Error.MigrationFailed}
         if pg_exec(id,"INSERT INTO public.schema_migrations(version,driver,checksum,applied_ms) VALUES($1,'postgres',$2,$3)",[sql.Val.Int(m.version),sql.Val.Text(m.checksum.clone()),sql.Val.Int(ms)])?!=1 {fail Error.MigrationFailed}
@@ -228,7 +228,7 @@ pub fn verify_postgres_guard(guard:view PostgresGuard) needs {sql.Db} fails {sql
 pub fn release_postgres(move guard:PostgresGuard) needs {sql.Db} fails {sql.Error,Error} {
     let PostgresGuard {backend}=move guard
     if sql.Db.dialect()!=.Postgres || pg_backend()?!=backend || !pg_shared_present()? {fail Error.Unavailable}
-    if !board.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
+    if !plasma.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
 }
 priv fn pg_gate(mode:Mode,plan:Vec<Migration>) -> (PostgresGuard,ResultInfo) needs {sql.Db,Native,Observer} fails {sql.Error,Error} {
     if sql.Db.dialect()!=.Postgres {fail Error.Unsupported}
@@ -238,10 +238,10 @@ priv fn pg_gate(mode:Mode,plan:Vec<Migration>) -> (PostgresGuard,ResultInfo) nee
     let exclusive=false
     let returned=false
     defer {
-        if exclusive {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
-        if shared && !returned {let _=(try board.db.postgres.release_migration_lock(false)).ok()}
+        if exclusive {let _=(try plasma.db.postgres.release_migration_lock(true)).ok()}
+        if shared && !returned {let _=(try plasma.db.postgres.release_migration_lock(false)).ok()}
     }
-    if !board.db.postgres.try_migration_lock(false)? {fail Error.AlreadyRunning}
+    if !plasma.db.postgres.try_migration_lock(false)? {fail Error.AlreadyRunning}
     shared=true
     let ready:Option<ResultInfo>=try {.Some(pg_run(.Check,plan)?)} catch {Error.PendingAt {current:c,target:t}=>{if mode==.Check {fail Error.PendingAt {current:c,target:t}};.None},e=>fail e}
     if ready is .Some(r) {
@@ -249,16 +249,16 @@ priv fn pg_gate(mode:Mode,plan:Vec<Migration>) -> (PostgresGuard,ResultInfo) nee
         returned=true
         return (PostgresGuard {backend},r)
     }
-    if !board.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
+    if !plasma.db.postgres.release_migration_lock(false)? {fail Error.Unavailable}
     shared=false
-    if !board.db.postgres.try_migration_lock(true)? {fail Error.AlreadyRunning}
+    if !plasma.db.postgres.try_migration_lock(true)? {fail Error.AlreadyRunning}
     exclusive=true
     // Re-check inside transaction under exclusive lock, another migrator may
     // have won while switching locks. Never upgrade a live serving schema.
     let result=pg_run(.Auto,plan)?
-    if !board.db.postgres.try_migration_lock(false)? {fail Error.Unavailable}
+    if !plasma.db.postgres.try_migration_lock(false)? {fail Error.Unavailable}
     shared=true
-    if !board.db.postgres.release_migration_lock(true)? {fail Error.Unavailable}
+    if !plasma.db.postgres.release_migration_lock(true)? {fail Error.Unavailable}
     exclusive=false
     if !pg_shared_present()? {fail Error.Unavailable}
     returned=true

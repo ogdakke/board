@@ -1,4 +1,4 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 pub fn is_typing(route:u32)->bool {route==TYPING_LIST || route==TYPING_START}
 priv fn typing_lease(v:std.json.Value)->u64 fails {Error} {
@@ -8,7 +8,7 @@ priv fn typing_lease(v:std.json.Value)->u64 fails {Error} {
 }
 priv fn typing_status(v:std.json.Value)->Option<str> fails {Error} {
     let .Some(s)=optional(v,"status")? else {return .None}
-    .Some(board.typing.normalize_status(s) ?? fail Error.InvalidRequest)
+    .Some(plasma.typing.normalize_status(s) ?? fail Error.InvalidRequest)
 }
 // Numeric seconds including fractional waits. No negative, nonfinite or
 // over-bound wait survives into native deadline arithmetic.
@@ -26,30 +26,30 @@ priv fn typing_wait(value:Option<str>)->u64 fails {Error} {
     let ns=whole*1000000000u64+fraction*(1000000000u64/scale)
     if digits==0u64 || ns>300000000000u64 {fail Error.InvalidRequest};ns
 }
-priv fn typing_snapshot(c:Config,p:board.auth.accounts.Principal,ws:str,rid:str,store:board.typing.Presence,filter:str)
-    -> (str,str) needs {std.sys.Clock,sql.Db,board.auth.trust.Native}
-    fails {Error,board.messages.Error,board.workspaces.Error,board.auth.accounts.Error,board.db.sqlite.Error,board.auth.policy.AuthError,board.auth.trust.Error,sql.Error} {
+priv fn typing_snapshot(c:Config,p:plasma.auth.accounts.Principal,ws:str,rid:str,store:plasma.typing.Presence,filter:str)
+    -> (str,str) needs {std.sys.Clock,sql.Db,plasma.auth.trust.Native}
+    fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error} {
     let entries=store.snapshot(ws,std.sys.Clock.now())
-    let views=board.messages.typing_views(p,rid,ws,filter,entries)?
-    let data=board.typing.json(views)
+    let views=plasma.messages.typing_views(p,rid,ws,filter,entries)?
+    let data=plasma.typing.json(views)
     // Equal authorized lists have identical cursors. No global version,
     // hidden status, counts, or other workspace influences this fingerprint.
     let fields:Vec<str>=[binding(p,ws,"typing",filter)?,data.clone()]
-    let cursor=board.auth.trust.sha256(std.json.encode(fields))?
+    let cursor=plasma.auth.trust.sha256(std.json.encode(fields))?
     (cursor,"{\"typing\":${data},\"cursor\":\"${cursor}\"}")
 }
-priv fn typing_inner(c:Config,store:board.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
-    needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native}
-    fails {Error,board.messages.Error,board.workspaces.Error,board.auth.accounts.Error,board.db.sqlite.Error,board.auth.policy.AuthError,board.auth.trust.Error,sql.Error} {
+priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native}
+    fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let start=req.route_id==TYPING_START
-    let p=board.api.admin.authenticate(c.admin,req,start)?
-    let ws=path_arg(req,0u64,128u64)?;let rid=board.auth.trust.new_token()?
+    let p=plasma.api.admin.authenticate(c.admin,req,start)?
+    let ws=path_arg(req,0u64,128u64)?;let rid=plasma.auth.trust.new_token()?
     let now=std.sys.Clock.now()
     if start {
         let _=query(req,[],[])?
         let v=if req.body_bytes().len()==0u64 {std.json.object().finish()} else {body(req,["status","lease"],[],8192u64)?}
-        let entry=board.messages.typing_start(p,rid,ws,path_arg(req,1u64,128u64)?,typing_status(v)?,now+typing_lease(v)?*1000000000u64)?
+        let entry=plasma.messages.typing_start(p,rid,ws,path_arg(req,1u64,128u64)?,typing_status(v)?,now+typing_lease(v)?*1000000000u64)?
         store.start(entry,std.sys.Clock.now())
         return reply(200u16,"{\"targets\":[]}")
     }
@@ -80,26 +80,26 @@ priv fn typing_inner(c:Config,store:board.typing.Presence,meta:http.RequestMeta,
     let (_,final)=typing_snapshot(c,p,ws,rid,store,filter)?
     reply(200u16,final)
 }
-pub fn handle_typing(c:Config,store:board.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
-    needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native} {
+pub fn handle_typing(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
     try {typing_inner(c,store,meta,timeout,req)?} catch {
-        Error.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.auth.policy.AuthError.InvalidInput =>err(400u16,"invalid_request"),
-        board.messages.Error.MessageNotFound | board.auth.policy.AuthError.NotFound | board.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),
+        Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.workspaces.Error.InvalidPath | plasma.auth.policy.AuthError.InvalidInput =>err(400u16,"invalid_request"),
+        plasma.messages.Error.MessageNotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),
         Error.NotTask=>err(404u16,"not_a_task"),
         Error.InvalidProfile=>err(400u16,"invalid_profile"),
         Error.InvalidScope=>err(400u16,"invalid_scope"),
-        Error.WrongOrigin | board.auth.policy.AuthError.Forbidden | board.workspaces.Error.Forbidden | board.auth.accounts.Error.Forbidden=>err(403u16,"forbidden"),
-        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthenticated"),
+        Error.WrongOrigin | plasma.auth.policy.AuthError.Forbidden | plasma.workspaces.Error.Forbidden | plasma.auth.accounts.Error.Forbidden=>err(403u16,"forbidden"),
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthenticated"),
         // Preserve the generic dependency-failure response, but name each
         // remaining failure so new domain errors cannot be swallowed by a
         // catch-all. Never expose database/provider diagnostics to callers.
         Error.GrantLockout | Error.GrantInvalid | Error.GrantEmpty | Error.GrantMissingPrincipal | Error.GrantNotFound | Error.Unsupported | Error.InvalidCursor | Error.InvalidPost | Error.Internal |
-        board.messages.Error.TextTooLong | board.messages.Error.InvalidAfter | board.messages.Error.NewerMessage | board.messages.Error.RevisionConflict | board.messages.Error.MessageDeleted | board.messages.Error.Corrupt | board.messages.Error.UnsupportedFeature | board.messages.Error.ReactionProjectionTooLarge | board.messages.Error.AttachmentNotFound | board.messages.Error.NotInInbox | board.messages.Error.LabelConflict | board.messages.Error.ReservedLabel | board.messages.Error.TooManyLabels | board.messages.Error.InvalidBlock | board.messages.Error.SchemaNotFound |
-        board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.ChannelNotFound | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.AuthUnavailable |
-        board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable |
-        board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.AuthUnavailable |
-        board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt |
-        board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation |
+        plasma.messages.Error.TextTooLong | plasma.messages.Error.InvalidAfter | plasma.messages.Error.NewerMessage | plasma.messages.Error.RevisionConflict | plasma.messages.Error.MessageDeleted | plasma.messages.Error.Corrupt | plasma.messages.Error.UnsupportedFeature | plasma.messages.Error.ReactionProjectionTooLarge | plasma.messages.Error.AttachmentNotFound | plasma.messages.Error.NotInInbox | plasma.messages.Error.LabelConflict | plasma.messages.Error.ReservedLabel | plasma.messages.Error.TooManyLabels | plasma.messages.Error.InvalidBlock | plasma.messages.Error.SchemaNotFound |
+        plasma.workspaces.Error.InvalidPage | plasma.workspaces.Error.ChannelExists | plasma.workspaces.Error.ChannelNotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.AuthUnavailable |
+        plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable |
+        plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.AuthUnavailable |
+        plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt |
+        plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation |
         sql.Error.NotFound | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }

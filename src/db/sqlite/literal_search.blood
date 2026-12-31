@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // These are validated domain selectors, never SQL source or untrusted
 // authorization decisions. Current visibility is derived from the viewer.

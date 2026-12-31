@@ -9,8 +9,8 @@ No deployed database, user DSN or actual credentials were accessed.
 
 ## Maintained transport and native provider
 
-`board.db.postgres.Open(Config)` provides actual pinned Blood 0.0.26
-`sql.Db` through native libpq. Provide `board.db.postgres.Native` first;
+`plasma.db.postgres.Open(Config)` provides actual pinned Blood 0.0.26
+`sql.Db` through native libpq. Provide `plasma.db.postgres.Native` first;
 use one Open on a bounded worker for a physical connection's scoped lifetime,
 never a reactor. Do not fork/share/reuse a layer for another request. A
 non-blocking native try-lock detects overlapping calls, and all transaction

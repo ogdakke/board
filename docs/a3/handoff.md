@@ -11,7 +11,7 @@ No root manifest/package changes or new dependencies.
 
 ## API and trusted boundary
 
-`board.auth.policy` is a pure policy module. All inputs are internal
+`plasma.auth.policy` is a pure policy module. All inputs are internal
 typed, authoritative values; **never deserialize a request into AuthContext,
 Principal, Credential, Target, Channel, Lease or DelegationRequest**.
 AuthContext must be assembled by the trusted verifier and C4 repository on
@@ -60,12 +60,12 @@ Example (inside actual transaction after resolving all records):
 ```blood
 let context = /* C3 verifier + current C4 transaction facts */
 let target = /* C4 scoped resolved target, refs, role/claim facts */
-let .Allowed(permit) = board.auth.policy.authorize(context,"message.reply",target) else {
+let .Allowed(permit) = plasma.auth.policy.authorize(context,"message.reply",target) else {
     // rollback/deny; no data/event publication
     return
 }
-let .Some(binding) = board.auth.policy.request_binding(context,"message.reply",target) else { return }
-let .Some(attribution) = board.auth.policy.consume_permit(move permit,binding) else { return }
+let .Some(binding) = plasma.auth.policy.request_binding(context,"message.reply",target) else { return }
+let .Some(attribution) = plasma.auth.policy.consume_permit(move permit,binding) else { return }
 // Actual C2 mutation using the same scope, request refs and transaction.
 // C4/E1 commit and event append atomically with that mutation.
 ```

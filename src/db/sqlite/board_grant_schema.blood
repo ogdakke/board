@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Immutable v6: every existing board receives one ordinary, editable grant
 // preserving existing invited-user and verified-workload access. Existing

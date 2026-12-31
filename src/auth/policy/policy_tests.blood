@@ -1,4 +1,4 @@
-namespace board.auth.policy
+namespace plasma.auth.policy
 
 // Each permission model must be able to refuse on its own. A request has to
 // pass both, so each model is tested here without the other.

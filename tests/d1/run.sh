@@ -19,6 +19,6 @@ cd "$out"
 blood pkg fetch
 blood --frozen check
 blood --frozen build --dev -o "$out/d1"
-blood --frozen build board.d1_auth_probe.main --dev -o "$out/d1-auth"
+blood --frozen build plasma.d1_auth_probe.main --dev -o "$out/d1-auth"
 "$out/d1-auth" "$out/auth-atomic.db"
 python3 "$here/native_race.py" "$out/d1" "$out"

@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Migration 9: personal tokens, profiles, the local owner, event state, unsynced
 // messages, who set a task, and why something is followed.

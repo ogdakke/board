@@ -57,7 +57,7 @@ def stage(root,context,native,web,board_sha,lib_sha,web_sha,web_tree):
     # Explicit allowlist, no checkout .git, live files, env/credential files
     # or existing private deploy directory in Docker build context.
     context.mkdir(mode=0o700)
-    g.require(copy_file(native/'board',context/'board',128*1024*1024,0o755)==board_sha,'native artifact changed')
+    g.require(copy_file(native/'plasma',context/'plasma',128*1024*1024,0o755)==board_sha,'native artifact changed')
     g.require(copy_file(native/'libpq.so.5',context/'libpq.so.5',16*1024*1024)==lib_sha,'libpq artifact changed')
     g.check_sha(web,web_sha);static=extract_web(web,context/'web',web_tree);g.check_sha(web,web_sha)
     for name in ('Dockerfile','verify-locks.py','verify-runtime.py','plasma-entrypoint.sh'):
@@ -115,11 +115,11 @@ def image_readback(tag,env,scratch,board_sha,lib_sha,lib_version,static):
     g.require(re.fullmatch('[0-9a-f]{64}',cid) is not None,'invalid package inspection container')
     dest=scratch/'image-contents';dest.mkdir(mode=0o700)
     try:
-        checked(['docker','cp',cid+':/usr/local/bin/plasma',str(dest/'board')],env)
+        checked(['docker','cp',cid+':/usr/local/bin/plasma',str(dest/'plasma')],env)
         checked(['docker','cp',cid+':/opt/board/lib/libpq.so.5',str(dest/'libpq.so.5')],env)
         (dest/'web').mkdir(mode=0o700)
         checked(['docker','cp',cid+':/opt/board/web/.',str(dest/'web')],env)
-        g.check_sha(dest/'board',board);g.check_sha(dest/'libpq.so.5',lib)
+        g.check_sha(dest/'plasma',board);g.check_sha(dest/'libpq.so.5',lib)
         g.require(static_tree(dest/'web')==static,'actual OCI copied static bytes differ')
     finally:
         checked(['docker','rm',cid],env,output=True)
@@ -137,7 +137,7 @@ def package(root,native,web,out,candidate,board_sha,lib_sha,lib_version,web_sha,
         g.require(not tag_exists(tag,env),'OCI temporary image tag already exists')
         try:
             build=['docker','build','--target','with-web','--platform','linux/amd64','--tag',tag]
-            for k,v in {'SOURCE_SHA':candidate,'BOARD_SHA256':board_sha,'LIBPQ_SHA256':lib_sha,'LIBPQ_VERSION':str(lib_version),'WEB_TREE_SHA256':web_tree}.items():build+=['--build-arg',k+'='+v]
+            for k,v in {'SOURCE_SHA':candidate,'PLASMA_SHA256':board_sha,'LIBPQ_SHA256':lib_sha,'LIBPQ_VERSION':str(lib_version),'WEB_TREE_SHA256':web_tree}.items():build+=['--build-arg',k+'='+v]
             checked(build+[str(ctx)],env,timeout=1800)
             checked(['docker','image','save','--output',str(archive),tag],env,timeout=300)
             digest,cfg=archive_identity(archive,tag,candidate,board_sha,lib_sha,web_tree)

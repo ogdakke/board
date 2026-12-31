@@ -1,4 +1,4 @@
-namespace board.db.searchnorm
+namespace plasma.db.searchnorm
 
 // V8 replaces token FTS. Prior immutable migrations install their exact
 // historical schema before these statements. Native backfill runs inside

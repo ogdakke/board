@@ -4,11 +4,11 @@ Implements the local, single-node half of C5 v1.0.0 against C7 v1.0.1 and Blood 
 
 ## Integration API
 
-Namespace `board.storage.local` (see [store.blood](../../src/storage/local/store.blood)). Startup, before requesting ready:
+Namespace `plasma.storage.local` (see [store.blood](../../src/storage/local/store.blood)). Startup, before requesting ready:
 
 1. R1 supplies canonical **absolute** `root_path` and validated C7 limits to `Config { root_path, max_bytes, staging_quota_bytes, max_concurrent, chunk_bytes, operation_timeout_seconds }`. Runtime creates secure parent directories if necessary; driver securely creates the final root with 0700 only, or verifies it is a directory owned by effective user, exact 0700. Every path component is opened relative to its verified parent, with no-follow. Parent owners must be root/effective user, not group/world writable except a root-owned sticky directory. Symlink aliases, dot components and cross-device managed subdirectories fail closed.
 2. `open_store(move config) -> Store` obtains the sole stable nonblocking root lock `.board-blob.lock` (0600, regular, one link, no-follow) before staging cleanup. R2 coordinates lexical lock order with the SQLite lock. **Do not separately try to acquire the same blob lock.** The lock inode is never removed.
-3. `borrow_store(owner) -> StoreAccess` is a lifetime-bound worker-shareable view; the linear owner retains lock and directory descriptors. Provide `board.storage.local.Native` and `std.sys.Clock` (or `std.sys.Host`) at the entry point; real scoped Blood forks can use `StoreAccess`. The stage budget's mutex is shared. Join all workers before `close_store(move owner)`.
+3. `borrow_store(owner) -> StoreAccess` is a lifetime-bound worker-shareable view; the linear owner retains lock and directory descriptors. Provide `plasma.storage.local.Native` and `std.sys.Clock` (or `std.sys.Host`) at the entry point; real scoped Blood forks can use `StoreAccess`. The stage budget's mutex is shared. Join all workers before `close_store(move owner)`.
 4. `check_ready(access, deadline_ns, cancelled)` performs a unique CSPRNG-created 1-byte private put, known SHA-256 validation, stat, ranged and full verified read, delete, and NOT_FOUND check. It fails on actual errors. Call once at startup, not per HTTP health request. Subsequent `admission_ok(access)` is false if staging cleanup could not be verified and future writes are denied until lock-owning restart recovery. R2 owns overall readiness.
 
 All operations fail with typed `Error`; `error_code(error)` returns the stable C5 code without path/key/OS error detail.

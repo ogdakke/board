@@ -1,6 +1,6 @@
 # C3 authorization v1.1: reviewed task lifecycle supplement
 
-This versioned supplement is additive to `board.auth/v1` (the independent fixture in `tests/c3/fixtures.json`). It records the already implemented and reviewed B4 lifecycle extension (`98e3c4ee35e6246382a95f6635a524ab9c9beaf3`, and later expiry strengthening `5153eca`), not a new expansion of authority. C2's `tests/c2/fixtures.json` defines `claimed -> failed` and `claimed -> blocked`, mandatory holder proof while claimed, claim clearing and stale proof rejection. The earlier A3 handoff deliberately left those operations unsupported pending B4 review.
+This versioned supplement is additive to `plasma.auth/v1` (the independent fixture in `tests/c3/fixtures.json`). It records the already implemented and reviewed B4 lifecycle extension (`98e3c4ee35e6246382a95f6635a524ab9c9beaf3`, and later expiry strengthening `5153eca`), not a new expansion of authority. C2's `tests/c2/fixtures.json` defines `claimed -> failed` and `claimed -> blocked`, mandatory holder proof while claimed, claim clearing and stale proof rejection. The earlier A3 handoff deliberately left those operations unsupported pending B4 review.
 
 | Operation | Exact authority |
 | --- | --- |

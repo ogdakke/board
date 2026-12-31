@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 @derive(sql.Row)
 pub struct SearchHit {pub message_id:str,pub channel_id:str,pub updated_ms:i64}
@@ -14,9 +14,9 @@ pub fn put_search(scope:Scope,id:str) needs {sql.Db} fails {sql.Error,Error} {
     if m.deleted {fail Error.Conflict}
     let ws=scope.workspace_id
     let now=scope.now_ms
-    let text_lower=try {board.db.searchnorm.folded(m.text)?} catch {_=>fail Error.Corrupt}
+    let text_lower=try {plasma.db.searchnorm.folded(m.text)?} catch {_=>fail Error.Corrupt}
     require_one(execute(scope,sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,text_lower,updated_ms) VALUES($ws,${m.channel_id},$id,$text_lower,$now) ON CONFLICT(workspace_id,message_id) DO UPDATE SET channel_id=excluded.channel_id,text_lower=excluded.text_lower,updated_ms=excluded.updated_ms")?)?
-    board.db.searchnorm.replace_mentions(scope.transaction_id,ws,id,m.text)?
+    plasma.db.searchnorm.replace_mentions(scope.transaction_id,ws,id,m.text)?
 }
 // Literal substring, never wildcard LIKE. Native fold is the same on both engines.
 priv fn literal_contains(folded:str)->sql.Query needs {sql.Db} {
@@ -29,6 +29,6 @@ pub fn search(scope:Scope,authorized_channels:Vec<str>,text:str,before:TimelineK
     if text.is_empty() || text.len()>4096u64 || authorized_channels.len()>500u64 {fail Error.InvalidInput}
     if authorized_channels.len()==0u64 {return []}
     let ws=scope.workspace_id
-    let folded=try {board.db.searchnorm.folded(text)?} catch {_=>fail Error.InvalidInput}
+    let folded=try {plasma.db.searchnorm.folded(text)?} catch {_=>fail Error.InvalidInput}
     select<SearchHit>(scope,sql"SELECT d.message_id,d.channel_id,d.updated_ms FROM search_documents d WHERE d.workspace_id=$ws AND d.channel_id IN ${sql.list(authorized_channels)} AND ${literal_contains(folded)} AND (d.updated_ms<${before.ms} OR (d.updated_ms=${before.ms} AND d.message_id<${before.id})) ORDER BY d.updated_ms DESC,d.message_id DESC LIMIT $limit")?
 }

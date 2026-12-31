@@ -1,4 +1,4 @@
-namespace board.api.mcp_auth
+namespace plasma.api.mcp_auth
 
 pub const AS_METADATA_ROUTE:u32=430101u32
 pub const RESOURCE_METADATA_ROUTE:u32=430102u32
@@ -10,9 +10,9 @@ pub const SCRIPT_ROUTE:u32=430107u32
 pub const RESUME_ROUTE:u32=430108u32
 pub const REGISTER_ROUTE:u32=430109u32
 pub struct Config {
-    pub admin:board.api.admin.Config,
-    pub installation:board.auth.mcp.Installation,
-    pub oauth:board.auth.mcp.Config,
+    pub admin:plasma.api.admin.Config,
+    pub installation:plasma.auth.mcp.Installation,
+    pub oauth:plasma.auth.mcp.Config,
     // Operator-configured 32-byte canonical URL-safe key. Sealed payload is
     // purpose-bound, short-lived, and never an auth credential.
     pub review_key:str,
@@ -162,7 +162,7 @@ priv const script:str="(()=>{'use strict';const key='board-oauth-resume-v1',next
 @derive(std.Json)
 priv struct Seal {purpose:str,issuer:str,session_credential_id:str,request_digest:str,choices_digest:str,expires_ms:i64}
 @derive(std.Json)
-priv struct DisplaySnapshot {client_id:str,client_name:str,resource:str,requested_scopes:Vec<str>,choices:Vec<board.auth.mcp.ReviewChoice>,enrollments:Vec<board.auth.mcp.EnrollmentChoice>}
+priv struct DisplaySnapshot {client_id:str,client_name:str,resource:str,requested_scopes:Vec<str>,choices:Vec<plasma.auth.mcp.ReviewChoice>,enrollments:Vec<plasma.auth.mcp.EnrollmentChoice>}
 priv fn describe_list(items:Vec<str>,sep:str)->str {
     let output=""
     for item in items {if output.len()>0u64 {output.push(sep)};output.push(item)}
@@ -173,31 +173,31 @@ priv fn describe_list(items:Vec<str>,sep:str)->str {
 // expands to all *requested* channel actions at the policy boundary.
 priv fn consent_verb_cap(scopes:Vec<str>)->i64 {
     let normal:Vec<str>=[];let manage=0i64
-    for scope in scopes {if scope=="workspace:manage" {manage=board.auth.policy.CAN_MANAGE} else {normal.push(scope.clone())}}
-    board.auth.policy.can_from_scopes(normal) | manage
+    for scope in scopes {if scope=="workspace:manage" {manage=plasma.auth.policy.CAN_MANAGE} else {normal.push(scope.clone())}}
+    plasma.auth.policy.can_from_scopes(normal) | manage
 }
 priv fn can_controls(key:str,label:str,cap:i64)->str {
     let html="<div data-can-row><label><input type=\"checkbox\" data-can-selected value=\"${escaped(key)}\" disabled> ${escaped(label)}</label><span>"
-    for verb in board.auth.policy.can_verbs(cap) {
-        let bit=board.auth.policy.can_verb(verb)
+    for verb in plasma.auth.policy.can_verbs(cap) {
+        let bit=plasma.auth.policy.can_verb(verb)
         let checked=if verb=="manage" {""} else {" checked"}
         let caption=if verb=="manage" {"register shared schemas (includes all requested channel actions)"} else {verb.clone()}
         html.push("<label><input type=\"checkbox\" data-bit=\"${bit}\"${checked}> ${escaped(caption)}</label>")
     }
     html.push("</span></div>");html
 }
-priv fn digest(review:board.auth.mcp.Review) -> str needs {board.auth.trust.Native} fails {Error} {
+priv fn digest(review:plasma.auth.mcp.Review) -> str needs {plasma.auth.trust.Native} fails {Error} {
     let raw=std.json.encode(DisplaySnapshot{client_id:review.client_id.clone(),client_name:review.client_name.clone(),resource:review.resource.clone(),requested_scopes:review.requested_scopes.clone(),choices:review.choices.clone(),enrollments:review.enrollments.clone()})
-    try {board.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
+    try {plasma.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
 }
-priv fn new_review(c:Config,review:board.auth.mcp.Review,p:board.auth.accounts.Principal) -> str needs {board.auth.trust.Native} fails {Error} {
+priv fn new_review(c:Config,review:plasma.auth.mcp.Review,p:plasma.auth.accounts.Principal) -> str needs {plasma.auth.trust.Native} fails {Error} {
     let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v3",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
-    try {board.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
+    try {plasma.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
 }
-priv fn open_review(c:Config,raw:str) -> Seal needs {board.auth.trust.Native} fails {Error} {
+priv fn open_review(c:Config,raw:str) -> Seal needs {plasma.auth.trust.Native} fails {Error} {
     if raw.len()==0u64||raw.len()>5500u64 {fail Error.InvalidRequest}
     try {
-        let plain=board.auth.trust.open_cursor(c.review_key,raw)?
+        let plain=plasma.auth.trust.open_cursor(c.review_key,raw)?
         std.json.decode_bytes<Seal>(plain.view_of())?
     } catch {_=>fail Error.Forbidden}
 }
@@ -223,7 +223,7 @@ priv fn callback_origin(query:str) -> str fails {Error} {
     }
     origin
 }
-priv fn pending_registration(c:Config,query:str)->Option<board.auth.mcp.Registration> needs {board.auth.trust.Native} fails {Error} {
+priv fn pending_registration(c:Config,query:str)->Option<plasma.auth.mcp.Registration> needs {plasma.auth.trust.Native} fails {Error} {
     let params=try {http.parse_query_pairs(query)?} catch {_=>fail Error.InvalidRequest}
     let id:Option<str>=.None
     for (k,v) in params {
@@ -232,21 +232,21 @@ priv fn pending_registration(c:Config,query:str)->Option<board.auth.mcp.Registra
             id=.Some(v.clone())
         }
     }
-    try {.Some(board.auth.mcp.registration(c.oauth.origin,c.review_key,id??"")?)} catch {_=>fail Error.InvalidRequest}
+    try {.Some(plasma.auth.mcp.registration(c.oauth.origin,c.review_key,id??"")?)} catch {_=>fail Error.InvalidRequest}
 }
-priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     if req.query().len()==0u64||req.query().len()>16384u64 {fail Error.InvalidRequest}
     let query=std.text.from_utf8_slice(req.query())??fail Error.InvalidRequest
     let pending=pending_registration(c,query)?
-    let p=try {board.api.admin.authenticate(c.admin,req,false)?} catch {
-        board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.ExpiredCredential=>{
+    let p=try {plasma.api.admin.authenticate(c.admin,req,false)?} catch {
+        plasma.auth.accounts.Error.AuthRequired|plasma.auth.accounts.Error.InvalidCredential|plasma.auth.accounts.Error.RevokedCredential|plasma.auth.accounts.Error.ExpiredCredential=>{
             // Validate the exact registered OAuth request before asking the
             // invited human to sign in. No automatic account enrollment.
-            let preview=try {board.auth.mcp.preview_durable(c.installation,c.oauth,query,pending)?} catch {_=>fail Error.Unavailable}
+            let preview=try {plasma.auth.mcp.preview_durable(c.installation,c.oauth,query,pending)?} catch {_=>fail Error.Unavailable}
             if (try {preview.get("status")?}).is_ok() {return provider_reply(preview)?}
             if !preview.is_object() {fail Error.Unavailable}
             let options=std.bytes.Bytes.new()
-            for provider in board.api.admin.choices(c.admin).view_of() {
+            for provider in plasma.api.admin.choices(c.admin).view_of() {
                 let id=escaped(provider.id)
                 options.push_str("<option value=\"${id}\">${id}</option>")
             }
@@ -255,7 +255,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
         },
         _=>fail Error.Unavailable,
     }
-    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,query,rid,pending)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    let review=try {plasma.auth.mcp.review_durable(c.installation,c.oauth,p,query,rid,pending)?} catch {plasma.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if review.choices.len()==0u64&&review.enrollments.len()==0u64 {
         return html(403u16,"<h1>No eligible delegation</h1><p>Your account cannot authorize the requested client and permissions in an eligible workspace. Existing permissions are not expanded automatically.</p>")
     }
@@ -273,7 +273,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
             let choice=review.choices[i]
             let descriptions:Vec<str>=[]
             for line in choice.can {
-                let verbs=board.auth.policy.can_verbs(line.permissions & consent_verb_cap(review.requested_scopes))
+                let verbs=plasma.auth.policy.can_verbs(line.permissions & consent_verb_cap(review.requested_scopes))
                 let rights=if verbs.len()>0u64 {describe_list(verbs,", ")} else {"none"}
                 descriptions.push("${line.pattern}: ${rights}")
             }
@@ -293,7 +293,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
                     let current_scopes=escaped(describe_list(old.scopes,", "))
                     body.push("<p>Current access in <strong>${escaped(old.workspace_name)}</strong> (${current_scopes}):</p><ul>")
                     for line in old.can {
-                        let verbs=board.auth.policy.can_verbs(line.permissions & consent_verb_cap(old.scopes))
+                        let verbs=plasma.auth.policy.can_verbs(line.permissions & consent_verb_cap(old.scopes))
                         let rights=if verbs.len()>0u64 {describe_list(verbs,", ")} else {"none"}
                         body.push("<li>${escaped(line.pattern)}: ${escaped(rights)}</li>")
                     }
@@ -355,22 +355,22 @@ priv fn wants_html(req:http.Request)->bool {
     false
 }
 priv fn continuation_location(c:Config,query:str,v:std.json.Value,approved:bool)->str fails {Error} {
-    try {board.auth.mcp.checked_authorization_redirect(c.oauth.origin,query,v,approved)?} catch {_=>fail Error.ResponseAdapterUnavailable}
+    try {plasma.auth.mcp.checked_authorization_redirect(c.oauth.origin,query,v,approved)?} catch {_=>fail Error.ResponseAdapterUnavailable}
 }
 priv fn continuation_html(location:str)->http.Response {
     let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Continue authorization</title></head><body><main><h1>Continue to your app</h1><p>Your authorization decision was recorded. If you are not redirected, use the link below.</p><a id=\"oauth-continuation\" href=\"${escaped(location)}\" rel=\"noreferrer noopener\">Continue to your app</a></main><script src=\"/oauth/consent.js\" defer></script></body></html>"
     reply(200u16,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'\r\n","no-referrer")
 }
-priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     if req.query().len()!=0u64 {fail Error.InvalidRequest}
     let f=consent_form(req)?
-    let p=board.api.admin.authenticate_form(c.admin,req,f.csrf)?
+    let p=plasma.api.admin.authenticate_form(c.admin,req,f.csrf)?
     let proof=open_review(c,f.review)?
-    let now=board.db.sqlite.global_read(|g:board.db.sqlite.GlobalScope| -> i64 {board.db.sqlite.global_now(g)})?
+    let now=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> i64 {plasma.db.sqlite.global_now(g)})?
     if proof.purpose!="board-mcp-consent-v3"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
     let pending=pending_registration(c,f.query)?
-    let review=try {board.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid,pending)?} catch {board.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
-    if proof.request_digest!=review.request_digest||!board.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
+    let review=try {plasma.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid,pending)?} catch {plasma.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
+    if proof.request_digest!=review.request_digest||!plasma.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}
     let response=try {
         if f.channels.is_some() {
             if review.enrollments.len()==0u64 {fail Error.Forbidden}
@@ -378,13 +378,13 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             let .Some(confirmed)=f.confirm else {fail Error.InvalidRequest}
             if f.decision=="deny" {
                 if raw_channels!="-"||confirmed!="no"||f.choice!="" {fail Error.InvalidRequest}
-                board.auth.mcp.deny_enrollment_reviewed(c.installation,c.oauth,p,f.query,review.enrollments[0],proof.request_digest,proof.expires_ms,rid,pending)?
+                plasma.auth.mcp.deny_enrollment_reviewed(c.installation,c.oauth,p,f.query,review.enrollments[0],proof.request_digest,proof.expires_ms,rid,pending)?
             } else {
                 if confirmed!="yes"||raw_channels.len()==0u64||raw_channels.len()>2000u64 {fail Error.InvalidRequest}
                 let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
                 if index>=review.enrollments.len() {fail Error.Forbidden}
                 let choice=review.enrollments[index]
-                let selected:Vec<board.auth.mcp.EnrollmentSelection>=[]
+                let selected:Vec<plasma.auth.mcp.EnrollmentSelection>=[]
                 let seen:Vec<str>=[]
                 let cap=consent_verb_cap(review.requested_scopes)
                 for item in raw_channels.split(",") {
@@ -395,25 +395,25 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
                     seen.push(key.clone())
                     let bits=try {std.num.parse_i64(parts[1])?} catch {_=>fail Error.InvalidRequest}
                     if bits<0i64||bits>63i64||(bits & cap)!=bits {fail Error.InvalidRequest}
-                    if key=="x" {selected.push(board.auth.mcp.EnrollmentSelection{channel:.None,subtree:false,mask:bits});continue}
-                    if (bits & board.auth.policy.CAN_MANAGE)!=0i64 {fail Error.InvalidRequest}
+                    if key=="x" {selected.push(plasma.auth.mcp.EnrollmentSelection{channel:.None,subtree:false,mask:bits});continue}
+                    if (bits & plasma.auth.policy.CAN_MANAGE)!=0i64 {fail Error.InvalidRequest}
                     let sub=key.starts_with("s")
                     if !sub&&!key.starts_with("e") {fail Error.InvalidRequest}
                     let index_text=std.text.strip_prefix(key,if sub {"s"} else {"e"})??fail Error.InvalidRequest
                     let j=try {std.num.parse_u64(index_text)?} catch {_=>fail Error.InvalidRequest}
                     if j>=choice.channels.len() {fail Error.Forbidden}
-                    selected.push(board.auth.mcp.EnrollmentSelection{channel:.Some(choice.channels[j].clone()),subtree:sub,mask:bits})
+                    selected.push(plasma.auth.mcp.EnrollmentSelection{channel:.Some(choice.channels[j].clone()),subtree:sub,mask:bits})
                 }
                 if selected.len()==0u64 {fail Error.InvalidRequest}
-                board.auth.mcp.authorize_enrollment_reviewed(c.installation,c.oauth,p,f.query,choice,selected,proof.request_digest,proof.expires_ms,rid,pending)?
+                plasma.auth.mcp.authorize_enrollment_reviewed(c.installation,c.oauth,p,f.query,choice,selected,proof.request_digest,proof.expires_ms,rid,pending)?
             }
         } else {
             if f.channels.is_some()||f.confirm.is_some() {fail Error.InvalidRequest}
             let index=try {std.num.parse_u64(f.choice)?} catch {_=>fail Error.InvalidRequest}
             if index>=review.choices.len() {fail Error.Forbidden}
-            board.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?
+            plasma.auth.mcp.authorize_reviewed(c.installation,c.oauth,p,f.query,review.choices[index],proof.request_digest,f.decision=="approve",rid)?
         }
-    } catch {Error.InvalidRequest=>fail Error.InvalidRequest,Error.Forbidden|board.auth.mcp.Error.InvalidInput|sql.Error.Constraint=>fail Error.Forbidden,board.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
+    } catch {Error.InvalidRequest=>fail Error.InvalidRequest,Error.Forbidden|plasma.auth.mcp.Error.InvalidInput|sql.Error.Constraint=>fail Error.Forbidden,plasma.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
     let adapted=committed_reply(req.route_id,response)?
     if adapted.status==303u16&&wants_html(req) {return continuation_html(continuation_location(c,f.query,response,f.decision=="approve")?)}
     adapted
@@ -423,13 +423,13 @@ priv fn committed_reply(route:u32,v:std.json.Value)->http.Response needs {std.sy
     if response.status==503u16 {diagnostic(route,.ProviderUnavailable)}
     response
 }
-priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     if !safe_config(c) {fail Error.Unavailable}
     match req.route_id {
         AS_METADATA_ROUTE|RESOURCE_METADATA_ROUTE=>{
-            let op=if req.route_id==AS_METADATA_ROUTE {board.auth.mcp.Operation.AuthorizationMetadata} else {board.auth.mcp.Operation.ResourceMetadata}
+            let op=if req.route_id==AS_METADATA_ROUTE {plasma.auth.mcp.Operation.AuthorizationMetadata} else {plasma.auth.mcp.Operation.ResourceMetadata}
             let v=try {
-                provide {board.auth.mcp.Store.Unavailable} {board.auth.mcp.invoke(c.installation,c.oauth,op,std.json.object().finish())?}
+                provide {plasma.auth.mcp.Store.Unavailable} {plasma.auth.mcp.invoke(c.installation,c.oauth,op,std.json.object().finish())?}
             } catch {_=>fail Error.Unavailable}
             if !v.is_object() {fail Error.Unavailable}
             reply(200u16,v.encode())
@@ -444,8 +444,8 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             let .Value{value}=header(req,"content-type") else {fail Error.InvalidRequest}
             let parts=value.split(";")
             if !std.text.trim(parts.get(0u64)??"").eq_ignore_ascii_case("application/json")||parts.len()>2u64||(parts.len()==2u64&&!std.text.trim(parts[1]).eq_ignore_ascii_case("charset=utf-8")) {fail Error.InvalidRequest}
-            let data=try {board.auth.mcp.register_public(c.oauth.origin,c.review_key,req.body_bytes())?} catch {
-                board.auth.mcp.Error.InvalidInput=>return reply(400u16,"{\"error\":\"invalid_client_metadata\"}"),
+            let data=try {plasma.auth.mcp.register_public(c.oauth.origin,c.review_key,req.body_bytes())?} catch {
+                plasma.auth.mcp.Error.InvalidInput=>return reply(400u16,"{\"error\":\"invalid_client_metadata\"}"),
                 _=>fail Error.Unavailable,
             }
             reply(201u16,data.encode())
@@ -455,23 +455,23 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             if req.query().len()!=0u64 {fail Error.InvalidRequest}
             let raw=form_body(req,16384u64)?
             let response=try {
-                if req.route_id==TOKEN_ROUTE {board.auth.mcp.token_durable(c.installation,c.oauth,raw)?}
-                else {board.auth.mcp.revoke_durable(c.installation,c.oauth,raw)?}
-            } catch {board.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
+                if req.route_id==TOKEN_ROUTE {plasma.auth.mcp.token_durable(c.installation,c.oauth,raw)?}
+                else {plasma.auth.mcp.revoke_durable(c.installation,c.oauth,raw)?}
+            } catch {plasma.db.sqlite.Error.CommitUnknown=>fail Error.CommitUnknown,_=>fail Error.TransactionUnavailable}
             committed_reply(req.route_id,response)?
         },
         _=>http.Response.status(404u16),
     }
 }
-pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native,std.sys.Stdio} {
-    let rid=try {board.auth.trust.new_token()?} catch {board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>return unavailable(req.route_id,.BoundaryUnavailable)}
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} {
+    let rid=try {plasma.auth.trust.new_token()?} catch {plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation=>return unavailable(req.route_id,.BoundaryUnavailable)}
     try {execute(c,req,rid)?} catch {
         Error.InvalidRequest=>reject(.InvalidRequest),
         Error.Forbidden=>reject(.Forbidden),
-        board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.ExpiredCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.Forbidden=>reject(.Forbidden),
+        plasma.auth.accounts.Error.AuthRequired|plasma.auth.accounts.Error.InvalidCredential|plasma.auth.accounts.Error.ExpiredCredential|plasma.auth.accounts.Error.RevokedCredential|plasma.auth.accounts.Error.Forbidden=>reject(.Forbidden),
         Error.TransactionUnavailable=>unavailable(req.route_id,.TransactionUnavailable),
-        Error.CommitUnknown|board.db.sqlite.Error.CommitUnknown=>unavailable(req.route_id,.CommitUnknown),
+        Error.CommitUnknown|plasma.db.sqlite.Error.CommitUnknown=>unavailable(req.route_id,.CommitUnknown),
         Error.ResponseAdapterUnavailable=>unavailable(req.route_id,.ResponseAdapterUnavailable),
-        Error.Unavailable | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt=>unavailable(req.route_id,.BoundaryUnavailable),
+        Error.Unavailable | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>unavailable(req.route_id,.BoundaryUnavailable),
     }
 }

@@ -1,2 +1,2 @@
-namespace board.contracts.domain
+namespace plasma.contracts.domain
 pub fn n() -> u64 { 7 }

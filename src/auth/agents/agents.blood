@@ -1,4 +1,4 @@
-namespace board.auth.agents
+namespace plasma.auth.agents
 
 // Native A4 authority. Only the transport's trusted server configuration
 // supplies expected audience/transport. No caller-created AuthContext permits.
@@ -29,7 +29,7 @@ pub struct VerifiedAccess {
     priv actor_id:str,
     priv grant_id:str,
     priv audience:str,
-    priv transport:board.auth.policy.Transport,
+    priv transport:plasma.auth.policy.Transport,
     priv digest:str,
     priv owner_user_id:Option<str>,
     priv owner_human_actor_id:Option<str>,
@@ -44,7 +44,7 @@ pub struct GrantSnapshot {
     pub on_behalf_of_user_id:Option<str>,
     pub scopes:Vec<str>,
     pub expires_ms:i64,
-    pub can:Vec<board.auth.policy.CanLine>,
+    pub can:Vec<plasma.auth.policy.CanLine>,
 }
 
 priv fn has(xs:Vec<str>,s:str) -> bool {
@@ -91,34 +91,34 @@ priv fn scoped_expiry(now:i64,ttl:i64,max:i64) -> i64 fails {Error} {
     if now<0i64 || ttl<=0i64 || ttl>max || now>9223372036854775807i64-ttl {fail Error.InvalidInput}
     now+ttl
 }
-priv fn membership(scope:board.db.sqlite.Scope,uid:str) -> board.auth.policy.Membership needs {sql.Db} fails {Error,sql.Error} {
-    if !board.db.sqlite.auth_user_active(scope,uid)? {fail Error.RevokedCredential}
-    let .Some(m)=board.db.sqlite.membership(scope,uid)? else {fail Error.RevokedCredential}
+priv fn membership(scope:plasma.db.sqlite.Scope,uid:str) -> plasma.auth.policy.Membership needs {sql.Db} fails {Error,sql.Error} {
+    if !plasma.db.sqlite.auth_user_active(scope,uid)? {fail Error.RevokedCredential}
+    let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {fail Error.RevokedCredential}
     if !m.active || role_rank(m.role)==0u8 {fail Error.RevokedCredential}
-    board.auth.policy.Membership{id:m.membership_id.clone(),user_id:m.user_id.clone(),workspace_id:board.db.sqlite.workspace(scope),role:m.role.clone(),active:m.active}
+    plasma.auth.policy.Membership{id:m.membership_id.clone(),user_id:m.user_id.clone(),workspace_id:plasma.db.sqlite.workspace(scope),role:m.role.clone(),active:m.active}
 }
-priv fn actual_service(scope:board.db.sqlite.Scope,actor_id:str) -> board.auth.policy.ServiceIdentity needs {sql.Db} fails {Error,sql.Error} {
-    let .Some(s)=board.db.sqlite.service_identity(scope,actor_id)? else {fail Error.RevokedCredential}
-    if !s.active || (s.role!="member" && s.role!="viewer") || !board.db.sqlite.delegated_service_single_workspace(scope,actor_id)? {fail Error.RevokedCredential}
-    board.auth.policy.ServiceIdentity{actor_id:s.actor_id.clone(),workspace_id:board.db.sqlite.workspace(scope),role:s.role.clone(),active:s.active}
+priv fn actual_service(scope:plasma.db.sqlite.Scope,actor_id:str) -> plasma.auth.policy.ServiceIdentity needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(s)=plasma.db.sqlite.service_identity(scope,actor_id)? else {fail Error.RevokedCredential}
+    if !s.active || (s.role!="member" && s.role!="viewer") || !plasma.db.sqlite.delegated_service_single_workspace(scope,actor_id)? {fail Error.RevokedCredential}
+    plasma.auth.policy.ServiceIdentity{actor_id:s.actor_id.clone(),workspace_id:plasma.db.sqlite.workspace(scope),role:s.role.clone(),active:s.active}
 }
 priv struct Recipient {
-    kind:board.auth.policy.PrincipalKind,
-    actor:board.db.sqlite.Actor,
-    owner:Option<board.auth.policy.Membership>,
+    kind:plasma.auth.policy.PrincipalKind,
+    actor:plasma.db.sqlite.Actor,
+    owner:Option<plasma.auth.policy.Membership>,
     human_actor:Option<str>,
-    service:Option<board.auth.policy.ServiceIdentity>,
+    service:Option<plasma.auth.policy.ServiceIdentity>,
     rank:u8,
 }
-priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> Recipient needs {sql.Db} fails {Error,sql.Error} {
-    let .Some(a)=board.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.NotFound}
+priv fn recipient(scope:plasma.db.sqlite.Scope,actor_id:str,owner:Option<str>,service:Option<str>) -> Recipient needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor_id)? else {fail Error.NotFound}
     // A person's profile is no agent of its own to give access to.
-    if !a.active || a.user_id is .Some(_) || board.auth.accounts.profile_path(actor_id) is .Some(_) {fail Error.RevokedCredential}
+    if !a.active || a.user_id is .Some(_) || plasma.auth.accounts.profile_path(actor_id) is .Some(_) {fail Error.RevokedCredential}
     if a.kind=="agent" {
         let .Some(uid)=owner else {fail Error.InvalidCredential}
         if service is .Some(_) {fail Error.InvalidCredential}
         let m=membership(scope,uid)?
-        let .Some(h)=board.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
+        let .Some(h)=plasma.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
         if !h.active || h.actor_id==a.actor_id {fail Error.RevokedCredential}
         Recipient{kind:.Agent,actor:a,owner:.Some(m.clone()),human_actor:.Some(h.actor_id.clone()),service:.None,rank:role_rank(m.role)}
     } else if a.kind=="service" {
@@ -127,63 +127,63 @@ priv fn recipient(scope:board.db.sqlite.Scope,actor_id:str,owner:Option<str>,ser
         Recipient{kind:.Service,actor:a,owner:.None,human_actor:.None,service:.Some(s.clone()),rank:role_rank(s.role)}
     } else {fail Error.InvalidCredential}
 }
-priv fn policy_grant(scope:board.db.sqlite.Scope,row:board.db.sqlite.Delegation) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    let can:Vec<board.auth.policy.CanLine>=[]
-    for line in board.db.sqlite.grant_can(scope,row.grant_id)? {
-        can.push(board.auth.policy.CanLine{pattern:line.pattern.clone(),anchor_id:line.anchor_id.clone(),permissions:line.permissions,level:line.level})
+priv fn policy_grant(scope:plasma.db.sqlite.Scope,row:plasma.db.sqlite.Delegation) -> plasma.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let can:Vec<plasma.auth.policy.CanLine>=[]
+    for line in plasma.db.sqlite.grant_can(scope,row.grant_id)? {
+        can.push(plasma.auth.policy.CanLine{pattern:line.pattern.clone(),anchor_id:line.anchor_id.clone(),permissions:line.permissions,level:line.level})
     }
-    board.auth.policy.Grant{id:row.grant_id.clone(),actor_id:row.actor_id.clone(),workspace_id:board.db.sqlite.workspace(scope),
+    plasma.auth.policy.Grant{id:row.grant_id.clone(),actor_id:row.actor_id.clone(),workspace_id:plasma.db.sqlite.workspace(scope),
         owner_user_id:row.owner_user_id.clone(),service_actor_id:row.service_actor_id.clone(),scopes:parse_scopes(row.scopes_json)?,can,expires_at:row.expires_ms,revoked:row.revoked_ms is .Some(_)}
 }
 // Only a compatibility projection for the ID-based listing/API; decisions
 // always use can. An unrepresentable policy must never be shown as all channels.
-priv fn get_grant(scope:board.db.sqlite.Scope,id:str) -> board.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
-    let .Some(g)=board.db.sqlite.auth_grant(scope,id)? else {fail Error.NotFound}
+priv fn get_grant(scope:plasma.db.sqlite.Scope,id:str) -> plasma.auth.policy.Grant needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let .Some(g)=plasma.db.sqlite.auth_grant(scope,id)? else {fail Error.NotFound}
     policy_grant(scope,g)?
 }
-priv fn live_grant(scope:board.db.sqlite.Scope,id:str) -> (board.auth.policy.Grant,Recipient) needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn live_grant(scope:plasma.db.sqlite.Scope,id:str) -> (plasma.auth.policy.Grant,Recipient) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let g=get_grant(scope,id)?
     if g.revoked {fail Error.RevokedCredential}
-    if board.db.sqlite.clock_ms(scope)>=g.expires_at {fail Error.ExpiredCredential}
+    if plasma.db.sqlite.clock_ms(scope)>=g.expires_at {fail Error.ExpiredCredential}
     let r=recipient(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
-    let (_,matching)=board.db.sqlite.delegated_actor_binding(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
+    let (_,matching)=plasma.db.sqlite.delegated_actor_binding(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
     if !matching {fail Error.InvalidCredential}
     (g,r)
 }
 // A5 current_grant: authoritative snapshot, scopes narrowed by actual current
 // role (not old grant or token), never union privileges. H2 still needs fresh
 // browser consent and A5 code/client transaction, not merely this read.
-pub fn current_grant(scope:board.db.sqlite.Scope,id:str) -> GrantSnapshot needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn current_grant(scope:plasma.db.sqlite.Scope,id:str) -> GrantSnapshot needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let (g,r)=live_grant(scope,id)?
     let scopes:Vec<str>=[]
     for s in g.scopes {if scope_rank(s)>0u8 && scope_rank(s)<=r.rank {scopes.push(s.clone())}}
     if scopes.len()==0u64 {fail Error.RevokedCredential}
     GrantSnapshot{grant_id:g.id.clone(),actor_id:g.actor_id.clone(),kind:r.actor.kind.clone(),workspace_id:g.workspace_id.clone(),on_behalf_of_user_id:g.owner_user_id.clone(),scopes,expires_ms:g.expires_at,can:g.can.clone()}
 }
-priv fn grant_channels(scope:board.db.sqlite.Scope,admin:board.auth.accounts.Principal,r:Recipient,ids:Option<Vec<str>>) -> Vec<board.auth.policy.Channel> needs {sql.Db} fails {Error,sql.Error} {
-    let out:Vec<board.auth.policy.Channel>=[]
+priv fn grant_channels(scope:plasma.db.sqlite.Scope,admin:plasma.auth.accounts.Principal,r:Recipient,ids:Option<Vec<str>>) -> Vec<plasma.auth.policy.Channel> needs {sql.Db} fails {Error,sql.Error} {
+    let out:Vec<plasma.auth.policy.Channel>=[]
     if ids is .Some(list) {
         if !valid_set(list,500u64) {fail Error.InvalidInput}
         for id in list {
-            let .Some(ch)=board.db.sqlite.channel(scope,id)? else {fail Error.NotFound}
+            let .Some(ch)=plasma.db.sqlite.channel(scope,id)? else {fail Error.NotFound}
             let users:Vec<str>=[]
             let services:Vec<str>=[]
             if ch.visibility=="restricted" {
                 // Neither admin nor recipient obtains implicit restricted access.
-                if board.db.sqlite.channel_access(scope,id,admin.actor_id)? {users.push(admin.user_id.clone())}
+                if plasma.db.sqlite.channel_access(scope,id,admin.actor_id)? {users.push(admin.user_id.clone())}
                 if r.owner is .Some(m) {
                     let .Some(h)=r.human_actor else {fail Error.AuthUnavailable}
-                    if m.user_id!=admin.user_id && board.db.sqlite.channel_access(scope,id,h)? {users.push(m.user_id.clone())}
+                    if m.user_id!=admin.user_id && plasma.db.sqlite.channel_access(scope,id,h)? {users.push(m.user_id.clone())}
                 }
-                if r.service is .Some(s) {if board.db.sqlite.channel_access(scope,id,s.actor_id)? {services.push(s.actor_id.clone())}}
+                if r.service is .Some(s) {if plasma.db.sqlite.channel_access(scope,id,s.actor_id)? {services.push(s.actor_id.clone())}}
             }
-            out.push(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+            out.push(plasma.auth.policy.Channel{workspace_id:plasma.db.sqlite.workspace(scope),id:id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
         }
     }
     out
 }
-priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<board.auth.policy.Channel>,expiry:i64) -> board.auth.policy.DelegationRequest {
-    board.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),bound_can:.None,channels:channels.clone(),expires_at:expiry}
+priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<plasma.auth.policy.Channel>,expiry:i64) -> plasma.auth.policy.DelegationRequest {
+    plasma.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),bound_can:.None,channels:channels.clone(),expires_at:expiry}
 }
 // Actor registration is explicitly operator-owned outside this API. A first
 // binding requires authorized human admin; later self-delegation of that same
@@ -191,22 +191,22 @@ priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<bo
 // Internal A5 consent writer borrows the exact already-held global writer
 // and selected workspace lock. All original A4/C3 grant checks are shared;
 // never construct a scope from an HTTP identity or open a nested transaction.
-pub fn create_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn create_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     write_grant(scope,h,rid,req,.None)?
 }
-pub fn create_can_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest,can:Vec<board.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn create_can_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,can:Vec<plasma.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if req.channel_ids.is_some() {fail Error.InvalidInput}
     write_grant(scope,h,rid,req,.Some(can.clone()))?
 }
-priv fn write_grant(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,req:GrantRequest,requested:Option<Vec<board.auth.policy.CanLine>>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+priv fn write_grant(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,requested:Option<Vec<plasma.auth.policy.CanLine>>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if !valid_id(req.actor_id) {fail Error.InvalidInput}
     input_scopes(req.scopes)?
-    let id=board.auth.trust.new_token()?
-    let ctx=board.workspaces.browser_context(scope,h,rid)?
-    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let id=plasma.auth.trust.new_token()?
+    let ctx=plasma.workspaces.browser_context(scope,h,rid)?
+    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
     let service:Option<str>=if req.owner_user_id is .None {.Some(req.actor_id.clone())} else {.None}
     let r=recipient(scope,req.actor_id,req.owner_user_id,service)?
-    let (bound,matching)=board.db.sqlite.delegated_actor_binding(scope,req.actor_id,req.owner_user_id,service)?
+    let (bound,matching)=plasma.db.sqlite.delegated_actor_binding(scope,req.actor_id,req.owner_user_id,service)?
     if !matching {fail Error.NotFound}
     if !bound {
         let .Some(m)=ctx.membership else {fail Error.NotFound}
@@ -214,18 +214,18 @@ priv fn write_grant(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,
     }
     if requested is .Some(lines) {
         let .Some(m)=ctx.membership else {fail Error.Forbidden}
-        let allowed=board.auth.policy.can_from_scopes(req.scopes)
+        let allowed=plasma.auth.policy.can_from_scopes(req.scopes)
         if lines.len()==0u64||lines.len()>64u64 {fail Error.InvalidInput}
         let seen:Vec<str>=[]
         for line in lines {
-            if !board.auth.policy.can_valid_pattern(line.pattern)||has(seen,line.pattern)||line.level!=3i64||line.anchor_id.is_some()||
-                line.permissions<0i64||board.auth.policy.can_expand(line.permissions)!=line.permissions||(line.permissions & allowed)!=line.permissions {fail Error.InvalidInput}
+            if !plasma.auth.policy.can_valid_pattern(line.pattern)||has(seen,line.pattern)||line.level!=3i64||line.anchor_id.is_some()||
+                line.permissions<0i64||plasma.auth.policy.can_expand(line.permissions)!=line.permissions||(line.permissions & allowed)!=line.permissions {fail Error.InvalidInput}
             seen.push(line.pattern.clone())
             if line.pattern=="*"||line.pattern.ends_with("/") {
                 if m.role!="owner"&&m.role!="admin" {fail Error.Forbidden}
             } else {
                 // A private channel is not made visible by putting its name in a map.
-                let .Some(ch)=board.db.sqlite.channel_path(scope,line.pattern)? else {fail Error.NotFound}
+                let .Some(ch)=plasma.db.sqlite.channel_path(scope,line.pattern)? else {fail Error.NotFound}
                 let rows=grant_channels(scope,h,r,.Some([ch.channel_id.clone()]))?
                 if rows.len()!=1u64 {fail Error.NotFound}
                 if ch.visibility=="restricted" {
@@ -236,90 +236,90 @@ priv fn write_grant(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,
             }
         }
     }
-    let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
-    let t=board.workspaces.workspace_target(scope)?
+    let expiry=scoped_expiry(plasma.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
+    let t=plasma.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
     t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
-    let _=board.workspaces.consume(ctx,"grant.create",t)?
-    board.db.sqlite.create_grant(scope,board.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids.is_some()||requested.is_some(),expires_ms:expiry,revoked_ms:.None})?
-    if req.channel_ids is .Some(ids) {for ch in ids {if !board.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
+    let _=plasma.workspaces.consume(ctx,"grant.create",t)?
+    plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids.is_some()||requested.is_some(),expires_ms:expiry,revoked_ms:.None})?
+    if req.channel_ids is .Some(ids) {for ch in ids {if !plasma.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
     if requested is .Some(lines) {
-        let rows:Vec<board.db.sqlite.CanRow>=[]
-        for line in lines {rows.push(board.db.sqlite.CanRow{pattern:line.pattern.clone(),anchor_id:.None,permissions:line.permissions,level:line.level})}
-        board.db.sqlite.replace_grant_can(scope,id,rows)?
+        let rows:Vec<plasma.db.sqlite.CanRow>=[]
+        for line in lines {rows.push(plasma.db.sqlite.CanRow{pattern:line.pattern.clone(),anchor_id:.None,permissions:line.permissions,level:line.level})}
+        plasma.db.sqlite.replace_grant_can(scope,id,rows)?
     }
     current_grant(scope,id)?
 }
-pub fn create_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {create_grant_in_scope(scope,h,rid,req)?})?
+pub fn create_grant(h:plasma.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(h),.None,|scope:plasma.db.sqlite.Scope| -> GrantSnapshot {create_grant_in_scope(scope,h,rid,req)?})?
 }
-pub fn create_can_grant(h:board.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest,can:Vec<board.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> GrantSnapshot {create_can_grant_in_scope(scope,h,rid,req,can)?})?
+pub fn create_can_grant(h:plasma.auth.accounts.Principal,rid:str,ws:str,req:GrantRequest,can:Vec<plasma.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(h),.None,|scope:plasma.db.sqlite.Scope| -> GrantSnapshot {create_can_grant_in_scope(scope,h,rid,req,can)?})?
 }
 
 // Manual native credentials are local-cli only. Remote access issuance is A5
 // OAuth code/consent transaction, never a handwritten bearer bypass.
-pub fn issue_local(h:board.auth.accounts.Principal,rid:str,ws:str,id:str,audience:str,scopes:Vec<str>,ttl:i64) -> IssuedCredential needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn issue_local(h:plasma.auth.accounts.Principal,rid:str,ws:str,id:str,audience:str,scopes:Vec<str>,ttl:i64) -> IssuedCredential needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if audience.len()==0u64 || audience.len()>2048u64 {fail Error.InvalidInput}
     input_scopes(scopes)?
-    let token=board.auth.trust.new_token()?
-    let cid=board.auth.trust.new_token()?
-    let digest=board.auth.trust.token_digest(token)?
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> IssuedCredential {
-        let ctx=board.workspaces.browser_context(scope,h,rid)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    let token=plasma.auth.trust.new_token()?
+    let cid=plasma.auth.trust.new_token()?
+    let digest=plasma.auth.trust.token_digest(token)?
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(h),.None,|scope:plasma.db.sqlite.Scope| -> IssuedCredential {
+        let ctx=plasma.workspaces.browser_context(scope,h,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let (g,r)=live_grant(scope,id)?
-        let expiry=scoped_expiry(board.db.sqlite.clock_ms(scope),ttl,3600000i64)?
+        let expiry=scoped_expiry(plasma.db.sqlite.clock_ms(scope),ttl,3600000i64)?
         if expiry>g.expires_at {fail Error.InvalidInput}
-        let t=board.workspaces.workspace_target(scope)?
+        let t=plasma.workspaces.workspace_target(scope)?
         t.object_id=.Some(g.id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
         let request=request(r,scopes,.None,[],expiry)
         request.bound_can=.Some(g.can.clone())
         t.delegation_request=.Some(request)
-        let _=board.workspaces.consume(ctx,"credential.issue",t)?
-        board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential{credential_id:cid.clone(),actor_id:g.actor_id.clone(),kind:"local-cli",audience:audience.clone(),scopes_json:std.json.encode(scopes),expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.Some(g.id.clone())},digest)?
+        let _=plasma.workspaces.consume(ctx,"credential.issue",t)?
+        plasma.db.sqlite.insert_credential(scope,plasma.db.sqlite.Credential{credential_id:cid.clone(),actor_id:g.actor_id.clone(),kind:"local-cli",audience:audience.clone(),scopes_json:std.json.encode(scopes),expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.Some(g.id.clone())},digest)?
         IssuedCredential{credential_id:cid.clone(),token:token.clone(),expires_ms:expiry}
     })?
 }
 
-priv fn revoke_authority(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,id:str) -> board.auth.policy.Grant needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    let ctx=board.workspaces.browser_context(scope,h,rid)?
-    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+priv fn revoke_authority(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,id:str) -> plasma.auth.policy.Grant needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    let ctx=plasma.workspaces.browser_context(scope,h,rid)?
+    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
     let g=get_grant(scope,id)?
-    let t=board.workspaces.workspace_target(scope)?
+    let t=plasma.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
-    let _=board.workspaces.consume(ctx,"grant.revoke",t)?
+    let _=plasma.workspaces.consume(ctx,"grant.revoke",t)?
     g
 }
 // Internal writer path: OAuth replacement and ordinary grant revocation
 // must share the same authorization and audit, in their existing transaction.
-pub fn revoke_grant_in_scope(scope:board.db.sqlite.Scope,h:board.auth.accounts.Principal,rid:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+pub fn revoke_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,id:str) -> bool needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
     let _=revoke_authority(scope,h,rid,id)?
-    board.db.sqlite.revoke_grant(scope,id)?
+    plasma.db.sqlite.revoke_grant(scope,id)?
 }
-pub fn revoke_grant(h:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.None,|scope:board.db.sqlite.Scope| -> bool {
+pub fn revoke_grant(h:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> bool needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(h),.None,|scope:plasma.db.sqlite.Scope| -> bool {
         revoke_grant_in_scope(scope,h,rid,id)?
     })?
 }
-pub fn revoke_credential(h:board.auth.accounts.Principal,rid:str,ws:str,grant_id:str,cid:str) -> bool needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(h),.Some(cid.clone()),|scope:board.db.sqlite.Scope| -> bool {
+pub fn revoke_credential(h:plasma.auth.accounts.Principal,rid:str,ws:str,grant_id:str,cid:str) -> bool needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(h),.Some(cid.clone()),|scope:plasma.db.sqlite.Scope| -> bool {
         let g=revoke_authority(scope,h,rid,grant_id)?
-        let .Some(c)=board.db.sqlite.auth_credential(scope,cid,g.actor_id)? else {fail Error.NotFound}
+        let .Some(c)=plasma.db.sqlite.auth_credential(scope,cid,g.actor_id)? else {fail Error.NotFound}
         if c.grant_id!=.Some(g.id.clone()) || c.workspace_id!=.Some(ws.clone()) || (c.kind!="local-cli" && c.kind!="board-access") {fail Error.NotFound}
-        board.db.sqlite.revoke_credential(scope,cid,g.actor_id)?
+        plasma.db.sqlite.revoke_credential(scope,cid,g.actor_id)?
     })?
 }
 
 // Adapter-authenticated access is rechecked through digest and current grant.
 // For MCP HTTP, A5 must validate its client/code/issuer linkage FIRST and supply
 // this private proof through `verify_mcp_digest`; do not call local token API.
-priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    if board.db.sqlite.workspace(scope)!=v.workspace_id {fail Error.InvalidCredential}
+priv fn check_context(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plasma.auth.policy.AuthContext needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    if plasma.db.sqlite.workspace(scope)!=v.workspace_id {fail Error.InvalidCredential}
     if !valid_id(rid) {fail Error.AuthUnavailable}
-    let .Some(c)=board.db.sqlite.scoped_delegated_credential(scope,v.digest)? else {fail Error.RevokedCredential}
+    let .Some(c)=plasma.db.sqlite.scoped_delegated_credential(scope,v.digest)? else {fail Error.RevokedCredential}
     if c.credential_id!=v.credential_id || c.actor_id!=v.actor_id || c.grant_id!=.Some(v.grant_id.clone()) || c.workspace_id!=.Some(v.workspace_id.clone()) || c.audience!=v.audience {fail Error.InvalidCredential}
-    let kind:board.auth.policy.CredentialKind=match (c.kind,v.transport) {
+    let kind:plasma.auth.policy.CredentialKind=match (c.kind,v.transport) {
         ("local-cli",.Cli) | ("local-cli",.Stdio)=>.LocalCli,
         ("board-access",.McpHttp)=>.BoardAccess,
         _=>fail Error.InvalidCredential,
@@ -328,32 +328,32 @@ priv fn check_context(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> b
     if g.actor_id!=c.actor_id || c.expires_ms>g.expires_at || g.owner_user_id!=v.owner_user_id || r.human_actor!=v.owner_human_actor_id {fail Error.InvalidCredential}
     let scopes=parse_scopes(c.scopes_json)?
     for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
-    let user:Option<board.auth.policy.User>=match r.owner {.Some(m)=>.Some(board.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
-    let ctx=board.auth.policy.AuthContext{available:true,transaction_id:std.json.encode(board.db.sqlite.scope_transaction_id(scope)),request_id:rid.clone(),now:board.db.sqlite.clock_ms(scope),expected_audience:v.audience.clone(),transport:v.transport,
-        principal:.Some(board.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
-        credential:.Some(board.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),board_access:board.auth.governance.load(scope,"app",c.actor_id,true)?,allow_workspace_create:false}
-    if board.auth.policy.revalidate(ctx) is .Some(e) {fail e}
+    let user:Option<plasma.auth.policy.User>=match r.owner {.Some(m)=>.Some(plasma.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
+    let ctx=plasma.auth.policy.AuthContext{available:true,transaction_id:std.json.encode(plasma.db.sqlite.scope_transaction_id(scope)),request_id:rid.clone(),now:plasma.db.sqlite.clock_ms(scope),expected_audience:v.audience.clone(),transport:v.transport,
+        principal:.Some(plasma.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
+        credential:.Some(plasma.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),board_access:plasma.auth.governance.load(scope,"app",c.actor_id,true)?,allow_workspace_create:false}
+    if plasma.auth.policy.revalidate(ctx) is .Some(e) {fail e}
     ctx
 }
 
-priv fn verify_digest(scope:board.db.sqlite.Scope,digest:str,audience:str,transport:board.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+priv fn verify_digest(scope:plasma.db.sqlite.Scope,digest:str,audience:str,transport:plasma.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     if audience.len()==0u64 || audience.len()>2048u64 {fail Error.InvalidCredential}
-    let .Some(c)=board.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
+    let .Some(c)=plasma.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
     let .Some(gid)=c.grant_id else {fail Error.InvalidCredential}
     let (g,r)=live_grant(scope,gid)?
-    let v=VerifiedAccess{workspace_id:board.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone()}
+    let v=VerifiedAccess{workspace_id:plasma.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone()}
     let _=check_context(scope,v,rid)?
     v
 }
 
-pub fn authenticate_local(ws:str,token:str,audience:str,transport:board.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error,board.auth.trust.Error} {
+pub fn authenticate_local(ws:str,token:str,audience:str,transport:plasma.auth.policy.Transport,rid:str) -> VerifiedAccess needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error} {
     if token=="" {fail Error.AuthRequired}
-    if transport!=board.auth.policy.Transport.Cli && transport!=board.auth.policy.Transport.Stdio {fail Error.InvalidCredential}
-    let digest=try {board.auth.trust.token_digest(token)?} catch {
-        board.auth.trust.Error.InvalidInput=>fail Error.InvalidCredential,
+    if transport!=plasma.auth.policy.Transport.Cli && transport!=plasma.auth.policy.Transport.Stdio {fail Error.InvalidCredential}
+    let digest=try {plasma.auth.trust.token_digest(token)?} catch {
+        plasma.auth.trust.Error.InvalidInput=>fail Error.InvalidCredential,
         _=>fail Error.AuthUnavailable,
     }
-    try {board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> VerifiedAccess {verify_digest(scope,digest,audience,transport,rid)?})?} catch {
+    try {plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> VerifiedAccess {verify_digest(scope,digest,audience,transport,rid)?})?} catch {
         sql.Error.NotFound | Error.NotFound=>fail Error.InvalidCredential,
         _=>?,
     }
@@ -361,7 +361,7 @@ pub fn authenticate_local(ws:str,token:str,audience:str,transport:board.auth.pol
 // Trusted A5 adapter only: digest comes from its validated opaque access token,
 // with exact credential ID already verified by client/code/issuer linkage.
 // This is not a public bearer verifier and does not issue access tokens.
-pub fn verify_mcp_digest(scope:board.db.sqlite.Scope,digest:str,credential_id:str,audience:str,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+pub fn verify_mcp_digest(scope:plasma.db.sqlite.Scope,digest:str,credential_id:str,audience:str,rid:str) -> VerifiedAccess needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let v=verify_digest(scope,digest,audience,.McpHttp,rid)?
     if v.credential_id!=credential_id {fail Error.InvalidCredential}
     v
@@ -369,42 +369,42 @@ pub fn verify_mcp_digest(scope:board.db.sqlite.Scope,digest:str,credential_id:st
 // Lock references come exclusively from the private verified grant snapshot.
 // Caller still revalidates the live credential, owner and actor in the same
 // domain transaction. Never accept these IDs from an MCP request.
-pub fn auth_locks(v:VerifiedAccess) -> board.db.sqlite.AuthLocks {
+pub fn auth_locks(v:VerifiedAccess) -> plasma.db.sqlite.AuthLocks {
     let actors:Vec<str>=[v.actor_id.clone()]
     if v.owner_human_actor_id is .Some(a) {actors.push(a.clone())}
     let users:Vec<str>=[]
     if v.owner_user_id is .Some(u) {users.push(u.clone())}
-    board.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users}
+    plasma.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users}
 }
-pub fn revalidate(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> board.auth.policy.AuthContext needs {sql.Db} fails {Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plasma.auth.policy.AuthContext needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     check_context(scope,v,rid)?
 }
 
 // Resolve exact actual channel row with delegator's human actor or service
 // ACL. A3's grant allowlist and current role are checked by fresh permit.
-pub fn channel_target(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,channel_id:str) -> board.auth.policy.Target needs {sql.Db} fails {Error,sql.Error} {
-    let .Some(ch)=board.db.sqlite.channel(scope,channel_id)? else {fail Error.NotFound}
+pub fn channel_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,channel_id:str) -> plasma.auth.policy.Target needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(ch)=plasma.db.sqlite.channel(scope,channel_id)? else {fail Error.NotFound}
     let .Some(p)=ctx.principal else {fail Error.AuthRequired}
     let users:Vec<str>=[]
     let services:Vec<str>=[]
     if ch.visibility=="restricted" {
-        if p.kind==board.auth.policy.PrincipalKind.Agent {
+        if p.kind==plasma.auth.policy.PrincipalKind.Agent {
             let .Some(uid)=p.on_behalf_of_user_id else {fail Error.InvalidCredential}
-            let .Some(h)=board.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
-            if h.active && board.db.sqlite.channel_access(scope,channel_id,h.actor_id)? {users.push(uid.clone())}
-        } else if p.kind==board.auth.policy.PrincipalKind.Service {
-            if board.db.sqlite.channel_access(scope,channel_id,p.actor_id)? {services.push(p.actor_id.clone())}
+            let .Some(h)=plasma.db.sqlite.delegated_human_actor(scope,uid)? else {fail Error.RevokedCredential}
+            if h.active && plasma.db.sqlite.channel_access(scope,channel_id,h.actor_id)? {users.push(uid.clone())}
+        } else if p.kind==plasma.auth.policy.PrincipalKind.Service {
+            if plasma.db.sqlite.channel_access(scope,channel_id,p.actor_id)? {services.push(p.actor_id.clone())}
         } else {fail Error.InvalidCredential}
     }
-    let t=board.workspaces.workspace_target(scope)?
+    let t=plasma.workspaces.workspace_target(scope)?
     t.channel_id=.Some(ch.channel_id.clone())
-    t.channel=.Some(board.auth.policy.Channel{workspace_id:board.db.sqlite.workspace(scope),id:ch.channel_id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
+    t.channel=.Some(plasma.auth.policy.Channel{workspace_id:plasma.db.sqlite.workspace(scope),id:ch.channel_id.clone(),path:ch.path.clone(),visibility:ch.visibility.clone(),explicit_users:users,explicit_services:services})
     t
 }
-pub fn authorize_channel(scope:board.db.sqlite.Scope,v:VerifiedAccess,rid:str,id:str,op:str) -> board.auth.policy.ActorAttribution needs {sql.Db} fails {Error,board.auth.policy.AuthError,board.workspaces.Error,sql.Error,board.db.sqlite.Error} {
+pub fn authorize_channel(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str,id:str,op:str) -> plasma.auth.policy.ActorAttribution needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,sql.Error,plasma.db.sqlite.Error} {
     let ctx=revalidate(scope,v,rid)?
     let t=channel_target(scope,ctx,id)?
-    board.workspaces.consume(ctx,op,t)?
+    plasma.workspaces.consume(ctx,op,t)?
 }
 
 // Verified capability is workspace-bound by A4/A5; this routing reference is
@@ -441,14 +441,14 @@ pub struct OwnerGrantManagement {
 }
 // Keep renamed restricted channel paths private if membership changed after
 // approval. The API reports the number of redacted rules without identifiers.
-pub fn displayable_can(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,lines:Vec<board.auth.policy.CanLine>)->Vec<board.auth.policy.CanLine> needs {sql.Db} fails {board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
-    let visible:Vec<board.auth.policy.CanLine>=[]
+pub fn displayable_can(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,lines:Vec<plasma.auth.policy.CanLine>)->Vec<plasma.auth.policy.CanLine> needs {sql.Db} fails {plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    let visible:Vec<plasma.auth.policy.CanLine>=[]
     for line in lines {
         if line.pattern!="*" {
             let path=std.text.strip_suffix(line.pattern,"/")??line.pattern.clone()
-            if board.db.sqlite.channel_path(s,path)? is .Some(ch) {
-                let t=board.workspaces.channel_target(s,ctx,ch)?
-                if board.auth.policy.authorize(ctx,"channel.read",t) is .Denied(_) {continue}
+            if plasma.db.sqlite.channel_path(s,path)? is .Some(ch) {
+                let t=plasma.workspaces.channel_target(s,ctx,ch)?
+                if plasma.auth.policy.authorize(ctx,"channel.read",t) is .Denied(_) {continue}
             }
         }
         visible.push(line.clone())
@@ -461,15 +461,15 @@ priv fn management_locator(s:str)->bool {
     for b in bs {if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==46u8||b==95u8||b==126u8||b==58u8||b==45u8) {return false}}
     true
 }
-pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str)->OwnerGrantManagement needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+pub fn owner_grant_management(h:plasma.auth.accounts.Principal,rid:str,ws:str)->OwnerGrantManagement needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
     if !management_locator(ws) {fail Error.InvalidInput}
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> OwnerGrantManagement {
-        let ctx=board.workspaces.browser_context(scope,h,rid)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> OwnerGrantManagement {
+        let ctx=plasma.workspaces.browser_context(scope,h,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let .Some(m)=ctx.membership else {fail Error.NotFound}
         if !m.active||m.role!="owner"||m.user_id!=h.user_id {fail Error.Forbidden}
-        let cc=board.db.sqlite.owner_oauth_clients(scope,h.user_id)?
-        let gg=board.db.sqlite.owner_oauth_grants(scope,h.user_id)?
+        let cc=plasma.db.sqlite.owner_oauth_clients(scope,h.user_id)?
+        let gg=plasma.db.sqlite.owner_oauth_grants(scope,h.user_id)?
         let clients:Vec<ManagedClient>=[]
         let grants:Vec<ManagedGrant>=[]
         for c in cc {
@@ -477,13 +477,13 @@ pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str)->O
             if !management_locator(c.actor_id)||c.client_id==""||c.display_name==""||c.display_name.len()>256u64 {fail Error.AuthUnavailable}
             clients.push(ManagedClient{client_id:c.client_id.clone(),actor_id:c.actor_id.clone(),display_name:c.display_name.clone(),scopes:parse_scopes(c.scopes_json)?,active:c.active&&c.actor_active})
         }
-        let now=board.db.sqlite.clock_ms(scope)
+        let now=plasma.db.sqlite.clock_ms(scope)
         for g in gg {
             if grants.len()==100u64 {break}
             if g.owner_user_id!=.Some(h.user_id.clone())||g.service_actor_id is .Some(_) {fail Error.AuthUnavailable}
             let full=get_grant(scope,g.grant_id)?
             let visible=displayable_can(scope,ctx,full.can)?
-            let rights=board.auth.policy.can_json(visible,board.auth.policy.can_from_scopes(full.scopes))
+            let rights=plasma.auth.policy.can_json(visible,plasma.auth.policy.can_from_scopes(full.scopes))
             let state=if g.revoked_ms is .Some(_) {"revoked"} else if g.expires_ms<=now {"expired"} else {"active"}
             grants.push(ManagedGrant{grant_id:g.grant_id.clone(),actor_id:g.actor_id.clone(),scopes:parse_scopes(g.scopes_json)?,can:rights,hidden_rules:(full.can.len()-visible.len()).to_i64(),expires_ms:g.expires_ms,state})
         }
@@ -493,57 +493,57 @@ pub fn owner_grant_management(h:board.auth.accounts.Principal,rid:str,ws:str)->O
 
 // Resolve an optional exact channel in the same snapshot as the query.
 // An empty ID here still restricts SQL to the caller's current grant.
-pub fn query_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
-    let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+pub fn query_channel(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
+    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
     let .Some(name)=path else {return ""}
-    let .Some(ch)=board.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
-    let _=board.workspaces.consume(ctx,"channel.read",channel_target(s,ctx,ch.channel_id)?)?
+    let .Some(ch)=plasma.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
+    let _=plasma.workspaces.consume(ctx,"channel.read",channel_target(s,ctx,ch.channel_id)?)?
     ch.channel_id.clone()
 }
 // Enumerate only task-visible rows; task:read is independent of board:read.
-pub fn query_task_channel(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,board.workspaces.Error,board.auth.policy.AuthError} {
-    let _=board.workspaces.consume(ctx,"task.list",board.workspaces.workspace_target(s)?)?
+pub fn query_task_channel(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,path:Option<str>)->str needs {sql.Db} fails {Error,sql.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
+    let _=plasma.workspaces.consume(ctx,"task.list",plasma.workspaces.workspace_target(s)?)?
     let .Some(name)=path else {return ""}
-    let .Some(ch)=board.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
-    let _=board.workspaces.consume(ctx,"task.list",channel_target(s,ctx,ch.channel_id)?)?
+    let .Some(ch)=plasma.db.sqlite.channel_path(s,name)? else {fail Error.NotFound}
+    let _=plasma.workspaces.consume(ctx,"task.list",channel_target(s,ctx,ch.channel_id)?)?
     ch.channel_id.clone()
 }
 
 // A delegated inbox belongs to its actor, never the granting user's inbox.
 // Check a single live grant for all required scopes and this exact channel.
-pub fn inbox_recipient(s:board.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+pub fn inbox_recipient(s:plasma.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     // A profile is told what the person it belongs to may read: the person's
     // visibility and the person's board ceiling apply, never a looser one.
-    let who=if board.auth.accounts.profile_path(actor) is .Some(_) {board.auth.accounts.principal_id(actor)} else {actor.clone()}
-    let .Some(ch)=board.db.sqlite.channel(s,channel)? else {return false}
-    let ws=board.db.sqlite.workspace(s)
-    if board.db.sqlite.visible_actors(s,channel,"id",who,"","",2i64)?.len()==1u64 {
+    let who=if plasma.auth.accounts.profile_path(actor) is .Some(_) {plasma.auth.accounts.principal_id(actor)} else {actor.clone()}
+    let .Some(ch)=plasma.db.sqlite.channel(s,channel)? else {return false}
+    let ws=plasma.db.sqlite.workspace(s)
+    if plasma.db.sqlite.visible_actors(s,channel,"id",who,"","",2i64)?.len()==1u64 {
         // The exact scoped row already proved active human membership, user
         // and restricted-channel ACL. V6 board policy is a separate ceiling.
-        let .Some(h)=board.db.sqlite.auth_actor(s,who)? else {fail board.db.sqlite.Error.Corrupt}
-        let .Some(uid)=h.user_id else {fail board.db.sqlite.Error.Corrupt}
-        let access=board.auth.governance.load(s,"user",uid,true)?
-        return (board.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==1i64
+        let .Some(h)=plasma.db.sqlite.auth_actor(s,who)? else {fail plasma.db.sqlite.Error.Corrupt}
+        let .Some(uid)=h.user_id else {fail plasma.db.sqlite.Error.Corrupt}
+        let access=plasma.auth.governance.load(s,"user",uid,true)?
+        return (plasma.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==1i64
     }
     // Evaluate the registered app's governance, not its delegator's. A
     // later governance expansion must not reveal news written while denied.
-    let access=board.auth.governance.load(s,"app",actor,true)?
-    if (board.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==0i64 {return false}
-    for row in board.db.sqlite.active_task_grants(s,actor)? {
+    let access=plasma.auth.governance.load(s,"app",actor,true)?
+    if (plasma.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==0i64 {return false}
+    for row in plasma.db.sqlite.active_task_grants(s,actor)? {
         let g=try {current_grant(s,row.grant_id)?} catch {
             Error.RevokedCredential | Error.ExpiredCredential=>continue,
-            Error.NotFound | Error.InvalidInput | Error.InvalidCredential | Error.AuthRequired | Error.Forbidden | Error.AuthUnavailable | Error.Conflict=>fail board.db.sqlite.Error.Corrupt,
+            Error.NotFound | Error.InvalidInput | Error.InvalidCredential | Error.AuthRequired | Error.Forbidden | Error.AuthUnavailable | Error.Conflict=>fail plasma.db.sqlite.Error.Corrupt,
             _=>?,
         }
-        if g.actor_id!=actor {fail board.db.sqlite.Error.Corrupt}
+        if g.actor_id!=actor {fail plasma.db.sqlite.Error.Corrupt}
         if !has(g.scopes,"inbox:read") {continue}
-        if (board.auth.policy.can_resolve(g.can,ch.path,ch.channel_id,63i64) & 1i64)==0i64 {continue}
+        if (plasma.auth.policy.can_resolve(g.can,ch.path,ch.channel_id,63i64) & 1i64)==0i64 {continue}
         if ch.visibility=="workspace" {return true}
         if ch.visibility!="restricted" {continue}
         if g.on_behalf_of_user_id is .Some(uid) {
-            let .Some(h)=board.db.sqlite.delegated_human_actor(s,uid)? else {continue}
-            if h.active && board.db.sqlite.channel_access(s,channel,h.actor_id)? {return true}
-        } else if board.db.sqlite.channel_access(s,channel,actor)? {return true}
+            let .Some(h)=plasma.db.sqlite.delegated_human_actor(s,uid)? else {continue}
+            if h.active && plasma.db.sqlite.channel_access(s,channel,h.actor_id)? {return true}
+        } else if plasma.db.sqlite.channel_access(s,channel,actor)? {return true}
     }
     false
 }

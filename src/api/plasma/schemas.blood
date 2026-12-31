@@ -1,0 +1,16 @@
+namespace plasma.api.plasma
+
+priv fn schema_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {sql.Db} fails {Error,plasma.schemas.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    let _=query(req,[],[])?
+    let a=plasma.schemas.Access.Browser(p.clone())
+    match req.route_id {
+        LIST_SCHEMAS=>reply(200u16,std.json.encode(plasma.schemas.list(a,rid,ws)?)),
+        GET_SCHEMA=>reply(200u16,std.json.encode(plasma.schemas.get(a,rid,ws,path_arg(req,1u64,128u64)?)?)),
+        CREATE_SCHEMA=>{
+            let v=body(req,["name","version","description","schema"],[],65536u64,32u64)?
+            let input=try {std.json.decode<plasma.schemas.Input>(v.encode())?} catch {_=>fail plasma.schemas.Error.InvalidSchema}
+            reply(200u16,std.json.encode(plasma.schemas.create(a,rid,ws,input)?))
+        },
+        _=>fail Error.InvalidRequest,
+    }
+}

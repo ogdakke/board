@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 // V7 immutable structured-schema registry. Never backfill or change old rows.
 pub fn schema_registry_migration()->Vec<str> {

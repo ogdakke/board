@@ -35,19 +35,19 @@ workspace dependency declaration conflicts. The tested root manifest shape:
 
 ```blood
 Package {
-    name: "board"
+    name: "plasma"
     src: "src"
-    entry: "board.main"
+    entry: "plasma.main"
     toolchain: "0.0.26"
 }
 ```
 
 - Production code is `src/<owned path>/<name>.blood` with namespace
-  `board.<owned path, slash→dot>`. `src/main.blood` is `namespace board`.
+  `plasma.<owned path, slash→dot>`. `src/main.blood` is `namespace plasma`.
   This mapping is valid for *all* source paths in the swarm plan (e.g.
-  `src/contracts/domain/contract.blood` → `board.contracts.domain`,
-  `src/db/sqlite/repository.blood` → `board.db.sqlite`, `src/api/board/routes.blood`
-  → `board.api.board`, `src/mcp/http/transport.blood` → `board.mcp.http`).
+  `src/contracts/domain/contract.blood` → `plasma.contracts.domain`,
+  `src/db/sqlite/repository.blood` → `plasma.db.sqlite`, `src/api/plasma/routes.blood`
+  → `plasma.api.plasma`, `src/mcp/http/transport.blood` → `plasma.mcp.http`).
   For a single-file owner use a folder as shown; no nested package manifests
   in the production `src` tree. Use fully qualified symbol paths; Blood has
   no import declarations. Public exported functions and fields use `pub`.

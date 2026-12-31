@@ -71,7 +71,7 @@ static int verify_entry(int dir, const char *name, uint64_t max_links, struct st
     if (st->st_size < 0) return CORRUPT;
     return OK;
 }
-int32_t board_s1_root(const unsigned char *path, size_t n, int32_t *out) {
+int32_t plasma_s1_root(const unsigned char *path, size_t n, int32_t *out) {
     if (!path || n < 2 || n > 4096 || path[0] != '/' || path[n-1] == '/' || memchr(path,0,n))
         return INVALID_KEY;
     int fd = open("/", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -106,7 +106,7 @@ int32_t board_s1_root(const unsigned char *path, size_t n, int32_t *out) {
     }
     *out=fd; return OK;
 }
-int32_t board_s1_lock(int32_t root, int32_t *out) {
+int32_t plasma_s1_lock(int32_t root, int32_t *out) {
     struct stat entry, st;
     int pre=verify_entry(root,".board-blob.lock",1,&entry);
     if(pre!=OK && pre!=NOT_FOUND)return pre;
@@ -131,7 +131,7 @@ int32_t board_s1_lock(int32_t root, int32_t *out) {
     if(code){close(fd);return code;}
     *out=fd; return OK;
 }
-int32_t board_s1_dir(int32_t parent,const unsigned char *s,size_t n,int32_t create,int32_t *out){
+int32_t plasma_s1_dir(int32_t parent,const unsigned char *s,size_t n,int32_t create,int32_t *out){
     char name[NAME_MAX+1]; int code=component(s,n,name); if(code)return code;
     int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0 && errno==ENOENT && create){
@@ -148,7 +148,7 @@ int32_t board_s1_dir(int32_t parent,const unsigned char *s,size_t n,int32_t crea
     if(create){code=sync_fd(parent);if(code){close(fd);return code;}}
     *out=fd;return OK;
 }
-int32_t board_s1_stage(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
+int32_t plasma_s1_stage(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
     char name[NAME_MAX+1]; int code=component(s,n,name); if(code)return code;
     int fd=openat(dir,name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
     if(fd<0){
@@ -159,7 +159,7 @@ int32_t board_s1_stage(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
     if(code){ close(fd); /* Only the just-created name. */ (void)unlinkat(dir,name,0); return code; }
     *out=fd;return OK;
 }
-int32_t board_s1_open(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
+int32_t plasma_s1_open(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
     char name[NAME_MAX+1]; int code=component(s,n,name); if(code)return code;
     struct stat before, st;
     code=verify_entry(dir,name,2,&before);if(code)return code;
@@ -170,7 +170,7 @@ int32_t board_s1_open(int32_t dir,const unsigned char*s,size_t n,int32_t*out){
     if(code){close(fd);return code;}
     *out=fd;return OK;
 }
-int32_t board_s1_size(int32_t fd,uint64_t*out) {
+int32_t plasma_s1_size(int32_t fd,uint64_t*out) {
     struct stat st;
     /* An already-open committed object may have zero links after authorized deletion. */
     if(fstat(fd,&st)!=0)return host_error(errno);
@@ -178,13 +178,13 @@ int32_t board_s1_size(int32_t fd,uint64_t*out) {
     if(st.st_uid!=geteuid()||(st.st_mode&07777)!=0600)return FORBIDDEN;
     *out=(uint64_t)st.st_size;return OK;
 }
-int32_t board_s1_read(int32_t fd,uint64_t offset,unsigned char *p,size_t n,uint64_t *got){
+int32_t plasma_s1_read(int32_t fd,uint64_t offset,unsigned char *p,size_t n,uint64_t *got){
     if(n>1048576||offset>INT64_MAX||n>(uint64_t)INT64_MAX-offset)return LIMIT_EXCEEDED;
     ssize_t count; do {count=pread(fd,p,n,(off_t)offset);} while(count<0&&errno==EINTR);
     if(count<0)return host_error(errno);
     *got=(uint64_t)count;return OK;
 }
-int32_t board_s1_write(int32_t fd,uint64_t offset,const unsigned char*p,size_t n){
+int32_t plasma_s1_write(int32_t fd,uint64_t offset,const unsigned char*p,size_t n){
     if(n>1048576||offset>INT64_MAX||n>(uint64_t)INT64_MAX-offset)return LIMIT_EXCEEDED;
     size_t done=0;
     while(done<n){
@@ -195,8 +195,8 @@ int32_t board_s1_write(int32_t fd,uint64_t offset,const unsigned char*p,size_t n
     }
     return OK;
 }
-int32_t board_s1_sync(int32_t fd){return sync_fd(fd);}
-int32_t board_s1_publish(int32_t stage,const unsigned char *s,size_t sn,int32_t dest,const unsigned char *d,size_t dn){
+int32_t plasma_s1_sync(int32_t fd){return sync_fd(fd);}
+int32_t plasma_s1_publish(int32_t stage,const unsigned char *s,size_t sn,int32_t dest,const unsigned char *d,size_t dn){
     char src[NAME_MAX+1],dst[NAME_MAX+1];
     int code=component(s,sn,src);if(code)return code;
     code=component(d,dn,dst);if(code)return code;
@@ -213,7 +213,7 @@ int32_t board_s1_publish(int32_t stage,const unsigned char *s,size_t sn,int32_t 
     }
     return OK;
 }
-int32_t board_s1_remove(int32_t dir,const unsigned char*s,size_t n){
+int32_t plasma_s1_remove(int32_t dir,const unsigned char*s,size_t n){
     char name[NAME_MAX+1]; int code=component(s,n,name);if(code)return code;
     struct stat st;code=verify_entry(dir,name,2,&st);
     if(code==NOT_FOUND)return OK;
@@ -228,7 +228,7 @@ static bool stage_name(const char *n){
     for(int i=2;i<34;i++)if(!((n[i]>='0'&&n[i]<='9')||(n[i]>='a'&&n[i]<='f')))return false;
     return true;
 }
-int32_t board_s1_cleanup(int32_t dir){
+int32_t plasma_s1_cleanup(int32_t dir){
     /* Caller holds stable exclusive store lock and no worker has started. */
     int dupfd=openat(dir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(dupfd<0)return host_error(errno);
@@ -242,14 +242,14 @@ int32_t board_s1_cleanup(int32_t dir){
         if(!strcmp(name,".")||!strcmp(name,".."))continue;
         if(++scanned>1024){code=RESOURCE_EXHAUSTED;break;}
         if(!stage_name(name)){code=CORRUPT;break;}
-        code=board_s1_remove(dir,(const unsigned char*)name,strlen(name));
+        code=plasma_s1_remove(dir,(const unsigned char*)name,strlen(name));
         if(code)break;
     }
     if(closedir(d)!=0 && !code)code=host_error(errno);
     int sync=sync_fd(dir);return code ? code : sync;
 }
-void board_s1_close(int32_t fd){if(fd>=0)(void)close(fd);}
-int32_t board_s1_random(unsigned char*p,size_t n){
+void plasma_s1_close(int32_t fd){if(fd>=0)(void)close(fd);}
+int32_t plasma_s1_random(unsigned char*p,size_t n){
     if(n!=16)return INVALID_CONTENT;
 #ifdef __APPLE__
     arc4random_buf(p,n);return OK;
@@ -257,7 +257,7 @@ int32_t board_s1_random(unsigned char*p,size_t n){
     return RAND_bytes(p,(int)n)==1 ? OK : UNAVAILABLE;
 #endif
 }
-int32_t board_s1_sha_start(uint64_t*out){
+int32_t plasma_s1_sha_start(uint64_t*out){
 #ifdef __APPLE__
     CC_SHA256_CTX *ctx=calloc(1,sizeof *ctx);
     if(!ctx)return RESOURCE_EXHAUSTED;
@@ -269,7 +269,7 @@ int32_t board_s1_sha_start(uint64_t*out){
 #endif
     *out=(uint64_t)(uintptr_t)ctx;return OK;
 }
-int32_t board_s1_sha_update(uint64_t h,const unsigned char*p,size_t n){
+int32_t plasma_s1_sha_update(uint64_t h,const unsigned char*p,size_t n){
     if(!h||n>1048576)return INVALID_CONTENT;
 #ifdef __APPLE__
     return CC_SHA256_Update((CC_SHA256_CTX*)(uintptr_t)h,p,(CC_LONG)n)==1 ? OK : UNAVAILABLE;
@@ -277,7 +277,7 @@ int32_t board_s1_sha_update(uint64_t h,const unsigned char*p,size_t n){
     return EVP_DigestUpdate((EVP_MD_CTX*)(uintptr_t)h,p,n)==1 ? OK : UNAVAILABLE;
 #endif
 }
-int32_t board_s1_sha_finish(uint64_t h,unsigned char*p,size_t n){
+int32_t plasma_s1_sha_finish(uint64_t h,unsigned char*p,size_t n){
     if(!h||n!=32)return INVALID_CONTENT;
 #ifdef __APPLE__
     return CC_SHA256_Final(p,(CC_SHA256_CTX*)(uintptr_t)h)==1 ? OK : UNAVAILABLE;
@@ -286,7 +286,7 @@ int32_t board_s1_sha_finish(uint64_t h,unsigned char*p,size_t n){
     return EVP_DigestFinal_ex((EVP_MD_CTX*)(uintptr_t)h,p,&got)==1&&got==32 ? OK : UNAVAILABLE;
 #endif
 }
-void board_s1_sha_free(uint64_t h){
+void plasma_s1_sha_free(uint64_t h){
 #ifdef __APPLE__
     free((void*)(uintptr_t)h);
 #else

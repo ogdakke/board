@@ -2,7 +2,7 @@
 
 Owner: `src/runtime/config`, with native unit tests colocated and the isolated
 native executable/black-box harness under `tests/r1`. Production module:
-`board.runtime.config`. Consumes C1 Blood v0.0.26 commit
+`plasma.runtime.config`. Consumes C1 Blood v0.0.26 commit
 `5e39bf1df33b6f948a10ad29dc8060682bf0233d` and C7 v1.0.1 commit
 `5af89a382555cf639478e65be491e3962cf7d81b`.
 
@@ -23,7 +23,7 @@ No extra grants. No shared or root manifest/entry point edited by R1.
 Entry point (R2/coordinator calls through `provide { std.sys.Host }`):
 
 ```blood
-match board.runtime.config.load_host() {
+match plasma.runtime.config.load_host() {
     .Valid(config) => {
         // CheckConfig: print redacted_summary(config), exit 0.
         // Migrate: invoke D3 explicitly, no auth/blob/listener.

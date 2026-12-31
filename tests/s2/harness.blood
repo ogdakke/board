@@ -1,7 +1,7 @@
-namespace board.s2_probe
+namespace plasma.s2_probe
 
 // Test-only adapter of generated synthetic content to real S1 API.
-fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<board.storage.s3.Chunk, board.storage.s3.Error> {
+fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<plasma.storage.s3.Chunk, plasma.storage.s3.Error> {
     if position == size { return .Ok(.Eof) }
     let n = if size - position < want { size - position } else { want }
     let pattern = std.bytes.Bytes.zeroed(256)
@@ -16,26 +16,26 @@ fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<board.stor
     position += n
     .Ok(.Data(move b))
 }
-fn put_generated(store: board.storage.s3.StoreAccess, key: str, size: u64, limit: u64,
+fn put_generated(store: plasma.storage.s3.StoreAccess, key: str, size: u64, limit: u64,
     declared: Option<u64>, hash: Option<str>,
-) -> board.storage.s3.ObjectInfo needs { std.sys.Process, std.sys.Clock } fails { board.storage.s3.Error } {
+) -> plasma.storage.s3.ObjectInfo needs { std.sys.Process, std.sys.Clock } fails { plasma.storage.s3.Error } {
     let pos = 0u64
-    let req = board.storage.s3.PutRequest { key: key.clone(), size: declared, expected_sha256: hash.clone(), limit }
-    board.storage.s3.put_new(store, req, 0,
+    let req = plasma.storage.s3.PutRequest { key: key.clone(), size: declared, expected_sha256: hash.clone(), limit }
+    plasma.storage.s3.put_new(store, req, 0,
         { want => generated_piece(want, size, mut pos) }, { => false })?
 }
-fn number(s: str) -> u64 fails { board.storage.s3.Error } {
+fn number(s: str) -> u64 fails { plasma.storage.s3.Error } {
     std.num.parse_u64(s) ?? { fail .InvalidContent }
 }
-fn emit(s: str) needs { std.sys.Stdio } fails { board.storage.s3.Error } {
+fn emit(s: str) needs { std.sys.Stdio } fails { plasma.storage.s3.Error } {
     try { std.sys.Stdio.write_out(s)? } catch { _ => { fail .Unavailable } }
 }
-fn print_info(info: board.storage.s3.ObjectInfo) needs { std.sys.Stdio } fails { board.storage.s3.Error } {
+fn print_info(info: plasma.storage.s3.ObjectInfo) needs { std.sys.Stdio } fails { plasma.storage.s3.Error } {
     emit("${info.size} ${info.sha256}\n")?
 }
-fn output(mut reader: board.storage.s3.Reader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { board.storage.s3.Error } {
+fn output(mut reader: plasma.storage.s3.Reader) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { plasma.storage.s3.Error } {
     while true {
-        let chunk = board.storage.s3.read(mut reader, 65536, { => false })?
+        let chunk = plasma.storage.s3.read(mut reader, 65536, { => false })?
         match move chunk {
             .Eof => { break },
             .Data(data) => {
@@ -45,22 +45,22 @@ fn output(mut reader: board.storage.s3.Reader) needs { std.sys.Process, std.sys.
         }
     }
 }
-fn request(key: str, limit: u64) -> board.storage.s3.PutRequest {
-    board.storage.s3.PutRequest { key: key.clone(), size: .None, expected_sha256: .None, limit }
+fn request(key: str, limit: u64) -> plasma.storage.s3.PutRequest {
+    plasma.storage.s3.PutRequest { key: key.clone(), size: .None, expected_sha256: .None, limit }
 }
-fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { board.storage.s3.Error } {
+fn run(store: plasma.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { plasma.storage.s3.Error } {
     let op = args[1]
     if op == "ready" {
-        board.storage.s3.check_ready(store, 0, { => false })?
+        plasma.storage.s3.check_ready(store, 0, { => false })?
         return
     }
-    if op == "key" { emit(board.storage.s3.allocate_key(store, 0, { => false })?)?; return }
+    if op == "key" { emit(plasma.storage.s3.allocate_key(store, 0, { => false })?)?; return }
     if op == "nul_key" {
         let b = std.bytes.Bytes.with_capacity(46)
         b.push_bytes(b"objects/v1/ab/ab00000000000000000000000000000")
         b.push_byte(0)
         let key = b.into_str() ?? ""
-        if board.storage.s3.valid_key(key) { fail .Corrupt }
+        if plasma.storage.s3.valid_key(key) { fail .Corrupt }
         return
     }
     if op == "hold" { emit("holding\n")?; std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }); return }
@@ -75,22 +75,22 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
             let hash: Option<str> = if args[6] == "-" { .None } else { .Some(args[6].clone()) }
             print_info(put_generated(store, key, size, limit, declared, hash)?)?
         },
-        "stat" => print_info(board.storage.s3.stat(store, key, 0, { => false })?)?,
+        "stat" => print_info(plasma.storage.s3.stat(store, key, 0, { => false })?)?,
         "read" => {
             if args.len() != 5 && args.len() != 7 { fail .InvalidContent }
-            let expected = board.storage.s3.ObjectInfo { key: key.clone(), size: number(args[3])?, sha256: args[4].clone() }
-            let range: Option<board.storage.s3.ByteRange> = if args.len() == 7 {
-                .Some(board.storage.s3.ByteRange { offset: number(args[5])?, length: number(args[6])? })
+            let expected = plasma.storage.s3.ObjectInfo { key: key.clone(), size: number(args[3])?, sha256: args[4].clone() }
+            let range: Option<plasma.storage.s3.ByteRange> = if args.len() == 7 {
+                .Some(plasma.storage.s3.ByteRange { offset: number(args[5])?, length: number(args[6])? })
             } else { .None }
-            let reader = board.storage.s3.open(store, key, expected, range, 0, { => false })?
-            defer board.storage.s3.close_reader(move reader)
+            let reader = plasma.storage.s3.open(store, key, expected, range, 0, { => false })?
+            defer plasma.storage.s3.close_reader(move reader)
             output(mut reader)?
         },
-        "delete" => board.storage.s3.delete(store, key, 0, { => false })?,
+        "delete" => plasma.storage.s3.delete(store, key, 0, { => false })?,
         "cancel" => {
             let pos = 0u64
             let cancelled = std.sync.Atomic.new(false)
-            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.s3.put_new(store, request(key, 4096), 0,
                 { want =>
                     if pos > 0 { cancelled.store(true, .Release) }
                     generated_piece(want, 4096, mut pos)
@@ -99,21 +99,21 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
         },
         "source_error" => {
             let pos = 0u64
-            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.s3.put_new(store, request(key, 4096), 0,
                 { want => if pos > 0 { .Err(.Unavailable) } else { generated_piece(want, 4096, mut pos) } },
                 { => false })?
         },
         "bad_chunk" => {
-            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.s3.put_new(store, request(key, 4096), 0,
                 { _want => .Ok(.Data(std.bytes.Bytes.new())) }, { => false })?
         },
         "deadline" => {
-            let _ = board.storage.s3.put_new(store, request(key, 4096), 1,
+            let _ = plasma.storage.s3.put_new(store, request(key, 4096), 1,
                 { _want => .Ok(.Eof) }, { => false })?
         },
         "interrupt" => {
             let pos = 0u64
-            let _ = board.storage.s3.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.s3.put_new(store, request(key, 4096), 0,
                 { want =>
                     if pos > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }) }
                     generated_piece(want, 4096, mut pos)
@@ -121,9 +121,9 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
         },
         "delete_open" => {
             let info = put_generated(store, key, 4096, 4096, .None, .None)?
-            let reader = board.storage.s3.open(store, key, info, .None, 0, { => false })?
-            defer board.storage.s3.close_reader(move reader)
-            board.storage.s3.delete(store, key, 0, { => false })?
+            let reader = plasma.storage.s3.open(store, key, info, .None, 0, { => false })?
+            defer plasma.storage.s3.close_reader(move reader)
+            plasma.storage.s3.delete(store, key, 0, { => false })?
             output(mut reader)?
         },
         "cancel_inflight" => {
@@ -133,40 +133,40 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
                     std.sys.Clock.sleep(std.time.Duration { ns: 150_000_000i64 })
                     cancellation.store(true, .Release)
                 }
-                let result = try board.storage.s3.stat(store, key, 0, { => cancellation.load(.Acquire) })
+                let result = try plasma.storage.s3.stat(store, key, 0, { => cancellation.load(.Acquire) })
                 t.join_ok()
-                if !(result is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
+                if !(result is .Err(plasma.storage.s3.Error.Cancelled)) { fail .Corrupt }
             }
         },
         "cancel_read" => {
-            let info = board.storage.s3.stat(store, key, 0, { => false })?
-            let reader = board.storage.s3.open(store, key, info, .None, 0, { => false })?
-            defer board.storage.s3.close_reader(move reader)
-            let result = try board.storage.s3.read(mut reader, 1024, { => true })
-            if !(result is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
-            let later = try board.storage.s3.read(mut reader, 1024, { => false })
-            if !(later is .Err(board.storage.s3.Error.Cancelled)) { fail .Corrupt }
+            let info = plasma.storage.s3.stat(store, key, 0, { => false })?
+            let reader = plasma.storage.s3.open(store, key, info, .None, 0, { => false })?
+            defer plasma.storage.s3.close_reader(move reader)
+            let result = try plasma.storage.s3.read(mut reader, 1024, { => true })
+            if !(result is .Err(plasma.storage.s3.Error.Cancelled)) { fail .Corrupt }
+            let later = try plasma.storage.s3.read(mut reader, 1024, { => false })
+            if !(later is .Err(plasma.storage.s3.Error.Cancelled)) { fail .Corrupt }
         },
         "quota" | "concurrency" => {
-            let next = board.storage.s3.allocate_key(store, 0, { => false })?
+            let next = plasma.storage.s3.allocate_key(store, 0, { => false })?
             let tested = false
-            let _ = board.storage.s3.put_new(store, request(key, 104857600), 0,
+            let _ = plasma.storage.s3.put_new(store, request(key, 104857600), 0,
                 { _want =>
                     let result = try put_generated(store, next, 1, 104857600, .None, .None)
-                    if !(result is .Err(board.storage.s3.Error.ResourceExhausted)) { .Err(.Corrupt) }
+                    if !(result is .Err(plasma.storage.s3.Error.ResourceExhausted)) { .Err(.Corrupt) }
                     else { tested = true; .Ok(.Eof) }
                 }, { => false })?
             if !tested { fail .Corrupt }
             // Reservation is released after outer operation; a full-size reservation now succeeds.
             let _ = put_generated(store, next, 1, 104857600, .None, .None)?
-            board.storage.s3.delete(store, next, 0, { => false })?
+            plasma.storage.s3.delete(store, next, 0, { => false })?
         },
         "race" => {
             let barrier = std.sync.Barrier.new(2)
             scope {
                 let one = fork {
                     let pos = 0u64
-                    board.storage.s3.put_new(store, request(key, 4096), 0,
+                    plasma.storage.s3.put_new(store, request(key, 4096), 0,
                         { want =>
                             if pos == 0 { let _ = barrier.wait() }
                             generated_piece(want, 4096, mut pos)
@@ -174,7 +174,7 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
                 }
                 let two = fork {
                     let pos = 0u64
-                    board.storage.s3.put_new(store, request(key, 4096), 0,
+                    plasma.storage.s3.put_new(store, request(key, 4096), 0,
                         { want =>
                             if pos == 0 { let _ = barrier.wait() }
                             generated_piece(want, 4096, mut pos)
@@ -183,9 +183,9 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
                 let a = std.tasks.Task.join(move one)
                 let b = std.tasks.Task.join(move two)
                 if a is .Ok(_) {
-                    if !(b is .Err(board.storage.s3.Error.AlreadyExists)) { fail .Corrupt }
+                    if !(b is .Err(plasma.storage.s3.Error.AlreadyExists)) { fail .Corrupt }
                 } else {
-                    if !(a is .Err(board.storage.s3.Error.AlreadyExists)) || !(b is .Ok(_)) { fail .Corrupt }
+                    if !(a is .Err(plasma.storage.s3.Error.AlreadyExists)) || !(b is .Ok(_)) { fail .Corrupt }
                 }
             }
         },
@@ -194,7 +194,7 @@ fn run(store: board.storage.s3.StoreAccess, args: Vec<str>) needs { std.sys.Proc
 }
 @derive(std.Json)
 priv struct Spec {
-    config: board.storage.s3.Config,
+    config: plasma.storage.s3.Config,
     python: str,
     helper: str,
     timeout_seconds: u64,
@@ -204,18 +204,18 @@ pub fn main() -> u8 {
         try {
             let args = std.os.args()
             if args.len() < 2 { return 2 }
-            let raw = try { std.sys.Stdio.read_all_bytes(131072)? } catch { _ => fail board.storage.s3.Error.InvalidContent }
-            let spec = try { std.json.decode_bytes<Spec>(raw.view_of())? } catch { _ => fail board.storage.s3.Error.InvalidContent }
-            let limits = board.storage.s3.Limits {
+            let raw = try { std.sys.Stdio.read_all_bytes(131072)? } catch { _ => fail plasma.storage.s3.Error.InvalidContent }
+            let spec = try { std.json.decode_bytes<Spec>(raw.view_of())? } catch { _ => fail plasma.storage.s3.Error.InvalidContent }
+            let limits = plasma.storage.s3.Limits {
                 staging_quota_bytes: if args[1] == "quota" { 104857600 } else { 209715200 },
                 max_concurrent: if args[1] == "concurrency" { 1 } else { 4 }, operation_timeout_seconds: spec.timeout_seconds,
             }
-            let store = board.storage.s3.open_store(spec.config.clone(), board.storage.s3.Installation { python: spec.python.clone(), helper: spec.helper.clone() }, limits)?
-            defer board.storage.s3.close_store(move store)
-            run(board.storage.s3.borrow_store(store), args)?
+            let store = plasma.storage.s3.open_store(spec.config.clone(), plasma.storage.s3.Installation { python: spec.python.clone(), helper: spec.helper.clone() }, limits)?
+            defer plasma.storage.s3.close_store(move store)
+            run(plasma.storage.s3.borrow_store(store), args)?
             0
         } catch { e => {
-            std.sys.Stdio.eprintln(board.storage.s3.error_code(e))
+            std.sys.Stdio.eprintln(plasma.storage.s3.error_code(e))
             1
         } }
     }

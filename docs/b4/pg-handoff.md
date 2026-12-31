@@ -32,7 +32,7 @@ conservative identity barrier is necessary for assignment validation and
 inbox recipients whose identities are not known before workspace lookup.
 B2 root-delete hook uses the same barrier because it may clear another
 actor's inbox badge. No inverse workspace-to-global write lock. Trusted
-A4 delegated writes take `board.auth.agents.auth_locks(v)` (private
+A4 delegated writes take `plasma.auth.agents.auth_locks(v)` (private
 verified credential/actor/owner identity) before workspace revalidation and
 the same task operation permit. Runtime-only expiry housekeeping uses a
 distinct maintenance writer (global identity read barrier -> workspace

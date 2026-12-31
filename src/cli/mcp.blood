@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 priv const mcp_version:str="2026-07-28"
 priv struct Response {status:i32,flags:i32,retry:i32,body:std.bytes.Bytes}
@@ -31,7 +31,7 @@ priv fn http_error(r:Response,transfer:bool) fails {Failure} {
 priv fn json_response(r:Response)->std.json.Value fails {Failure} {
     if r.flags%4!=1 {fail protocol()}
     let v=read_json(r.body.view_of())?
-    if !board.mcp.protocol.unique_keys(v) {fail protocol()}
+    if !plasma.mcp.protocol.unique_keys(v) {fail protocol()}
     v
 }
 
@@ -79,7 +79,7 @@ priv fn connect(origin:str,token:str)->Connection needs {Native} fails {Failure}
         for i in 0u64..tools.len() {
             let item=at(tools,i)
             let name=member(item,"name")
-            if name=="" || has(c.tools,name) || !board.mcp.tools.client_descriptor(name,item) {fail protocol()}
+            if name=="" || has(c.tools,name) || !plasma.mcp.tools.client_descriptor(name,item) {fail protocol()}
             c.tools.push(name)
         }
         let .Some(next)=(try result.get("nextCursor")).ok() else {
@@ -102,7 +102,7 @@ priv fn connect(origin:str,token:str)->Connection needs {Native} fails {Failure}
 
 priv fn call(c:Connection,name:str,args:std.json.Value)->std.json.Value needs {Native} fails {Failure} {
     if !has(c.tools,name) {fail denied()}
-    if !board.mcp.tools.client_arguments(name,args) {fail usage()}
+    if !plasma.mcp.tools.client_arguments(name,args) {fail usage()}
     let r=rpc(c,"tools/call",name,object([("name",text(name)),("arguments",args.clone())]))?
     let content=get(r,"content")
     let entry=at(content,0u64)
@@ -111,7 +111,7 @@ priv fn call(c:Connection,name:str,args:std.json.Value)->std.json.Value needs {N
     let is_error=get(r,"isError").as_bool()??fail protocol()
     if is_error {fail tool_error(statement)}
     let result=get(r,"structuredContent")
-    if !board.mcp.tools.client_result(name,result) {fail protocol()}
+    if !plasma.mcp.tools.client_result(name,result) {fail protocol()}
     validate_output(name,result)?
     result
 }

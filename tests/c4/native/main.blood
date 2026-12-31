@@ -25,7 +25,7 @@ fn common() needs { sql.Db } fails { sql.Error } {
     sql.exec_script("DROP TABLE c4_native_events; DROP TABLE c4_native_head; DROP TABLE c4_native_task")?
 }
 
-fn sqlite_probe(path: str) needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+fn sqlite_probe(path: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { sql.Error } {
     provide { sql.sqlite.Open(path, .{}) } {
         common()?
         sql.exec_script("CREATE VIRTUAL TABLE c4_native_search USING fts5(terms); INSERT INTO c4_native_search VALUES('t7465727665 t6d6161696c6d61'); INSERT INTO c4_native_search VALUES('t7465727665')")?

@@ -1,16 +1,16 @@
-namespace board.auth.trust
+namespace plasma.auth.trust
 
 // Narrow maintained crypto + installation preflight. Internal use only;
 // no route exposes these primitives. FFI symbols owned by A0.
 shareable extern service Native {
-    fn random_token(mut value: [u8]) -> i32 = "board_a0_random_token"
-    fn sha256(data: [u8], mut out: [u8]) -> i32 = "board_a0_sha256"
-    fn token_digest(domain: i32, token: [u8], mut out: [u8]) -> i32 = "board_a0_token_digest"
-    fn same_digest(a: [u8], b: [u8], mut same: i32) -> i32 = "board_a0_same_digest"
-    fn seal_cursor(key: [u8], plain: [u8], mut out: [u8], mut written: u64) -> i32 = "board_a0_seal_cursor"
-    fn open_cursor(key: [u8], wire: [u8], mut out: [u8], mut written: u64) -> i32 = "board_a0_open_cursor"
-    fn verify_file(path: [u8], mode: i32, executable: i32) -> i32 = "board_a0_verify_file"
-    fn verify_tree(path: [u8], mode: i32) -> i32 = "board_a0_verify_tree"
+    fn random_token(mut value: [u8]) -> i32 = "plasma_a0_random_token"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "plasma_a0_sha256"
+    fn token_digest(domain: i32, token: [u8], mut out: [u8]) -> i32 = "plasma_a0_token_digest"
+    fn same_digest(a: [u8], b: [u8], mut same: i32) -> i32 = "plasma_a0_same_digest"
+    fn seal_cursor(key: [u8], plain: [u8], mut out: [u8], mut written: u64) -> i32 = "plasma_a0_seal_cursor"
+    fn open_cursor(key: [u8], wire: [u8], mut out: [u8], mut written: u64) -> i32 = "plasma_a0_open_cursor"
+    fn verify_file(path: [u8], mode: i32, executable: i32) -> i32 = "plasma_a0_verify_file"
+    fn verify_tree(path: [u8], mode: i32) -> i32 = "plasma_a0_verify_tree"
 }
 
 @derive(Copy, Eq, Show)

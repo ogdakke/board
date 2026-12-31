@@ -1,4 +1,4 @@
-namespace board.mcp.tools
+namespace plasma.mcp.tools
 
 // Atomic M1 tools/list + tools/call producer. Only trusted A4/A5 VerifiedAccess
 // enters domain work; no workspace/actor/credential from request arguments.
@@ -231,7 +231,7 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     }
     if k==.Tasks {
         let .List{items}=v else {return false}
-        if items.len()==0u64 || items.len()>board.tasks.BATCH_MAX {return false}
+        if items.len()==0u64 || items.len()>plasma.tasks.BATCH_MAX {return false}
         for i in 0u64..items.len() {if !validate_fields(items.get(i),batch_fields()) {return false}}
         return true
     }
@@ -249,10 +249,10 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     if s=="" {return false}
     let bs:[u8]=s
     for byte in bs {if byte==0u8 {return false}}
-    if k==.TypingStatus {return board.typing.normalize_status(s).is_some()}
-    if k==.Path {return board.workspaces.valid_path(s)}
-    if k==.Tree {return board.workspaces.valid_path(std.text.strip_suffix(s,"/") ?? s)}
-    if k==.Hash {return board.storage.local.valid_sha256(s)}
+    if k==.TypingStatus {return plasma.typing.normalize_status(s).is_some()}
+    if k==.Path {return plasma.workspaces.valid_path(s)}
+    if k==.Tree {return plasma.workspaces.valid_path(std.text.strip_suffix(s,"/") ?? s)}
+    if k==.Hash {return plasma.storage.local.valid_sha256(s)}
     if k==.Token {
         if bs.len!=43u64 {return false}
         for c in bs {if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==45u8||c==95u8) {return false}}
@@ -308,51 +308,51 @@ priv fn valid_call_result(v:std.json.Value)->bool {
     if is_error==.Some(true) {lookup(v,"structuredContent").is_none()}
     else {(lookup(v,"structuredContent")??.Null).is_object()}
 }
-pub fn methods()->Vec<board.mcp.protocol.Method> {
+pub fn methods()->Vec<plasma.mcp.protocol.Method> {
     let list=std.json.object();list.push("type",jstr("object"))
     let call=std.json.object();call.push("type",jstr("object"));call.push("required",strings(["name"]))
     let list_result=std.json.object();list_result.push("type",jstr("object"));list_result.push("required",strings(["tools","resultType","cacheScope","ttlMs"]))
     let call_result=std.json.object();call_result.push("type",jstr("object"));call_result.push("required",strings(["content","resultType"]))
-    [board.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
-     board.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
+    [plasma.mcp.protocol.Method{name:"tools/list",handler_key:"m4/list",required_scope:"",request_schema:list.finish(),result_schema:list_result.finish(),required_capabilities:obj(),validate_params:valid_list,validate_result:valid_list_result},
+     plasma.mcp.protocol.Method{name:"tools/call",handler_key:"m4/call",required_scope:"",request_schema:call.finish(),result_schema:call_result.finish(),required_capabilities:obj(),validate_params:valid_call,validate_result:valid_call_result}]
 }
 priv struct Catalog {workspace:str,credential:str,scopes:Vec<str>,schema_manage:bool}
-priv fn current(v:board.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.Db} fails {Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let ws=board.auth.agents.verified_workspace(v)
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> Catalog {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
+priv fn current(v:plasma.auth.agents.VerifiedAccess,rid:str)->Catalog needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let ws=plasma.auth.agents.verified_workspace(v)
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> Catalog {
+        let ctx=plasma.auth.agents.revalidate(s,v,rid)?
         let .Some(p)=ctx.principal else {fail Error.Denied}
         let .Some(g)=p.grant_id else {fail Error.Denied}
-        let grant=board.auth.agents.current_grant(s,g)?
+        let grant=plasma.auth.agents.current_grant(s,g)?
         let effective:Vec<str>=[]
         for scope in p.scopes {if has(grant.scopes,scope) {effective.push(scope.clone())}}
-        Catalog{workspace:ws.clone(),credential:p.credential_id.clone(),scopes:effective,schema_manage:board.auth.policy.schema_manage_allowed(ctx)}
+        Catalog{workspace:ws.clone(),credential:p.credential_id.clone(),scopes:effective,schema_manage:plasma.auth.policy.schema_manage_allowed(ctx)}
     })?
 }
 priv fn uses_files(s:Spec)->bool {std.text.starts_with(s.name,"board_attachment_")}
-priv fn permitted(c:Catalog,s:Spec)->bool needs {board.attachments.Files,board.typing.Port} {
-    (s.name!="board_schema_create" || c.schema_manage) && (!std.text.starts_with(s.name,"board_typing") || board.typing.Port.available()) && (!uses_files(s) || board.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
+priv fn permitted(c:Catalog,s:Spec)->bool needs {plasma.attachments.Files,plasma.typing.Port} {
+    (s.name!="board_schema_create" || c.schema_manage) && (!std.text.starts_with(s.name,"board_typing") || plasma.typing.Port.available()) && (!uses_files(s) || plasma.attachments.Files.available()) && has(c.scopes,s.scope) && (s.scope!="inbox:write" || has(c.scopes,"inbox:read")) && ((s.scope!="task:work" && s.scope!="task:manage") || has(c.scopes,"task:read")) && ((s.name!="board_task_create" && s.name!="board_task_create_many") || has(c.scopes,"message:write"))
 }
-pub fn access(v:board.auth.agents.VerifiedAccess,rid:str)->Option<board.mcp.protocol.AccessView> needs {sql.Db} {
+pub fn access(v:plasma.auth.agents.VerifiedAccess,rid:str)->Option<plasma.mcp.protocol.AccessView> needs {sql.Db} {
     try {
         let c=current(v,rid)?
-        .Some(board.mcp.protocol.AccessView{principal_key:c.credential.clone(),allowed_methods:["tools/list","tools/call"]})
+        .Some(plasma.mcp.protocol.AccessView{principal_key:c.credential.clone(),allowed_methods:["tools/list","tools/call"]})
     } catch {
-        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>.None
+        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | plasma.auth.agents.Error.InvalidInput | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>.None
     }
 }
 @derive(std.Json)
 priv struct Cursor {workspace:str,credential:str,tool:str,filter:str,after:str}
-priv fn open(key:str,c:Catalog,tool:str,filter:str,raw:Option<str>)->Option<str> needs {board.auth.trust.Native} fails {Error} {
+priv fn open(key:str,c:Catalog,tool:str,filter:str,raw:Option<str>)->Option<str> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(token)=raw else {return .None}
-    let bytes=try {board.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
+    let bytes=try {plasma.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
     let cursor=try {std.json.decode_bytes<Cursor>(bytes.view_of())?} catch {_=>fail Error.InvalidArgs}
     if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool || cursor.filter!=filter {fail Error.InvalidArgs}
     .Some(cursor.after.clone())
 }
-priv fn seal(key:str,c:Catalog,tool:str,filter:str,after:Option<str>)->std.json.Value needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn seal(key:str,c:Catalog,tool:str,filter:str,after:Option<str>)->std.json.Value needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     if after is .Some(a) {
-        jstr(board.auth.trust.seal_cursor(key,std.json.encode(Cursor{workspace:c.workspace.clone(),credential:c.credential.clone(),tool:tool.clone(),filter:filter.clone(),after:a.clone()}))?)
+        jstr(plasma.auth.trust.seal_cursor(key,std.json.encode(Cursor{workspace:c.workspace.clone(),credential:c.credential.clone(),tool:tool.clone(),filter:filter.clone(),after:a.clone()}))?)
     } else {.Null}
 }
 @derive(std.Json)
@@ -360,31 +360,31 @@ priv struct Workspace {id:str,slug:str,name:str,created_ms:i64}
 @derive(std.Json)
 priv struct Channel {id:str,path:str,visibility:str,created_ms:i64}
 priv struct Channels {items:Vec<Channel>,next:Option<str>}
-priv fn workspace(v:board.auth.agents.VerifiedAccess,rid:str)->Workspace needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> Workspace {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
-        let .Some(w)=board.db.sqlite.workspace_record(s)? else {fail Error.NotFound}
+priv fn workspace(v:plasma.auth.agents.VerifiedAccess,rid:str)->Workspace needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> Workspace {
+        let ctx=plasma.auth.agents.revalidate(s,v,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+        let .Some(w)=plasma.db.sqlite.workspace_record(s)? else {fail Error.NotFound}
         Workspace{id:w.workspace_id.clone(),slug:w.slug.clone(),name:w.display_name.clone(),created_ms:w.created_ms}
     })?
 }
-priv fn channels(v:board.auth.agents.VerifiedAccess,rid:str,after:Option<str>,limit:i64)->Channels needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> Channels {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
+priv fn channels(v:plasma.auth.agents.VerifiedAccess,rid:str,after:Option<str>,limit:i64)->Channels needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> Channels {
+        let ctx=plasma.auth.agents.revalidate(s,v,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
         let at=after.clone()??""
         if after is .Some(path) {
-            let .Some(row)=board.db.sqlite.channel_path(s,path)? else {fail Error.InvalidArgs}
-            let _=board.workspaces.consume(ctx,"channel.read",board.auth.agents.channel_target(s,ctx,row.channel_id)?)?
+            let .Some(row)=plasma.db.sqlite.channel_path(s,path)? else {fail Error.InvalidArgs}
+            let _=plasma.workspaces.consume(ctx,"channel.read",plasma.auth.agents.channel_target(s,ctx,row.channel_id)?)?
         }
         let items:Vec<Channel>=[];let last:Option<str>=.None;let scanned=0u64
         loop {
-            let rows=board.db.sqlite.list_channels(s,at,100i64)?
+            let rows=plasma.db.sqlite.list_channels(s,at,100i64)?
             for row in rows {
                 scanned+=1u64;if scanned>10000u64 {fail Error.Unavailable}
-                let tgt=board.auth.agents.channel_target(s,ctx,row.channel_id)?
-                let permitted=try {let _=board.workspaces.consume(ctx,"channel.read",tgt)?;true} catch {
-                    board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden=>false,
+                let tgt=plasma.auth.agents.channel_target(s,ctx,row.channel_id)?
+                let permitted=try {let _=plasma.workspaces.consume(ctx,"channel.read",tgt)?;true} catch {
+                    plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>false,
                     e=>fail e,
                 }
                 if permitted {
@@ -408,44 +408,44 @@ priv fn ids(args:std.json.Value,key:str)->Vec<str> fails {Error} {
         try {std.json.decode<Vec<str>>(std.json.encode(raw))?} catch {_=>fail Error.InvalidArgs}
     } else {[]}
 }
-priv fn label(args:std.json.Value)->Option<board.db.sqlite.LabelMatch> fails {board.messages.Error} {
-    if opt(args,"label") is .Some(text) {.Some(board.messages.label_filter(text)?)} else {.None}
+priv fn label(args:std.json.Value)->Option<plasma.db.sqlite.LabelMatch> fails {plasma.messages.Error} {
+    if opt(args,"label") is .Some(text) {.Some(plasma.messages.label_filter(text)?)} else {.None}
 }
-priv fn label_map(args:std.json.Value,key:str)->Vec<board.messages.LabelView> fails {Error} {
-    let out:Vec<board.messages.LabelView>=[]
+priv fn label_map(args:std.json.Value,key:str)->Vec<plasma.messages.LabelView> fails {Error} {
+    let out:Vec<plasma.messages.LabelView>=[]
     let .Some(x)=lookup(args,key) else {return out}
     let .Object{keys,values}=x else {fail Error.InvalidArgs}
-    for i in 0u64..keys.len() {out.push(board.messages.LabelView{key:keys.get(i).clone(),value:values.get(i).as_str() ?? fail Error.InvalidArgs})}
+    for i in 0u64..keys.len() {out.push(plasma.messages.LabelView{key:keys.get(i).clone(),value:values.get(i).as_str() ?? fail Error.InvalidArgs})}
     out
 }
-priv fn place(key:str,c:Catalog,tool:str,filter:str,args:std.json.Value)->Option<board.messages.ThreadCursor> needs {board.auth.trust.Native} fails {Error} {
+priv fn place(key:str,c:Catalog,tool:str,filter:str,args:std.json.Value)->Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(raw)=open(key,c,tool,filter,opt(args,"cursor"))? else {return .None}
-    try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
+    try {.Some(std.json.decode<plasma.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
 }
 priv fn wrap(key:str,v:std.json.Value)->std.json.Value {let b=std.json.object();b.push(key,v);b.finish()}
-priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,board.auth.trust.Native,board.attachments.Files,board.typing.Port} fails {Error,board.schemas.Error,board.auth.accounts.Error,board.attachments.Error,board.events.delivery.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,board.interactions.Error,board.tasks.Error,sql.Error} {
+priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,plasma.auth.trust.Native,plasma.attachments.Files,plasma.typing.Port} fails {Error,plasma.schemas.Error,plasma.auth.accounts.Error,plasma.attachments.Error,plasma.events.delivery.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.interactions.Error,plasma.tasks.Error,sql.Error} {
     let name=s.name
-    let who=board.events.delivery.Access.Delegated(v.clone())
+    let who=plasma.events.delivery.Access.Delegated(v.clone())
     let limit=number(args,"limit",20i64)
     match name {
-        "board_schemas_list"=>encode(board.schemas.list(.Delegated(v.clone()),rid,c.workspace)?)?,
-        "board_schema_get"=>encode(board.schemas.get(.Delegated(v.clone()),rid,c.workspace,req(args,"id")?)?)?,
+        "board_schemas_list"=>encode(plasma.schemas.list(.Delegated(v.clone()),rid,c.workspace)?)?,
+        "board_schema_get"=>encode(plasma.schemas.get(.Delegated(v.clone()),rid,c.workspace,req(args,"id")?)?)?,
         "board_schema_create"=>{
-            let input=try {std.json.decode<board.schemas.Input>(args.encode())?} catch {_=>fail board.schemas.Error.InvalidSchema}
-            encode(board.schemas.create(.Delegated(v.clone()),rid,c.workspace,input)?)?
+            let input=try {std.json.decode<plasma.schemas.Input>(args.encode())?} catch {_=>fail plasma.schemas.Error.InvalidSchema}
+            encode(plasma.schemas.create(.Delegated(v.clone()),rid,c.workspace,input)?)?
         },
         "board_typing"=>{
-            let status:Option<str>=if opt(args,"status") is .Some(text) {.Some(board.typing.normalize_status(text)??fail Error.InvalidArgs)} else {.None}
-            let entry=board.messages.typing_start_delegated(v,rid,req(args,"id")?,status,board.typing.Port.now()+number(args,"lease",120i64).to_u64()*1000000000u64)?
-            if !board.typing.Port.start(entry) {fail Error.Unavailable}
+            let status:Option<str>=if opt(args,"status") is .Some(text) {.Some(plasma.typing.normalize_status(text)??fail Error.InvalidArgs)} else {.None}
+            let entry=plasma.messages.typing_start_delegated(v,rid,req(args,"id")?,status,plasma.typing.Port.now()+number(args,"lease",120i64).to_u64()*1000000000u64)?
+            if !plasma.typing.Port.start(entry) {fail Error.Unavailable}
             wrap("targets",strings([]))
         },
         "board_typing_list"=>{
             let filter=opt(args,"channel")??""
-            let views=board.messages.typing_views_delegated(v,rid,filter,board.typing.Port.snapshot(c.workspace))?
-            let data=board.typing.json(views)
+            let views=plasma.messages.typing_views_delegated(v,rid,filter,plasma.typing.Port.snapshot(c.workspace))?
+            let data=plasma.typing.json(views)
             let encoded=try {std.json.Value.parse(data)?} catch {_=>fail Error.Unavailable}
-            let cursor=board.auth.trust.sha256(std.json.encode(strings([c.workspace.clone(),c.credential.clone(),filter.clone(),data.clone()])))?
+            let cursor=plasma.auth.trust.sha256(std.json.encode(strings([c.workspace.clone(),c.credential.clone(),filter.clone(),data.clone()])))?
             let b=std.json.object();b.push("typing",encoded);b.push("cursor",jstr(cursor));b.finish()
         },
         "board_workspace_get"=>wrap("workspace",encode(workspace(v,rid)?)?),
@@ -456,9 +456,9 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
         },
         "board_channel_messages"=>{
             let path=req(args,"channel")?
-            let filter=if opt(args,"label") is .Some(l) {board.auth.trust.sha256(std.json.encode(strings([path.clone(),l.clone()])))?} else {path.clone()}
+            let filter=if opt(args,"label") is .Some(l) {plasma.auth.trust.sha256(std.json.encode(strings([path.clone(),l.clone()])))?} else {path.clone()}
             let after=open(key,c,name,filter,opt(args,"cursor"))?
-            let page=board.messages.channel_delegated(v,rid,path,label(args)?,after,limit)?
+            let page=plasma.messages.channel_delegated(v,rid,path,label(args)?,after,limit)?
             let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_thread_get"=>{
@@ -467,98 +467,98 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
             let cursor=opt(args,"cursor")
             if anchor.is_some()&&cursor.is_some() {fail Error.InvalidArgs}
             let after=if anchor.is_some() {anchor} else {open(key,c,name,id,cursor)?}
-            let page=board.messages.thread_delegated(v,rid,id,after,limit)?
+            let page=plasma.messages.thread_delegated(v,rid,id,after,limit)?
             let b=std.json.object();b.push("root",encode(page.root)?);b.push("replies",encode(page.replies)?);b.push("nextCursor",seal(key,c,name,id,page.next)?);b.finish()
         },
         "board_post" | "board_reply"=>{
-            let target:board.messages.PostTarget=if name=="board_post" {.Channel(req(args,"channel")?)} else {.Reply{parent_id:req(args,"parent")?,after:opt(args,"after")}}
-            encode(board.messages.create_delegated(v,rid,target,req(args,"text")?,opt(args,"idempotencyKey"),board.messages.Extras{attachments:ids(args,"attachments")?,labels:label_map(args,"labels")?})?)?
+            let target:plasma.messages.PostTarget=if name=="board_post" {.Channel(req(args,"channel")?)} else {.Reply{parent_id:req(args,"parent")?,after:opt(args,"after")}}
+            encode(plasma.messages.create_delegated(v,rid,target,req(args,"text")?,opt(args,"idempotencyKey"),plasma.messages.Extras{attachments:ids(args,"attachments")?,labels:label_map(args,"labels")?})?)?
         },
         "board_attachment_upload"=>{
             let raw=std.enc.base64_decode_vec_with(req(args,"data")?,.Standard,.Strict) ?? fail Error.InvalidArgs
-            if raw.len()>board.attachments.MAX_TOOL_UPLOAD {fail board.attachments.Error.TooLarge}
-            wrap("attachment",encode(board.attachments.Files.upload(v,rid,req(args,"channel")?,req(args,"name")?,opt(args,"mediaType")??"application/octet-stream",raw)?)?)
+            if raw.len()>plasma.attachments.MAX_TOOL_UPLOAD {fail plasma.attachments.Error.TooLarge}
+            wrap("attachment",encode(plasma.attachments.Files.upload(v,rid,req(args,"channel")?,req(args,"name")?,opt(args,"mediaType")??"application/octet-stream",raw)?)?)
         },
         "board_attachment_get"=>{
             let offset=number(args,"offset",0i64)
-            let got=board.attachments.Files.chunk(v,rid,req(args,"id")?,offset.to_u64())?
+            let got=plasma.attachments.Files.chunk(v,rid,req(args,"id")?,offset.to_u64())?
             let end=offset+got.data.len().to_i64()
             let b=std.json.object();b.push("attachment",encode(got.attachment)?);b.push("offset",jint(offset));b.push("data",jstr(std.enc.base64_str(got.data.view_of(),.Standard)));b.push("sha256",jstr(got.sha256));b.push("nextOffset",if end.to_u64()<got.attachment.size {jint(end)} else {.Null});b.finish()
         },
         "board_attachment_upload_url"=>{
-            let made=board.attachments.Files.transfer(v,rid,.Upload(board.attachments.NewFile{channel:req(args,"channel")?,name:req(args,"name")?,media:opt(args,"mediaType")??"application/octet-stream",size:number(args,"size",0i64).to_u64(),sha256:req(args,"sha256")?}))?
+            let made=plasma.attachments.Files.transfer(v,rid,.Upload(plasma.attachments.NewFile{channel:req(args,"channel")?,name:req(args,"name")?,media:opt(args,"mediaType")??"application/octet-stream",size:number(args,"size",0i64).to_u64(),sha256:req(args,"sha256")?}))?
             let b=std.json.object();b.push("attachment_id",jstr(made.id));b.push("transfer",encode(made.request)?);b.finish()
         },
         "board_attachment_download_url"=>{
-            let made=board.attachments.Files.transfer(v,rid,.Download(req(args,"id")?))?
+            let made=plasma.attachments.Files.transfer(v,rid,.Download(req(args,"id")?))?
             let b=std.json.object();b.push("attachment",encode(made.attachment ?? fail Error.Unavailable)?);b.push("sha256",jstr(made.sha256));b.push("transfer",encode(made.request)?);b.finish()
         },
         "board_actors_list"=>{
             let path=req(args,"channel")?
             let prefix=opt(args,"prefix")??""
-            let filter=board.auth.trust.sha256(std.json.encode(strings([path.clone(),prefix.clone()])))?
+            let filter=plasma.auth.trust.sha256(std.json.encode(strings([path.clone(),prefix.clone()])))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
-            let after:Option<board.interactions.ActorCursor>=if pos is .Some(raw) {
-                try {.Some(std.json.decode<board.interactions.ActorCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
+            let after:Option<plasma.interactions.ActorCursor>=if pos is .Some(raw) {
+                try {.Some(std.json.decode<plasma.interactions.ActorCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.interactions.directory(v,rid,path,prefix,after,limit)?
+            let page=plasma.interactions.directory(v,rid,path,prefix,after,limit)?
             let b=std.json.object();b.push("actors",encode(page.actors)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
         "board_events_replay"=>{
-            let start:board.events.delivery.Start=if opt(args,"cursor") is .Some(wire) {
+            let start:plasma.events.delivery.Start=if opt(args,"cursor") is .Some(wire) {
                 if opt(args,"start").is_some() {fail Error.InvalidArgs}
                 .Cursor(wire.clone())
             } else {
                 match req(args,"start")? {"retained"=>.Retained,"checkpoint"=>.Checkpoint,_=>fail Error.InvalidArgs}
             }
             let kinds:Option<Vec<str>>=if opt(args,"kind") is .Some(k) {.Some([k.clone()])} else {.None}
-            let filter=board.events.delivery.Filter{kinds,channel_id:.None,subject_type:.None,subject_id:.None}
-            let cfg=board.events.delivery.Config.new(board.events.delivery.Settings{namespace_id:"plasma.mcp.events.v1",cursor_key:key.clone(),event_limit:limit,byte_limit:180000u64})?
-            board.events.delivery.public_page(board.events.delivery.replay(cfg,.Delegated(v.clone()),rid,c.workspace,filter,start)?)
+            let filter=plasma.events.delivery.Filter{kinds,channel_id:.None,subject_type:.None,subject_id:.None}
+            let cfg=plasma.events.delivery.Config.new(plasma.events.delivery.Settings{namespace_id:"board.mcp.events.v1",cursor_key:key.clone(),event_limit:limit,byte_limit:180000u64})?
+            plasma.events.delivery.public_page(plasma.events.delivery.replay(cfg,.Delegated(v.clone()),rid,c.workspace,filter,start)?)
         },
-        "board_guide"=>wrap("guide",jstr(board.mcp.guide.TEXT)),
+        "board_guide"=>wrap("guide",jstr(plasma.mcp.guide.TEXT)),
         "board_inbox_list"=>{
             let state=opt(args,"state")??"all"
-            let filter=board.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
-            let page=board.messages.inbox_delegated(v,rid,board.messages.InboxQuery{state,label:label(args)?},place(key,c,name,filter,args)?,limit)?
+            let filter=plasma.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
+            let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:label(args)?},place(key,c,name,filter,args)?,limit)?
             let b=std.json.object();b.push("items",encode(page.items)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
         },
-        "board_inbox_mark"=>wrap("item",encode(board.messages.inbox_mark(who,rid,c.workspace,req(args,"id")?,(lookup(args,"unread")??jbool(false)).as_bool()??false)?)?),
-        "board_inbox_add"=>wrap("item",encode(board.messages.inbox_add(who,rid,c.workspace,req(args,"id")?)?)?),
-        "board_inbox_remove"=>wrap("changed",jbool(board.messages.inbox_remove(who,rid,c.workspace,req(args,"id")?)?)),
+        "board_inbox_mark"=>wrap("item",encode(plasma.messages.inbox_mark(who,rid,c.workspace,req(args,"id")?,(lookup(args,"unread")??jbool(false)).as_bool()??false)?)?),
+        "board_inbox_add"=>wrap("item",encode(plasma.messages.inbox_add(who,rid,c.workspace,req(args,"id")?)?)?),
+        "board_inbox_remove"=>wrap("changed",jbool(plasma.messages.inbox_remove(who,rid,c.workspace,req(args,"id")?)?)),
         "board_inbox_snooze"=>{
             let at=try {std.time.parse_rfc3339(req(args,"until")?)?} catch {std.Malformed=>fail Error.InvalidArgs,Error.InvalidArgs=>fail Error.InvalidArgs,Error.Denied | Error.NotFound | Error.Unavailable=>fail Error.Unavailable}
-            wrap("item",encode(board.messages.inbox_snooze(who,rid,c.workspace,req(args,"id")?,.Some(at.ns/1000000i64))?)?)
+            wrap("item",encode(plasma.messages.inbox_snooze(who,rid,c.workspace,req(args,"id")?,.Some(at.ns/1000000i64))?)?)
         },
-        "board_inbox_unsnooze"=>wrap("item",encode(board.messages.inbox_snooze(who,rid,c.workspace,req(args,"id")?,.None)?)?),
+        "board_inbox_unsnooze"=>wrap("item",encode(plasma.messages.inbox_snooze(who,rid,c.workspace,req(args,"id")?,.None)?)?),
         "board_follow" | "board_unfollow"=>{
-            let what:board.messages.FollowTarget=match (opt(args,"channel"),opt(args,"thread")) {
+            let what:plasma.messages.FollowTarget=match (opt(args,"channel"),opt(args,"thread")) {
                 (.Some(path),.None)=>.Channel(path.clone()),
                 (.None,.Some(id))=>.Thread(id.clone()),
                 _=>fail Error.InvalidArgs,
             }
-            wrap("changed",jbool(board.messages.set_following(who,rid,c.workspace,what,name=="board_follow")?))
+            wrap("changed",jbool(plasma.messages.set_following(who,rid,c.workspace,what,name=="board_follow")?))
         },
         "board_follows_list"=>{
-            let page=board.messages.list_following(who,rid,c.workspace,place(key,c,name,"",args)?,limit)?
+            let page=plasma.messages.list_following(who,rid,c.workspace,place(key,c,name,"",args)?,limit)?
             let next:Option<str>=if page.next is .Some(k) {.Some(std.json.encode(k))} else {.None}
             let b=std.json.object();b.push("follows",encode(page.follows)?);b.push("nextCursor",seal(key,c,name,"",next)?);b.finish()
         },
         "board_label"=>{
-            let expect:Vec<board.messages.LabelExpect>=[]
+            let expect:Vec<plasma.messages.LabelExpect>=[]
             if lookup(args,"if") is .Some(x) {
                 let .Object{keys,values}=x else {fail Error.InvalidArgs}
-                for i in 0u64..keys.len() {expect.push(board.messages.LabelExpect{key:keys.get(i).clone(),value:values.get(i).as_str()})}
+                for i in 0u64..keys.len() {expect.push(plasma.messages.LabelExpect{key:keys.get(i).clone(),value:values.get(i).as_str()})}
             }
-            encode(board.messages.label_delegated(v,rid,req(args,"id")?,board.messages.LabelWrite{set:label_map(args,"set")?,unset:ids(args,"unset")?,expect})?)?
+            encode(plasma.messages.label_delegated(v,rid,req(args,"id")?,plasma.messages.LabelWrite{set:label_map(args,"set")?,unset:ids(args,"unset")?,expect})?)?
         },
         "board_task_create_many"=>{
             let .Some(raw)=lookup(args,"tasks") else {fail Error.InvalidArgs}
             let .List{items}=raw else {fail Error.InvalidArgs}
-            let tasks:Vec<board.tasks.BatchTask>=[]
+            let tasks:Vec<plasma.tasks.BatchTask>=[]
             for i in 0u64..items.len() {
                 let item=items.get(i)
-                let needs:Vec<board.tasks.BatchNeed>=[]
+                let needs:Vec<plasma.tasks.BatchNeed>=[]
                 if lookup(item,"needs") is .Some(list) {
                     let .List{items:wanted}=list else {fail Error.InvalidArgs}
                     for n in 0u64..wanted.len() {
@@ -566,35 +566,35 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
                         if need.as_str() is .Some(id) {needs.push(.Task(id.clone()))} else {needs.push(.Key(req(need,"key")?))}
                     }
                 }
-                tasks.push(board.tasks.BatchTask{key:opt(item,"key"),text:req(item,"text")?,needs,assigned:opt(item,"assigned"),extra:board.messages.Extras{attachments:ids(item,"attachments")?,labels:label_map(item,"labels")?}})
+                tasks.push(plasma.tasks.BatchTask{key:opt(item,"key"),text:req(item,"text")?,needs,assigned:opt(item,"assigned"),extra:plasma.messages.Extras{attachments:ids(item,"attachments")?,labels:label_map(item,"labels")?}})
             }
-            let made=board.tasks.create_batch(who,rid,c.workspace,req(args,"channel")?,tasks,opt(args,"idempotencyKey"))?
+            let made=plasma.tasks.create_batch(who,rid,c.workspace,req(args,"channel")?,tasks,opt(args,"idempotencyKey"))?
             let out:Vec<std.json.Value>=[]
             for t in made.tasks {let one=std.json.object();one.push("id",jstr(t.id));one.push("state",jstr(t.state));out.push(one.finish())}
             let b=std.json.object();b.push("tasks",array(out));b.push("replayed",jbool(made.replayed));b.finish()
         },
-        "board_inbox_read"=>wrap("item",encode(board.messages.acknowledge_delegated(v,rid,req(args,"id")?,number(args,"version",0i64))?)?),
+        "board_inbox_read"=>wrap("item",encode(plasma.messages.acknowledge_delegated(v,rid,req(args,"id")?,number(args,"version",0i64))?)?),
         "board_search"=>{
             let labels=ids(args,"labels")?
             if opt(args,"label") is .Some(l) {labels.push(l.clone())}
-            let criteria=board.messages.SearchFilter{text:opt(args,"query"),path:opt(args,"channel"),by:opt(args,"by"),mentions:opt(args,"mentions"),origin:opt(args,"from"),re:opt(args,"re"),labels}
-            let filter=board.auth.trust.sha256(std.json.encode(criteria))?
-            let activity_filter=board.auth.trust.sha256("active-v1:$filter")?
+            let criteria=plasma.messages.SearchFilter{text:opt(args,"query"),path:opt(args,"channel"),by:opt(args,"by"),mentions:opt(args,"mentions"),origin:opt(args,"from"),re:opt(args,"re"),labels}
+            let filter=plasma.auth.trust.sha256(std.json.encode(criteria))?
+            let activity_filter=plasma.auth.trust.sha256("active-v1:$filter")?
             let page=if opt(args,"after") is .Some(raw) {
                 if opt(args,"cursor").is_some() {fail Error.InvalidArgs}
-                let start:board.messages.ActivityStart=if raw.len()<=128u64 {.Message(raw.clone())} else {
+                let start:plasma.messages.ActivityStart=if raw.len()<=128u64 {.Message(raw.clone())} else {
                     let decoded=open(key,c,name,activity_filter,.Some(raw))? ?? fail Error.InvalidArgs
                     let seq=try {std.json.decode<i64>(decoded)?} catch {_=>fail Error.InvalidArgs}
                     if seq<0i64 {fail Error.InvalidArgs}
                     .Cursor(seq)
                 }
-                board.messages.active_search_delegated(v,rid,criteria,start,limit)?
+                plasma.messages.active_search_delegated(v,rid,criteria,start,limit)?
             } else {
                 let pos=open(key,c,name,filter,opt(args,"cursor"))?
-                let before:Option<board.messages.ThreadCursor>=if pos is .Some(raw) {
-                    try {.Some(std.json.decode<board.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
+                let before:Option<plasma.messages.ThreadCursor>=if pos is .Some(raw) {
+                    try {.Some(std.json.decode<plasma.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
                 } else {.None}
-                board.messages.search_delegated(v,rid,criteria,before,limit)?
+                plasma.messages.search_delegated(v,rid,criteria,before,limit)?
             }
             let b=std.json.object();b.push("messages",encode(page.messages)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?)
             b.push("cursor",seal(key,c,name,activity_filter,.Some(std.json.encode(page.activity_seq)))?);b.finish()
@@ -605,44 +605,44 @@ priv fn execute(v:board.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:S
                     try {std.json.decode<Vec<str>>(std.json.encode(raw))?} catch {_=>fail Error.InvalidArgs}
                 }
             } else {[]}
-            let labels:Vec<board.db.sqlite.LabelMatch>=[]
-            for text in raw_labels {labels.push(board.messages.label_filter(text)?)}
-            let query=board.tasks.Filter{channel:opt(args,"channel"),state:opt(args,"state")??"open",owner:opt(args,"owner"),by:opt(args,"by"),assigned:opt(args,"for"),needs:opt(args,"needs"),labels,latest:if lookup(args,"latest") is .Some(x) {x.as_bool()??false} else {false}}
-            let filter=board.auth.trust.sha256(std.json.encode(strings([query.channel.clone()??"",query.state.clone(),std.json.encode(raw_labels),query.owner.clone()??"",query.by.clone()??"",query.assigned.clone()??"",query.needs.clone()??"",std.json.encode(query.latest)])))?
+            let labels:Vec<plasma.db.sqlite.LabelMatch>=[]
+            for text in raw_labels {labels.push(plasma.messages.label_filter(text)?)}
+            let query=plasma.tasks.Filter{channel:opt(args,"channel"),state:opt(args,"state")??"open",owner:opt(args,"owner"),by:opt(args,"by"),assigned:opt(args,"for"),needs:opt(args,"needs"),labels,latest:if lookup(args,"latest") is .Some(x) {x.as_bool()??false} else {false}}
+            let filter=plasma.auth.trust.sha256(std.json.encode(strings([query.channel.clone()??"",query.state.clone(),std.json.encode(raw_labels),query.owner.clone()??"",query.by.clone()??"",query.assigned.clone()??"",query.needs.clone()??"",std.json.encode(query.latest)])))?
             let pos=open(key,c,name,filter,opt(args,"cursor"))?
-            let after:Option<board.tasks.TaskCursor>=if pos is .Some(raw) {
-                try {.Some(std.json.decode<board.tasks.TaskCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
+            let after:Option<plasma.tasks.TaskCursor>=if pos is .Some(raw) {
+                try {.Some(std.json.decode<plasma.tasks.TaskCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
             } else {.None}
-            let page=board.tasks.list_delegated(v,rid,query,after,limit)?
+            let page=plasma.tasks.list_delegated(v,rid,query,after,limit)?
             let next:Option<str>=if page.next_after is .Some(k) {.Some(std.json.encode(k))} else {.None}
             let b=std.json.object();b.push("tasks",encode(page.tasks)?);b.push("nextCursor",seal(key,c,name,filter,next)?);b.finish()
         },
         "board_task_create" | "board_task_needs"=>{
             let deps=ids(args,"needs")?
             if name=="board_task_create" {
-                let r=board.tasks.create_delegated(v,rid,req(args,"channel")?,req(args,"text")?,deps,opt(args,"assigned"),req(args,"idempotencyKey")?,ids(args,"attachments")?)?
+                let r=plasma.tasks.create_delegated(v,rid,req(args,"channel")?,req(args,"text")?,deps,opt(args,"assigned"),req(args,"idempotencyKey")?,ids(args,"attachments")?)?
                 let b=std.json.object();b.push("task",encode(r.task)?);b.push("replayed",jbool(r.replayed));b.finish()
-            } else {wrap("task",encode(board.tasks.manage_delegated(v,rid,req(args,"id")?,.Needs(deps))?)?)}
+            } else {wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Needs(deps))?)?)}
         },
-        "board_task_assign"=>wrap("task",encode(board.tasks.manage_delegated(v,rid,req(args,"id")?,.Assign(opt(args,"assigned")))?)?),
-        "board_task_cancel"=>wrap("task",encode(board.tasks.manage_delegated(v,rid,req(args,"id")?,.Cancel(req(args,"reason")?))?)?),
-        "board_task_unblock"=>wrap("task",encode(board.tasks.manage_delegated(v,rid,req(args,"id")?,.Unblock)?)?),
-        "board_task_reopen"=>wrap("task",encode(board.tasks.manage_delegated(v,rid,req(args,"id")?,.Reopen)?)?),
-        "board_message_edit"=>encode(board.messages.edit_delegated(v,rid,req(args,"id")?,req(args,"text")?,number(args,"revision",0i64))?)?,
-        "board_message_delete"=>encode(board.messages.delete_delegated(v,rid,req(args,"id")?,number(args,"revision",0i64))?)?,
-        "board_react" | "board_unreact"=>encode(board.messages.react_delegated(v,rid,req(args,"id")?,req(args,"emoji")?,name=="board_unreact")?)?,
-        "board_task_claim_ready"=>wrap("claim",encode(board.tasks.claim_ready_delegated(v,rid,opt(args,"channel"),label(args)?,number(args,"lease",900i64)*1000i64,opt(args,"token"),ids(args,"from")?)?)?),
-        "board_task_get"=>wrap("task",encode(board.tasks.read_delegated(v,rid,c.workspace,req(args,"id")?)?)?),
-        "board_task_claim"=>encode(board.tasks.claim_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"lease",900i64)*1000i64,opt(args,"token"))?)?,
+        "board_task_assign"=>wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Assign(opt(args,"assigned")))?)?),
+        "board_task_cancel"=>wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Cancel(req(args,"reason")?))?)?),
+        "board_task_unblock"=>wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Unblock)?)?),
+        "board_task_reopen"=>wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Reopen)?)?),
+        "board_message_edit"=>encode(plasma.messages.edit_delegated(v,rid,req(args,"id")?,req(args,"text")?,number(args,"revision",0i64))?)?,
+        "board_message_delete"=>encode(plasma.messages.delete_delegated(v,rid,req(args,"id")?,number(args,"revision",0i64))?)?,
+        "board_react" | "board_unreact"=>encode(plasma.messages.react_delegated(v,rid,req(args,"id")?,req(args,"emoji")?,name=="board_unreact")?)?,
+        "board_task_claim_ready"=>wrap("claim",encode(plasma.tasks.claim_ready_delegated(v,rid,opt(args,"channel"),label(args)?,number(args,"lease",900i64)*1000i64,opt(args,"token"),ids(args,"from")?)?)?),
+        "board_task_get"=>wrap("task",encode(plasma.tasks.read_delegated(v,rid,c.workspace,req(args,"id")?)?)?),
+        "board_task_claim"=>encode(plasma.tasks.claim_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"lease",900i64)*1000i64,opt(args,"token"))?)?,
         "board_task_renew" | "board_task_release" | "board_task_complete" | "board_task_fail" | "board_task_block"=>{
-            let work:board.tasks.Work=match name {
+            let work:plasma.tasks.Work=match name {
                 "board_task_renew"=>.Renew(number(args,"lease",900i64)*1000i64),
                 "board_task_release"=>.Release,
                 "board_task_complete"=>.Complete(opt(args,"result")),
                 "board_task_fail"=>.Fail(req(args,"reason")?),
                 _=>.Block{reason:req(args,"reason")?,kind:opt(args,"kind")},
             }
-            wrap("task",encode(board.tasks.work_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"epoch",0i64),req(args,"token")?,work)?)?)
+            wrap("task",encode(plasma.tasks.work_delegated(v,rid,c.workspace,req(args,"id")?,number(args,"epoch",0i64),req(args,"token")?,work)?)?)
         },
         _=>fail Error.InvalidArgs,
     }
@@ -676,9 +676,9 @@ priv fn tool_error(code:str)->ToolInvocation {
     b.push("content",content(code));b.push("isError",jbool(true))
     .Result{value:b.finish()}
 }
-pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.mcp.protocol.Request)->ToolInvocation needs {sql.Db,board.auth.trust.Native,board.attachments.Files,board.typing.Port} {
+pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasma.mcp.protocol.Request)->ToolInvocation needs {sql.Db,plasma.auth.trust.Native,plasma.attachments.Files,plasma.typing.Port} {
     let c=try {current(v,rid)?} catch {
-        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>return tool_error("unauthorized")
+        Error.InvalidArgs | Error.Denied | Error.NotFound | Error.Unavailable | plasma.auth.agents.Error.InvalidInput | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>return tool_error("unauthorized")
     }
     if r.method=="tools/list" {
         if !valid_list(r.params) {return .InvalidParams}
@@ -693,47 +693,47 @@ pub fn invoke(v:board.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:board.
             if !permitted(c,s) {return tool_error("forbidden")}
             let args=lookup(r.params,"arguments")??obj()
             return try {successful(execute(v,rid,cursor_key,c,s,args)?,s)} catch {
-                board.events.delivery.Error.CursorExpired=>tool_error("cursor_expired"),
-                board.events.delivery.Error.CursorScopeChanged=>tool_error("cursor_scope_changed"),
-                board.events.delivery.Error.CursorInvalid=>tool_error("cursor_invalid"),
-                board.events.delivery.Error.PermissionDenied=>tool_error("forbidden"),
-                board.events.delivery.Error.Integrity | board.events.delivery.Error.Unavailable=>tool_error("unavailable"),
-                board.messages.Error.RevisionConflict=>tool_error("revision_conflict"),
-                board.events.delivery.Error.InvalidFilter | board.attachments.Error.InvalidRequest | board.attachments.Error.InvalidRange | Error.InvalidArgs | board.interactions.Error.InvalidEmoji | board.interactions.Error.InvalidRequest | board.tasks.Error.InvalidNeeds | board.messages.Error.InvalidRequest | board.tasks.Error.InvalidRequest | board.events.log.Error.InvalidInput | board.auth.trust.Error.InvalidInput=>tool_error("invalid_request"),
-                board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>tool_error("invalid_block"),
-                board.messages.Error.SchemaNotFound | board.schemas.Error.NotFound=>tool_error("schema_not_found"),
-                board.schemas.Error.InvalidId=>tool_error("invalid_schema_id"),
-                board.schemas.Error.InvalidSchema=>tool_error("invalid_schema"),
-                board.schemas.Error.Immutable=>tool_error("schema_immutable"),
-                board.schemas.Error.ReservedSchema=>tool_error("reserved_schema"),
-                board.schemas.Error.TooManySchemas=>tool_error("too_many_schemas"),
-                board.schemas.Error.Corrupt=>tool_error("unavailable"),
-                board.messages.Error.TextTooLong=>tool_error("text_too_long"),
-                board.messages.Error.NotInInbox=>tool_error("not_in_inbox"),
-                board.messages.Error.LabelConflict=>tool_error("label_conflict"),
-                board.messages.Error.ReservedLabel=>tool_error("reserved_label"),
-                board.messages.Error.TooManyLabels=>tool_error("too_many_labels"),
-                board.tasks.Error.BatchTooLarge=>tool_error("batch_too_large"),
-                board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.accounts.Error.LoginReplay | board.auth.accounts.Error.NotFound | board.auth.accounts.Error.Forbidden | board.auth.accounts.Error.Conflict | board.auth.accounts.Error.InvalidInput | board.auth.accounts.Error.AuthUnavailable=>tool_error("unavailable"),
-                board.attachments.Error.InvalidAttachment=>tool_error("invalid_attachment"),
-                board.attachments.Error.TooLarge=>tool_error("too_large"),
-                Error.NotFound | board.attachments.Error.NotFound | board.messages.Error.MessageNotFound | board.messages.Error.AttachmentNotFound | board.tasks.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | board.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
-                Error.Denied | board.attachments.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.auth.agents.Error.Forbidden | board.events.log.Error.PermissionDenied=>tool_error("forbidden"),
-                board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.InvalidCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.InvalidCredential=>tool_error("unauthorized"),
-                board.events.log.Error.DuplicateId=>tool_error("duplicate_id"),
-                board.messages.Error.NewerMessage=>tool_error("newer_message"),
-                board.messages.Error.InvalidAfter=>tool_error("invalid_after"),
-                board.messages.Error.MessageDeleted=>tool_error("message_deleted"),
-                board.messages.Error.UnsupportedFeature=>tool_error("unsupported_feature"),
-                board.tasks.Error.TaskClaimed=>tool_error("task_claimed"),
-                board.tasks.Error.TaskWaiting=>tool_error("task_waiting"),
-                board.tasks.Error.TaskBlocked=>tool_error("task_blocked"),
-                board.tasks.Error.TaskFinished=>tool_error("task_finished"),
-                board.tasks.Error.TaskAssigned=>tool_error("task_assigned"),
-                board.tasks.Error.ClaimLost=>tool_error("claim_lost"),
-                board.tasks.Error.NotOwner=>tool_error("task_not_owned"),
-                board.tasks.Error.InvalidFrom=>tool_error("invalid_from"),
-                board.attachments.Error.UnknownCommit | board.attachments.Error.Corrupt | board.attachments.Error.Unavailable | board.attachments.Error.Cancelled | Error.Unavailable | board.auth.agents.Error.InvalidInput | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.workspaces.Error.ChannelExists | board.workspaces.Error.WorkspaceNotFound | board.workspaces.Error.Forbidden | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | board.events.log.Error.Integrity | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | board.messages.Error.Corrupt | board.messages.Error.ReactionProjectionTooLarge | board.interactions.MentionError.TooManyMentions | board.interactions.MentionError.Corrupt | board.interactions.Error.Corrupt | board.interactions.Error.MessageNotFound | board.interactions.Error.MessageDeleted | board.tasks.Error.AlreadyTask | board.tasks.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>tool_error("unavailable"),
+                plasma.events.delivery.Error.CursorExpired=>tool_error("cursor_expired"),
+                plasma.events.delivery.Error.CursorScopeChanged=>tool_error("cursor_scope_changed"),
+                plasma.events.delivery.Error.CursorInvalid=>tool_error("cursor_invalid"),
+                plasma.events.delivery.Error.PermissionDenied=>tool_error("forbidden"),
+                plasma.events.delivery.Error.Integrity | plasma.events.delivery.Error.Unavailable=>tool_error("unavailable"),
+                plasma.messages.Error.RevisionConflict=>tool_error("revision_conflict"),
+                plasma.events.delivery.Error.InvalidFilter | plasma.attachments.Error.InvalidRequest | plasma.attachments.Error.InvalidRange | Error.InvalidArgs | plasma.interactions.Error.InvalidEmoji | plasma.interactions.Error.InvalidRequest | plasma.tasks.Error.InvalidNeeds | plasma.messages.Error.InvalidRequest | plasma.tasks.Error.InvalidRequest | plasma.events.log.Error.InvalidInput | plasma.auth.trust.Error.InvalidInput=>tool_error("invalid_request"),
+                plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>tool_error("invalid_block"),
+                plasma.messages.Error.SchemaNotFound | plasma.schemas.Error.NotFound=>tool_error("schema_not_found"),
+                plasma.schemas.Error.InvalidId=>tool_error("invalid_schema_id"),
+                plasma.schemas.Error.InvalidSchema=>tool_error("invalid_schema"),
+                plasma.schemas.Error.Immutable=>tool_error("schema_immutable"),
+                plasma.schemas.Error.ReservedSchema=>tool_error("reserved_schema"),
+                plasma.schemas.Error.TooManySchemas=>tool_error("too_many_schemas"),
+                plasma.schemas.Error.Corrupt=>tool_error("unavailable"),
+                plasma.messages.Error.TextTooLong=>tool_error("text_too_long"),
+                plasma.messages.Error.NotInInbox=>tool_error("not_in_inbox"),
+                plasma.messages.Error.LabelConflict=>tool_error("label_conflict"),
+                plasma.messages.Error.ReservedLabel=>tool_error("reserved_label"),
+                plasma.messages.Error.TooManyLabels=>tool_error("too_many_labels"),
+                plasma.tasks.Error.BatchTooLarge=>tool_error("batch_too_large"),
+                plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable=>tool_error("unavailable"),
+                plasma.attachments.Error.InvalidAttachment=>tool_error("invalid_attachment"),
+                plasma.attachments.Error.TooLarge=>tool_error("too_large"),
+                Error.NotFound | plasma.attachments.Error.NotFound | plasma.messages.Error.MessageNotFound | plasma.messages.Error.AttachmentNotFound | plasma.tasks.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.agents.Error.NotFound | plasma.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
+                Error.Denied | plasma.attachments.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.agents.Error.Forbidden | plasma.events.log.Error.PermissionDenied=>tool_error("forbidden"),
+                plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.InvalidCredential=>tool_error("unauthorized"),
+                plasma.events.log.Error.DuplicateId=>tool_error("duplicate_id"),
+                plasma.messages.Error.NewerMessage=>tool_error("newer_message"),
+                plasma.messages.Error.InvalidAfter=>tool_error("invalid_after"),
+                plasma.messages.Error.MessageDeleted=>tool_error("message_deleted"),
+                plasma.messages.Error.UnsupportedFeature=>tool_error("unsupported_feature"),
+                plasma.tasks.Error.TaskClaimed=>tool_error("task_claimed"),
+                plasma.tasks.Error.TaskWaiting=>tool_error("task_waiting"),
+                plasma.tasks.Error.TaskBlocked=>tool_error("task_blocked"),
+                plasma.tasks.Error.TaskFinished=>tool_error("task_finished"),
+                plasma.tasks.Error.TaskAssigned=>tool_error("task_assigned"),
+                plasma.tasks.Error.ClaimLost=>tool_error("claim_lost"),
+                plasma.tasks.Error.NotOwner=>tool_error("task_not_owned"),
+                plasma.tasks.Error.InvalidFrom=>tool_error("invalid_from"),
+                plasma.attachments.Error.UnknownCommit | plasma.attachments.Error.Corrupt | plasma.attachments.Error.Unavailable | plasma.attachments.Error.Cancelled | Error.Unavailable | plasma.auth.agents.Error.InvalidInput | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable | plasma.workspaces.Error.InvalidPath | plasma.workspaces.Error.InvalidPage | plasma.workspaces.Error.ChannelExists | plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.Forbidden | plasma.workspaces.Error.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt | plasma.events.log.Error.Integrity | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation | plasma.messages.Error.Corrupt | plasma.messages.Error.ReactionProjectionTooLarge | plasma.interactions.MentionError.TooManyMentions | plasma.interactions.MentionError.Corrupt | plasma.interactions.Error.Corrupt | plasma.interactions.Error.MessageNotFound | plasma.interactions.Error.MessageDeleted | plasma.tasks.Error.AlreadyTask | plasma.tasks.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal=>tool_error("unavailable"),
             }
         }
     }

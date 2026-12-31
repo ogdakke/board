@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 // D2 PostgreSQL dialect schema proposed to D3 as immutable migration zero.
 // Native booleans, BIGINT clocks and revisions, C-collation opaque IDs,

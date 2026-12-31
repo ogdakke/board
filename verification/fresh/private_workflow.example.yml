@@ -279,11 +279,11 @@ jobs:
           blood --frozen check
           blood --frozen test --engine native
           python3 tests/coordinator/lint_gate.py
-          blood --frozen build -o "$RUNNER_TEMP/board"
+          blood --frozen build -o "$RUNNER_TEMP/plasma"
       - name: Pack exact same-run native binary and libpq
         id: pack
         run: |
-          SHA=$(python3 tests/coordinator/root_artifact.py pack --checkout "$PWD" --candidate "$PLASMA_SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/board" --libpq "$PWD/vendor/libpq/lib/libpq.so" --out "$RUNNER_TEMP/root-bundle.tar")
+          SHA=$(python3 tests/coordinator/root_artifact.py pack --checkout "$PWD" --candidate "$PLASMA_SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/plasma" --libpq "$PWD/vendor/libpq/lib/libpq.so" --out "$RUNNER_TEMP/root-bundle.tar")
           echo "bundle-sha256=$SHA" >> "$GITHUB_OUTPUT"
       - name: Confirm repository still private (native-root-build-upload)
         env:
@@ -429,7 +429,7 @@ jobs:
         run: |
           python3 tests/coordinator/root_artifact.py restore --checkout "$PWD" --candidate "$PLASMA_SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
-          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/board")
+          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
@@ -495,7 +495,7 @@ jobs:
         run: |
           umask 077
           mkdir "$RUNNER_TEMP/build"
-          cp "$RUNNER_TEMP/root-artifact/board" "$RUNNER_TEMP/build/native-release"
+          cp "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/build/native-release"
           for member in baseline mutant libpq.so.5 comparator.patch; do cp "$RUNNER_TEMP/native-fixtures/$member" "$RUNNER_TEMP/build/"; done
           "$A2_PYTHON" verification/fresh/native_challenge_producer.py build --checkout "$PWD" --artifacts "$RUNNER_TEMP/build" --lean-fragment "$RUNNER_TEMP/lean-products" --browser-fragment "$RUNNER_TEMP/browser-products" --oci-fragment "$RUNNER_TEMP/oci-products"
           echo "sha=$(sha256sum "$RUNNER_TEMP/build/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"

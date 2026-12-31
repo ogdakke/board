@@ -4,7 +4,7 @@ class Artifact(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name)
         self.ctx={"schemaVersion":1,"candidate":"1"*40,"runId":123,"runAttempt":1,"bloodLockSha256":"2"*64,"platform":platform.system()+"-"+platform.machine()}
-        self.board=self.root/"board";self.board.write_bytes(b"synthetic board")
+        self.board=self.root/"plasma";self.board.write_bytes(b"synthetic board")
         self.lib=self.root/"lib";self.lib.write_bytes(b"synthetic libpq")
         self.bundle=self.root/"bundle.tar";self.digest=a.pack(self.board,self.lib,self.bundle,self.ctx,190000)
         self.out=self.root/"out"
@@ -23,9 +23,9 @@ class Artifact(unittest.TestCase):
     def test_exact_restore(self):
         m=a.restore(self.bundle,self.digest,self.out,self.ctx)
         self.assertEqual(m["binarySha256"],a.sha(self.board.read_bytes()))
-        self.assertEqual((self.out/"board").read_bytes(),self.board.read_bytes())
+        self.assertEqual((self.out/"plasma").read_bytes(),self.board.read_bytes())
         self.assertEqual((self.out/"libpq.so.5").read_bytes(),self.lib.read_bytes())
-        self.assertTrue((self.out/"board").stat().st_mode & 0o100)
+        self.assertTrue((self.out/"plasma").stat().st_mode & 0o100)
     def test_reject_wrong_bundle(self):
         with self.assertRaisesRegex(ValueError,"digest mismatch"):a.restore(self.bundle,"3"*64,self.out,self.ctx)
     def test_reject_old_provenance(self):
@@ -47,7 +47,7 @@ class Artifact(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"incomplete"):a.restore(q,h,self.out,self.ctx)
     def test_symlink_refused(self):
         def corrupt(xs):
-            m=tarfile.TarInfo("board");m.type=tarfile.SYMTYPE;m.linkname="/etc/passwd"
+            m=tarfile.TarInfo("plasma");m.type=tarfile.SYMTYPE;m.linkname="/etc/passwd"
             return [(m,b"")]+xs[1:]
         q,h=self.rewrite(corrupt)
         with self.assertRaisesRegex(ValueError,"invalid"):a.restore(q,h,self.out,self.ctx)

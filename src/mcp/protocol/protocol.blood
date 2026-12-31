@@ -1,4 +1,4 @@
-namespace board.mcp.protocol
+namespace plasma.mcp.protocol
 
 pub const VERSION: str = "2026-07-28"
 const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"

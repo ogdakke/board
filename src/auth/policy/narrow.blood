@@ -1,4 +1,4 @@
-namespace board.auth.policy
+namespace plasma.auth.policy
 
 // What a caller says it may do at most, channel by channel: `x-board-can`.
 // Whoever holds a credential for someone else (a sandbox's proxy) sends it.

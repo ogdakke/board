@@ -1,6 +1,6 @@
 # A2 — native accounts, invitation and browser sessions
 
-`board.auth.accounts` is the server-side SQLite implementation of the A2 account orchestration. It calls A1's isolated, pinned Python cryptography/OIDC verifier; D1 alone owns SQL and transactions. Tested against A1 `6659535e9063c102c99ecd39b798b6a0fae470b7` and D1 `2eccd2e494996b71cb1b1baac309a0d32c1e5a6e`. No live Google or production configuration is included.
+`plasma.auth.accounts` is the server-side SQLite implementation of the A2 account orchestration. It calls A1's isolated, pinned Python cryptography/OIDC verifier; D1 alone owns SQL and transactions. Tested against A1 `6659535e9063c102c99ecd39b798b6a0fae470b7` and D1 `2eccd2e494996b71cb1b1baac309a0d32c1e5a6e`. No live Google or production configuration is included.
 
 ## First run (operator, not public signup)
 

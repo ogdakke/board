@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // A5: all these ports are internal to the trusted native adapter, not public
 // HTTP/SQL APIs. Global writer owns all operations; workspace scope is

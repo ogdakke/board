@@ -1,4 +1,4 @@
-namespace board.schemas
+namespace plasma.schemas
 // Native top-level Markdown fence recognition, from pinned contract/blocks.ts
 // (same Apache-2.0 origin). Text remains authoritative. Byte offsets are private.
 @derive(std.Json)

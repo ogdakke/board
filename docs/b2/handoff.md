@@ -46,7 +46,7 @@ repository and E1 transaction implementation exist.
 
 ## H1 service API
 
-Namespace `board.messages`.
+Namespace `plasma.messages`.
 
 - `create(p, request_id, ws, target:PostTarget, text, key:Option<str>)`
   returns E1 `WriteResult{result_ref,replayed,changed}`. Target is

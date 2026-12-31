@@ -1,10 +1,10 @@
-namespace board.db.migrate
+namespace plasma.db.migrate
 
 // Only maintained platform SHA-256 and POSIX file locking are in the bridge.
 shareable extern service Native {
-    fn lock(path: [u8], allow_create: i32, mut fd: i32) -> i32 = "board_d3_lock"
-    fn close(fd: i32) -> () = "board_d3_close"
-    fn sha256(bytes: [u8], mut out: [u8]) -> i32 = "board_d3_sha256"
+    fn lock(path: [u8], allow_create: i32, mut fd: i32) -> i32 = "plasma_d3_lock"
+    fn close(fd: i32) -> () = "plasma_d3_close"
+    fn sha256(bytes: [u8], mut out: [u8]) -> i32 = "plasma_d3_sha256"
 }
 
 @derive(Copy, Eq, Show)
@@ -75,7 +75,7 @@ priv struct Migration {
 }
 priv fn sqlite_manifest_v1() -> Vec<Migration> {
     let ss: Vec<str> = [HISTORY]
-    for s in board.db.sqlite.initial_schema() { ss.push(s.clone()) }
+    for s in plasma.db.sqlite.initial_schema() { ss.push(s.clone()) }
     [Migration {
         version: 1,
         checksum: "100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100",
@@ -135,7 +135,7 @@ priv fn sqlite_manifest_v5() -> Vec<Migration> {
         version: 5,
         checksum: "4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7",
         catalog_hash: "524598338bdf74a760a6782d303c3e8d610ae6e3a52dc5610def00d0934eabfc",
-        statements:board.db.sqlite.grant_can_migration(),
+        statements:plasma.db.sqlite.grant_can_migration(),
     })
     plan
 }
@@ -145,7 +145,7 @@ priv fn sqlite_manifest_v6() -> Vec<Migration> {
         version: 6,
         checksum: "43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c",
         catalog_hash: "e14b2f1fb5bc377563bdfce9a3558f23bf648dcd8bd32402f08bfbb23bce616b",
-        statements:board.db.sqlite.board_grants_migration(),
+        statements:plasma.db.sqlite.board_grants_migration(),
     })
     plan
 }
@@ -155,7 +155,7 @@ priv fn sqlite_manifest_v7() -> Vec<Migration> {
         version: 7,
         checksum: "a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886",
         catalog_hash: "ef76153ec9262c67cb0bf95ac10196dffcb20529d26f98237432dda5762a8c3e",
-        statements:board.db.sqlite.schema_registry_migration(),
+        statements:plasma.db.sqlite.schema_registry_migration(),
     })
     plan
 }
@@ -165,7 +165,7 @@ priv fn sqlite_manifest_v8() -> Vec<Migration> {
         version: 8,
         checksum: "cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de",
         catalog_hash: "f31203ee1975a961ae1f68d73970ade4c653acb4d414585a9dd9c8562aceb052",
-        statements:board.db.searchnorm.migration(false),
+        statements:plasma.db.searchnorm.migration(false),
     })
     plan
 }
@@ -176,7 +176,7 @@ priv fn sqlite_manifest() -> Vec<Migration> {
         version: 9,
         checksum: "50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2",
         catalog_hash: "110ed31619eb3b3d9d248f64b27d35b513138329ee3c5730b906584a8b2ab257",
-        statements:board.db.sqlite.accounts_events_migration(),
+        statements:plasma.db.sqlite.accounts_events_migration(),
     })
     plan
 }
@@ -344,7 +344,7 @@ priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> Result
         let m=plan[i]
         let n=0u64
         for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
-        if m.version==8 {Observer.phase("native literal search backfill");board.db.searchnorm.backfill(id)?}
+        if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
         Observer.phase("write marker")
         let version=m.version
         let checksum=m.checksum

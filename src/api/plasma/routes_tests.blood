@@ -1,4 +1,4 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 test "board owns exactly the routes it registers" {
     let builder = http.RouterBuilder.new()
@@ -33,6 +33,6 @@ test "the two event feed routes are owned and registered" {
     assert owns(INBOX_EVENTS_ROUTE)
     assert router.policy(EVENTS_ROUTE).is_some()
     assert router.policy(INBOX_EVENTS_ROUTE).is_some()
-    assert board.api.board.waits(EVENTS_ROUTE)
-    assert board.api.board.waits(INBOX_EVENTS_ROUTE)
+    assert plasma.api.plasma.waits(EVENTS_ROUTE)
+    assert plasma.api.plasma.waits(INBOX_EVENTS_ROUTE)
 }

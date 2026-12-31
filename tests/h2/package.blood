@@ -1,7 +1,7 @@
 Package {
- name: "board"
+ name: "plasma"
  src: "src"
- entry: "board.main"
+ entry: "plasma.main"
  toolchain: "0.0.28"
  deps: [
   Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
@@ -9,7 +9,7 @@ Package {
   Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
  ]
  ffi: Ffi {
- symbols: ["board_a0_random_token","board_a0_sha256","board_a0_token_digest","board_a0_same_digest","board_a0_seal_cursor","board_a0_open_cursor","board_a0_verify_file","board_a0_verify_tree"]
+ symbols: ["plasma_a0_random_token","plasma_a0_sha256","plasma_a0_token_digest","plasma_a0_same_digest","plasma_a0_seal_cursor","plasma_a0_open_cursor","plasma_a0_verify_file","plasma_a0_verify_tree"]
  common: Link { c_sources: ["src/auth/trust/native.c"] }
  linux: Link { libs: ["crypto"] }
  }

@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // These are trusted S3 metadata rows, NOT public attachment responses.
 // Never pass object_key/checksum/owner metadata to an unauthorized client.

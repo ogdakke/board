@@ -11,8 +11,8 @@ Register `board_d3_lock`, `board_d3_close`, `board_d3_sha256` in the root
 FFI symbols, add `src/db/migrate/native.c` to common C sources and Linux
 `crypto` to libs (macOS uses CommonCrypto). There is no custom crypto implementation.
 
-Provide `board.db.migrate.Native` at the host boundary. Before opening the
-database, acquire `board.db.migrate.acquire_sqlite(path, allow_create)`, and
+Provide `plasma.db.migrate.Native` at the host boundary. Before opening the
+database, acquire `plasma.db.migrate.acquire_sqlite(path, allow_create)`, and
 defer `release_sqlite(move lock)` until after the database and all workers
 have closed. Open the exact `database_path(lock)` through
 `sql.sqlite.Open(...,busy_ms:3000u64)`. Call `apply_sqlite(lock, .Auto)`

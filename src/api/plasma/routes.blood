@@ -1,4 +1,4 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 priv const LIST_CHANNELS: u32 = 22001u32
 priv const CREATE_CHANNEL: u32 = 22002u32

@@ -11,8 +11,7 @@ AUTH={'principal':1,'actor':22,'ownerRole':'owner','ownerActive':True,'agentKind
 SDK={'scope':'actual official MCP SDK response','sdk':'2.6.0','protocol':'2026-07-28','catalog':['board_channel_messages','board_channels_list','board_post','board_reply','board_thread_get','board_workspace_get'],'methods':['server/discover','tools/list','tools/call'],'statuses':[200,200,200]}
 BOOT={'scope':'actual native provision + signed fixture owner consent/PKCE','operatorProvisioned':True,'ownerAuthenticated':True,'grantCreated':True,'consentApproved':True,'wrongPkceRejected':True,'tokenIssued':True}
 def fixture(db,scenario):
- root_dir=P(__file__).resolve().parents[3]
- h=copy.deepcopy(base.HEADER);h.update(backend=db,runId=f'f14-{db}-cli-{scenario}-'+'0'*32,toolchain='Blood 0.0.28 immutable native artifact; native Plasma CLI; C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('SQLite' if db=='sqlite' else 'PostgreSQL 18.7 TLS/SCRAM')+'/local; cli '+scenario+' v2 per-operation independent DB readback').read_bytes()).hexdigest()+'; CLI lock SHA256='+hashlib.sha256((root_dir/'cli/package-lock.json').read_bytes()).hexdigest()+'; Node v24.24.0')
+ h=copy.deepcopy(base.HEADER);h.update(backend=db,runId=f'f14-{db}-cli-{scenario}-'+'0'*32,toolchain='Blood 0.0.28 immutable native artifact; native Plasma CLI; C6 2026-07-28 MCP HTTP; signed A2/OAuth PKCE disposable owner-agent grant; '+('SQLite' if db=='sqlite' else 'PostgreSQL 18.7 TLS/SCRAM')+'/local; cli '+scenario+' v2 per-operation independent DB readback')
 
  rows=[];done=[];state={'scope':'privileged independent delegated message snapshot, not public event delivery','head':0,'floor':0,'lastWall':110,'authEpoch':7,'authority':copy.deepcopy(AUTH),'channels':[{'id':6,'path':CH,'visibility':'workspace'}],'messages':[],'eventLog':[],'receipts':[],'searchProjection':[],'migrations':[[1,db,'4'*64]]}
  if db=='postgres':state['pgReadback']=copy.deepcopy(PG)

@@ -237,7 +237,7 @@ add("V6-3","message.read","NOT_FOUND",{"boardWorkspace":"wk-other"})
 add("V6-4","message.read","NOT_FOUND",merge(human,{"boardRules":[("*",2,3)]}))
 add("V6-5","message.read","PERMIT",merge(human,{"boardRules":[("*",63,2),("ch-A",1,3)]}))
 add("V6-6","message.read","NOT_FOUND",merge(human,{"boardRules":[("*",63,2),("ch-A",0,3)]}))
-lines=["namespace board.auth.policy", "", "fn result(d: Decision) -> str { match d { .Allowed(_) => \"PERMIT\", .Denied(e) => error_code(e) } }", "fn binding(c:AuthContext,op:str,t:Target)->PermitBinding { request_binding(c,op,t) ?? PermitBinding {transaction_id:\"\",request_id:\"\",actor_id:\"\",operation:\"\",workspace_id:.None,channel_id:.None,object_id:.None,references:[]} }"]
+lines=["namespace plasma.auth.policy", "", "fn result(d: Decision) -> str { match d { .Allowed(_) => \"PERMIT\", .Denied(e) => error_code(e) } }", "fn binding(c:AuthContext,op:str,t:Target)->PermitBinding { request_binding(c,op,t) ?? PermitBinding {transaction_id:\"\",request_id:\"\",actor_id:\"\",operation:\"\",workspace_id:.None,channel_id:.None,object_id:.None,references:[]} }"]
 for case in cases:
     d=merge(base,case.get("override",{}))
     op=case["operation"]

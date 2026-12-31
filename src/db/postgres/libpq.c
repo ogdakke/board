@@ -243,7 +243,7 @@ static int command(D2 *c,const char *s,uint64_t deadline,int commit){
 static void no_notice(void *arg,const char *msg){(void)arg;(void)msg;}
 /* Require a single verified host + pre-resolved numeric hostaddr, so libpq
  * never performs potentially blocking DNS inside a worker. No URI expansion. */
-int32_t board_d2_open(const unsigned char *host,size_t hn,const unsigned char *addr,size_t an,
+int32_t plasma_d2_open(const unsigned char *host,size_t hn,const unsigned char *addr,size_t an,
     uint32_t port,const unsigned char *db,size_t dn,const unsigned char *user,size_t un,
     const unsigned char *password,size_t pn,const unsigned char *ca,size_t cn,
     uint32_t connect_ms,uint32_t statement_ms,uint32_t lock_ms,uint32_t tx_ms,uint64_t *out){
@@ -297,7 +297,7 @@ done:
     if(pg)PQfinish(pg);
     clear_secret(pw,pn+1);free(h);free(a);free(d);free(u);free(root);return rc;
 }
-void board_d2_close(uint64_t handle){
+void plasma_d2_close(uint64_t handle){
     D2 *c=(D2*)(uintptr_t)handle;if(!c)return;
     pthread_mutex_lock(&c->mu);drop(c);pthread_mutex_unlock(&c->mu);
     pthread_mutex_destroy(&c->mu);free(c);
@@ -306,7 +306,7 @@ static uint64_t op_deadline(D2 *c){
     uint64_t end=now_ms()+c->statement_ms;
     return c->tx?min64(end,c->tx_deadline):end;
 }
-int32_t board_d2_begin(uint64_t handle,int32_t mode,uint64_t *out){
+int32_t plasma_d2_begin(uint64_t handle,int32_t mode,uint64_t *out){
     *out=0;D2 *c=(D2*)(uintptr_t)handle;if(!c)return USAGE;
     if(pthread_mutex_trylock(&c->mu))return BUSY;
     int e=USAGE;
@@ -323,7 +323,7 @@ int32_t board_d2_begin(uint64_t handle,int32_t mode,uint64_t *out){
     }else if(!c->pg)e=CONNECTION;
     pthread_mutex_unlock(&c->mu);return e;
 }
-int32_t board_d2_end(uint64_t handle,uint64_t id,int32_t commit){
+int32_t plasma_d2_end(uint64_t handle,uint64_t id,int32_t commit){
     D2 *c=(D2*)(uintptr_t)handle;if(!c||!id)return USAGE;
     if(pthread_mutex_trylock(&c->mu))return BUSY;
     int e=TX;
@@ -362,7 +362,7 @@ static int allowed_sql(const char *s,uint64_t id){
     }
     return 0;
 }
-int32_t board_d2_run(uint64_t handle,uint64_t id,int32_t kind,const unsigned char *sql,size_t sn,
+int32_t plasma_d2_run(uint64_t handle,uint64_t id,int32_t kind,const unsigned char *sql,size_t sn,
     const unsigned char *parameters,size_t pn,int64_t *affected,uint64_t *frame,uint64_t *frame_len){
     *affected=0;*frame=0;*frame_len=0;
     D2 *c=(D2*)(uintptr_t)handle;if(!c||kind<0||kind>1)return USAGE;
@@ -385,8 +385,8 @@ int32_t board_d2_run(uint64_t handle,uint64_t id,int32_t kind,const unsigned cha
 done:
     params_free(&p);free(f.p);free(s);pthread_mutex_unlock(&c->mu);return e;
 }
-int32_t board_d2_frame_copy(uint64_t handle,uint64_t size,unsigned char *out,size_t cap){
+int32_t plasma_d2_frame_copy(uint64_t handle,uint64_t size,unsigned char *out,size_t cap){
     if(!handle||size!=cap||size>MAX_RESULT)return USAGE;
     memcpy(out,(const void*)(uintptr_t)handle,cap);return OK;
 }
-void board_d2_frame_free(uint64_t handle){free((void*)(uintptr_t)handle);}
+void plasma_d2_frame_free(uint64_t handle){free((void*)(uintptr_t)handle);}

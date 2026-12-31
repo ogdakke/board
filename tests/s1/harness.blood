@@ -1,7 +1,7 @@
-namespace board.probe
+namespace plasma.probe
 
 // Test-only adapter of generated synthetic content to real S1 API.
-fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<board.storage.local.Chunk, board.storage.local.Error> {
+fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<plasma.storage.local.Chunk, plasma.storage.local.Error> {
     if position == size { return .Ok(.Eof) }
     let n = if size - position < want { size - position } else { want }
     let b = std.bytes.Bytes.zeroed(n)
@@ -9,26 +9,26 @@ fn generated_piece(want: u64, size: u64, mut position: u64) -> Result<board.stor
     position += n
     .Ok(.Data(move b))
 }
-fn put_generated(store: board.storage.local.StoreAccess, key: str, size: u64, limit: u64,
+fn put_generated(store: plasma.storage.local.StoreAccess, key: str, size: u64, limit: u64,
     declared: Option<u64>, hash: Option<str>,
-) -> board.storage.local.ObjectInfo needs { board.storage.local.Native, std.sys.Clock } fails { board.storage.local.Error } {
+) -> plasma.storage.local.ObjectInfo needs { plasma.storage.local.Native, std.sys.Clock } fails { plasma.storage.local.Error } {
     let pos = 0u64
-    let req = board.storage.local.PutRequest { key: key.clone(), size: declared, expected_sha256: hash.clone(), limit }
-    board.storage.local.put_new(store, req, 0,
+    let req = plasma.storage.local.PutRequest { key: key.clone(), size: declared, expected_sha256: hash.clone(), limit }
+    plasma.storage.local.put_new(store, req, 0,
         { want => generated_piece(want, size, mut pos) }, { => false })?
 }
-fn number(s: str) -> u64 fails { board.storage.local.Error } {
+fn number(s: str) -> u64 fails { plasma.storage.local.Error } {
     std.num.parse_u64(s) ?? { fail .InvalidContent }
 }
-fn emit(s: str) needs { std.sys.Stdio } fails { board.storage.local.Error } {
+fn emit(s: str) needs { std.sys.Stdio } fails { plasma.storage.local.Error } {
     try { std.sys.Stdio.write_out(s)? } catch { _ => { fail .Unavailable } }
 }
-fn print_info(info: board.storage.local.ObjectInfo) needs { std.sys.Stdio } fails { board.storage.local.Error } {
+fn print_info(info: plasma.storage.local.ObjectInfo) needs { std.sys.Stdio } fails { plasma.storage.local.Error } {
     emit("${info.size} ${info.sha256}\n")?
 }
-fn output(mut reader: board.storage.local.Reader) needs { board.storage.local.Native, std.sys.Clock, std.sys.Stdio } fails { board.storage.local.Error } {
+fn output(mut reader: plasma.storage.local.Reader) needs { plasma.storage.local.Native, std.sys.Clock, std.sys.Stdio } fails { plasma.storage.local.Error } {
     while true {
-        let chunk = board.storage.local.read(mut reader, 733, { => false })?
+        let chunk = plasma.storage.local.read(mut reader, 733, { => false })?
         match move chunk {
             .Eof => { break },
             .Data(data) => {
@@ -38,22 +38,22 @@ fn output(mut reader: board.storage.local.Reader) needs { board.storage.local.Na
         }
     }
 }
-fn request(key: str, limit: u64) -> board.storage.local.PutRequest {
-    board.storage.local.PutRequest { key: key.clone(), size: .None, expected_sha256: .None, limit }
+fn request(key: str, limit: u64) -> plasma.storage.local.PutRequest {
+    plasma.storage.local.PutRequest { key: key.clone(), size: .None, expected_sha256: .None, limit }
 }
-fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.storage.local.Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { board.storage.local.Error } {
+fn run(store: plasma.storage.local.StoreAccess, args: Vec<str>) needs { plasma.storage.local.Native, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { plasma.storage.local.Error } {
     let op = args[1]
     if op == "ready" {
-        board.storage.local.check_ready(store, 0, { => false })?
+        plasma.storage.local.check_ready(store, 0, { => false })?
         return
     }
-    if op == "key" { emit(board.storage.local.allocate_key()?)?; return }
+    if op == "key" { emit(plasma.storage.local.allocate_key()?)?; return }
     if op == "nul_key" {
         let b = std.bytes.Bytes.with_capacity(46)
         b.push_bytes(b"objects/v1/ab/ab00000000000000000000000000000")
         b.push_byte(0)
         let key = b.into_str() ?? ""
-        if board.storage.local.valid_key(key) { fail .Corrupt }
+        if plasma.storage.local.valid_key(key) { fail .Corrupt }
         return
     }
     if op == "hold" { emit("holding\n")?; std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }); return }
@@ -68,22 +68,22 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
             let hash: Option<str> = if args[6] == "-" { .None } else { .Some(args[6].clone()) }
             print_info(put_generated(store, key, size, limit, declared, hash)?)?
         },
-        "stat" => print_info(board.storage.local.stat(store, key, 0, { => false })?)?,
+        "stat" => print_info(plasma.storage.local.stat(store, key, 0, { => false })?)?,
         "read" => {
             if args.len() != 5 && args.len() != 7 { fail .InvalidContent }
-            let expected = board.storage.local.ObjectInfo { key: key.clone(), size: number(args[3])?, sha256: args[4].clone() }
-            let range: Option<board.storage.local.ByteRange> = if args.len() == 7 {
-                .Some(board.storage.local.ByteRange { offset: number(args[5])?, length: number(args[6])? })
+            let expected = plasma.storage.local.ObjectInfo { key: key.clone(), size: number(args[3])?, sha256: args[4].clone() }
+            let range: Option<plasma.storage.local.ByteRange> = if args.len() == 7 {
+                .Some(plasma.storage.local.ByteRange { offset: number(args[5])?, length: number(args[6])? })
             } else { .None }
-            let reader = board.storage.local.open(store, key, expected, range, 0, { => false })?
-            defer board.storage.local.close_reader(move reader)
+            let reader = plasma.storage.local.open(store, key, expected, range, 0, { => false })?
+            defer plasma.storage.local.close_reader(move reader)
             output(mut reader)?
         },
-        "delete" => board.storage.local.delete(store, key, 0, { => false })?,
+        "delete" => plasma.storage.local.delete(store, key, 0, { => false })?,
         "cancel" => {
             let pos = 0u64
             let cancelled = std.sync.Atomic.new(false)
-            let _ = board.storage.local.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.local.put_new(store, request(key, 4096), 0,
                 { want =>
                     if pos > 0 { cancelled.store(true, .Release) }
                     generated_piece(want, 4096, mut pos)
@@ -92,21 +92,21 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
         },
         "source_error" => {
             let pos = 0u64
-            let _ = board.storage.local.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.local.put_new(store, request(key, 4096), 0,
                 { want => if pos > 0 { .Err(.Unavailable) } else { generated_piece(want, 4096, mut pos) } },
                 { => false })?
         },
         "bad_chunk" => {
-            let _ = board.storage.local.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.local.put_new(store, request(key, 4096), 0,
                 { _want => .Ok(.Data(std.bytes.Bytes.new())) }, { => false })?
         },
         "deadline" => {
-            let _ = board.storage.local.put_new(store, request(key, 4096), 1,
+            let _ = plasma.storage.local.put_new(store, request(key, 4096), 1,
                 { _want => .Ok(.Eof) }, { => false })?
         },
         "interrupt" => {
             let pos = 0u64
-            let _ = board.storage.local.put_new(store, request(key, 4096), 0,
+            let _ = plasma.storage.local.put_new(store, request(key, 4096), 0,
                 { want =>
                     if pos > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 20000000000 }) }
                     generated_piece(want, 4096, mut pos)
@@ -114,40 +114,40 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
         },
         "delete_open" => {
             let info = put_generated(store, key, 4096, 4096, .None, .None)?
-            let reader = board.storage.local.open(store, key, info, .None, 0, { => false })?
-            defer board.storage.local.close_reader(move reader)
-            board.storage.local.delete(store, key, 0, { => false })?
+            let reader = plasma.storage.local.open(store, key, info, .None, 0, { => false })?
+            defer plasma.storage.local.close_reader(move reader)
+            plasma.storage.local.delete(store, key, 0, { => false })?
             output(mut reader)?
         },
         "cancel_read" => {
-            let info = board.storage.local.stat(store, key, 0, { => false })?
-            let reader = board.storage.local.open(store, key, info, .None, 0, { => false })?
-            defer board.storage.local.close_reader(move reader)
-            let result = try board.storage.local.read(mut reader, 1024, { => true })
-            if !(result is .Err(board.storage.local.Error.Cancelled)) { fail .Corrupt }
-            let later = try board.storage.local.read(mut reader, 1024, { => false })
-            if !(later is .Err(board.storage.local.Error.Cancelled)) { fail .Corrupt }
+            let info = plasma.storage.local.stat(store, key, 0, { => false })?
+            let reader = plasma.storage.local.open(store, key, info, .None, 0, { => false })?
+            defer plasma.storage.local.close_reader(move reader)
+            let result = try plasma.storage.local.read(mut reader, 1024, { => true })
+            if !(result is .Err(plasma.storage.local.Error.Cancelled)) { fail .Corrupt }
+            let later = try plasma.storage.local.read(mut reader, 1024, { => false })
+            if !(later is .Err(plasma.storage.local.Error.Cancelled)) { fail .Corrupt }
         },
         "quota" | "concurrency" => {
-            let next = board.storage.local.allocate_key()?
+            let next = plasma.storage.local.allocate_key()?
             let tested = false
-            let _ = board.storage.local.put_new(store, request(key, 104857600), 0,
+            let _ = plasma.storage.local.put_new(store, request(key, 104857600), 0,
                 { _want =>
                     let result = try put_generated(store, next, 1, 104857600, .None, .None)
-                    if !(result is .Err(board.storage.local.Error.ResourceExhausted)) { .Err(.Corrupt) }
+                    if !(result is .Err(plasma.storage.local.Error.ResourceExhausted)) { .Err(.Corrupt) }
                     else { tested = true; .Ok(.Eof) }
                 }, { => false })?
             if !tested { fail .Corrupt }
             // Reservation is released after outer operation; a full-size reservation now succeeds.
             let _ = put_generated(store, next, 1, 104857600, .None, .None)?
-            board.storage.local.delete(store, next, 0, { => false })?
+            plasma.storage.local.delete(store, next, 0, { => false })?
         },
         "race" => {
             let barrier = std.sync.Barrier.new(2)
             scope {
                 let one = fork {
                     let pos = 0u64
-                    board.storage.local.put_new(store, request(key, 4096), 0,
+                    plasma.storage.local.put_new(store, request(key, 4096), 0,
                         { want =>
                             if pos == 0 { let _ = barrier.wait() }
                             generated_piece(want, 4096, mut pos)
@@ -155,7 +155,7 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
                 }
                 let two = fork {
                     let pos = 0u64
-                    board.storage.local.put_new(store, request(key, 4096), 0,
+                    plasma.storage.local.put_new(store, request(key, 4096), 0,
                         { want =>
                             if pos == 0 { let _ = barrier.wait() }
                             generated_piece(want, 4096, mut pos)
@@ -164,9 +164,9 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
                 let a = std.tasks.Task.join(move one)
                 let b = std.tasks.Task.join(move two)
                 if a is .Ok(_) {
-                    if !(b is .Err(board.storage.local.Error.AlreadyExists)) { fail .Corrupt }
+                    if !(b is .Err(plasma.storage.local.Error.AlreadyExists)) { fail .Corrupt }
                 } else {
-                    if !(a is .Err(board.storage.local.Error.AlreadyExists)) || !(b is .Ok(_)) { fail .Corrupt }
+                    if !(a is .Err(plasma.storage.local.Error.AlreadyExists)) || !(b is .Ok(_)) { fail .Corrupt }
                 }
             }
         },
@@ -174,21 +174,21 @@ fn run(store: board.storage.local.StoreAccess, args: Vec<str>) needs { board.sto
     }
 }
 pub fn main() -> u8 {
-    provide { board.storage.local.Native, std.sys.Host, std.tasks.PoolTasks } {
+    provide { plasma.storage.local.Native, std.sys.Host, std.tasks.PoolTasks } {
         try {
             let args = std.os.args()
             if args.len() < 2 { return 2 }
-            let cfg = board.storage.local.Config {
+            let cfg = plasma.storage.local.Config {
                 root_path: args[0].clone(), max_bytes: 104857600,
                 staging_quota_bytes: if args[1] == "quota" { 104857600 } else { 209715200 },
                 max_concurrent: if args[1] == "concurrency" { 1 } else { 2 }, chunk_bytes: 1024, operation_timeout_seconds: 30,
             }
-            let store = board.storage.local.open_store(move cfg)?
-            defer board.storage.local.close_store(move store)
-            run(board.storage.local.borrow_store(store), args)?
+            let store = plasma.storage.local.open_store(move cfg)?
+            defer plasma.storage.local.close_store(move store)
+            run(plasma.storage.local.borrow_store(store), args)?
             0
         } catch { e => {
-            std.sys.Stdio.eprintln(board.storage.local.error_code(e))
+            std.sys.Stdio.eprintln(plasma.storage.local.error_code(e))
             1
         } }
     }

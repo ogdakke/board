@@ -1,4 +1,4 @@
-namespace board_probe
+namespace plasma_probe
 
 layer Probe: http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

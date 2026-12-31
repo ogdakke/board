@@ -1,10 +1,10 @@
-namespace board.events.delivery
+namespace plasma.events.delivery
 
 // E2 internal replay only. No raw sequence, ACL policy reference, credential,
 // lease proof, body, or authorization grant enters the transport projection.
 @derive(Copy,Eq,Show)
 pub enum Error { InvalidFilter, CursorInvalid, CursorExpired, CursorScopeChanged, PermissionDenied, Integrity, Unavailable }
-pub enum Access { Browser(board.auth.accounts.Principal), Delegated(board.auth.agents.VerifiedAccess) }
+pub enum Access { Browser(plasma.auth.accounts.Principal), Delegated(plasma.auth.agents.VerifiedAccess) }
 pub enum Start { Checkpoint, Retained, Cursor(str) }
 pub struct Settings {
     pub namespace_id:str,
@@ -33,7 +33,7 @@ priv struct Cursor {
     grant:Option<str>, filter_digest:str, workspace_epoch:i64, global_epoch:i64,
     position:i64, expires_ms:i64,
 }
-priv struct Candidate { rows:Vec<board.db.sqlite.StoredEvent>, cursor:Cursor, pending:bool, visible_more:bool }
+priv struct Candidate { rows:Vec<plasma.db.sqlite.StoredEvent>, cursor:Cursor, pending:bool, visible_more:bool }
 pub struct Page { pub events:Vec<std.json.Value>, pub cursor:str, pub internal_scan_pending:bool, pub visible_more:bool }
 pub struct PreparedPage { priv candidate:Candidate, priv digest:str }
 
@@ -91,29 +91,29 @@ priv fn normalize(f:Filter)->Filter fails {Error} {
     }
     result
 }
-priv fn context(s:board.db.sqlite.Scope,a:Access,rid:str)->board.auth.policy.AuthContext needs {sql.Db} fails {board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+priv fn context(s:plasma.db.sqlite.Scope,a:Access,rid:str)->plasma.auth.policy.AuthContext needs {sql.Db} fails {plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     match a {
-        .Browser(p)=>board.workspaces.browser_context(s,p,rid)?,
-        .Delegated(v)=>board.auth.agents.revalidate(s,v,rid)?,
+        .Browser(p)=>plasma.workspaces.browser_context(s,p,rid)?,
+        .Delegated(v)=>plasma.auth.agents.revalidate(s,v,rid)?,
     }
 }
-priv fn require_workspace(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,op:str) needs {sql.Db} fails {board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
-    let _=board.workspaces.consume(ctx,op,board.workspaces.workspace_target(s)?)?
+priv fn require_workspace(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,op:str) needs {sql.Db} fails {plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    let _=plasma.workspaces.consume(ctx,op,plasma.workspaces.workspace_target(s)?)?
 }
-priv fn can_scope(ctx:board.auth.policy.AuthContext,d:Descriptor)->bool {
+priv fn can_scope(ctx:plasma.auth.policy.AuthContext,d:Descriptor)->bool {
     let .Some(p)=ctx.principal else {return false}
     let .Some(c)=ctx.credential else {return false}
     if !has(p.scopes,"events:read")||!has(c.scopes,"events:read")||!has(p.scopes,d.read_scope)||!has(c.scopes,d.read_scope) {return false}
     if ctx.grant is .Some(g) {return has(g.scopes,"events:read")&&has(g.scopes,d.read_scope)}
     true
 }
-priv fn validate_filter(ctx:board.auth.policy.AuthContext,f:Filter) fails {Error} {
+priv fn validate_filter(ctx:plasma.auth.policy.AuthContext,f:Filter) fails {Error} {
     if f.kinds is .Some(xs) {
         for k in xs {if !can_scope(ctx,descriptor(k)?) {fail Error.InvalidFilter}}
     }
 }
-pub fn catalog(a:Access,rid:str,ws:str)->Vec<Descriptor> needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->Vec<Descriptor>{
+pub fn catalog(a:Access,rid:str,ws:str)->Vec<Descriptor> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->Vec<Descriptor>{
         let ctx=context(s,a,rid)?
         require_workspace(s,ctx,"events.list")?
         let out:Vec<Descriptor>=[]
@@ -163,7 +163,7 @@ priv fn state_ok(k:str,state:str)->bool {
         _=>false,
     }
 }
-priv fn payload(e:board.db.sqlite.StoredEvent,d:Descriptor)->std.json.Value fails {Error} {
+priv fn payload(e:plasma.db.sqlite.StoredEvent,d:Descriptor)->std.json.Value fails {Error} {
     let .Some(ch)=e.channel_id else {fail Error.Integrity}
     let raw:[u8]=e.data_json
     if e.seq<1||!token(e.event_id)||!safe(ch,128u64)||!safe(e.subject_id,128u64)||!safe(e.actor_id,256u64)||e.kind!=d.kind||e.subject_type!=d.subject_type||e.occurred_ms<0||e.occurred_ms>9223372036854i64||raw.len>8192u64 {fail Error.Integrity}
@@ -192,36 +192,36 @@ priv fn payload(e:board.db.sqlite.StoredEvent,d:Descriptor)->std.json.Value fail
     } else if !exact(v,["version"]) {fail Error.Integrity}
     v
 }
-priv fn matches(e:board.db.sqlite.StoredEvent,f:Filter)->bool {
+priv fn matches(e:plasma.db.sqlite.StoredEvent,f:Filter)->bool {
     if f.kinds is .Some(xs) {if !has(xs,e.kind) {return false}}
     if f.channel_id is .Some(ch) {if e.channel_id!=.Some(ch.clone()) {return false}}
     if f.subject_type is .Some(t) {if e.subject_type!=t {return false}}
     if f.subject_id is .Some(id) {if e.subject_id!=id {return false}}
     true
 }
-priv fn visible(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,e:board.db.sqlite.StoredEvent,d:Descriptor,v:std.json.Value)->bool needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+priv fn visible(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,e:plasma.db.sqlite.StoredEvent,d:Descriptor,v:std.json.Value)->bool needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     if !can_scope(ctx,d) {return false}
     let .Some(p)=ctx.principal else {fail Error.PermissionDenied}
     let ch_id=e.channel_id ?? fail Error.Integrity
-    let .Some(ch)=board.db.sqlite.channel(s,ch_id)? else {return false}
-    let t=if p.kind==board.auth.policy.PrincipalKind.Human {board.workspaces.channel_target(s,ctx,ch)?} else {board.auth.agents.channel_target(s,ctx,ch_id)?}
+    let .Some(ch)=plasma.db.sqlite.channel(s,ch_id)? else {return false}
+    let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,ctx,ch)?} else {plasma.auth.agents.channel_target(s,ctx,ch_id)?}
     t.object_id=.Some(e.subject_id.clone())
     let read="message.read"
     if d.subject_type=="inbox" {
         if p.actor_id!=e.policy_ref {return false}
-        let .Some(item)=board.db.sqlite.inbox_item(s,p.actor_id,e.subject_id)? else {return false}
-        let .Some(root)=board.db.sqlite.message(s,item.root_id)? else {return false}
+        let .Some(item)=plasma.db.sqlite.inbox_item(s,p.actor_id,e.subject_id)? else {return false}
+        let .Some(root)=plasma.db.sqlite.message(s,item.root_id)? else {return false}
         if root.channel_id!=ch_id||root.root_id is .Some(_) {fail Error.Integrity}
         t.owner_actor_id=.Some(p.actor_id.clone())
         read="inbox.read_self"
     } else if d.subject_type=="task" {
-        let .Some(root)=board.db.sqlite.message(s,e.subject_id)? else {return false}
+        let .Some(root)=plasma.db.sqlite.message(s,e.subject_id)? else {return false}
         if root.channel_id!=ch_id||root.root_id is .Some(_) {fail Error.Integrity}
-        if board.db.sqlite.task(s,e.subject_id)? is .None {return false}
+        if plasma.db.sqlite.task(s,e.subject_id)? is .None {return false}
         read="task.read"
     } else {
         let rid=id_value(field(v,"rootId")?)?
-        if board.db.sqlite.message(s,e.subject_id)? is .Some(m) {
+        if plasma.db.sqlite.message(s,e.subject_id)? is .Some(m) {
             if m.channel_id!=ch_id||(m.root_id??m.message_id.clone())!=rid {fail Error.Integrity}
             if e.kind=="message.created" {
                 let val=field(v,"parentId")?
@@ -231,7 +231,7 @@ priv fn visible(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,e:boar
             }
         } else if e.kind!="message.deleted" {return false}
         if rid!=e.subject_id {
-            let .Some(root)=board.db.sqlite.message(s,rid)? else {return false}
+            let .Some(root)=plasma.db.sqlite.message(s,rid)? else {return false}
             if root.channel_id!=ch_id||root.root_id is .Some(_) {fail Error.Integrity}
         }
     }
@@ -239,19 +239,19 @@ priv fn visible(s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,e:boar
     // Classify denial without consuming a borrowed match arm, then obtain
     // and consume the owned event permit using the tested A3 destructuring
     // idiom. No database or authorization cache is consulted between them.
-    let decision=board.auth.policy.authorize_event(ctx,"events.replay",t,read)
+    let decision=plasma.auth.policy.authorize_event(ctx,"events.replay",t,read)
     if decision is .Denied(err) {
-        if err==board.auth.policy.AuthError.NotFound||err==board.auth.policy.AuthError.Forbidden {return false}
+        if err==plasma.auth.policy.AuthError.NotFound||err==plasma.auth.policy.AuthError.Forbidden {return false}
         fail err
     }
-    let .Allowed(pmt)=board.auth.policy.authorize_event(ctx,"events.replay",t,read) else {fail Error.Integrity}
-    let .Some(b)=board.auth.policy.request_binding(ctx,"events.replay",t) else {fail Error.Integrity}
-    let .Some(_actor)=board.auth.policy.consume_event_permit(move pmt,b,read) else {fail Error.Integrity}
+    let .Allowed(pmt)=plasma.auth.policy.authorize_event(ctx,"events.replay",t,read) else {fail Error.Integrity}
+    let .Some(b)=plasma.auth.policy.request_binding(ctx,"events.replay",t) else {fail Error.Integrity}
+    let .Some(_actor)=plasma.auth.policy.consume_event_permit(move pmt,b,read) else {fail Error.Integrity}
     true
 }
 priv fn jstr(v:str)->std.json.Value {.Str{value:v.clone()}}
 priv fn jint(v:i64)->std.json.Value {.Number{value:std.json.Number{text:std.json.encode(v)}}}
-priv fn envelope(ws:str,e:board.db.sqlite.StoredEvent,v:std.json.Value)->std.json.Value {
+priv fn envelope(ws:str,e:plasma.db.sqlite.StoredEvent,v:std.json.Value)->std.json.Value {
     let subject=std.json.object()
     subject.push("type",jstr(e.subject_type))
     subject.push("id",jstr(e.subject_id))
@@ -267,16 +267,16 @@ priv fn envelope(ws:str,e:board.db.sqlite.StoredEvent,v:std.json.Value)->std.jso
     obj.push("data",v)
     obj.finish()
 }
-priv fn initial(c:Config,s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,dig:str)->Cursor needs {sql.Db} fails {Error,sql.Error} {
+priv fn initial(c:Config,s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,dig:str)->Cursor needs {sql.Db} fails {Error,sql.Error} {
     let .Some(p)=ctx.principal else {fail Error.PermissionDenied}
-    let epochs=board.db.sqlite.auth_epochs(s)?
-    let now=board.db.sqlite.clock_ms(s)
+    let epochs=plasma.db.sqlite.auth_epochs(s)?
+    let now=plasma.db.sqlite.clock_ms(s)
     if now<0||now>9223372036854775807i64-c.settings.cursor_ttl_ms {fail Error.Integrity}
-    Cursor{version:1i64,namespace_id:c.settings.namespace_id.clone(),workspace:board.db.sqlite.workspace(s),
+    Cursor{version:1i64,namespace_id:c.settings.namespace_id.clone(),workspace:plasma.db.sqlite.workspace(s),
         actor:p.actor_id.clone(),credential:p.credential_id.clone(),grant:p.grant_id.clone(),filter_digest:dig.clone(),
         workspace_epoch:epochs.workspace,global_epoch:epochs.global,position:0i64,expires_ms:now+c.settings.cursor_ttl_ms}
 }
-priv fn validate(cur:Cursor,expected:Cursor,h:board.db.sqlite.Head,now:i64) fails {Error} {
+priv fn validate(cur:Cursor,expected:Cursor,h:plasma.db.sqlite.Head,now:i64) fails {Error} {
     if cur.version!=1i64||cur.namespace_id!=expected.namespace_id||cur.workspace!=expected.workspace||cur.actor!=expected.actor||cur.credential!=expected.credential||cur.grant!=expected.grant||cur.filter_digest!=expected.filter_digest||cur.position<0||cur.position>h.last_seq {fail Error.CursorInvalid}
     if cur.workspace_epoch!=expected.workspace_epoch||cur.global_epoch!=expected.global_epoch {fail Error.CursorScopeChanged}
     if cur.position<h.retention_floor||cur.expires_ms<=now {fail Error.CursorExpired}
@@ -284,20 +284,20 @@ priv fn validate(cur:Cursor,expected:Cursor,h:board.db.sqlite.Head,now:i64) fail
 // Fixed plaintext size prevents a token-length side channel from decimal
 // raw scan positions or authorization epoch magnitudes. AEAD remains A0.
 priv const CURSOR_PLAIN_BYTES:u64=3072u64
-priv fn seal(c:Config,cur:Cursor)->str needs {board.auth.trust.Native} fails {Error,board.auth.trust.Error} {
+priv fn seal(c:Config,cur:Cursor)->str needs {plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error} {
     let raw=std.json.encode(cur)
     if raw.len>CURSOR_PLAIN_BYTES {fail Error.Integrity}
     let padded=raw.clone()
     padded.push(std.text.repeat(" ",CURSOR_PLAIN_BYTES-raw.len))
-    board.auth.trust.seal_cursor(c.settings.cursor_key,padded)?
+    plasma.auth.trust.seal_cursor(c.settings.cursor_key,padded)?
 }
-priv fn open(c:Config,wire:str)->Cursor needs {board.auth.trust.Native} fails {Error} {
+priv fn open(c:Config,wire:str)->Cursor needs {plasma.auth.trust.Native} fails {Error} {
     let b:[u8]=wire
     if b.len>5500u64||b.len==0u64 {fail Error.CursorInvalid}
-    let bytes=try {board.auth.trust.open_cursor(c.settings.cursor_key,wire)?} catch {
+    let bytes=try {plasma.auth.trust.open_cursor(c.settings.cursor_key,wire)?} catch {
         _=>{
             let .Some(k)=c.settings.previous_key else {fail Error.CursorInvalid}
-            try {board.auth.trust.open_cursor(k,wire)?} catch {_=>fail Error.CursorInvalid}
+            try {plasma.auth.trust.open_cursor(k,wire)?} catch {_=>fail Error.CursorInvalid}
         },
     }
     let raw=bytes.view_of()
@@ -307,22 +307,22 @@ priv fn open(c:Config,wire:str)->Cursor needs {board.auth.trust.Native} fails {E
     if end==0u64 {fail Error.CursorInvalid}
     try {std.json.decode_bytes<Cursor>(raw[..end])?} catch {_=>fail Error.CursorInvalid}
 }
-priv fn scan(c:Config,s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,f:Filter,start:Start,dig:str)->Candidate needs {sql.Db,board.auth.trust.Native} fails {Error,board.workspaces.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+priv fn scan(c:Config,s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,f:Filter,start:Start,dig:str)->Candidate needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let cur=initial(c,s,ctx,dig)?
-    let h=board.db.sqlite.head(s)?
-    let rows:Vec<board.db.sqlite.StoredEvent>=[]
+    let h=plasma.db.sqlite.head(s)?
+    let rows:Vec<plasma.db.sqlite.StoredEvent>=[]
     let more=false
     match start {
         .Checkpoint=>{validate_filter(ctx,f)?;cur.position=h.last_seq;return Candidate{rows:rows,cursor:cur,pending:false,visible_more:false}},
         .Retained=>{cur.position=h.retention_floor},
         .Cursor(wire)=>{
             let old=open(c,wire)?
-            validate(old,cur,h,board.db.sqlite.clock_ms(s))?
+            validate(old,cur,h,plasma.db.sqlite.clock_ms(s))?
             cur.position=old.position
         },
     }
     validate_filter(ctx,f)?
-    let raw=board.db.sqlite.scan_events(s,cur.position,c.settings.scan_limit)?
+    let raw=plasma.db.sqlite.scan_events(s,cur.position,c.settings.scan_limit)?
     let used=2u64
     for e in raw.events {
         let d=descriptor(e.kind)?
@@ -339,26 +339,26 @@ priv fn scan(c:Config,s:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,
     }
     Candidate{rows:rows,cursor:cur,pending:cur.position<h.last_seq,visible_more:more}
 }
-pub fn prepare(c:Config,a:Access,rid:str,ws:str,f:Filter,start:Start)->PreparedPage needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.trust.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->PreparedPage{
+pub fn prepare(c:Config,a:Access,rid:str,ws:str,f:Filter,start:Start)->PreparedPage needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->PreparedPage{
         let ctx=context(s,a,rid)?
         require_workspace(s,ctx,"events.replay")?
         let norm=normalize(f)?
-        let dig=board.auth.trust.sha256(std.json.encode(norm))?
+        let dig=plasma.auth.trust.sha256(std.json.encode(norm))?
         let candidate=scan(c,s,ctx,norm,start,dig)?
         PreparedPage{candidate:candidate,digest:dig}
     })?
 }
 // New snapshot: never publish a previously selected frame or cursor after a
 // changed authorization epoch, grant, ACL, retention floor or expired lease.
-pub fn deliver(c:Config,a:Access,rid:str,ws:str,p:PreparedPage)->Page needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.trust.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,sql.Error,board.db.sqlite.Error} {
+pub fn deliver(c:Config,a:Access,rid:str,ws:str,p:PreparedPage)->Page needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let candidate=p.candidate
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->Page {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->Page {
         let ctx=context(s,a,rid)?
         require_workspace(s,ctx,"events.replay")?
         let expected=initial(c,s,ctx,p.digest)?
-        let h=board.db.sqlite.head(s)?
-        validate(candidate.cursor,expected,h,board.db.sqlite.clock_ms(s))?
+        let h=plasma.db.sqlite.head(s)?
+        validate(candidate.cursor,expected,h,plasma.db.sqlite.clock_ms(s))?
         let out:Vec<std.json.Value>=[]
         for e in candidate.rows {
             let d=descriptor(e.kind)?
@@ -370,13 +370,13 @@ pub fn deliver(c:Config,a:Access,rid:str,ws:str,p:PreparedPage)->Page needs {sql
         Page{events:out,cursor:cursor,internal_scan_pending:candidate.pending,visible_more:candidate.visible_more}
     })?
 }
-pub fn replay(c:Config,a:Access,rid:str,ws:str,f:Filter,start:Start)->Page needs {sql.Db,board.auth.trust.Native} fails {Error} {
+pub fn replay(c:Config,a:Access,rid:str,ws:str,f:Filter,start:Start)->Page needs {sql.Db,plasma.auth.trust.Native} fails {Error} {
     try {let p=prepare(c,a,rid,ws,f,start)?;deliver(c,a,rid,ws,p)?} catch {
         Error.InvalidFilter=>fail Error.InvalidFilter,Error.CursorInvalid=>fail Error.CursorInvalid,
-        Error.CursorExpired|board.db.sqlite.Error.CursorExpired=>fail Error.CursorExpired,
+        Error.CursorExpired|plasma.db.sqlite.Error.CursorExpired=>fail Error.CursorExpired,
         Error.CursorScopeChanged=>fail Error.CursorScopeChanged,
-        Error.Integrity|board.db.sqlite.Error.Corrupt=>fail Error.Integrity,
-        Error.PermissionDenied|board.workspaces.Error.Forbidden|board.workspaces.Error.WorkspaceNotFound|board.auth.accounts.Error.AuthRequired|board.auth.accounts.Error.InvalidCredential|board.auth.accounts.Error.ExpiredCredential|board.auth.accounts.Error.RevokedCredential|board.auth.accounts.Error.NotFound|board.auth.accounts.Error.Forbidden|board.auth.agents.Error.AuthRequired|board.auth.agents.Error.InvalidCredential|board.auth.agents.Error.ExpiredCredential|board.auth.agents.Error.RevokedCredential|board.auth.agents.Error.NotFound|board.auth.agents.Error.Forbidden|board.auth.policy.AuthError.AuthRequired|board.auth.policy.AuthError.InvalidCredential|board.auth.policy.AuthError.ExpiredCredential|board.auth.policy.AuthError.RevokedCredential|board.auth.policy.AuthError.NotFound|board.auth.policy.AuthError.Forbidden|sql.Error.NotFound=>fail Error.PermissionDenied,
+        Error.Integrity|plasma.db.sqlite.Error.Corrupt=>fail Error.Integrity,
+        Error.PermissionDenied|plasma.workspaces.Error.Forbidden|plasma.workspaces.Error.WorkspaceNotFound|plasma.auth.accounts.Error.AuthRequired|plasma.auth.accounts.Error.InvalidCredential|plasma.auth.accounts.Error.ExpiredCredential|plasma.auth.accounts.Error.RevokedCredential|plasma.auth.accounts.Error.NotFound|plasma.auth.accounts.Error.Forbidden|plasma.auth.agents.Error.AuthRequired|plasma.auth.agents.Error.InvalidCredential|plasma.auth.agents.Error.ExpiredCredential|plasma.auth.agents.Error.RevokedCredential|plasma.auth.agents.Error.NotFound|plasma.auth.agents.Error.Forbidden|plasma.auth.policy.AuthError.AuthRequired|plasma.auth.policy.AuthError.InvalidCredential|plasma.auth.policy.AuthError.ExpiredCredential|plasma.auth.policy.AuthError.RevokedCredential|plasma.auth.policy.AuthError.NotFound|plasma.auth.policy.AuthError.Forbidden|sql.Error.NotFound=>fail Error.PermissionDenied,
         _=>fail Error.Unavailable,
     }
 }

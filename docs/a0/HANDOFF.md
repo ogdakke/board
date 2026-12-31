@@ -5,7 +5,7 @@
 Only `src/auth/trust`, `tests/a0`, `docs/a0` changed. Coordinator adds
 `src/auth/trust/native.c` to common C sources, and the eight names in
 `tests/a0/package.blood` to allowed FFI symbols. Linux links `crypto`
-(already required by S1). Provide `board.auth.trust.Native` only inside
+(already required by S1). Provide `plasma.auth.trust.Native` only inside
 trusted runtime wiring. No public digest, encryption or signing endpoint.
 
 - `new_token()`: 32 bytes OpenSSL CSPRNG, canonical 43-char unpadded

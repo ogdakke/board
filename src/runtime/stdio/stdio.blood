@@ -1,46 +1,46 @@
-namespace board.runtime.stdio
+namespace plasma.runtime.stdio
 
 // Local-only, line-delimited transport. No HTTP/Google bearer accepted.
 // Reuse C3 and M4; the verified grant is refreshed on each call.
-priv fn decision(d:board.mcp.protocol.Decision,key:str,v:board.auth.agents.VerifiedAccess,rid:str)->Option<str> needs {sql.Db,board.auth.trust.Native} {
+priv fn decision(d:plasma.mcp.protocol.Decision,key:str,v:plasma.auth.agents.VerifiedAccess,rid:str)->Option<str> needs {sql.Db,plasma.auth.trust.Native} {
     match d {
         .Reply{body,..}=>.Some(body.clone()),
         .Invoke{request,method}=>{
             if method.handler_key!="m4/list" && method.handler_key!="m4/call" {return .None}
-            let completed=match provide {board.attachments.Files.Unavailable,board.typing.Port.Unavailable} {board.mcp.tools.invoke(v,rid,key,request)} {
-                .Result{value}=>board.mcp.protocol.complete(request,method,value),
-                .InvalidParams=>board.mcp.protocol.handler_failure(request,.InvalidParams),
-                .Internal=>board.mcp.protocol.handler_failure(request,.Internal),
+            let completed=match provide {plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable} {plasma.mcp.tools.invoke(v,rid,key,request)} {
+                .Result{value}=>plasma.mcp.protocol.complete(request,method,value),
+                .InvalidParams=>plasma.mcp.protocol.handler_failure(request,.InvalidParams),
+                .Internal=>plasma.mcp.protocol.handler_failure(request,.Internal),
             }
             match completed {.Reply{body,..}=>.Some(body.clone()),_=>.None}
         },
         _=>.None,
     }
 }
-priv fn auth(ws:str,token:str,audience:str,rid:str)->Option<board.auth.agents.VerifiedAccess> needs {sql.Db,board.auth.trust.Native} {
-    try {.Some(board.auth.agents.authenticate_local(ws,token,audience,.Stdio,rid)?)} catch {
-        board.auth.agents.Error.InvalidInput | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.agents.Error.NotFound | board.auth.agents.Error.Forbidden | board.auth.agents.Error.AuthUnavailable | board.auth.agents.Error.Conflict | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential | board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | board.auth.policy.AuthError.Conflict | board.auth.policy.AuthError.InvalidInput | board.auth.policy.AuthError.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.db.sqlite.Error.Conflict | board.db.sqlite.Error.CursorExpired | board.db.sqlite.Error.InvalidInput | board.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation=>.None
+priv fn auth(ws:str,token:str,audience:str,rid:str)->Option<plasma.auth.agents.VerifiedAccess> needs {sql.Db,plasma.auth.trust.Native} {
+    try {.Some(plasma.auth.agents.authenticate_local(ws,token,audience,.Stdio,rid)?)} catch {
+        plasma.auth.agents.Error.InvalidInput | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation=>.None
     }
 }
-priv fn line(raw:[u8],ws:str,token:str,audience:str,key:str,reg:board.mcp.protocol.Registry)->bool needs {sql.Db,std.sys.Stdio,board.auth.trust.Native} fails {std.sys.IoError} {
-    let .Some(rid)=(try board.auth.trust.new_token()).ok() else {return false}
+priv fn line(raw:[u8],ws:str,token:str,audience:str,key:str,reg:plasma.mcp.protocol.Registry)->bool needs {sql.Db,std.sys.Stdio,plasma.auth.trust.Native} fails {std.sys.IoError} {
+    let .Some(rid)=(try plasma.auth.trust.new_token()).ok() else {return false}
     let .Some(v)=auth(ws,token,audience,rid) else {return false}
-    let .Some(access)=board.mcp.tools.access(v,rid) else {return false}
+    let .Some(access)=plasma.mcp.tools.access(v,rid) else {return false}
     let input=try {std.bytes.to_str(raw)?} catch {std.Malformed{..}=>"!"}
-    let d=board.mcp.protocol.route(board.mcp.protocol.decode(input),reg,access,[])
+    let d=plasma.mcp.protocol.route(plasma.mcp.protocol.decode(input),reg,access,[])
     if decision(d,key,v,rid) is .Some(body) {
         if body.len()>1048576u64 {return false}
         std.sys.Stdio.write_out("${body}\n")?
     }
     true
 }
-priv fn run(ws:str,token:str,audience:str,key:str)->u8 needs {sql.Db,std.sys.Stdio,board.auth.trust.Native} fails {std.sys.IoError} {
-    let .Some(rid)=(try board.auth.trust.new_token()).ok() else {return 70u8}
+priv fn run(ws:str,token:str,audience:str,key:str)->u8 needs {sql.Db,std.sys.Stdio,plasma.auth.trust.Native} fails {std.sys.IoError} {
+    let .Some(rid)=(try plasma.auth.trust.new_token()).ok() else {return 70u8}
     if auth(ws,token,audience,rid).is_none() {
         std.sys.Stdio.write_err_bytes("stdio: AUTH_REQUIRED_OR_UNAVAILABLE\n")?
         return 77u8
     }
-    let .Some(reg)=(try board.mcp.protocol.registry(board.mcp.tools.methods())).ok() else {return 70u8}
+    let .Some(reg)=(try plasma.mcp.protocol.registry(plasma.mcp.tools.methods())).ok() else {return 70u8}
     let buf=std.bytes.Bytes.with_capacity(8192u64)
     let pending=std.bytes.Bytes.with_capacity(8192u64)
     while true {
@@ -67,7 +67,7 @@ priv fn run(ws:str,token:str,audience:str,key:str)->u8 needs {sql.Db,std.sys.Std
     }
     0u8
 }
-pub fn serve(config:board.runtime.config.ValidatedConfig)->u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,board.auth.trust.Native,board.db.migrate.Native,board.db.postgres.Native} fails {std.sys.IoError} {
+pub fn serve(config:plasma.runtime.config.ValidatedConfig)->u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.db.postgres.Native} fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let g=config.oidc ?? return 78u8
     let local=config.local ?? return 78u8
@@ -77,18 +77,18 @@ pub fn serve(config:board.runtime.config.ValidatedConfig)->u8 needs {std.sys.Ran
     try {
         match config.database {
             .Sqlite{path}=>{
-                let lock=board.db.migrate.acquire_sqlite(path,false)?
-                defer board.db.migrate.release_sqlite(move lock)
-                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64)} {
-                    let _=board.db.migrate.apply_sqlite(lock,.Check)?
+                let lock=plasma.db.migrate.acquire_sqlite(path,false)?
+                defer plasma.db.migrate.release_sqlite(move lock)
+                provide {sql.sqlite.Open(plasma.db.migrate.database_path(lock),busy_ms:3000u64)} {
+                    let _=plasma.db.migrate.apply_sqlite(lock,.Check)?
                     run(local.workspace,token,audience,key)?
                 }
             },
             .Postgres{dsn}=>{
-                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
-                provide {board.db.postgres.Open(pg)} {
-                    let (guard,_)=board.db.migrate.acquire_postgres(.Check)?
-                    defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
+                let pg=plasma.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),s.request_timeout_seconds*1000u64)?
+                provide {plasma.db.postgres.Open(pg)} {
+                    let (guard,_)=plasma.db.migrate.acquire_postgres(.Check)?
+                    defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
                     run(local.workspace,token,audience,key)?
                 }
             },

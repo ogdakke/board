@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 @derive(sql.Row)
 pub struct Mention {

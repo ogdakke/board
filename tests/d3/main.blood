@@ -1,36 +1,36 @@
-namespace board
-pub fn main() -> u8 fails { std.sys.IoError,sql.Error,board.db.migrate.Error } {
-    provide { std.sys.Host, board.db.migrate.Native } {
+namespace plasma
+pub fn main() -> u8 fails { std.sys.IoError,sql.Error,plasma.db.migrate.Error } {
+    provide { std.sys.Host, plasma.db.migrate.Native } {
         let args = std.os.args()
         if args.len()!=2 { return 64 }
-        let mode = if args[0]=="check" || args[0]=="production-check" || args[0]=="v2-check" || args[0]=="v3-check" || args[0]=="v4-check" || args[0]=="v5-check" || args[0]=="v6-check" || args[0]=="v7-check" { board.db.migrate.Mode.Check } else { board.db.migrate.Mode.Auto }
+        let mode = if args[0]=="check" || args[0]=="production-check" || args[0]=="v2-check" || args[0]=="v3-check" || args[0]=="v4-check" || args[0]=="v5-check" || args[0]=="v6-check" || args[0]=="v7-check" { plasma.db.migrate.Mode.Check } else { plasma.db.migrate.Mode.Auto }
         std.sys.Stdio.write_err_bytes("D3 phase: acquire lock\n")?
-        let lock=board.db.migrate.acquire_sqlite(args[1],mode==.Auto)?
-        defer board.db.migrate.release_sqlite(move lock)
+        let lock=plasma.db.migrate.acquire_sqlite(args[1],mode==.Auto)?
+        defer plasma.db.migrate.release_sqlite(move lock)
         std.sys.Stdio.write_err_bytes("D3 phase: open SQLite\n")?
-        provide { sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64) } {
+        provide { sql.sqlite.Open(plasma.db.migrate.database_path(lock),busy_ms:3000u64) } {
             let r=if args[0]=="upgrade" || args[0]=="pause" {
-                board.db.migrate.fixture_apply(lock,args[0]=="pause")?
+                plasma.db.migrate.fixture_apply(lock,args[0]=="pause")?
             } else if args[0]=="production-pause" {
-                board.db.migrate.fixture_production_pause(lock)?
+                plasma.db.migrate.fixture_production_pause(lock)?
             } else if args[0]=="v7" || args[0]=="v7-check" {
-                board.db.migrate.fixture_v7(lock,mode)?
+                plasma.db.migrate.fixture_v7(lock,mode)?
             } else if args[0]=="v6" || args[0]=="v6-check" {
-                board.db.migrate.fixture_v6(lock,mode)?
+                plasma.db.migrate.fixture_v6(lock,mode)?
             } else if args[0]=="v5" || args[0]=="v5-check" {
-                board.db.migrate.fixture_v5(lock,mode)?
+                plasma.db.migrate.fixture_v5(lock,mode)?
             } else if args[0]=="v4" || args[0]=="v4-check" {
-                board.db.migrate.fixture_v4(lock,mode)?
+                plasma.db.migrate.fixture_v4(lock,mode)?
             } else if args[0]=="v3" || args[0]=="v3-check" {
-                board.db.migrate.fixture_v3(lock,mode)?
+                plasma.db.migrate.fixture_v3(lock,mode)?
             } else if args[0]=="v2-pause" {
-                board.db.migrate.fixture_v2_pause(lock)?
+                plasma.db.migrate.fixture_v2_pause(lock)?
             } else if args[0]=="v2" || args[0]=="v2-check" {
-                board.db.migrate.fixture_v2(lock,mode)?
+                plasma.db.migrate.fixture_v2(lock,mode)?
             } else if args[0]=="production" || args[0]=="production-check" {
-                board.db.migrate.apply_sqlite(lock,mode)?
+                plasma.db.migrate.apply_sqlite(lock,mode)?
             } else {
-                board.db.migrate.fixture_v1(lock,mode)?
+                plasma.db.migrate.fixture_v1(lock,mode)?
             }
             std.sys.Stdio.write_out("ok ${r.current_version} ${r.applied}\n")?
         }

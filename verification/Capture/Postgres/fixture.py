@@ -18,12 +18,12 @@ priv struct Input {
     hold_after_commit:Option<bool>,''')
 a=s.index("priv fn schema()");b=s.index("\npriv fn run(",a)
 s=s[:a]+'''priv fn schema() needs {sql.Db} fails {sql.Error} {
-    if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
-    defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+    if !plasma.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+    defer {let _=(try plasma.db.postgres.release_migration_lock(true)).ok()}
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
-    for st in board.db.postgres.initial_schema() {
+    for st in plasma.db.postgres.initial_schema() {
         let _=sql.Db.run(sql.TxScope.In(id),.Exec,st,[],0u64)?
     }
     let _=sql.Db.run(sql.TxScope.In(id),.Exec,"CREATE TABLE fixture_workspace_clock(singleton BIGINT PRIMARY KEY CHECK(singleton=1), sample_ms BIGINT NOT NULL, cas_ms BIGINT NOT NULL)",[],0u64)?
@@ -31,14 +31,14 @@ s=s[:a]+'''priv fn schema() needs {sql.Db} fails {sql.Error} {
     closed=true
 }
 '''+s[b:]
-s=s.replace("provide {std.sys.Host,board.auth.trust.Native}","provide {std.sys.Host,board.auth.trust.Native,board.db.postgres.Native}")
+s=s.replace("provide {std.sys.Host,plasma.auth.trust.Native}","provide {std.sys.Host,plasma.auth.trust.Native,plasma.db.postgres.Native}")
 needle='''        let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
-            board.db.sqlite.configure()?'''
+            plasma.db.sqlite.configure()?'''
 assert s.count(needle)==1
 s=s.replace(needle,'''        let hold=input.hold_after_commit==.Some(true)
         let pg=input.pg.clone()
-        let cfg=board.db.postgres.Config {host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
-        let out:Output=provide {board.db.postgres.Open(cfg)} {''')
+        let cfg=plasma.db.postgres.Config {host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+        let out:Output=provide {plasma.db.postgres.Open(cfg)} {''')
 # Preserve distinctions in the existing B4 probe; SQL errors mapped explicitly
 # for a retryable serialization test. Not the public H1 HTTP status mapping.
 s=s.replace('sql.Error.NotFound => error_output("NOT_FOUND"),','sql.Error.NotFound => error_output("NOT_FOUND"),\n                sql.Error.Busy => error_output("BUSY"),')

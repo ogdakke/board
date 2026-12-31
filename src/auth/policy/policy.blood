@@ -1,4 +1,4 @@
-namespace board.auth.policy
+namespace plasma.auth.policy
 
 // A3 pure policy. Every supplied record is from a trusted credential verifier
 // and the same authoritative C4 transaction, never HTTP/MCP/client params.

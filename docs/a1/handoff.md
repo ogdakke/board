@@ -4,7 +4,7 @@ Status: actual provider identity verification implemented, Blood subprocess adap
 
 ## Integration port
 
-`board.auth.google` in `src/auth/google/provider.blood`. All arguments are internal trusted server records except validated state, browser binding cookie and code. Error enum converts to C3's explicit codes via `error_code`. Exported functions:
+`plasma.auth.google` in `src/auth/google/provider.blood`. All arguments are internal trusted server records except validated state, browser binding cookie and code. Error enum converts to C3's explicit codes via `error_code`. Exported functions:
 
 - `readiness(Installation, Config) -> bool fails { Error }` validates public discovery and RSA JWKS. It does NOT validate OAuth client credentials or prove the token endpoint/Google login is functional.
 - `new_browser_binding(Installation, Config) -> str` generates a canonical 32-byte random base64url browser binding cookie value. H2 issues it with C3 cookie/CSRF/origin policy. Do not send it to other hosts.

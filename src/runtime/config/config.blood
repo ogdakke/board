@@ -1,4 +1,4 @@
-namespace board.runtime.config
+namespace plasma.runtime.config
 
 // R1 ownership: parse and validate only. Never open providers or create data paths.
 @derive(std.Eq, std.Show, Copy)

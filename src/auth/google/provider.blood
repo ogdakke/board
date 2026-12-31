@@ -1,4 +1,4 @@
-namespace board.auth.google
+namespace plasma.auth.google
 
 // Server-only typed IPC. These types contain secrets or trusted proof and MUST
 // never be accepted directly as an HTTP request or serialized into its response.

@@ -1,4 +1,4 @@
-namespace board.db.searchnorm
+namespace plasma.db.searchnorm
 
 // Lexical prose scanner shared by notifications and literal search. No
 // identity resolution or database authority is performed here.

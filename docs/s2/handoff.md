@@ -4,7 +4,7 @@ C5/C7 S3 driver for Plasma (Board protocol). Owns src/storage/s3, tests/s2 and t
 
 ## Native integration API
 
-Namespace board.storage.s3; no new native FFI/packages. std.sys.Process and std.sys.Clock effects for I/O. Root must run blocking operations off the HTTP reactor. Separately typed S1 equivalent:
+Namespace plasma.storage.s3; no new native FFI/packages. std.sys.Process and std.sys.Clock effects for I/O. Root must run blocking operations off the HTTP reactor. Separately typed S1 equivalent:
 
 - open_store(move Config, move Installation, Limits) -> Store; borrow_store(store) -> StoreAccess from {store}; close_store(move store). Config fields endpoint, r#region, bucket, addressing (path or virtual), optional prefix, explicit access_key_id, secret_access_key, optional session_token, local_development, max_bytes, chunk_bytes. Limits fields staging_quota_bytes, max_concurrent, operation_timeout_seconds. Installation {python,helper} operator-owned absolute canonical paths. Construct once from R1 validated config (not request). local_development only for literal loopback test HTTP, not production. R1 std.Redacted values become private native config strings solely for provider IPC. Do not log/derive these records into public responses.
 - check_ready(access, deadline_ns, cancelled) is a real private gateway test. Run once before allowing traffic, not repeatedly on each health request. Failing configured S3 readiness must not fall back to local. admission_ok(access) validates internal quota accounting; normal capacity pressure is typed per-operation RESOURCE_EXHAUSTED, not permanent outage.

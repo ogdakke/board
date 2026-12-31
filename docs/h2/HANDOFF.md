@@ -1,10 +1,10 @@
 # H2 browser account HTTP adapter
 
 ## Integration (candidate until actual listener tests pass)
-Native namespace `board.api.admin`, `src/api/admin/admin.blood`. Only these
+Native namespace `plasma.api.admin`, `src/api/admin/admin.blood`. Only these
 seven routes are registered, no attachment or general admin capability is
 claimed. Integrate with A1, A2, D1 and coordinator's exact
-`board.auth.accounts.list_user_workspaces(principal, after_id, limit)` (global
+`plasma.auth.accounts.list_user_workspaces(principal, after_id, limit)` (global
 session revalidation in the same snapshot as active membership listing).
 Construct `Config { installation, google, operations }` from trusted runtime
 configuration; never construct from request, and only pass operations actually
@@ -14,8 +14,8 @@ against the current membership and resources. No S3 upload/download routes
 are exposed absent a real selected S3 producer and an end-to-end authorization
 boundary. No browser route seeds bootstrap proof.
 
-Register `board.api.admin.routes(mut b)` in global R2 router. Dispatch
-`board.api.admin.handle(c, req) -> http.Response needs {std.sys.Process,sql.Db}`
+Register `plasma.api.admin.routes(mut b)` in global R2 router. Dispatch
+`plasma.api.admin.handle(c, req) -> http.Response needs {std.sys.Process,sql.Db}`
 only on the bounded Worker pool under WorkerGate; wrap outcome in Reply.
 Register no reactor fallback. Block pre-ready calls, validate exact origin
 and host in coordinator, use listener request budget at least sufficient for
@@ -33,7 +33,7 @@ allow-origin or public-cache headers. R2/MCP own global registration.
 | 21006 | POST /api/invitations/issue | JSON, up to 8192 B |
 | 21007 | POST /api/invitations/revoke | JSON, up to 8192 B |
 
-H1 use `authenticate(c, req, unsafe_verb) -> board.auth.accounts.Principal`
+H1 use `authenticate(c, req, unsafe_verb) -> plasma.auth.accounts.Principal`
 for trusted cookie session resolution; unsafe verbs require exact Origin
 and X-Board-CSRF. Domain writers must revalidate inside the same domain
 transaction using A2's `revalidate_workspace`; browser sessions never MCP

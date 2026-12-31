@@ -13,7 +13,7 @@ register it in the application or advertise any fixture feature.
 
 ## Wiring contract
 
-- board.mcp.http.Config.new(Settings{public_origin, trusted_origins, ...})
+- plasma.mcp.http.Config.new(Settings{public_origin, trusted_origins, ...})
   validates canonical ASCII origin(s), exact HTTPS except explicit loopback development.
   config.resource() is the canonical <origin>/mcp, and
   config.protected_metadata() is <origin>/.well-known/oauth-protected-resource/mcp.
@@ -25,8 +25,8 @@ register it in the application or advertise any fixture feature.
   Native on_close cancels/releases exactly the originating stream; shutdown closes
   any remaining provider refs. Test verifies producer and transport active
   counts return to zero.
-- Provide board.mcp.http.ExchangeLayer(config,state) with the actual Backend,
-  std.sys.Clock, and wrap it with board.runtime.http.Gate (R2).
+- Provide plasma.mcp.http.ExchangeLayer(config,state) with the actual Backend,
+  std.sys.Clock, and wrap it with plasma.runtime.http.Gate (R2).
   Register route IDs **420101 POST, 420102 OPTIONS, 420103 GET, 420104 DELETE**
   for /mcp; GET/DELETE are explicit 405 routes (check Origin there too).
   Standard router handles other methods as 405. A coordinator can dispatch to

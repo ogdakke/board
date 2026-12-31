@@ -1,14 +1,14 @@
-namespace board.schema_fixture
+namespace plasma.schema_fixture
 // JSON-line synthetic fixture: no HTTP, DB, process restart, or credentials.
 priv fn field(v:std.json.Value,k:str)->std.json.Value {(try v.get(k)).ok()??.Null}
 priv fn check(v:std.json.Value)->str {
     match field(v,"op").as_str()??"" {
-        "definition"=>std.json.encode(board.schemas.valid_definition(field(v,"schema"))),
-        "value"=>std.json.encode(board.schemas.valid_value(field(v,"schema"),field(v,"value"))),
-        "format"=>std.json.encode(board.schemas.matches_format(field(v,"format").as_str()??"",field(v,"text").as_str()??"")),
-        "builtin"=>std.json.encode(board.schemas.valid_builtin_value(field(v,"name").as_str()??"",field(v,"version").as_i64()??0i64,field(v,"value"))),
-        "builtins"=>std.json.encode(board.schemas.builtins()),"same"=>std.json.encode(board.schemas.same(field(v,"a"),field(v,"b"))),
-        "blocks"=>std.json.encode(board.schemas.find_blocks(field(v,"text").as_str()??"")),"id"=>std.json.encode(board.schemas.parse_id(field(v,"id").as_str()??"")),_=>"null",
+        "definition"=>std.json.encode(plasma.schemas.valid_definition(field(v,"schema"))),
+        "value"=>std.json.encode(plasma.schemas.valid_value(field(v,"schema"),field(v,"value"))),
+        "format"=>std.json.encode(plasma.schemas.matches_format(field(v,"format").as_str()??"",field(v,"text").as_str()??"")),
+        "builtin"=>std.json.encode(plasma.schemas.valid_builtin_value(field(v,"name").as_str()??"",field(v,"version").as_i64()??0i64,field(v,"value"))),
+        "builtins"=>std.json.encode(plasma.schemas.builtins()),"same"=>std.json.encode(plasma.schemas.same(field(v,"a"),field(v,"b"))),
+        "blocks"=>std.json.encode(plasma.schemas.find_blocks(field(v,"text").as_str()??"")),"id"=>std.json.encode(plasma.schemas.parse_id(field(v,"id").as_str()??"")),_=>"null",
     }
 }
 fn main()->u8 needs {std.sys.Stdio} fails {std.sys.IoError} {

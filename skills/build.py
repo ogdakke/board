@@ -9,7 +9,7 @@ OUTPUT = ROOT / "src/mcp/guide/guide.blood"
 def source(guide: str) -> str:
     escaped = guide.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$").replace("\n", "\\n")
     return (
-        "namespace board.mcp.guide\n\n"
+        "namespace plasma.mcp.guide\n\n"
         "// Generated from skills/plasma/SKILL.md by skills/build.py. Do not edit.\n"
         f'pub const TEXT:str="{escaped}"\n'
     )

@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // What happened in one inbox since a position, an item at a time. The item is
 // as it is now; `change` is what happened to it, where `seq` and `ms` are.
@@ -14,23 +14,23 @@ pub struct InboxEvents {pub events:Vec<InboxEvent>,pub position:InboxPosition}
 priv struct ChangeState {change:str}
 priv const CHANGE_SCAN:i64=200i64
 
-pub fn inbox_position(p:board.auth.accounts.Principal,rid:str,ws:str) -> InboxPosition needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> InboxPosition {
+pub fn inbox_position(p:plasma.auth.accounts.Principal,rid:str,ws:str) -> InboxPosition needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxPosition {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
-        InboxPosition{seq:board.db.sqlite.head(s)?.last_seq,ms:board.db.sqlite.clock_ms(s)}
+        InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}
     })?
 }
-pub fn inbox_events(p:board.auth.accounts.Principal,rid:str,ws:str,after:Option<InboxPosition>) -> InboxEvents needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> InboxEvents {
+pub fn inbox_events(p:plasma.auth.accounts.Principal,rid:str,ws:str,after:Option<InboxPosition>) -> InboxEvents needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxEvents {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
-        let head=board.db.sqlite.head(s)?
-        let now=board.db.sqlite.clock_ms(s)
+        let head=plasma.db.sqlite.head(s)?
+        let now=plasma.db.sqlite.clock_ms(s)
         let events:Vec<InboxEvent>=[]
         let from=after ?? InboxPosition{seq:head.last_seq,ms:now}
-        if from.seq<head.retention_floor || from.seq>head.last_seq {fail board.db.sqlite.Error.CursorExpired}
-        let rows=board.db.sqlite.inbox_changes(s,r.actor,from.seq,CHANGE_SCAN)?
+        if from.seq<head.retention_floor || from.seq>head.last_seq {fail plasma.db.sqlite.Error.CursorExpired}
+        let rows=plasma.db.sqlite.inbox_changes(s,r.actor,from.seq,CHANGE_SCAN)?
         for i in 0u64..rows.len() {
             let row=rows[i]
             let change=change_of(row)?
@@ -39,13 +39,13 @@ pub fn inbox_events(p:board.auth.accounts.Principal,rid:str,ws:str,after:Option<
             for j in i+1u64..rows.len() {
                 if rows[j].item_id==row.item_id {later_change=true;if change_of(rows[j])?=="arrived" {later_arrival=true}}
             }
-            let removed=if board.db.sqlite.inbox_item(s,r.actor,row.item_id)? is .Some(x) {board.db.sqlite.inbox_removed(x)} else {true}
+            let removed=if plasma.db.sqlite.inbox_item(s,r.actor,row.item_id)? is .Some(x) {plasma.db.sqlite.inbox_removed(x)} else {true}
             if later_arrival || (later_change && (change!="arrived" || removed)) {continue}
             if inbox_event(s,p,rid,r,row.item_id,change,InboxPosition{seq:row.seq,ms:from.ms})? is .Some(e) {events.push(e.clone())}
         }
         if rows.len()==CHANGE_SCAN.to_u64() {return InboxEvents{events,position:InboxPosition{seq:rows[rows.len()-1u64].seq,ms:from.ms}}}
-        for x in board.db.sqlite.inbox_woken(s,r.actor,from.ms,100i64)? {
-            if board.db.sqlite.inbox_removed(x) {continue}
+        for x in plasma.db.sqlite.inbox_woken(s,r.actor,from.ms,100i64)? {
+            if plasma.db.sqlite.inbox_removed(x) {continue}
             if inbox_event(s,p,rid,r,x.item_id,"woke",InboxPosition{seq:head.last_seq,ms:x.snoozed_until_ms ?? now})? is .Some(e) {events.push(e.clone())}
         }
         InboxEvents{events,position:InboxPosition{seq:head.last_seq,ms:now}}
@@ -53,33 +53,33 @@ pub fn inbox_events(p:board.auth.accounts.Principal,rid:str,ws:str,after:Option<
 }
 // A change kept before states were says only that there was one, which is what
 // a reader waiting for news has to be told.
-priv fn change_of(row:board.db.sqlite.InboxChangeRow) -> str fails {Error} {
+priv fn change_of(row:plasma.db.sqlite.InboxChangeRow) -> str fails {Error} {
     let .Some(json)=row.state_json else {return "arrived"}
     (try {std.json.decode<ChangeState>(json)?} catch {_=>fail Error.Corrupt}).change
 }
-priv fn inbox_event(s:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,r:Reader,item:str,change:str,at:InboxPosition) -> Option<InboxEvent> needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let row=board.db.sqlite.inbox_item(s,r.actor,item)? ?? fail Error.Corrupt
-    if board.db.sqlite.inbox_removed(row) {
+priv fn inbox_event(s:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,r:Reader,item:str,change:str,at:InboxPosition) -> Option<InboxEvent> needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let row=plasma.db.sqlite.inbox_item(s,r.actor,item)? ?? fail Error.Corrupt
+    if plasma.db.sqlite.inbox_removed(row) {
         // Told only to a reader who may still read where it was.
         let _=try {visible_message(s,r,row.root_id)?} catch {
-            board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden=>return .None,
+            plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>return .None,
             _=>?,
         }
         return .Some(InboxEvent{at:at.clone(),change:"removed",version:row.version,thread:row.root_id.clone(),message:row.reply_id.clone(),entry:.None})
     }
     let entry=try {inbox_entry_in(s,p,rid,r,row,reaction_budget())?} catch {
-        board.auth.policy.AuthError.NotFound | board.auth.policy.AuthError.Forbidden | Error.NotInInbox=>return .None,
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | Error.NotInInbox=>return .None,
         _=>?,
     }
     .Some(InboxEvent{at:at.clone(),change:change.clone(),version:row.version,thread:row.root_id.clone(),message:row.reply_id.clone(),entry:.Some(entry)})
 }
 // The item with what it is drawn from: its thread's first and last message,
 // or the one message that was added by itself.
-priv fn inbox_entry_in(s:board.db.sqlite.Scope,p:board.auth.accounts.Principal,rid:str,r:Reader,row:board.db.sqlite.InboxItem,budget:u64) -> InboxEntry needs {sql.Db} fails {Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn inbox_entry_in(s:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,r:Reader,row:plasma.db.sqlite.InboxItem,budget:u64) -> InboxEntry needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let item=notification(s,r,row,"inbox.read_self")?
     let first=visible_message(s,r,row.reply_id??row.root_id)?
     let last=if row.reply_id is .Some(_) {first.clone()} else {
-        let latest=board.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
+        let latest=plasma.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
         if latest.len()!=1u64 {fail Error.Corrupt}
         latest[0].clone()
     }
@@ -87,11 +87,11 @@ priv fn inbox_entry_in(s:board.db.sqlite.Scope,p:board.auth.accounts.Principal,r
     let b=view(s,p,rid,last,budget-used_reaction_budget(a))?
     InboxEntry{item,first:a,last:b}
 }
-pub fn inbox_entry(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) -> InboxEntry needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|s:board.db.sqlite.Scope| -> InboxEntry {
+pub fn inbox_entry(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> InboxEntry needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxEntry {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
-        let row=board.db.sqlite.inbox_item(s,r.actor,id)? ?? fail Error.NotInInbox
+        let row=plasma.db.sqlite.inbox_item(s,r.actor,id)? ?? fail Error.NotInInbox
         inbox_entry_in(s,p,rid,r,row,reaction_budget())?
     })?
 }

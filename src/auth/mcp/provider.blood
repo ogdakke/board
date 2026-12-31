@@ -1,4 +1,4 @@
-namespace board.auth.mcp
+namespace plasma.auth.mcp
 
 // Private worker boundary only. The coordinator supplies a transaction-bound
 // store layer implementing authoritative C3/C4/A2/A4 checks, not HTTP inputs.

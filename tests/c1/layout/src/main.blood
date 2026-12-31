@@ -1,2 +1,2 @@
-namespace board
-pub fn main() -> u8 { board.messages.n().to_u8() - 7 }
+namespace plasma
+pub fn main() -> u8 { plasma.messages.n().to_u8() - 7 }

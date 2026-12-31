@@ -1,9 +1,9 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 // Browser session port. No caller-supplied principal, bearer substitute or
 // unverified agent authorization. Root passes the persistent secret cursor key.
 pub struct Config {
-    pub admin: board.api.admin.Config,
+    pub admin: plasma.api.admin.Config,
     pub cursor_key:str,
 }
 
@@ -168,18 +168,18 @@ priv fn idem(req:http.Request,v:std.json.Value) -> Option<str> fails {Error} {
 // Binding contains only server-authoritative authentication metadata and the
 // requested workspace/filter/operation. Hash to bound the cursor even at the
 // longest valid channel path. Domain rechecks revocation/visibility on reads.
-priv fn binding(p:board.auth.accounts.Principal,ws:str,op:str,filter:str) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn binding(p:plasma.auth.accounts.Principal,ws:str,op:str,filter:str) -> str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let values:Vec<str>=["board.h1.page.v1",p.user_id.clone(),p.actor_id.clone(),p.credential_id.clone(),ws.clone(),op.clone(),filter.clone()]
-    board.auth.trust.sha256(std.json.encode(values))?
+    plasma.auth.trust.sha256(std.json.encode(values))?
 }
-priv fn encode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn encode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let .Some(k)=key else {return .None}
     let data:Vec<str>=[b.clone(),k.clone()]
-    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(data))?)
+    .Some(plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(data))?)
 }
-priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {board.auth.trust.Native} fails {Error} {
+priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
-    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let raw=try {plasma.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
     let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
     if values.len()!=2u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
     .Some(values[1u64].clone())
@@ -188,60 +188,60 @@ priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {boar
 // validates the anchor's thread/channel in the same authorized snapshot.
 // A sealed page cursor is longer than a domain ID (64-hex binding plus
 // authenticated envelope); never treat a malformed sealed cursor as an ID.
-priv fn decode_thread_after(c:Config,b:str,key:Option<str>)->Option<str> needs {board.auth.trust.Native} fails {Error} {
+priv fn decode_thread_after(c:Config,b:str,key:Option<str>)->Option<str> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
     if valid_key(k,128u64) {return .Some(k.clone())}
     decode_cursor(c,b,key)?
 }
 @derive(std.Json)
 priv struct SignedThreadCursor {binding:str,ms:i64,id:str}
-priv fn before_cursor(c:Config,b:str,key:Option<str>) -> Option<board.messages.ThreadCursor> needs {board.auth.trust.Native} fails {Error} {
+priv fn before_cursor(c:Config,b:str,key:Option<str>) -> Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
-    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let raw=try {plasma.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
     let data=try {std.json.decode_bytes<SignedThreadCursor>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
     if data.binding!=b || !valid_key(data.id,128u64) || data.ms<0i64 {fail Error.InvalidCursor}
-    .Some(board.messages.ThreadCursor{ms:data.ms,id:data.id.clone()})
+    .Some(plasma.messages.ThreadCursor{ms:data.ms,id:data.id.clone()})
 }
-priv fn seal_before(c:Config,b:str,key:Option<board.messages.ThreadCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn seal_before(c:Config,b:str,key:Option<plasma.messages.ThreadCursor>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let .Some(k)=key else {return .None}
-    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)
+    .Some(plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)
 }
 // Activity cursors are bound independently of backward match-order
 // cursors. A raw anchor is an exact message ID; longer strings must be
 // authentic sealed cursors for this same caller, workspace and filter.
 @derive(std.Json)
 priv struct SignedActivityCursor {binding:str,seq:i64}
-priv fn activity_start(c:Config,b:str,raw:str)->board.messages.ActivityStart needs {board.auth.trust.Native} fails {Error} {
+priv fn activity_start(c:Config,b:str,raw:str)->plasma.messages.ActivityStart needs {plasma.auth.trust.Native} fails {Error} {
     if valid_key(raw,128u64) {return .Message(raw.clone())}
-    let bytes=try {board.auth.trust.open_cursor(c.cursor_key,raw)?} catch {_=>fail Error.InvalidCursor}
+    let bytes=try {plasma.auth.trust.open_cursor(c.cursor_key,raw)?} catch {_=>fail Error.InvalidCursor}
     let data=try {std.json.decode_bytes<SignedActivityCursor>(bytes.view_of())?} catch {_=>fail Error.InvalidCursor}
     if data.binding!=b || data.seq<0i64 {fail Error.InvalidCursor}
     .Cursor(data.seq)
 }
-priv fn seal_activity(c:Config,b:str,seq:i64)->str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
-    board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActivityCursor{binding:b.clone(),seq}))?
+priv fn seal_activity(c:Config,b:str,seq:i64)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActivityCursor{binding:b.clone(),seq}))?
 }
 // The actor cursor is not an event cursor. Bind the exact channel/prefix
 // query using canonical positional JSON, plus existing session/workspace/op
 // binding. Every page revalidates current channel access in B1/A3/D1.
 @derive(std.Json)
 priv struct SignedActorCursor {binding:str,handle_key:str,id:str}
-priv fn actor_cursor(c:Config,b:str,key:Option<str>) -> Option<board.interactions.ActorCursor> needs {board.auth.trust.Native} fails {Error} {
+priv fn actor_cursor(c:Config,b:str,key:Option<str>) -> Option<plasma.interactions.ActorCursor> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
-    let raw=try {board.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
+    let raw=try {plasma.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
     let data=try {std.json.decode_bytes<SignedActorCursor>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
     if data.binding!=b || !valid_key(data.id,256u64) || !valid_key(data.handle_key,1200u64) {fail Error.InvalidCursor}
-    .Some(board.interactions.ActorCursor{handle_key:data.handle_key.clone(),id:data.id.clone()})
+    .Some(plasma.interactions.ActorCursor{handle_key:data.handle_key.clone(),id:data.id.clone()})
 }
-priv fn seal_actor(c:Config,b:str,key:Option<board.interactions.ActorCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn seal_actor(c:Config,b:str,key:Option<plasma.interactions.ActorCursor>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let .Some(k)=key else {return .None}
-    .Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActorCursor{binding:b.clone(),handle_key:k.handle_key.clone(),id:k.id.clone()}))?)
+    .Some(plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedActorCursor{binding:b.clone(),handle_key:k.handle_key.clone(),id:k.id.clone()}))?)
 }
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
     std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
 }
-priv fn channel(mut w:std.json.Writer,ch:board.db.sqlite.Channel) fails {Error} {
+priv fn channel(mut w:std.json.Writer,ch:plasma.db.sqlite.Channel) fails {Error} {
     w.begin_object()
     w.field_str("id",ch.channel_id)
     w.field_str("path",ch.path)
@@ -249,7 +249,7 @@ priv fn channel(mut w:std.json.Writer,ch:board.db.sqlite.Channel) fails {Error} 
     w.field_str("createdAt",timestamp(ch.created_ms)?)
     w.end_object()
 }
-priv fn task_fields(mut w:std.json.Writer,t:board.tasks.TaskView) fails {Error} {
+priv fn task_fields(mut w:std.json.Writer,t:plasma.tasks.TaskView) fails {Error} {
     if t.epoch<0i64 || t.epoch>9007199254740991i64 {fail Error.Internal}
     w.begin_object();w.field_str("state",t.state);w.field_i64("epoch",t.epoch)
     w.field_str("owner",t.owner);w.field_str("by",t.by);w.field("for",t.assigned)
@@ -260,12 +260,12 @@ priv fn task_fields(mut w:std.json.Writer,t:board.tasks.TaskView) fails {Error} 
     if t.claim is .Some(c) {w.begin_object();w.field_str("actor",c.actor);w.field_str("until",timestamp(c.until_ms)?);w.end_object()} else {w.null()}
     w.end_object()
 }
-priv fn claim_fields(mut w:std.json.Writer,r:board.tasks.ClaimResult) fails {Error} {
+priv fn claim_fields(mut w:std.json.Writer,r:plasma.tasks.ClaimResult) fails {Error} {
     let .Some(c)=r.task.claim else {fail Error.Internal}
     if r.epoch<1 || r.epoch>9007199254740991i64 {fail Error.Internal}
     w.begin_object();w.field_i64("epoch",r.epoch);w.field_str("token",r.token);w.field_str("until",timestamp(c.until_ms)?);w.end_object()
 }
-priv fn task_response(m:board.messages.MessageView,proof:Option<board.tasks.ClaimResult>,renewed:bool) -> http.Response fails {Error} {
+priv fn task_response(m:plasma.messages.MessageView,proof:Option<plasma.tasks.ClaimResult>,renewed:bool) -> http.Response fails {Error} {
     let w=std.json.Writer.new()
     w.begin_object();w.key("task");message(mut w,m)?
     // Current UI reads message on task writes; upstream names this root task.
@@ -279,12 +279,12 @@ priv fn task_response(m:board.messages.MessageView,proof:Option<board.tasks.Clai
     }
     w.end_object();reply(200u16,w.finish())
 }
-priv fn task_cursor(c:Config,b:str,key:Option<str>) -> Option<board.tasks.TaskCursor> needs {board.auth.trust.Native} fails {Error} {
+priv fn task_cursor(c:Config,b:str,key:Option<str>) -> Option<plasma.tasks.TaskCursor> needs {plasma.auth.trust.Native} fails {Error} {
     let tc=before_cursor(c,b,key)?
-    if tc is .Some(k) {.Some(board.tasks.TaskCursor{ms:k.ms,id:k.id.clone()})} else {.None}
+    if tc is .Some(k) {.Some(plasma.tasks.TaskCursor{ms:k.ms,id:k.id.clone()})} else {.None}
 }
-priv fn seal_task(c:Config,b:str,key:Option<board.tasks.TaskCursor>) -> Option<str> needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
-    if key is .Some(k) {.Some(board.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)} else {.None}
+priv fn seal_task(c:Config,b:str,key:Option<plasma.tasks.TaskCursor>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    if key is .Some(k) {.Some(plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(SignedThreadCursor{binding:b.clone(),ms:k.ms,id:k.id.clone()}))?)} else {.None}
 }
 priv fn lease_ms(v:std.json.Value) -> i64 fails {Error} {
     let x=(try v.get("lease")).ok() ?? return 900000i64
@@ -308,13 +308,13 @@ priv fn claim_from(v:std.json.Value)->Vec<str> fails {Error} {
     let .Some(x)=(try v.get("from")).ok() else {return []}
     try {std.json.decode<Vec<str>>(std.json.encode(x))?} catch {_=>fail Error.InvalidRequest}
 }
-priv fn claim_labels(v:std.json.Value)->Vec<board.db.sqlite.LabelMatch> fails {Error} {
-    let labels:Vec<board.db.sqlite.LabelMatch>=[]
+priv fn claim_labels(v:std.json.Value)->Vec<plasma.db.sqlite.LabelMatch> fails {Error} {
+    let labels:Vec<plasma.db.sqlite.LabelMatch>=[]
     let seen:Vec<str>=[]
     for l in label_map(v,"label")? {
-        if labels.len()>=32u64||contains(seen,l.key)||!board.messages.valid_label_key(l.key)||!board.messages.valid_label_value(l.value) {fail Error.InvalidRequest}
+        if labels.len()>=32u64||contains(seen,l.key)||!plasma.messages.valid_label_key(l.key)||!plasma.messages.valid_label_value(l.value) {fail Error.InvalidRequest}
         seen.push(l.key.clone())
-        labels.push(board.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]})
+        labels.push(plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]})
     }
     labels
 }
@@ -324,7 +324,7 @@ priv fn task_assignment(v:std.json.Value,required:bool) -> Option<str> fails {Er
     let s=x.as_str() ?? fail Error.InvalidRequest
     .Some(s.clone())
 }
-priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error} {
+priv fn message(mut w:std.json.Writer,m:plasma.messages.MessageView) fails {Error} {
     if m.revision<1i64 || m.revision>9007199254740991i64 || m.version<1i64 || m.version>9007199254740991i64 {fail Error.Internal}
     w.begin_object()
     w.field_str("id",m.id)
@@ -372,22 +372,22 @@ priv fn message(mut w:std.json.Writer,m:board.messages.MessageView) fails {Error
     w.field_null("from")
     w.end_object()
 }
-priv fn single_message(m:board.messages.MessageView) -> http.Response fails {Error} {
+priv fn single_message(m:plasma.messages.MessageView) -> http.Response fails {Error} {
     let w=std.json.Writer.new()
     w.begin_object();w.key("message");message(mut w,m)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn single_channel(ch:board.db.sqlite.Channel) -> http.Response fails {Error} {
+priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Error} {
     let w=std.json.Writer.new()
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.schemas.Error,board.tasks.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.messages.Error,board.auth.agents.Error,board.interactions.Error,board.interactions.ActorError,board.interactions.MentionError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
-    let p=board.api.admin.authenticate(c.admin,req,unsafe_verb)?
+    let p=plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?
     let ws=path_arg(req,0u64,128u64)?
-    let rid=board.auth.trust.new_token()?
+    let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
@@ -400,7 +400,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let filter=q(qs,"prefix") ?? ""
             let b=binding(p,ws,"channels",filter)?
             let after=decode_cursor(c,b,q(qs,"after"))? ?? ""
-            let page=board.workspaces.list_channels(p,rid,ws,filter,after,page_limit(qs,100i64)?)?
+            let page=plasma.workspaces.list_channels(p,rid,ws,filter,after,page_limit(qs,100i64)?)?
             w.begin_object();w.key("channels");w.begin_array()
             for ch in page.channels {channel(mut w,ch)?}
             w.end_array();w.field("next",encode_cursor(c,b,page.next_path)?);w.end_object()
@@ -409,12 +409,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         CREATE_CHANNEL=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["path"],[],8192u64)?
-            single_channel(board.workspaces.create_channel(p,rid,ws,board.auth.trust.new_token()?,required(v,"path")?)?)?
+            single_channel(plasma.workspaces.create_channel(p,rid,ws,plasma.auth.trust.new_token()?,required(v,"path")?)?)?
         },
         RENAME_CHANNEL=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["from","to"],[],16384u64)?
-            single_channel(board.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
+            single_channel(plasma.workspaces.rename_channel(p,rid,ws,required(v,"from")?,required(v,"to")?)?)?
         },
         LIST_MESSAGES=>{
             let qs=query(req,["channel","label","limit","after","before"],["text","by","mentions","from","re"])?
@@ -423,7 +423,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
             let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
             let bb=binding(p,ws,"channelMessagesBefore",std.json.encode(filters))?
-            let page=board.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,decode_cursor(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
+            let page=plasma.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,decode_cursor(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()
@@ -431,13 +431,13 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         CREATE_MESSAGE=>{
             let v=body(req,["channel","text","re","after","id","attachments","labels"],["noSync","blocks","schema"],131072u64)?
-            let target:board.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
+            let target:plasma.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
                 (.Some(path),.None,.None)=>.Channel(path.clone()),
                 (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
                 _=>fail Error.InvalidRequest,
             }
-            let r=board.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,board.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?})?
-            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?})?
+            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
@@ -445,7 +445,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let b=binding(p,ws,"message",id)?
             let bb=binding(p,ws,"messageBefore",id)?
-            let data=board.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
+            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?);w.end_object()
@@ -454,20 +454,20 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         EDIT_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["text","revision"],["labels","attachments","blocks"],131072u64)?
-            let r=board.messages.edit(p,rid,ws,path_arg(req,1u64,128u64)?,required(v,"text")?,revision(v)?)?
-            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let r=plasma.messages.edit(p,rid,ws,path_arg(req,1u64,128u64)?,required(v,"text")?,revision(v)?)?
+            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["revision"],[],8192u64)?
-            let r=board.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
-            single_message(board.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
+            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         GET_POST=>{
-            let m=try {board.messages.read_post(p,rid,ws,path_arg(req,1u64,800u64)?)?} catch {
-                board.messages.Error.MessageNotFound=>fail Error.InvalidPost,
-                board.auth.policy.AuthError.NotFound=>fail Error.InvalidPost,
-                board.auth.accounts.Error.NotFound=>fail Error.InvalidPost,
+            let m=try {plasma.messages.read_post(p,rid,ws,path_arg(req,1u64,800u64)?)?} catch {
+                plasma.messages.Error.MessageNotFound=>fail Error.InvalidPost,
+                plasma.auth.policy.AuthError.NotFound=>fail Error.InvalidPost,
+                plasma.auth.accounts.Error.NotFound=>fail Error.InvalidPost,
                 _=>?,
             }
             single_message(m)?
@@ -477,18 +477,18 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let path=q(qs,"channel")
             let text=q(qs,"text")
             let labels=q_values(qs,"label")
-            let filter=board.messages.SearchFilter{text:text.clone(),path:path.clone(),by:q(qs,"by"),mentions:q(qs,"mentions"),origin:q(qs,"from"),re:q(qs,"re"),labels:labels.clone()}
+            let filter=plasma.messages.SearchFilter{text:text.clone(),path:path.clone(),by:q(qs,"by"),mentions:q(qs,"mentions"),origin:q(qs,"from"),re:q(qs,"re"),labels:labels.clone()}
             let search=text.is_some() || filter.by.is_some() || filter.mentions.is_some() || filter.origin.is_some() || filter.re.is_some() || path.is_none() || (path is .Some(ch) && (std.text.strip_suffix(ch,"/") ?? ch)!=ch)
             let active_binding=binding(p,ws,"activeThreads",std.json.encode(filter))?
             let limit=page_limit(qs,50i64)?
             let after=q(qs,"after")
             let before=q(qs,"before")
-            let summaries:Vec<board.messages.ThreadSummary>=[]
+            let summaries:Vec<plasma.messages.ThreadSummary>=[]
             let older:Option<str>=.None
             let activity_seq=0i64
             if after is .Some(raw) {
                 if before.is_some() {fail Error.InvalidRequest}
-                let data=board.messages.active_search_threads(p,rid,ws,filter,activity_start(c,active_binding,raw)?,limit)?
+                let data=plasma.messages.active_search_threads(p,rid,ws,filter,activity_start(c,active_binding,raw)?,limit)?
                 summaries=data.threads
                 activity_seq=data.cursor_seq
             } else {
@@ -498,7 +498,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
                     binding(p,ws,"threads",std.json.encode(filters))?
                 }
                 let cursor=before_cursor(c,b,before)?
-                let data=if search {board.messages.search_threads(p,rid,ws,filter,cursor,limit)?} else {board.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.InvalidRequest,wanted_labels(qs)?,cursor,limit)?}
+                let data=if search {plasma.messages.search_threads(p,rid,ws,filter,cursor,limit)?} else {plasma.messages.list_labeled_threads(p,rid,ws,path ?? fail Error.InvalidRequest,wanted_labels(qs)?,cursor,limit)?}
                 summaries=data.threads
                 older=seal_before(c,b,data.next_before)?
                 activity_seq=data.event_head
@@ -517,8 +517,8 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
             if q(qs,"id") is .Some(id) {
                 if q(qs,"prefix").is_some() || q(qs,"limit").is_some() || q(qs,"after").is_some() {fail Error.InvalidRequest}
-                let a=board.interactions.read_actor(p,rid,ws,path,id)?
-                let rows:Vec<board.interactions.ActorView>=[]
+                let a=plasma.interactions.read_actor(p,rid,ws,path,id)?
+                let rows:Vec<plasma.interactions.ActorView>=[]
                 if a is .Some(row) {rows.push(row.clone())}
                 w.begin_object();w.field("actors",rows);w.field_null("next");w.end_object()
                 return reply(200u16,w.finish())
@@ -526,7 +526,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let prefix=q(qs,"prefix") ?? ""
             let filters:Vec<str>=[path.clone(),prefix.clone()]
             let b=binding(p,ws,"actors",std.json.encode(filters))?
-            let data=board.interactions.list_actors(p,rid,ws,path,prefix,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+            let data=plasma.interactions.list_actors(p,rid,ws,path,prefix,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
             w.begin_object();w.field("actors",data.actors);w.field("next",seal_actor(c,b,data.next)?);w.end_object()
             reply(200u16,w.finish())
         },
@@ -535,18 +535,18 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let v=body(req,["emoji","remove"],[],8192u64)?
             let id=path_arg(req,1u64,128u64)?
             let emoji=required(v,"emoji")?
-            let _=if remove_flag(v)? {board.interactions.remove_reaction(p,rid,ws,id,emoji)?} else {board.interactions.add_reaction(p,rid,ws,id,emoji)?}
+            let _=if remove_flag(v)? {plasma.interactions.remove_reaction(p,rid,ws,id,emoji)?} else {plasma.interactions.add_reaction(p,rid,ws,id,emoji)?}
             reply(200u16,"{\"ok\":true}")
         },
         LIST_TASKS=>{
             let qs=query(req,["channel","state","owner","by","for","after","limit","label","needs","latest"],[],["label"])?
-            let labels:Vec<board.db.sqlite.LabelMatch>=[]
+            let labels:Vec<plasma.db.sqlite.LabelMatch>=[]
             let raw_labels:Vec<str>=[]
-            for (k,v) in qs {if k=="label" {if labels.len()>=32u64 {fail Error.InvalidRequest};raw_labels.push(v.clone());labels.push(board.messages.label_filter(v)?)}}
-            let filter=board.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for"),needs:q(qs,"needs"),labels,latest:flag(qs,"latest")?}
+            for (k,v) in qs {if k=="label" {if labels.len()>=32u64 {fail Error.InvalidRequest};raw_labels.push(v.clone());labels.push(plasma.messages.label_filter(v)?)}}
+            let filter=plasma.tasks.Filter {channel:q(qs,"channel"),state:q(qs,"state")??"open",owner:q(qs,"owner"),by:q(qs,"by"),assigned:q(qs,"for"),needs:q(qs,"needs"),labels,latest:flag(qs,"latest")?}
             let keys:Vec<str>=[filter.channel.clone()??"",filter.state.clone(),filter.owner.clone()??"",filter.by.clone()??"",filter.assigned.clone()??"",filter.needs.clone()??"",std.json.encode(raw_labels),std.json.encode(filter.latest)]
             let b=binding(p,ws,"tasks",std.json.encode(keys))?
-            let data=board.messages.task_summaries(p,rid,ws,filter,task_cursor(c,b,q(qs,"after"))?,page_limit(qs,50i64)?)?
+            let data=plasma.messages.task_summaries(p,rid,ws,filter,task_cursor(c,b,q(qs,"after"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("tasks");w.begin_array()
             for row in data.tasks {
                 w.begin_object();w.key("message");message(mut w,row.message)?;w.field_i64("replies",row.replies);w.key("last");message(mut w,row.last)?;w.end_object()
@@ -557,27 +557,27 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         CREATE_TASK=>{
             let v=body(req,["channel","text","re","id","needs","for","claim","lease","token","attachments"],["labels","noSync","blocks","schema"],131072u64)?
             let idem_key=idem(req,v)?
-            let target:board.tasks.CreateTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"text")?) {
+            let target:plasma.tasks.CreateTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"text")?) {
                 (.Some(channel),.None,.Some(text))=>.New{channel:channel.clone(),text:text.clone()},
                 (.None,.Some(id),.None)=>{if idem_key.is_some() {fail Error.InvalidRequest};.Existing(id.clone())},
                 _=>fail Error.InvalidRequest,
             }
             let wants_claim=if (try v.get("claim")).ok() is .Some(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
-            let initial:Option<board.tasks.InitialClaim>=if wants_claim {.Some(board.tasks.InitialClaim{lease_ms:lease_ms(v)?,caller_token:optional(v,"token")?})} else {
+            let initial:Option<plasma.tasks.InitialClaim>=if wants_claim {.Some(plasma.tasks.InitialClaim{lease_ms:lease_ms(v)?,caller_token:optional(v,"token")?})} else {
                 if v.get_view("lease").is_some() || v.get_view("token").is_some() {fail Error.InvalidRequest}
                 .None
             }
-            let r=board.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial,attachment_ids(v)?)?
-            task_response(board.messages.read_message(p,rid,ws,r.task.id)?,r.claim,false)?
+            let r=plasma.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial,attachment_ids(v)?)?
+            task_response(plasma.messages.read_message(p,rid,ws,r.task.id)?,r.claim,false)?
         },
         CLAIM_READY_TASK | CLAIM_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token","label","from"]} else {["lease","token"]},["wait"],8192u64)?
-            let result:Option<board.tasks.ClaimResult>=if req.route_id==CLAIM_READY_TASK {
-                board.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?,claim_from(v)?,claim_labels(v)?)?
-            } else {.Some(board.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
+            let result:Option<plasma.tasks.ClaimResult>=if req.route_id==CLAIM_READY_TASK {
+                plasma.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?,claim_from(v)?,claim_labels(v)?)?
+            } else {.Some(plasma.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
             let .Some(r)=result else {return reply(200u16,"{\"task\":null}")}
-            task_response(board.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
+            task_response(plasma.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
         },
         RENEW_TASK | RELEASE_TASK | COMPLETE_TASK | FAIL_TASK | BLOCK_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
@@ -591,18 +591,18 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             }
             let v=body(req,allowed,[],8192u64)?
             if req.route_id==BLOCK_TASK && v.get_view("epoch").is_none() && v.get_view("token").is_none() {
-                let t=board.tasks.manage(p,rid,ws,id,.Block{reason:required(v,"reason")?,kind:optional(v,"kind")?})?
-                return task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,false)?
+                let t=plasma.tasks.manage(p,rid,ws,id,.Block{reason:required(v,"reason")?,kind:optional(v,"kind")?})?
+                return task_response(plasma.messages.read_message(p,rid,ws,t.id)?,.None,false)?
             }
-            let action:board.tasks.Work=match req.route_id {
+            let action:plasma.tasks.Work=match req.route_id {
                 RENEW_TASK=>.Renew(lease_ms(v)?),
                 RELEASE_TASK=>.Release,
                 COMPLETE_TASK=>.Complete(optional(v,"result")?),
                 FAIL_TASK=>.Fail(required(v,"reason")?),
                 _=>.Block{reason:required(v,"reason")?,kind:optional(v,"kind")?},
             }
-            let t=board.tasks.work(p,rid,ws,id,need_epoch(v)?,required(v,"token")?,action)?
-            task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,req.route_id==RENEW_TASK)?
+            let t=plasma.tasks.work(p,rid,ws,id,need_epoch(v)?,required(v,"token")?,action)?
+            task_response(plasma.messages.read_message(p,rid,ws,t.id)?,.None,req.route_id==RENEW_TASK)?
         },
         UNBLOCK_TASK | REOPEN_TASK | ASSIGN_TASK | SET_TASK_NEEDS | CANCEL_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
@@ -611,15 +611,15 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
                 ASSIGN_TASK=>["for"],SET_TASK_NEEDS=>["needs"],CANCEL_TASK=>["reason"],_=>[],
             }
             let v=body(req,allowed,[],8192u64)?
-            let action:board.tasks.Manage=match req.route_id {
+            let action:plasma.tasks.Manage=match req.route_id {
                 UNBLOCK_TASK=>.Unblock,
                 REOPEN_TASK=>.Reopen,
                 ASSIGN_TASK=>.Assign(task_assignment(v,true)?),
                 SET_TASK_NEEDS=>.Needs(task_needs(v,true)?),
                 _=>.Cancel(required(v,"reason")?),
             }
-            let t=board.tasks.manage(p,rid,ws,id,action)?
-            task_response(board.messages.read_message(p,rid,ws,t.id)?,.None,false)?
+            let t=plasma.tasks.manage(p,rid,ws,id,action)?
+            task_response(plasma.messages.read_message(p,rid,ws,t.id)?,.None,false)?
         },
         _=>handle_inbox(c,req,p,ws,rid)?,
     }
@@ -638,30 +638,30 @@ priv fn missing(req:http.Request) -> http.Response {
     }
 }
 
-pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
     try {handle_inner(c,req)?} catch {
-        board.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
-        board.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
-        board.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
-        board.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
+        plasma.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
+        plasma.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
+        plasma.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
+        plasma.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
         Error.NotTask=>err(404u16,"not_a_task"),
         Error.InvalidProfile=>err(400u16,"invalid_profile"),
         Error.InvalidScope=>err(400u16,"invalid_scope"),
-        board.tasks.Error.NotFound=>err(404u16,"not_found"),
-        board.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
-        board.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
-        board.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
-        board.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
-        board.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
-        board.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
-        board.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
-        board.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
-        board.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
-        board.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
-        board.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
-        board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
-        board.tasks.Error.Corrupt=>err(500u16,"internal"),
-        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        plasma.tasks.Error.NotFound=>err(404u16,"not_found"),
+        plasma.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
+        plasma.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
+        plasma.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
+        plasma.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
+        plasma.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
+        plasma.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
+        plasma.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
+        plasma.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
+        plasma.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
+        plasma.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
+        plasma.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
+        plasma.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
+        plasma.tasks.Error.Corrupt=>err(500u16,"internal"),
+        Error.InvalidRequest | plasma.interactions.Error.InvalidRequest | plasma.auth.agents.Error.InvalidInput | plasma.interactions.Error.InvalidEmoji | plasma.interactions.ActorError.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.workspaces.Error.InvalidPath | plasma.workspaces.Error.InvalidPage | plasma.auth.accounts.Error.InvalidInput | plasma.auth.policy.AuthError.InvalidInput | plasma.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
         Error.GrantInvalid=>err(400u16,"invalid_grant"),
         Error.GrantEmpty=>err(400u16,"grant_empty"),
         Error.GrantMissingPrincipal=>err(400u16,"not_in_grant"),
@@ -669,65 +669,65 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         Error.GrantLockout=>err(409u16,"grant_lockout"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
-        Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
-        board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
-        board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
-        board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
-        board.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
-        board.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
-        board.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
-        board.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
-        board.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
-        board.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
-        board.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
-        board.schemas.Error.Corrupt=>err(500u16,"internal"),
-        board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
-        board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
-        board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
-        board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
-        board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
-        board.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
-        board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
-        board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
-        board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
-        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
-        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
-        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
-        board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
-        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.auth.agents.Error.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
-        Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
-        board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
-        board.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
-        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
+        Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
+        plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
+        plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
+        plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
+        plasma.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        plasma.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
+        plasma.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
+        plasma.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
+        plasma.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
+        plasma.schemas.Error.Corrupt=>err(500u16,"internal"),
+        plasma.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
+        plasma.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
+        plasma.messages.Error.NewerMessage=>err(409u16,"newer_message"),
+        plasma.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
+        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        plasma.messages.Error.MessageNotFound | plasma.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        plasma.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
+        plasma.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        plasma.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
+        plasma.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
+        plasma.auth.accounts.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
+        Error.WrongOrigin | plasma.workspaces.Error.Forbidden | plasma.auth.agents.Error.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
+        plasma.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
+        plasma.auth.accounts.Error.Conflict | plasma.auth.policy.AuthError.Conflict | plasma.auth.agents.Error.Conflict | plasma.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
+        Error.Internal | plasma.messages.Error.Corrupt | plasma.interactions.Error.Corrupt | plasma.interactions.ActorError.Corrupt | plasma.interactions.MentionError.Corrupt | plasma.events.log.Error.Integrity | plasma.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        plasma.auth.accounts.Error.LoginReplay | plasma.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
+        plasma.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
+        plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.policy.AuthError.AuthUnavailable | plasma.auth.agents.Error.AuthUnavailable | plasma.workspaces.Error.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }
 
 // Ported from the pending board module (merge): helpers the pending event and claim paths use.
-priv fn principal(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn principal(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     as_claimed(req,ws,unsafe_verb,signed_in(c,req,ws,unsafe_verb)?)?
 }
 
-priv fn signed_in(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> board.auth.accounts.Principal needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,sql.Error,board.db.sqlite.Error} {
+priv fn signed_in(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     match header(req,"authorization") {
-        .Missing=>board.api.admin.authenticate(c.admin,req,unsafe_verb)?,
-        .Invalid=>fail board.auth.accounts.Error.InvalidCredential,
+        .Missing=>plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?,
+        .Invalid=>fail plasma.auth.accounts.Error.InvalidCredential,
         .Value{value}=>{
             if !(header(req,"cookie") is .Missing) {fail Error.WrongOrigin}
             let bytes:[u8]=value
-            if bytes.len()<8u64 || bytes.len()>512u64 {fail board.auth.accounts.Error.InvalidCredential}
-            let scheme=std.text.from_utf8_slice(bytes[0u64..7u64]) ?? fail board.auth.accounts.Error.InvalidCredential
-            if !scheme.eq_ignore_ascii_case("Bearer ") {fail board.auth.accounts.Error.InvalidCredential}
-            let presented=std.text.from_utf8_slice(bytes[7u64..bytes.len()]) ?? fail board.auth.accounts.Error.InvalidCredential
-            let secret=board.auth.tokens.secret(presented) ?? fail board.auth.accounts.Error.InvalidCredential
-            board.auth.accounts.authenticate_token(c.admin.google,ws,secret)?
+            if bytes.len()<8u64 || bytes.len()>512u64 {fail plasma.auth.accounts.Error.InvalidCredential}
+            let scheme=std.text.from_utf8_slice(bytes[0u64..7u64]) ?? fail plasma.auth.accounts.Error.InvalidCredential
+            if !scheme.eq_ignore_ascii_case("Bearer ") {fail plasma.auth.accounts.Error.InvalidCredential}
+            let presented=std.text.from_utf8_slice(bytes[7u64..bytes.len()]) ?? fail plasma.auth.accounts.Error.InvalidCredential
+            let secret=plasma.auth.tokens.secret(presented) ?? fail plasma.auth.accounts.Error.InvalidCredential
+            plasma.auth.accounts.authenticate_token(c.admin.google,ws,secret)?
         },
     }
 }
 
 priv fn named_by(mut w:std.json.Writer,actor:Option<str>) {
     let .Some(id)=actor else {w.null();return}
-    w.begin_object();w.field_str("actor",id);w.field_str("principal",board.auth.accounts.principal_id(id));w.field("profile",board.auth.accounts.profile_path(id));w.end_object()
+    w.begin_object();w.field_str("actor",id);w.field_str("principal",plasma.auth.accounts.principal_id(id));w.field("profile",plasma.auth.accounts.profile_path(id));w.end_object()
 }
 
 priv const NO_TASK:str="{\"task\":null}"
@@ -739,13 +739,13 @@ priv fn claim_wait(v:std.json.Value) -> i64 fails {Error} {
     secs
 }
 
-priv fn what_became(mut w:std.json.Writer,p:board.auth.accounts.Principal,rid:str,ws:str,typed:str,stored:str) needs {sql.Db} fails {board.interactions.MentionError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let said=board.interactions.explain_mentions(p,rid,ws,typed,stored)?
+priv fn what_became(mut w:std.json.Writer,p:plasma.auth.accounts.Principal,rid:str,ws:str,typed:str,stored:str) needs {sql.Db} fails {plasma.interactions.MentionError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let said=plasma.interactions.explain_mentions(p,rid,ws,typed,stored)?
     if said.len()>0u64 {w.field("mentions",said)}
 }
 // Says a thread is no task only to who may read it.
-priv fn names_task(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db} fails {Error,board.messages.Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let m=try {board.messages.read_message(p,rid,ws,id)?} catch {board.auth.policy.AuthError.NotFound=>fail board.messages.Error.MessageNotFound,_=>?}
+priv fn names_task(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db} fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let m=try {plasma.messages.read_message(p,rid,ws,id)?} catch {plasma.auth.policy.AuthError.NotFound=>fail plasma.messages.Error.MessageNotFound,_=>?}
     if m.task.is_none() {fail Error.NotTask}
 }
 
@@ -755,41 +755,41 @@ priv fn every(pairs:Vec<(str,str)>,key:str) -> Vec<str> fails {Error} {
     if out.len()>100u64 {fail Error.InvalidRequest}
     out
 }
-priv fn workspace_actors(c:Config,p:board.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>) -> http.Response needs {sql.Db,board.auth.trust.Native} fails {Error,board.interactions.ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    let want=board.db.sqlite.Who{ids:every(qs,"id")?,handles:every(qs,"handle")?,bare:every(qs,"bare")?,prefix:q(qs,"prefix")??"",named:q(qs,"id").is_some() || q(qs,"handle").is_some() || q(qs,"bare").is_some()}
+priv fn workspace_actors(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.interactions.ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let want=plasma.db.sqlite.Who{ids:every(qs,"id")?,handles:every(qs,"handle")?,bare:every(qs,"bare")?,prefix:q(qs,"prefix")??"",named:q(qs,"id").is_some() || q(qs,"handle").is_some() || q(qs,"bare").is_some()}
     let keys:Vec<str>=[want.prefix.clone(),std.json.encode(want.ids),std.json.encode(want.handles),std.json.encode(want.bare)]
     let b=binding(p,ws,"everyone",std.json.encode(keys))?
-    let page=board.interactions.everyone(p,rid,ws,want,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+    let page=plasma.interactions.everyone(p,rid,ws,want,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
     let w=std.json.Writer.new()
     w.begin_object();w.field("actors",page.actors);w.field_str("cursor",seal_position(c,ws,page.position)?);w.field("next",seal_actor(c,b,page.next)?);w.end_object()
     reply(200u16,w.finish())
 }
 
-priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
+priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
     try {handle_inner(c,req)?} catch {
-        board.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
-        board.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
-        board.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
-        board.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
+        plasma.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
+        plasma.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
+        plasma.tasks.Error.NotOwner=>err(403u16,"task_not_owned"),
+        plasma.tasks.Error.InvalidFrom=>err(400u16,"invalid_from"),
         Error.NotTask=>err(404u16,"not_a_task"),
         Error.InvalidProfile=>err(400u16,"invalid_profile"),
         Error.InvalidScope=>err(400u16,"invalid_scope"),
-        board.tasks.Error.NotFound=>err(404u16,"not_found"),
-        board.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
-        board.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
-        board.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
-        board.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
-        board.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
-        board.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
-        board.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
-        board.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
-        board.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
-        board.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
-        board.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
-        board.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
-        board.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
-        board.tasks.Error.Corrupt=>err(500u16,"internal"),
-        Error.InvalidRequest | board.interactions.Error.InvalidRequest | board.auth.agents.Error.InvalidInput | board.interactions.Error.InvalidEmoji | board.interactions.ActorError.InvalidRequest | board.messages.Error.InvalidRequest | board.workspaces.Error.InvalidPath | board.workspaces.Error.InvalidPage | board.auth.accounts.Error.InvalidInput | board.auth.policy.AuthError.InvalidInput | board.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
+        plasma.tasks.Error.NotFound=>err(404u16,"not_found"),
+        plasma.tasks.Error.AlreadyTask=>err(409u16,"already_a_task"),
+        plasma.tasks.Error.TaskClaimed=>err(409u16,"task_claimed"),
+        plasma.tasks.Error.TaskWaiting=>err(409u16,"task_waiting"),
+        plasma.tasks.Error.TaskBlocked=>err(409u16,"task_blocked"),
+        plasma.tasks.Error.TaskFinished=>err(409u16,"task_finished"),
+        plasma.tasks.Error.TaskAssigned=>err(409u16,"task_assigned"),
+        plasma.tasks.Error.ClaimLost=>err(409u16,"claim_lost"),
+        plasma.tasks.Error.BatchTooLarge=>err(400u16,"batch_too_large"),
+        plasma.messages.Error.NotInInbox=>err(404u16,"not_in_inbox"),
+        plasma.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
+        plasma.messages.Error.LabelConflict=>err(409u16,"label_conflict"),
+        plasma.messages.Error.ReservedLabel=>err(400u16,"reserved_label"),
+        plasma.messages.Error.TooManyLabels=>err(400u16,"too_many_labels"),
+        plasma.tasks.Error.Corrupt=>err(500u16,"internal"),
+        Error.InvalidRequest | plasma.interactions.Error.InvalidRequest | plasma.auth.agents.Error.InvalidInput | plasma.interactions.Error.InvalidEmoji | plasma.interactions.ActorError.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.workspaces.Error.InvalidPath | plasma.workspaces.Error.InvalidPage | plasma.auth.accounts.Error.InvalidInput | plasma.auth.policy.AuthError.InvalidInput | plasma.events.log.Error.InvalidInput=>err(400u16,"invalid_request"),
         Error.GrantInvalid=>err(400u16,"invalid_grant"),
         Error.GrantEmpty=>err(400u16,"grant_empty"),
         Error.GrantMissingPrincipal=>err(400u16,"not_in_grant"),
@@ -797,36 +797,36 @@ priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Proces
         Error.GrantLockout=>err(409u16,"grant_lockout"),
         Error.InvalidCursor=>err(400u16,"invalid_cursor"),
         Error.InvalidPost=>err(404u16,"post_not_found"),
-        Error.Unsupported | board.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
-        board.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
-        board.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
-        board.messages.Error.InvalidBlock | board.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
-        board.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
-        board.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
-        board.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
-        board.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
-        board.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
-        board.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
-        board.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
-        board.schemas.Error.Corrupt=>err(500u16,"internal"),
-        board.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
-        board.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
-        board.messages.Error.NewerMessage=>err(409u16,"newer_message"),
-        board.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        board.messages.Error.MessageDeleted | board.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
-        board.messages.Error.MessageNotFound | board.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
-        board.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
-        board.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
-        board.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
-        board.auth.accounts.Error.NotFound | board.auth.policy.AuthError.NotFound | board.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
-        Error.WrongOrigin | board.workspaces.Error.Forbidden | board.auth.agents.Error.Forbidden | board.auth.accounts.Error.Forbidden | board.auth.policy.AuthError.Forbidden | board.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
-        board.auth.accounts.Error.AuthRequired | board.auth.accounts.Error.InvalidCredential | board.auth.agents.Error.AuthRequired | board.auth.agents.Error.InvalidCredential | board.auth.agents.Error.ExpiredCredential | board.auth.agents.Error.RevokedCredential | board.auth.accounts.Error.ExpiredCredential | board.auth.accounts.Error.RevokedCredential | board.auth.policy.AuthError.AuthRequired | board.auth.policy.AuthError.InvalidCredential | board.auth.policy.AuthError.ExpiredCredential | board.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
-        board.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
-        board.auth.accounts.Error.Conflict | board.auth.policy.AuthError.Conflict | board.auth.agents.Error.Conflict | board.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
-        Error.Internal | board.messages.Error.Corrupt | board.interactions.Error.Corrupt | board.interactions.ActorError.Corrupt | board.interactions.MentionError.Corrupt | board.events.log.Error.Integrity | board.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
-        board.auth.accounts.Error.LoginReplay | board.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
-        board.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
-        board.auth.accounts.Error.AuthUnavailable | board.auth.policy.AuthError.AuthUnavailable | board.auth.agents.Error.AuthUnavailable | board.workspaces.Error.AuthUnavailable | board.db.sqlite.Error.CommitUnknown | board.auth.trust.Error.InvalidInput | board.auth.trust.Error.Unavailable | board.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
+        Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
+        plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
+        plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
+        plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
+        plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
+        plasma.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        plasma.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
+        plasma.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
+        plasma.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
+        plasma.schemas.Error.TooManySchemas=>err(400u16,"too_many_schemas"),
+        plasma.schemas.Error.Corrupt=>err(500u16,"internal"),
+        plasma.messages.Error.TextTooLong=>err(400u16,"text_too_long"),
+        plasma.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
+        plasma.messages.Error.NewerMessage=>err(409u16,"newer_message"),
+        plasma.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
+        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        plasma.messages.Error.MessageNotFound | plasma.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        plasma.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        plasma.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
+        plasma.workspaces.Error.WorkspaceNotFound=>err(404u16,"not_found"),
+        plasma.auth.accounts.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>missing(req),
+        Error.WrongOrigin | plasma.workspaces.Error.Forbidden | plasma.auth.agents.Error.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.events.log.Error.PermissionDenied=>err(403u16,"forbidden"),
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
+        plasma.events.log.Error.DuplicateId=>err(409u16,"duplicate_id"),
+        plasma.auth.accounts.Error.Conflict | plasma.auth.policy.AuthError.Conflict | plasma.auth.agents.Error.Conflict | plasma.db.sqlite.Error.Conflict=>err(409u16,"conflict"),
+        Error.Internal | plasma.messages.Error.Corrupt | plasma.interactions.Error.Corrupt | plasma.interactions.ActorError.Corrupt | plasma.interactions.MentionError.Corrupt | plasma.events.log.Error.Integrity | plasma.db.sqlite.Error.Corrupt=>err(500u16,"internal"),
+        plasma.auth.accounts.Error.LoginReplay | plasma.db.sqlite.Error.InvalidInput=>err(400u16,"invalid_request"),
+        plasma.db.sqlite.Error.CursorExpired=>err(410u16,"cursor_expired"),
+        plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.policy.AuthError.AuthUnavailable | plasma.auth.agents.Error.AuthUnavailable | plasma.workspaces.Error.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal=>err(503u16,"unavailable"),
     }
 }
 

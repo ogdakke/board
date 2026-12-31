@@ -1,21 +1,21 @@
-namespace board
+namespace plasma
 @derive(std.Json)
 priv struct Input {
    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
    action:str,statement_ms:u32,lock_ms:u32,transaction_ms:u32,
 }
-pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.migrate.Error} {
-    provide {std.sys.Host,board.db.postgres.Native,board.db.migrate.Native} {
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.migrate.Error} {
+    provide {std.sys.Host,plasma.db.postgres.Native,plasma.db.migrate.Native} {
         let i=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(8192u64)?.view_of())?
-        let c=board.db.postgres.Config {host:i.host,hostaddr:i.hostaddr,port:i.port,database:i.database,user:i.user,password:i.password,tls_ca_file:i.ca,connect_ms:3000u32,statement_ms:i.statement_ms,lock_ms:i.lock_ms,transaction_ms:i.transaction_ms}
-        provide {board.db.postgres.Open(c)} {
+        let c=plasma.db.postgres.Config {host:i.host,hostaddr:i.hostaddr,port:i.port,database:i.database,user:i.user,password:i.password,tls_ca_file:i.ca,connect_ms:3000u32,statement_ms:i.statement_ms,lock_ms:i.lock_ms,transaction_ms:i.transaction_ms}
+        provide {plasma.db.postgres.Open(c)} {
             let (guard,r)=if i.action=="production" {
-                board.db.migrate.acquire_postgres(.Auto)?
+                plasma.db.migrate.acquire_postgres(.Auto)?
             } else {
-                board.db.migrate.pg_fixture_acquire(i.action)?
+                plasma.db.migrate.pg_fixture_acquire(i.action)?
             }
-            defer {let _=(try board.db.migrate.release_postgres(move guard)).ok()}
-            board.db.migrate.verify_postgres_guard(guard)?
+            defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
+            plasma.db.migrate.verify_postgres_guard(guard)?
             std.sys.Stdio.write_out("ok ${r.current_version} ${r.applied}\n")?
             if i.action=="hold" || i.action=="v2-hold" {
                 std.sys.Stdio.write_out("holding\n")?

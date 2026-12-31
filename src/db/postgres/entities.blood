@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 @derive(sql.Row)
 pub struct Channel {

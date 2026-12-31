@@ -1,4 +1,4 @@
-namespace board.events.log
+namespace plasma.events.log
 
 // Internal E1 API. Caller supplies a trusted verifier and C3 authorization
 // inside the transaction, never a request-deserialized actor.
@@ -143,15 +143,15 @@ pub service EventWriter {
 
 // SQLite event persistence remains exclusively D1's repository. Policy ref
 // is stable channel identity, not a grant. E2 must resolve it with current ACL.
-pub fn append_sqlite(scope: board.db.sqlite.Scope, e: ValidatedEvent) -> i64 needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
+pub fn append_sqlite(scope: plasma.db.sqlite.Scope, e: ValidatedEvent) -> i64 needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
     let r=record(e)
-    board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+    plasma.db.sqlite.append_event(scope,plasma.db.sqlite.EventInput {
         event_id:r.event_id.clone(),kind:r.kind.clone(),channel_id:.Some(r.channel_id.clone()),actor_id:r.actor_id.clone(),
         subject_type:r.subject_type.clone(),subject_id:r.subject_id.clone(),data_json:r.data_json.clone(),policy_ref:r.policy_ref.clone(),
     })?
 }
 
-priv fn facts(m: board.db.sqlite.Message) -> MessageFacts {
+priv fn facts(m: plasma.db.sqlite.Message) -> MessageFacts {
     MessageFacts { id:m.message_id.clone(),channel_id:m.channel_id.clone(),root_id:m.root_id.clone(),parent_id:m.reply_to_id.clone(),version:m.version,revision:m.revision,deleted:m.deleted }
 }
 
@@ -164,7 +164,7 @@ pub struct MessagePlan {
     priv id: str,
     priv actor: str,
     priv idem: Option<IdempotencyKey>,
-    priv before: Option<board.db.sqlite.Message>,
+    priv before: Option<plasma.db.sqlite.Message>,
     priv labels: Vec<LabelState>,
     priv emoji: Option<str>,
     priv removed: bool,
@@ -182,34 +182,34 @@ pub enum MessageStart {
 // Call only after exact A2/A3 revalidation and target authorization in
 // the write Scope. A Replay is not authorized to return until caller
 // checks visibility of its immutable result_ref with current actor.
-pub fn begin_message(scope:board.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,Error } {
+pub fn begin_message(scope:plasma.db.sqlite.Scope,op:MessageOp,id:str,idem:Option<IdempotencyKey>,actor:str) -> MessageStart needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error,Error } {
     if !safe_id(id,128u64) { fail Error.InvalidInput }
     if idem is .Some(k) { if !valid_key(k) { fail Error.InvalidInput } }
     if !safe_id(actor,256u64) { fail Error.PermissionDenied }
-    let .Some(a)=board.db.sqlite.auth_actor(scope,actor)? else { fail Error.PermissionDenied }
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor)? else { fail Error.PermissionDenied }
     if !a.active { fail Error.PermissionDenied }
     if idem is .Some(k) {
-        if board.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
+        if plasma.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
             if old.request_digest!=k.digest { fail Error.DuplicateId }
             if !safe_id(old.result_ref,128u64) { fail Error.Integrity }
             return .Replay(WriteResult { result_ref:old.result_ref.clone(),replayed:true,changed:false })
         }
     }
-    let before=board.db.sqlite.message(scope,id)?
+    let before=plasma.db.sqlite.message(scope,id)?
     if op==.Created {
         if before is .Some(_) { fail Error.Integrity }
     } else {
         if before is .None { fail Error.Integrity }
     }
     let labels:Vec<LabelState>=if before is .Some(m) {label_states(scope,m)?} else {[]}
-    .Proceed(MessagePlan { ws:board.db.sqlite.workspace(scope),op:op,id:id.clone(),actor:actor.clone(),idem:idem.clone(),before:before,labels,emoji:.None,removed:false })
+    .Proceed(MessagePlan { ws:plasma.db.sqlite.workspace(scope),op:op,id:id.clone(),actor:actor.clone(),idem:idem.clone(),before:before,labels,emoji:.None,removed:false })
 }
 
 // Domain/projection writes have already executed in Scope. Must propagate
 // every failure, or D1 cannot roll back; never catch/swallow after writes.
-pub fn finish_message(scope:board.db.sqlite.Scope,plan:MessagePlan,changed:bool,event_id:str) -> WriteResult needs { sql.Db } fails { sql.Error,board.db.sqlite.Error,Error } {
-    if board.db.sqlite.workspace(scope)!=plan.ws { fail Error.Integrity }
-    let .Some(after)=board.db.sqlite.message(scope,plan.id)? else { fail Error.Integrity }
+pub fn finish_message(scope:plasma.db.sqlite.Scope,plan:MessagePlan,changed:bool,event_id:str) -> WriteResult needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error,Error } {
+    if plasma.db.sqlite.workspace(scope)!=plan.ws { fail Error.Integrity }
+    let .Some(after)=plasma.db.sqlite.message(scope,plan.id)? else { fail Error.Integrity }
     if changed {
         if plan.op==.Created {
             if after.actor_id!=plan.actor { fail Error.Integrity }
@@ -226,7 +226,7 @@ pub fn finish_message(scope:board.db.sqlite.Scope,plan:MessagePlan,changed:bool,
         }
     }
     if plan.idem is .Some(k) {
-        board.db.sqlite.insert_idempotency(scope,plan.actor,operation(plan.op),k.key,board.db.sqlite.Idempotency { request_digest:k.digest.clone(),result_ref:plan.id.clone() })?
+        plasma.db.sqlite.insert_idempotency(scope,plan.actor,operation(plan.op),k.key,plasma.db.sqlite.Idempotency { request_digest:k.digest.clone(),result_ref:plan.id.clone() })?
     }
     WriteResult { result_ref:plan.id.clone(),replayed:false,changed:changed }
 }
@@ -234,14 +234,14 @@ pub fn finish_message(scope:board.db.sqlite.Scope,plan:MessagePlan,changed:bool,
 // Actual effect-based transaction boundary. B2 may instead use the split
 // API within its one D1 write to preserve domain-specific failure types.
 pub service MessageMutation {
-    fn authorize(scope:board.db.sqlite.Scope) -> str fails { sql.Error,board.db.sqlite.Error,Error }
-    fn authorize_replay(scope:board.db.sqlite.Scope,actor:str,id:str) -> () fails { sql.Error,board.db.sqlite.Error,Error }
-    fn change(scope:board.db.sqlite.Scope,actor:str) -> bool fails { sql.Error,board.db.sqlite.Error,Error }
+    fn authorize(scope:plasma.db.sqlite.Scope) -> str fails { sql.Error,plasma.db.sqlite.Error,Error }
+    fn authorize_replay(scope:plasma.db.sqlite.Scope,actor:str,id:str) -> () fails { sql.Error,plasma.db.sqlite.Error,Error }
+    fn change(scope:plasma.db.sqlite.Scope,actor:str) -> bool fails { sql.Error,plasma.db.sqlite.Error,Error }
     fn new_event_id() -> str fails { Error }
 }
 
-pub fn mutate_message(ws:str,op:MessageOp,id:str,idem:Option<IdempotencyKey>) -> WriteResult needs { sql.Db,MessageMutation } fails { sql.Error,board.db.sqlite.Error,Error } {
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> WriteResult {
+pub fn mutate_message(ws:str,op:MessageOp,id:str,idem:Option<IdempotencyKey>) -> WriteResult needs { sql.Db,MessageMutation } fails { sql.Error,plasma.db.sqlite.Error,Error } {
+    plasma.db.sqlite.write(ws,|scope:plasma.db.sqlite.Scope| -> WriteResult {
         let actor=MessageMutation.authorize(scope)?
         match begin_message(scope,op,id,idem,actor)? {
             .Replay(result) => {
@@ -259,13 +259,13 @@ pub fn mutate_message(ws:str,op:MessageOp,id:str,idem:Option<IdempotencyKey>) ->
 
 // E2 callers establish admission/current epochs inside the same read
 // Scope before scanning. The output is internal; not a client response.
-pub fn replay_sqlite(scope:board.db.sqlite.Scope,after:i64,limit:i64) -> board.db.sqlite.EventScan needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.scan_events(scope,after,limit)?
+pub fn replay_sqlite(scope:plasma.db.sqlite.Scope,after:i64,limit:i64) -> plasma.db.sqlite.EventScan needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.scan_events(scope,after,limit)?
 }
 
 // Trusted retention worker only. Keep the floor and row deletion atomic.
-pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.write(ws,|scope:board.db.sqlite.Scope| -> () { board.db.sqlite.retain_through(scope,through)? })?
+pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.write(ws,|scope:plasma.db.sqlite.Scope| -> () { plasma.db.sqlite.retain_through(scope,through)? })?
 }
 
 // C8 recipient-only inbox.changed producer. No public catalog entry until
@@ -273,20 +273,20 @@ pub fn retain_sqlite(ws:str,through:i64) needs { sql.Db } fails { sql.Error,boar
 // subject is the persisted recipient-local item ID; policy_ref is immutable
 // recipient actor ID (NOT author or caller-provided filter). Channel is
 // the actual root message channel. Payload contains positive version only.
-pub fn append_inbox_change(scope:board.db.sqlite.Scope,recipient:str,item_id:str,version:i64,change:str,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
+pub fn append_inbox_change(scope:plasma.db.sqlite.Scope,recipient:str,item_id:str,version:i64,change:str,actor:str,event_id:str) -> i64 needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,Error} {
     if !token(event_id) || !safe_id(actor,256u64) || !safe_id(recipient,256u64) || !safe_id(item_id,128u64) || version<1 {fail Error.InvalidInput}
-    let .Some(author)=board.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
+    let .Some(author)=plasma.db.sqlite.auth_actor(scope,actor)? else {fail Error.PermissionDenied}
     if !author.active {fail Error.PermissionDenied}
-    let .Some(item)=board.db.sqlite.inbox_item(scope,recipient,item_id)? else {fail Error.Integrity}
+    let .Some(item)=plasma.db.sqlite.inbox_item(scope,recipient,item_id)? else {fail Error.Integrity}
     if item.actor_id!=recipient || item.item_id!=item_id || item.version!=version {fail Error.Integrity}
-    let .Some(root)=board.db.sqlite.message(scope,item.root_id)? else {fail Error.Integrity}
+    let .Some(root)=plasma.db.sqlite.message(scope,item.root_id)? else {fail Error.Integrity}
     if root.root_id is .Some(_) || !safe_id(root.channel_id,128u64) {fail Error.Integrity}
-    if !board.auth.agents.inbox_recipient(scope,root.channel_id,recipient)? {fail Error.PermissionDenied}
+    if !plasma.auth.agents.inbox_recipient(scope,root.channel_id,recipient)? {fail Error.PermissionDenied}
     if change!="arrived" && change!="added" && change!="read" && change!="unread" && change!="snoozed" && change!="woke" && change!="removed" {fail Error.InvalidInput}
-    let seq=board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {
+    let seq=plasma.db.sqlite.append_event(scope,plasma.db.sqlite.EventInput {
         event_id:event_id.clone(),kind:"inbox.changed",channel_id:.Some(root.channel_id.clone()),actor_id:actor.clone(),
         subject_type:"inbox",subject_id:item_id.clone(),data_json:"{\"version\":$version}",policy_ref:recipient.clone(),
     })?
-    board.db.sqlite.insert_event_state(scope,seq,"{\"change\":\"$change\"}")?
+    plasma.db.sqlite.insert_event_state(scope,seq,"{\"change\":\"$change\"}")?
     seq
 }

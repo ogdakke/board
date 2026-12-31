@@ -10,7 +10,7 @@ of the lost test source. Its actual run results are recorded independently.
 
 ## Real runtime API
 
-`board.mcp.http.WorkerConfig.new` validates trusted transport/auth audience and
+`plasma.mcp.http.WorkerConfig.new` validates trusted transport/auth audience and
 loopback flag plus the independent cursor key format. Root wires
 `worker_routes` into its actual router; every accepted MCP request uses a bounded
 Worker body plan. `worker_head` is optional pure ingress validation and performs

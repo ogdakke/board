@@ -12,7 +12,7 @@ from message_roundtrip import (current_projection,current_projection_matches,V8_
 P=pathlib.Path
 CASES={f'f14.{db}.{client}.task-lifecycle':db for db in ('sqlite','postgres') for client in ('http','browser')}
 BROWSER_CASES={f'f14.{db}.browser.task-lifecycle' for db in ('sqlite','postgres')}
-BROWSER_ROUTE_PIN='731539fc20d9417492ce74971a4d619bfabcd8577c95f3df6dedb304af350d44'
+BROWSER_ROUTE_PIN='b312d54e1a08a73f8068f6c7e0c0f73df213a40e070294a1c7a0585288cbdd29'
 UI=[{'action':'channelDialog','renderedChannel':True},{'action':'taskComposer','renderedText':'F14 task lifecycle'},{'action':'taskClaim','renderedState':'claimed'},{'action':'taskRenew','renderedState':'claimed'},{'action':'browserFetchWrongToken'},{'action':'taskRelease','renderedState':'ready'},{'action':'taskClaim','renderedState':'claimed'},{'action':'browserFetchStaleGeneration'},{'action':'taskComplete','renderedState':'completed','renderedResult':'done'},{'action':'browserReloadAfterRestart','renderedState':'completed','renderedResult':'done'}]
 OPS=['channel.create','task.create','task.claim','task.renew','task.complete','task.release','task.claim','task.complete','task.complete','messages.read']
 SNAP={'scope','head','floor','lastWall','authEpoch','owner','channels','messages','tasks','dependencies','eventLog','searchProjection','receiptCount','migrations'}
@@ -23,7 +23,7 @@ TIMING_SOURCE_PATHS={'src/db/sqlite/tasks.blood','src/db/sqlite/transaction.bloo
 def check_source_pins(root,browser=False):
  pins=fields(strict(P(__file__).with_name('task-time-source-pins.json').read_bytes()),TIMING_SOURCE_PATHS,'reviewed source pin fields')
  require(all(hexsha(v) and sha(root/k)==v for k,v in pins.items()),'reviewed CAS/time/event source changed; re-review requested')
- if browser:require(sha(root/'src/api/board/board.blood')==BROWSER_ROUTE_PIN,'reviewed browser default lease parsing changed')
+ if browser:require(sha(root/'src/api/plasma/plasma.blood')==BROWSER_ROUTE_PIN,'reviewed browser default lease parsing changed')
 
 def millis(x):
  require(type(x) is str and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z',x) is not None,'invalid UTC deadline')

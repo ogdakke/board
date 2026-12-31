@@ -1,7 +1,7 @@
-namespace board
+namespace plasma
 @derive(std.Json)
 priv struct Input {
-    config:board.auth.google.Config,
+    config:plasma.auth.google.Config,
     action:str,
     method:Option<str>,
     target:Option<str>,
@@ -10,31 +10,31 @@ priv struct Input {
 }
 @derive(std.Json)
 priv struct Output {status:u16,headers:str,body:str}
-priv layer Probe(c:board.api.admin.Config):http.App needs {std.sys.Process,sql.Db,board.auth.trust.Native} {
-    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {board.api.admin.routes(mut b)?}
+priv layer Probe(c:plasma.api.admin.Config):http.App needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {plasma.api.admin.routes(mut b)?}
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
-        board.api.admin.handle(c,req)
+        plasma.api.admin.handle(c,req)
     }
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [board.db.sqlite.initial_schema(),board.db.sqlite.grant_can_migration(),board.db.sqlite.board_grants_migration(),board.db.sqlite.schema_registry_migration(),board.db.sqlite.accounts_events_migration(),board.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
+        for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
         0
     })?
 }
-pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,board.db.sqlite.Error,board.auth.accounts.Error} {
-    provide {std.sys.Host,board.auth.trust.Native} {
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error} {
+    provide {std.sys.Host,plasma.auth.trust.Native} {
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
-        let conf=board.api.admin.Config {providers:[input.config.clone()],google:input.config,installation:board.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:[]}
+        let conf=plasma.api.admin.Config {providers:[input.config.clone()],google:input.config,installation:plasma.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:[]}
         let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
-            board.db.sqlite.configure()?
+            plasma.db.sqlite.configure()?
             match input.action {
                 "init"=>{schema()?;Output {status:200u16,headers:"",body:""}},
                 "seed"=>{
-                    let proof=board.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
+                    let proof=plasma.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
                     Output {status:200u16,headers:"",body:proof.token}
                 },
                 _=>{

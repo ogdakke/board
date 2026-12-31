@@ -1,4 +1,4 @@
-namespace board.schemas
+namespace plasma.schemas
 
 // Native re-expression of pinned Apache-2.0 Vercel Board's structural-schema
 // contract (b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478, data-schemas.ts).

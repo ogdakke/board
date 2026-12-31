@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 // E1 supplies validated producer, payload and actor/policy reference. This
 // storage primitive does not register unimplemented event kinds.

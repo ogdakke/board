@@ -1,4 +1,4 @@
-namespace board.auth.governance
+namespace plasma.auth.governance
 
 pub struct Explanation {
     pub pattern:Option<str>,pub over:Vec<str>,
@@ -6,17 +6,17 @@ pub struct Explanation {
 }
 // The actual matched rows provide provenance. The authorization evaluator,
 // not this explanation's ordering, decides the permission mask.
-pub fn explain(s:board.db.sqlite.Scope,kind:str,key:str,admitted:bool,path:str)->Explanation needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+pub fn explain(s:plasma.db.sqlite.Scope,kind:str,key:str,admitted:bool,path:str)->Explanation needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let empty=Explanation{pattern:.None,over:[],level:.None,grant_ids:[],mask:0i64}
     if !admitted||key=="" {return empty}
     let access=load(s,kind,key,true)?
     if !access.admitted {return empty}
-    let rows=board.db.sqlite.matched_board_rules(s,kind,key)?
+    let rows=plasma.db.sqlite.matched_board_rules(s,kind,key)?
     let covering:Vec<(str,i64)>=[]
     let best=-1i64;let level=0i64;let won=""
     for r in rows {
         if r.pattern is .Some(pat) {
-            let weight=board.auth.policy.can_weight(board.auth.policy.CanLine{pattern:pat.clone(),anchor_id:.None,permissions:r.permissions??fail board.db.sqlite.Error.Corrupt,level:r.level},path,"")
+            let weight=plasma.auth.policy.can_weight(plasma.auth.policy.CanLine{pattern:pat.clone(),anchor_id:.None,permissions:r.permissions??fail plasma.db.sqlite.Error.Corrupt,level:r.level},path,"")
             if weight<0i64 {continue}
             let seen=false
             for (p,w) in covering {if p==pat {seen=true}}
@@ -37,5 +37,5 @@ pub fn explain(s:board.db.sqlite.Scope,kind:str,key:str,admitted:bool,path:str)-
         if next<0i64 {break}
         over.push(pat);below=next
     }
-    Explanation{pattern:.Some(won),over,level:.Some(if level==3i64 {"principal"} else if level==2i64 {"group"} else {"everyone"}),grant_ids:ids,mask:board.auth.policy.board_can_at(access,board.db.sqlite.workspace(s),path)}
+    Explanation{pattern:.Some(won),over,level:.Some(if level==3i64 {"principal"} else if level==2i64 {"group"} else {"everyone"}),grant_ids:ids,mask:plasma.auth.policy.board_can_at(access,plasma.db.sqlite.workspace(s),path)}
 }

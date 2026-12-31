@@ -1,4 +1,4 @@
-namespace board.db.postgres
+namespace plasma.db.postgres
 
 @derive(Copy,Eq,Show)
 pub enum Error {CommitUnknown,Conflict,CursorExpired,InvalidInput,Corrupt}

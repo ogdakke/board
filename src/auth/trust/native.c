@@ -112,7 +112,7 @@ static bool valid_hex(const unsigned char *value, size_t n) {
     }
     return true;
 }
-int32_t board_a0_random_token(unsigned char *out, size_t out_n) {
+int32_t plasma_a0_random_token(unsigned char *out, size_t out_n) {
     unsigned char raw[RANDOM_BYTES];
     int32_t result = A0_UNAVAILABLE;
     if (!out || out_n != TOKEN_LEN) return A0_INVALID;
@@ -122,7 +122,7 @@ int32_t board_a0_random_token(unsigned char *out, size_t out_n) {
     OPENSSL_cleanse(raw, sizeof raw);
     return result;
 }
-int32_t board_a0_sha256(const unsigned char *data, size_t data_n,
+int32_t plasma_a0_sha256(const unsigned char *data, size_t data_n,
                        unsigned char *out, size_t out_n) {
     unsigned char raw[32];
     unsigned int raw_n = 0;
@@ -140,7 +140,7 @@ int32_t board_a0_sha256(const unsigned char *data, size_t data_n,
 }
 /* Domain 0 is intentionally the historical raw ASCII SHA-256 used by A1/A2.
  * 1 and 2 exactly match A5 maintained Authlib token/code storage. */
-int32_t board_a0_token_digest(int32_t domain,
+int32_t plasma_a0_token_digest(int32_t domain,
                              const unsigned char *token, size_t n,
                              unsigned char *out, size_t out_n) {
     static const unsigned char access[] = "board-mcp:access";
@@ -170,7 +170,7 @@ int32_t board_a0_token_digest(int32_t domain,
     OPENSSL_cleanse(raw, sizeof raw);
     return result;
 }
-int32_t board_a0_same_digest(const unsigned char *a, size_t a_n,
+int32_t plasma_a0_same_digest(const unsigned char *a, size_t a_n,
                             const unsigned char *b, size_t b_n, int32_t *same) {
     if (!same) return A0_INVALID;
     *same = 0;
@@ -185,7 +185,7 @@ int32_t board_a0_same_digest(const unsigned char *a, size_t a_n,
  * deployment, principal, epoch, filter, expiry and scan position (E2 owns
  * serialization and authorization; this module neither creates nor validates
  * those semantics). No partial plaintext leaves an invalid tag. */
-int32_t board_a0_seal_cursor(const unsigned char *key_text, size_t key_n,
+int32_t plasma_a0_seal_cursor(const unsigned char *key_text, size_t key_n,
                             const unsigned char *plain, size_t n,
                             unsigned char *out, size_t out_n, uint64_t *written) {
     unsigned char key[RANDOM_BYTES], raw[CURSOR_RAW_MAX];
@@ -221,7 +221,7 @@ finish:
     OPENSSL_cleanse(raw, sizeof raw);
     return result;
 }
-int32_t board_a0_open_cursor(const unsigned char *key_text, size_t key_n,
+int32_t plasma_a0_open_cursor(const unsigned char *key_text, size_t key_n,
                             const unsigned char *wire, size_t wire_n,
                             unsigned char *out, size_t out_n, uint64_t *written) {
     unsigned char key[RANDOM_BYTES], raw[CURSOR_RAW_MAX];
@@ -319,7 +319,7 @@ fail:
     close(fd);
     return result;
 }
-int32_t board_a0_verify_file(const unsigned char *path, size_t n, int32_t mode,
+int32_t plasma_a0_verify_file(const unsigned char *path, size_t n, int32_t mode,
                             int32_t executable) {
     if (executable != 0 && executable != 1) return A0_INVALID;
     int fd = -1;
@@ -368,7 +368,7 @@ static int32_t verify_tree(int fd, int32_t mode, unsigned int depth,
     closedir(dir);
     return result;
 }
-int32_t board_a0_verify_tree(const unsigned char *path, size_t n, int32_t mode) {
+int32_t plasma_a0_verify_tree(const unsigned char *path, size_t n, int32_t mode) {
     int fd = -1;
     int32_t result = trusted_open(path, n, mode, true, false, &fd);
     if (result != A0_OK) return result;

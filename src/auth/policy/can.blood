@@ -1,4 +1,4 @@
-namespace board.auth.policy
+namespace plasma.auth.policy
 
 // A matched rule; subject binding is established by the authoritative loader.
 // Legacy exact selections stay tied to the original channel ID. Wildcards and

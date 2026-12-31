@@ -1,4 +1,4 @@
-namespace board.tasks
+namespace plasma.tasks
 
 // Several tasks for one channel in one write: all of them or none, and no
 // event before every one is stored. Each is checked as a single task is.
@@ -9,12 +9,12 @@ pub struct BatchTask {
     pub text:str,
     pub needs:Vec<BatchNeed>,
     pub assigned:Option<str>,
-    pub extra:board.messages.Extras,
+    pub extra:plasma.messages.Extras,
 }
 pub struct BatchResult {pub tasks:Vec<TaskView>,pub replayed:bool}
 pub const BATCH_MAX:u64=100u64
 
-priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {board.auth.trust.Native} fails {board.auth.trust.Error} {
+priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let fields:Vec<str>=["task.batch/v1",channel.clone(),std.json.encode(tasks.len())]
     for t in tasks {
         fields.push(std.json.encode(t.key));fields.push(t.text.clone());fields.push(std.json.encode(t.assigned))
@@ -26,7 +26,7 @@ priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {board.auth.
         for l in t.extra.labels {fields.push(l.key.clone());fields.push(l.value.clone())}
         if t.extra.no_sync {fields.push("noSync")}
     }
-    board.auth.trust.sha256(std.json.encode(fields))?
+    plasma.auth.trust.sha256(std.json.encode(fields))?
 }
 priv fn valid_key(s:str) -> bool {
     let bs:[u8]=s
@@ -41,7 +41,7 @@ priv fn batch_position(tasks:Vec<BatchTask>,key:str) -> Option<u64> {
     .None
 }
 
-pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>) -> BatchResult needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,board.messages.Error,board.interactions.MentionError,sql.Error} {
+pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>) -> BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     if tasks.len()==0u64 {fail Error.InvalidRequest}
     if tasks.len()>BATCH_MAX {fail Error.BatchTooLarge}
     for i in 0u64..tasks.len() {
@@ -56,16 +56,16 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
         }}
     }
     if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
-    if who is .Delegated(v) {if board.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
+    if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
     let digest=batch_digest(channel,tasks)?
-    let locks=match who {.Browser(p)=>board.auth.accounts.auth_locks(p),.Delegated(v)=>board.auth.agents.auth_locks(v)}
-    board.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:board.db.sqlite.Scope| -> BatchResult {
-        let ctx=match who {.Browser(p)=>board.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>board.auth.agents.revalidate(scope,v,rid)?}
+    let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
+    plasma.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+        let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
-        let maker=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(scope)?)?
+        let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         if key is .Some(k) {
-            if board.db.sqlite.idempotency(scope,maker.actor_id,"task.batch",k)? is .Some(old) {
-                if old.request_digest!=digest {fail board.events.log.Error.DuplicateId}
+            if plasma.db.sqlite.idempotency(scope,maker.actor_id,"task.batch",k)? is .Some(old) {
+                if old.request_digest!=digest {fail plasma.events.log.Error.DuplicateId}
                 let made=try {std.json.decode<Vec<str>>(old.result_ref)?} catch {_=>fail Error.Corrupt}
                 let views:Vec<TaskView>=[]
                 for id in made {views.push(view(scope,ctx,id)?)}
@@ -75,15 +75,15 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
         let made:Vec<str>=[]
         for t in tasks {
             let id=match who {
-                .Browser(p)=>board.messages.create_current(scope,p,rid,.Channel(channel.clone()),t.text,.None,t.extra)?.result_ref.clone(),
-                .Delegated(_)=>board.messages.post_current(scope,ctx,.Channel(channel.clone()),t.text,.None,t.extra)?.message_id.clone(),
+                .Browser(p)=>plasma.messages.create_current(scope,p,rid,.Channel(channel.clone()),t.text,.None,t.extra)?.result_ref.clone(),
+                .Delegated(_)=>plasma.messages.post_current(scope,ctx,.Channel(channel.clone()),t.text,.None,t.extra)?.message_id.clone(),
             }
             let m=message(scope,id)?
-            let a=board.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
+            let a=plasma.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
             let .Some(principal)=ctx.principal else {fail Error.Corrupt}
-            let owner=(if principal.kind==board.auth.policy.PrincipalKind.Human {principal.user_id.clone()} else {a.on_behalf_of_user_id.clone()}) ?? fail board.auth.policy.AuthError.Forbidden
+            let owner=(if principal.kind==plasma.auth.policy.PrincipalKind.Human {principal.user_id.clone()} else {a.on_behalf_of_user_id.clone()}) ?? fail plasma.auth.policy.AuthError.Forbidden
             check_assignment(scope,m,t.assigned)?
-            board.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
+            plasma.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
             made.push(id)
         }
         for i in 0u64..tasks.len() {
@@ -101,7 +101,7 @@ pub fn create_batch(who:board.events.delivery.Access,rid:str,ws:str,channel:str,
             finish_creation(scope,id,maker.actor_id,false)?
             views.push(view(scope,ctx,id)?)
         }
-        if key is .Some(k) {board.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,board.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}
+        if key is .Some(k) {plasma.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,plasma.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}
         BatchResult{tasks:views,replayed:false}
     })?
 }

@@ -8,7 +8,7 @@ transaction, not a preflight snapshot.
 
 ## Integration API
 
-`board.events.log.mutate_message(ws, op, id, idem)` runs a single D1
+`plasma.events.log.mutate_message(ws, op, id, idem)` runs a single D1
 `write` transaction using the `MessageMutation` effect. The production B2
 caller may preserve detailed domain failures by using the split API directly:
 within ONE D1 write Scope, revalidate and authorize, call
@@ -42,7 +42,7 @@ design avoids that limitation. Never carry plans across transactions.
   edits/deletes verify revision/version growth and immutable thread/actor/
   channel identity. Interaction changes must touch version; only an
   explicitly no-op interaction may return false.
-- `new_event_id()` must use A0 trusted `board.auth.trust.new_token()`
+- `new_event_id()` must use A0 trusted `plasma.auth.trust.new_token()`
   (43-character URL-safe cryptographic token). E1 verifies its syntax;
   uniqueness is enforced by D1 SQL. The fixture uses deterministic IDs
   only for repeatable collision injection.

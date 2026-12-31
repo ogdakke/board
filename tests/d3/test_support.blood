@@ -1,4 +1,4 @@
-namespace board.db.migrate
+namespace plasma.db.migrate
 
 priv fn fixture_plan() -> Vec<Migration> {
     let plan=sqlite_manifest_v1()

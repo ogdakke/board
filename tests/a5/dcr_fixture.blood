@@ -1,9 +1,9 @@
-namespace board.auth.mcp
+namespace plasma.auth.mcp
 
 // In disposable native test binaries only: obtain a real issuer-bound DCR ID.
 // Seed the durable registration when a test starts at an existing-grant state.
 // Public POST /oauth/register remains stateless until actual approved consent.
-pub fn fixture_dcr_client(origin:str,key:str,redirect:str,scopes:Vec<str>) -> (str,str) needs {sql.Db,board.auth.trust.Native} fails {Error,sql.Error,board.db.sqlite.Error} {
+pub fn fixture_dcr_client(origin:str,key:str,redirect:str,scopes:Vec<str>) -> (str,str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let body=std.json.object()
     body.push("client_name",.Str{value:"Fixture client"})
     let redirects:Vec<str>=[redirect.clone()]
@@ -16,10 +16,10 @@ pub fn fixture_dcr_client(origin:str,key:str,redirect:str,scopes:Vec<str>) -> (s
     let v=register_public(origin,key,bytes)?
     let id=str_field(v,"client_id")?
     let r=registration(origin,key,id)?
-    board.db.sqlite.global_write(|g:board.db.sqlite.GlobalScope| -> () {stage_registration(g,.Some(r.clone()))?})?
+    plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> () {stage_registration(g,.Some(r.clone()))?})?
     (id,r.ticket.actor.clone())
 }
-pub fn fixture_dcr_actor(origin:str,key:str,id:str)->str needs {board.auth.trust.Native} fails {Error} {
+pub fn fixture_dcr_actor(origin:str,key:str,id:str)->str needs {plasma.auth.trust.Native} fails {Error} {
     let r=registration(origin,key,id)?
     r.ticket.actor.clone()
 }

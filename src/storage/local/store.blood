@@ -1,26 +1,26 @@
-namespace board.storage.local
+namespace plasma.storage.local
 
 // The bridge has only filesystem primitives and platform-maintained SHA-256/CSPRNG.
 // No application paths or raw errno values are returned to callers.
 shareable extern service Native {
-    fn root(path: [u8], mut fd: i32) -> i32 = "board_s1_root"
-    fn lock(root: i32, mut fd: i32) -> i32 = "board_s1_lock"
-    fn dir(parent: i32, name: [u8], create: i32, mut fd: i32) -> i32 = "board_s1_dir"
-    fn stage(dir: i32, name: [u8], mut fd: i32) -> i32 = "board_s1_stage"
-    fn open_file(dir: i32, name: [u8], mut fd: i32) -> i32 = "board_s1_open"
-    fn size(fd: i32, mut size: u64) -> i32 = "board_s1_size"
-    fn read(fd: i32, at: u64, mut data: [u8], mut got: u64) -> i32 = "board_s1_read"
-    fn write(fd: i32, at: u64, data: [u8]) -> i32 = "board_s1_write"
-    fn sync(fd: i32) -> i32 = "board_s1_sync"
-    fn publish(stage: i32, stage_name: [u8], dir: i32, name: [u8]) -> i32 = "board_s1_publish"
-    fn remove(dir: i32, name: [u8]) -> i32 = "board_s1_remove"
-    fn cleanup(dir: i32) -> i32 = "board_s1_cleanup"
-    fn close(fd: i32) -> () = "board_s1_close"
-    fn random(mut data: [u8]) -> i32 = "board_s1_random"
-    fn sha_start(mut handle: u64) -> i32 = "board_s1_sha_start"
-    fn sha_update(handle: u64, data: [u8]) -> i32 = "board_s1_sha_update"
-    fn sha_finish(handle: u64, mut data: [u8]) -> i32 = "board_s1_sha_finish"
-    fn sha_free(handle: u64) -> () = "board_s1_sha_free"
+    fn root(path: [u8], mut fd: i32) -> i32 = "plasma_s1_root"
+    fn lock(root: i32, mut fd: i32) -> i32 = "plasma_s1_lock"
+    fn dir(parent: i32, name: [u8], create: i32, mut fd: i32) -> i32 = "plasma_s1_dir"
+    fn stage(dir: i32, name: [u8], mut fd: i32) -> i32 = "plasma_s1_stage"
+    fn open_file(dir: i32, name: [u8], mut fd: i32) -> i32 = "plasma_s1_open"
+    fn size(fd: i32, mut size: u64) -> i32 = "plasma_s1_size"
+    fn read(fd: i32, at: u64, mut data: [u8], mut got: u64) -> i32 = "plasma_s1_read"
+    fn write(fd: i32, at: u64, data: [u8]) -> i32 = "plasma_s1_write"
+    fn sync(fd: i32) -> i32 = "plasma_s1_sync"
+    fn publish(stage: i32, stage_name: [u8], dir: i32, name: [u8]) -> i32 = "plasma_s1_publish"
+    fn remove(dir: i32, name: [u8]) -> i32 = "plasma_s1_remove"
+    fn cleanup(dir: i32) -> i32 = "plasma_s1_cleanup"
+    fn close(fd: i32) -> () = "plasma_s1_close"
+    fn random(mut data: [u8]) -> i32 = "plasma_s1_random"
+    fn sha_start(mut handle: u64) -> i32 = "plasma_s1_sha_start"
+    fn sha_update(handle: u64, data: [u8]) -> i32 = "plasma_s1_sha_update"
+    fn sha_finish(handle: u64, mut data: [u8]) -> i32 = "plasma_s1_sha_finish"
+    fn sha_free(handle: u64) -> () = "plasma_s1_sha_free"
 }
 
 @derive(Copy, Eq, Show)

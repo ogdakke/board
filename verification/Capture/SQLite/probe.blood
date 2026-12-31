@@ -7,67 +7,67 @@ const D_B:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for s in board.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
+        for s in plasma.db.sqlite.initial_schema() { let _=tx.exec(sql"${sql.frag(s)}")? }
         0
     })?
 }
 
-fn add_person(scope:board.db.sqlite.Scope,user:str,actor:str,cred:str) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.insert_user(scope,user,user)?
-    board.db.sqlite.insert_actor(scope,board.db.sqlite.Actor { actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:actor.clone(),avatar:.None,active:true })?
-    board.db.sqlite.insert_membership(scope,board.db.sqlite.Membership { membership_id:actor.clone(),user_id:user.clone(),role:"owner",active:true })?
-    board.db.sqlite.insert_credential(scope,board.db.sqlite.Credential { credential_id:cred.clone(),actor_id:actor.clone(),kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807,revoked_ms:.None,workspace_id:.None,grant_id:.None },cred)?
+fn add_person(scope:plasma.db.sqlite.Scope,user:str,actor:str,cred:str) needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.insert_user(scope,user,user)?
+    plasma.db.sqlite.insert_actor(scope,plasma.db.sqlite.Actor { actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:actor.clone(),avatar:.None,active:true })?
+    plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership { membership_id:actor.clone(),user_id:user.clone(),role:"owner",active:true })?
+    plasma.db.sqlite.insert_credential(scope,plasma.db.sqlite.Credential { credential_id:cred.clone(),actor_id:actor.clone(),kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807,revoked_ms:.None,workspace_id:.None,grant_id:.None },cred)?
 }
 
-fn add_task(scope:board.db.sqlite.Scope,id:str,thread:str,actor:str,cred:str,user:str) needs { sql.Db } fails { sql.Error,board.db.sqlite.Error } {
-    board.db.sqlite.insert_message(scope,board.db.sqlite.NewMessage { message_id:id.clone(),channel_id:"public",thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:actor.clone(),credential_id:cred.clone(),grant_id:.None,on_behalf_of_user_id:.None,text:"original" })?
-    board.db.sqlite.insert_task(scope,id,user,actor,"ready",.None)?
+fn add_task(scope:plasma.db.sqlite.Scope,id:str,thread:str,actor:str,cred:str,user:str) needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error } {
+    plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage { message_id:id.clone(),channel_id:"public",thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:actor.clone(),credential_id:cred.clone(),grant_id:.None,on_behalf_of_user_id:.None,text:"original" })?
+    plasma.db.sqlite.insert_task(scope,id,user,actor,"ready",.None)?
 }
 
-fn append(scope:board.db.sqlite.Scope,event_id:str,kind:str,subject:str,actor:str) needs { sql.Db } fails {sql.Error,board.db.sqlite.Error} {
-    let _=board.db.sqlite.append_event(scope,board.db.sqlite.EventInput {event_id:event_id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"q2-fixture"})?
+fn append(scope:plasma.db.sqlite.Scope,event_id:str,kind:str,subject:str,actor:str) needs { sql.Db } fails {sql.Error,plasma.db.sqlite.Error} {
+    let _=plasma.db.sqlite.append_event(scope,plasma.db.sqlite.EventInput {event_id:event_id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"q2-fixture"})?
 }
 
-fn setup() needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.create_workspace("alpha","alpha","Q2 alpha",|scope:board.db.sqlite.Scope| -> () {
+fn setup() needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.create_workspace("alpha","alpha","Q2 alpha",|scope:plasma.db.sqlite.Scope| -> () {
         add_person(scope,"alice","a","ca")?
         add_person(scope,"bob","b","cb")?
-        board.db.sqlite.insert_channel(scope,"public","public","workspace")?
+        plasma.db.sqlite.insert_channel(scope,"public","public","workspace")?
         add_task(scope,"task","thread","a","ca","alice")?
         add_task(scope,"dependent","thread2","a","ca","alice")?
-        board.db.sqlite.put_search(scope,"task","t6f726967696e616c")?
+        plasma.db.sqlite.put_search(scope,"task","t6f726967696e616c")?
         append(scope,"created","task.created","task","a")?
     })?
 }
 
-fn claim(actor:str,digest:str,event_id:str) -> bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.write("alpha",|scope:board.db.sqlite.Scope| -> bool {
-        let .Some(proof)=board.db.sqlite.lease_proof(scope,"task")? else { fail sql.Error.NotFound }
-        if board.db.sqlite.claim(scope,"task",proof,actor,digest,30000)? {
+fn claim(actor:str,digest:str,event_id:str) -> bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.write("alpha",|scope:plasma.db.sqlite.Scope| -> bool {
+        let .Some(proof)=plasma.db.sqlite.lease_proof(scope,"task")? else { fail sql.Error.NotFound }
+        if plasma.db.sqlite.claim(scope,"task",proof,actor,digest,30000)? {
             append(scope,event_id,"task.claimed","task",actor)?
             true
         } else { false }
     })?
 }
 
-fn finish(actor:str,digest:str,epoch:i64,until:i64) -> bool needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.write("alpha",|scope:board.db.sqlite.Scope| -> bool {
+fn finish(actor:str,digest:str,epoch:i64,until:i64) -> bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.write("alpha",|scope:plasma.db.sqlite.Scope| -> bool {
         // Caller carries a stale or current snapshot obtained at the original claim.
-        let proof=board.db.sqlite.LeaseProof {state:"claimed",epoch:epoch,claim_actor_id:.Some(actor.clone()),claim_token_digest:.Some(digest.clone()),claim_until_ms:.Some(until)}
-        if board.db.sqlite.finish_claim(scope,"task",proof,actor,digest,"completed",.Some("done"),.None)? {
+        let proof=plasma.db.sqlite.LeaseProof {state:"claimed",epoch:epoch,claim_actor_id:.Some(actor.clone()),claim_token_digest:.Some(digest.clone()),claim_until_ms:.Some(until)}
+        if plasma.db.sqlite.finish_claim(scope,"task",proof,actor,digest,"completed",.Some("done"),.None)? {
             append(scope,"finished","task.completed","task",actor)?
             true
         } else {false}
     })?
 }
 
-fn hold() needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.sqlite.Error,std.sys.IoError} {
+fn hold() needs {sql.Db,std.sys.Stdio} fails {sql.Error,plasma.db.sqlite.Error,std.sys.IoError} {
     // Stay inside the actual repository-owned write callback until released,
     // or be killed by the harness. A real separate reader inspects the file.
-    board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> () {
-        assert board.db.sqlite.update_message(scope,"task",1,"uncommitted")?
-        board.db.sqlite.put_search(scope,"task","t756e636f6d6d6974746564")?
-        board.db.sqlite.insert_idempotency(scope,"a","adapter.update","pending",board.db.sqlite.Idempotency {request_digest:D_A,result_ref:"task"})?
+    plasma.db.sqlite.write("alpha", |scope:plasma.db.sqlite.Scope| -> () {
+        assert plasma.db.sqlite.update_message(scope,"task",1,"uncommitted")?
+        plasma.db.sqlite.put_search(scope,"task","t756e636f6d6d6974746564")?
+        plasma.db.sqlite.insert_idempotency(scope,"a","adapter.update","pending",plasma.db.sqlite.Idempotency {request_digest:D_A,result_ref:"task"})?
         append(scope,"pending","message.updated","task","a")?
         std.sys.Stdio.eprintln("HELD")
         let buf=std.bytes.Bytes.new()
@@ -75,27 +75,27 @@ fn hold() needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.sqlite.Error,st
     })?
 }
 
-fn update() needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.write("alpha", |scope:board.db.sqlite.Scope| -> () {
-        let .Some(m)=board.db.sqlite.message(scope,"task")? else {fail sql.Error.NotFound}
-        assert board.db.sqlite.update_message(scope,"task",m.revision,"committed")?
-        board.db.sqlite.put_search(scope,"task","t636f6d6d6974746564")?
-        board.db.sqlite.insert_idempotency(scope,"b","adapter.update","update",board.db.sqlite.Idempotency {request_digest:D_B,result_ref:"task"})?
+fn update() needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.write("alpha", |scope:plasma.db.sqlite.Scope| -> () {
+        let .Some(m)=plasma.db.sqlite.message(scope,"task")? else {fail sql.Error.NotFound}
+        assert plasma.db.sqlite.update_message(scope,"task",m.revision,"committed")?
+        plasma.db.sqlite.put_search(scope,"task","t636f6d6d6974746564")?
+        plasma.db.sqlite.insert_idempotency(scope,"b","adapter.update","update",plasma.db.sqlite.Idempotency {request_digest:D_B,result_ref:"task"})?
         append(scope,"update","message.updated","task","b")?
     })?
 }
 
-fn inspect() needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.sqlite.Error} {
-    board.db.sqlite.read("alpha", |scope:board.db.sqlite.Scope| -> () {
-        let .Some(t)=board.db.sqlite.task(scope,"task")? else {fail sql.Error.NotFound}
-        let .Some(m)=board.db.sqlite.message(scope,"task")? else {fail sql.Error.NotFound}
-        let scan=board.db.sqlite.scan_events(scope,0,20)?
+fn inspect() needs {sql.Db,std.sys.Stdio} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read("alpha", |scope:plasma.db.sqlite.Scope| -> () {
+        let .Some(t)=plasma.db.sqlite.task(scope,"task")? else {fail sql.Error.NotFound}
+        let .Some(m)=plasma.db.sqlite.message(scope,"task")? else {fail sql.Error.NotFound}
+        let scan=plasma.db.sqlite.scan_events(scope,0,20)?
         std.sys.Stdio.eprintln("STATE ${t.state} ${t.epoch} ${m.text} ${scan.scanned_through}")
     })?
 }
 
-pub fn main() -> u8 fails {sql.Error,board.db.sqlite.Error,std.sys.IoError,board.db.migrate.Error} {
-    provide {std.sys.Host,board.db.migrate.Native} {
+pub fn main() -> u8 fails {sql.Error,plasma.db.sqlite.Error,std.sys.IoError,plasma.db.migrate.Error} {
+    provide {std.sys.Host,plasma.db.migrate.Native} {
         let args=std.os.args()
         if args.len()!=3u64 { return 2u8 }
         let seconds=if args[2]=="start" {1700000000} else if args[2]=="preexpiry" {1700000029} else if args[2]=="expiry" {1700000030} else if args[2]=="postexpiry" {1700000031} else {return 2u8}
@@ -103,17 +103,17 @@ pub fn main() -> u8 fails {sql.Error,board.db.sqlite.Error,std.sys.IoError,board
             std.sys.Clock.Test.advance(std.time.seconds(seconds))
             std.sys.Stdio.eprintln("START")
             if args[0]=="migrate" || args[0]=="migration-check" {
-                let mode=if args[0]=="migrate" {board.db.migrate.Mode.Auto} else {board.db.migrate.Mode.Check}
-                let lock=board.db.migrate.acquire_sqlite(args[1],mode==.Auto)?
-                defer board.db.migrate.release_sqlite(move lock)
-                provide {sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:5000u64)} {
-                    let report=board.db.migrate.apply_sqlite(lock,mode)?
+                let mode=if args[0]=="migrate" {plasma.db.migrate.Mode.Auto} else {plasma.db.migrate.Mode.Check}
+                let lock=plasma.db.migrate.acquire_sqlite(args[1],mode==.Auto)?
+                defer plasma.db.migrate.release_sqlite(move lock)
+                provide {sql.sqlite.Open(plasma.db.migrate.database_path(lock),busy_ms:5000u64)} {
+                    let report=plasma.db.migrate.apply_sqlite(lock,mode)?
                     std.sys.Stdio.eprintln("MIGRATION ${report.current_version} ${report.applied}")
                 }
                 return 0u8
             }
             provide {sql.sqlite.Open(args[1],busy_ms:5000u64)} {
-                board.db.sqlite.configure()?
+                plasma.db.sqlite.configure()?
                 let op=args[0]
                 if op=="setup" { setup()? }
                 else if op=="claim-a" || op=="claim-b" || op=="reclaim-b" || op=="reclaim-a" || op=="reclaim-b-lost" {

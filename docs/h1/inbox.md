@@ -1,6 +1,6 @@
 # Inbox, follow, label and batch routes
 
-`src/api/board/inbox.blood` holds these routes. They use the same session,
+`src/api/plasma/inbox.blood` holds these routes. They use the same session,
 origin and CSRF checks as the rest of the board API and are relative to
 `/workspaces/{workspace}`. IDs 22027–22036 follow on from H1.
 

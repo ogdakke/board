@@ -1,6 +1,6 @@
 Package {
-    name: "board"
+    name: "plasma"
     src: "src"
-    entry: "board.main"
+    entry: "plasma.main"
     toolchain: "0.0.28"
 }

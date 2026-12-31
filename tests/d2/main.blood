@@ -1,4 +1,4 @@
-namespace board
+namespace plasma
 @derive(std.Json)
 priv struct Input {
    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
@@ -7,66 +7,66 @@ priv struct Input {
 }
 @derive(std.Json)
 priv struct State {task:str,epoch:i64,owner:Option<str>,until:Option<i64>,text:str,head:i64,events:Vec<str>}
-priv fn locks(ws:str,which:str) -> board.db.postgres.AuthLocks {
-    board.db.postgres.AuthLocks {credential_ids:["${ws}-c${which}"],actor_ids:["${ws}-${which}"],user_ids:["${ws}-u${which}"]}
+priv fn locks(ws:str,which:str) -> plasma.db.postgres.AuthLocks {
+    plasma.db.postgres.AuthLocks {credential_ids:["${ws}-c${which}"],actor_ids:["${ws}-${which}"],user_ids:["${ws}-u${which}"]}
 }
-priv fn maintenance() -> board.db.postgres.AuthLocks {
-    board.db.postgres.AuthLocks {credential_ids:[],actor_ids:[],user_ids:[]}
+priv fn maintenance() -> plasma.db.postgres.AuthLocks {
+    plasma.db.postgres.AuthLocks {credential_ids:[],actor_ids:[],user_ids:[]}
 }
-priv fn add_person(scope:board.db.postgres.Scope,ws:str,which:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
+priv fn add_person(scope:plasma.db.postgres.Scope,ws:str,which:str) needs {sql.Db} fails {sql.Error,plasma.db.postgres.Error} {
     let user="${ws}-u${which}"
     let actor="${ws}-${which}"
     let cred="${ws}-c${which}"
-    board.db.postgres.insert_user(scope,user,user)?
-    board.db.postgres.insert_actor(scope,board.db.postgres.Actor {actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:actor.clone(),avatar:.None,active:true})?
-    board.db.postgres.insert_membership(scope,board.db.postgres.Membership {membership_id:actor.clone(),user_id:user.clone(),role:"owner",active:true})?
-    board.db.postgres.insert_credential(scope,board.db.postgres.Credential {credential_id:cred.clone(),actor_id:actor.clone(),kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807i64,revoked_ms:.None,workspace_id:.None,grant_id:.None},cred)?
+    plasma.db.postgres.insert_user(scope,user,user)?
+    plasma.db.postgres.insert_actor(scope,plasma.db.postgres.Actor {actor_id:actor.clone(),kind:"human",user_id:.Some(user.clone()),handle:actor.clone(),display_name:actor.clone(),avatar:.None,active:true})?
+    plasma.db.postgres.insert_membership(scope,plasma.db.postgres.Membership {membership_id:actor.clone(),user_id:user.clone(),role:"owner",active:true})?
+    plasma.db.postgres.insert_credential(scope,plasma.db.postgres.Credential {credential_id:cred.clone(),actor_id:actor.clone(),kind:"board-access",audience:"fixture",scopes_json:"[]",expires_ms:9223372036854775807i64,revoked_ms:.None,workspace_id:.None,grant_id:.None},cred)?
 }
-priv fn append(scope:board.db.postgres.Scope,id:str,kind:str,subject:str,actor:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
-    let _=board.db.postgres.append_event(scope,board.db.postgres.EventInput {event_id:id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"fixture"})?
+priv fn append(scope:plasma.db.postgres.Scope,id:str,kind:str,subject:str,actor:str) needs {sql.Db} fails {sql.Error,plasma.db.postgres.Error} {
+    let _=plasma.db.postgres.append_event(scope,plasma.db.postgres.EventInput {event_id:id.clone(),kind:kind.clone(),channel_id:.Some("public"),actor_id:actor.clone(),subject_type:"task",subject_id:subject.clone(),data_json:"{}",policy_ref:"fixture"})?
 }
-priv fn message(scope:board.db.postgres.Scope,ws:str,id:str,channel:str,legacy:bool=false) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
-    board.db.postgres.insert_message(scope,board.db.postgres.NewMessage {message_id:id.clone(),channel_id:channel.clone(),thread_id:"thread-${id}",root_id:.None,reply_to_id:.None,actor_id:"${ws}-a",credential_id:"${ws}-ca",grant_id:.None,on_behalf_of_user_id:.None,text:if id=="private-doc" {"prefixFOOsuffix Crème @[old-profile/child] @UnknownTyped"} else {"prefixFOOsuffix"}})?
+priv fn message(scope:plasma.db.postgres.Scope,ws:str,id:str,channel:str,legacy:bool=false) needs {sql.Db} fails {sql.Error,plasma.db.postgres.Error} {
+    plasma.db.postgres.insert_message(scope,plasma.db.postgres.NewMessage {message_id:id.clone(),channel_id:channel.clone(),thread_id:"thread-${id}",root_id:.None,reply_to_id:.None,actor_id:"${ws}-a",credential_id:"${ws}-ca",grant_id:.None,on_behalf_of_user_id:.None,text:if id=="private-doc" {"prefixFOOsuffix Crème @[old-profile/child] @UnknownTyped"} else {"prefixFOOsuffix"}})?
     if legacy {
-        let now=board.db.postgres.clock_ms(scope)
+        let now=plasma.db.postgres.clock_ms(scope)
         let (statement,args)=(sql"INSERT INTO search_documents(workspace_id,channel_id,message_id,terms,updated_ms) VALUES($ws,$channel,$id,'t6f6c64',$now)").build(.Postgres)?
-        let _=sql.Db.run(sql.TxScope.In(board.db.postgres.scope_transaction_id(scope)),.Exec,statement,args.view_of(),0u64)?
-    } else {board.db.postgres.put_search(scope,id)?}
+        let _=sql.Db.run(sql.TxScope.In(plasma.db.postgres.scope_transaction_id(scope)),.Exec,statement,args.view_of(),0u64)?
+    } else {plasma.db.postgres.put_search(scope,id)?}
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
-    if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
-    defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+    if !plasma.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+    defer {let _=(try plasma.db.postgres.release_migration_lock(true)).ok()}
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
-    for batch in [board.db.postgres.initial_schema(),board.db.postgres.grant_can_migration(),board.db.postgres.board_grants_migration(),board.db.postgres.schema_registry_migration(),board.db.postgres.accounts_events_migration()] { for s in batch {
+    for batch in [plasma.db.postgres.initial_schema(),plasma.db.postgres.grant_can_migration(),plasma.db.postgres.board_grants_migration(),plasma.db.postgres.schema_registry_migration(),plasma.db.postgres.accounts_events_migration()] { for s in batch {
         let _=sql.Db.run(sql.TxScope.In(id),.Exec,s,[],0u64)?
     } }
     sql.Db.commit(id)?
     closed=true
 }
 priv fn upgrade_search() needs {sql.Db} fails {sql.Error} {
-    if !board.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
-    defer {let _=(try board.db.postgres.release_migration_lock(true)).ok()}
+    if !plasma.db.postgres.try_migration_lock(true)? {fail sql.Error.Busy}
+    defer {let _=(try plasma.db.postgres.release_migration_lock(true)).ok()}
     let id=sql.Db.begin(.Immediate)?
     let committed=false
     defer {if !committed {let _=(try sql.Db.rollback(id)).ok()}}
-    for ddl in board.db.searchnorm.migration(true) {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
-    board.db.searchnorm.backfill(id)?
+    for ddl in plasma.db.searchnorm.migration(true) {let _=sql.Db.run(sql.TxScope.In(id),.Exec,ddl,[],0u64)?}
+    plasma.db.searchnorm.backfill(id)?
     sql.Db.commit(id)?
     committed=true
 }
 
-priv fn seed(ws:str) needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
-    board.db.postgres.create_workspace(ws,ws,"Fixture",maintenance(),|scope:board.db.postgres.Scope| -> () {
+priv fn seed(ws:str) needs {sql.Db} fails {sql.Error,plasma.db.postgres.Error} {
+    plasma.db.postgres.create_workspace(ws,ws,"Fixture",maintenance(),|scope:plasma.db.postgres.Scope| -> () {
         add_person(scope,ws,"a")?
         add_person(scope,ws,"b")?
-        board.db.postgres.insert_channel(scope,"public","public","workspace")?
-        board.db.postgres.insert_channel(scope,"hidden","hidden","restricted")?
+        plasma.db.postgres.insert_channel(scope,"public","public","workspace")?
+        plasma.db.postgres.insert_channel(scope,"hidden","hidden","restricted")?
         message(scope,ws,"task","public",true)?
-        board.db.postgres.insert_task(scope,"task","${ws}-ua","${ws}-a","ready",.None)?
+        plasma.db.postgres.insert_task(scope,"task","${ws}-ua","${ws}-a","ready",.None)?
         message(scope,ws,"dependent","public",true)?
-        board.db.postgres.insert_task(scope,"dependent","${ws}-ua","${ws}-a","ready",.None)?
+        plasma.db.postgres.insert_task(scope,"dependent","${ws}-ua","${ws}-a","ready",.None)?
         message(scope,ws,"private-doc","hidden",true)?
         append(scope,"${ws}-created","task.created","task","${ws}-a")?
     })?
@@ -86,17 +86,17 @@ priv fn nap(ms:u64) {
     defer f.close()
     let _=f.wait_timeout(ms*1_000_000u64)
 }
-priv fn inspect(ws:str) -> str needs {sql.Db} fails {sql.Error,board.db.postgres.Error} {
-    board.db.postgres.read(ws,|scope:board.db.postgres.Scope| -> str {
-        let .Some(t)=board.db.postgres.task(scope,"task")? else {fail sql.Error.NotFound}
-        let .Some(m)=board.db.postgres.message(scope,"task")? else {fail sql.Error.NotFound}
-        let scan=board.db.postgres.scan_events(scope,0i64,100i64)?
+priv fn inspect(ws:str) -> str needs {sql.Db} fails {sql.Error,plasma.db.postgres.Error} {
+    plasma.db.postgres.read(ws,|scope:plasma.db.postgres.Scope| -> str {
+        let .Some(t)=plasma.db.postgres.task(scope,"task")? else {fail sql.Error.NotFound}
+        let .Some(m)=plasma.db.postgres.message(scope,"task")? else {fail sql.Error.NotFound}
+        let scan=plasma.db.postgres.scan_events(scope,0i64,100i64)?
         let names:Vec<str>=[]
         for e in scan.events.view_of(){names.push(e.event_id.clone())}
         std.json.encode(State {task:t.state.clone(),epoch:t.epoch,owner:t.claim_actor_id.clone(),until:t.claim_until_ms.clone(),text:m.text.clone(),head:scan.head.last_seq,events:names})
     })?
 }
-priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,board.db.postgres.Error} {
+priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,plasma.db.postgres.Error} {
     let ws=i.workspace ?? "alpha"
     let who=i.actor ?? "a"
     let actor="${ws}-${who}"
@@ -109,9 +109,9 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
         "upgrade-search"=>{upgrade_search()?;"OK"},
         "inspect"=>inspect(ws)?,
         "claim"=>{
-            let won=board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> bool {
-                let .Some(proof)=board.db.postgres.lease_proof(s,"task")? else {fail sql.Error.NotFound}
-                if board.db.postgres.claim(s,"task",proof,actor,digest,30000i64)? {
+            let won=plasma.db.postgres.write(ws,locks(ws,who),|s:plasma.db.postgres.Scope| -> bool {
+                let .Some(proof)=plasma.db.postgres.lease_proof(s,"task")? else {fail sql.Error.NotFound}
+                if plasma.db.postgres.claim(s,"task",proof,actor,digest,30000i64)? {
                     append(s,"${ws}-claim-${who}-${proof.epoch}","task.claimed","task",actor)?
                     true
                 } else {false}
@@ -119,9 +119,9 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
             if won {"WON"} else {"LOST"}
         },
         "finish"=>{
-            let won=board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> bool {
-                let proof=board.db.postgres.LeaseProof {state:"claimed",epoch:i.epoch ?? 0i64,claim_actor_id:.Some(actor.clone()),claim_token_digest:.Some(digest.clone()),claim_until_ms:i.until.clone()}
-                if board.db.postgres.finish_claim(s,"task",proof,actor,digest,"completed",.Some("done"),.None)? {
+            let won=plasma.db.postgres.write(ws,locks(ws,who),|s:plasma.db.postgres.Scope| -> bool {
+                let proof=plasma.db.postgres.LeaseProof {state:"claimed",epoch:i.epoch ?? 0i64,claim_actor_id:.Some(actor.clone()),claim_token_digest:.Some(digest.clone()),claim_until_ms:i.until.clone()}
+                if plasma.db.postgres.finish_claim(s,"task",proof,actor,digest,"completed",.Some("done"),.None)? {
                     append(s,"${ws}-finish-${who}","task.completed","task",actor)?
                     true
                 } else {false}
@@ -130,41 +130,41 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
         },
         "update"|"hold"|"fail"|"unknown"=>{
             let text=i.text ?? "changed"
-            board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> () {
-                let .Some(m)=board.db.postgres.message(s,"task")? else {fail sql.Error.NotFound}
-                if !board.db.postgres.update_message(s,"task",m.revision,text)? {fail board.db.postgres.Error.Conflict}
-                board.db.postgres.put_search(s,"task")?
+            plasma.db.postgres.write(ws,locks(ws,who),|s:plasma.db.postgres.Scope| -> () {
+                let .Some(m)=plasma.db.postgres.message(s,"task")? else {fail sql.Error.NotFound}
+                if !plasma.db.postgres.update_message(s,"task",m.revision,text)? {fail plasma.db.postgres.Error.Conflict}
+                plasma.db.postgres.put_search(s,"task")?
                 append(s,"${ws}-${text}","message.updated","task",actor)?
                 if i.action=="hold" {
                     std.sys.Stdio.eprintln("HELD")
                     nap(i.ms ?? 1500u64)
                 }
-                if i.action=="fail" {fail board.db.postgres.Error.InvalidInput}
+                if i.action=="fail" {fail plasma.db.postgres.Error.InvalidInput}
             })?
             "OK"
         },
         "snapshot"=>{
-            board.db.postgres.read(ws,|s:board.db.postgres.Scope| -> str {
-                let before=board.db.postgres.scan_events(s,0i64,100i64)?
+            plasma.db.postgres.read(ws,|s:plasma.db.postgres.Scope| -> str {
+                let before=plasma.db.postgres.scan_events(s,0i64,100i64)?
                 std.sys.Stdio.eprintln("SNAPSHOT")
                 nap(i.ms ?? 1500u64)
-                let after=board.db.postgres.scan_events(s,0i64,100i64)?
-                if before.head.last_seq!=after.head.last_seq || before.events.len()!=after.events.len() {fail board.db.postgres.Error.Corrupt}
+                let after=plasma.db.postgres.scan_events(s,0i64,100i64)?
+                if before.head.last_seq!=after.head.last_seq || before.events.len()!=after.events.len() {fail plasma.db.postgres.Error.Corrupt}
                 "STABLE"
             })?
         },
         "search"=>{
-            board.db.postgres.read(ws,|s:board.db.postgres.Scope| -> str {
-                let hit=board.db.postgres.search_human(s,"${ws}-u${who}",actor,"foo",board.db.postgres.TimelineKey {ms:9223372036854775807i64,id:""},100i64)?
+            plasma.db.postgres.read(ws,|s:plasma.db.postgres.Scope| -> str {
+                let hit=plasma.db.postgres.search_human(s,"${ws}-u${who}",actor,"foo",plasma.db.postgres.TimelineKey {ms:9223372036854775807i64,id:""},100i64)?
                 let names:Vec<str>=[]
                 for h in hit.view_of(){names.push(h.message_id.clone())}
                 std.json.encode(names)
             })?
         },
         "fill_search"=>{
-            board.db.postgres.write(ws,locks(ws,who),|s:board.db.postgres.Scope| -> () {
+            plasma.db.postgres.write(ws,locks(ws,who),|s:plasma.db.postgres.Scope| -> () {
                 for n in 0u64..505u64 {
-                    board.db.postgres.insert_channel(s,"channel-${n}","channel-${n}","workspace")?
+                    plasma.db.postgres.insert_channel(s,"channel-${n}","channel-${n}","workspace")?
                 }
                 message(s,ws,"last-visible","channel-504")?
             })?
@@ -172,8 +172,8 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
         },
         "shared_lock"|"exclusive_lock"=>{
             let exclusive=i.action=="exclusive_lock"
-            if !board.db.postgres.try_migration_lock(exclusive)? {return "BUSY"}
-            defer {let _=(try board.db.postgres.release_migration_lock(exclusive)).ok()}
+            if !plasma.db.postgres.try_migration_lock(exclusive)? {return "BUSY"}
+            defer {let _=(try plasma.db.postgres.release_migration_lock(exclusive)).ok()}
             if (i.ms ?? 0u64)>0u64 {std.sys.Stdio.eprintln("LOCKED");nap(i.ms ?? 0u64)}
             "OK"
         },
@@ -182,11 +182,11 @@ priv fn dispatch(i:Input) -> str needs {sql.Db,std.sys.Stdio} fails {sql.Error,b
     }
 }
 pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad} {
-   provide {std.sys.Host,board.db.postgres.Native} {
+   provide {std.sys.Host,plasma.db.postgres.Native} {
       let i=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(8192u64)?.view_of())?
-      let c=board.db.postgres.Config {host:i.host.clone(),hostaddr:i.hostaddr.clone(),port:i.port,database:i.database.clone(),user:i.user.clone(),password:i.password.clone(),tls_ca_file:i.ca.clone(),connect_ms:3000u32,statement_ms:i.statement_ms,lock_ms:i.lock_ms,transaction_ms:i.transaction_ms}
+      let c=plasma.db.postgres.Config {host:i.host.clone(),hostaddr:i.hostaddr.clone(),port:i.port,database:i.database.clone(),user:i.user.clone(),password:i.password.clone(),tls_ca_file:i.ca.clone(),connect_ms:3000u32,statement_ms:i.statement_ms,lock_ms:i.lock_ms,transaction_ms:i.transaction_ms}
       let result=try {
-        provide {board.db.postgres.Open(c)} {dispatch(i)?}
+        provide {plasma.db.postgres.Open(c)} {dispatch(i)?}
       } catch {
           sql.Error.Connection=>"CONNECTION",
           sql.Error.Timeout=>"TIMEOUT",
@@ -199,10 +199,10 @@ pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad} {
           sql.Error.Transaction=>"TRANSACTION",
           sql.Error.Decode=>"DECODE",
           sql.Error.NotFound=>"NOT_FOUND",
-          board.db.postgres.Error.CommitUnknown=>"COMMIT_UNKNOWN",
-          board.db.postgres.Error.InvalidInput=>"INVALID",
-          board.db.postgres.Error.Conflict=>"CONFLICT",
-          board.db.postgres.Error.Corrupt=>"CORRUPT",
+          plasma.db.postgres.Error.CommitUnknown=>"COMMIT_UNKNOWN",
+          plasma.db.postgres.Error.InvalidInput=>"INVALID",
+          plasma.db.postgres.Error.Conflict=>"CONFLICT",
+          plasma.db.postgres.Error.Corrupt=>"CORRUPT",
           _=>"ERROR",
       }
       std.sys.Stdio.write_out(result)?

@@ -1,47 +1,47 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
-priv fn subjects(s:board.db.sqlite.Scope,v:std.json.Value)->Vec<board.db.sqlite.BoardGrantPrincipal> needs {sql.Db} fails {Error,sql.Error} {
+priv fn subjects(s:plasma.db.sqlite.Scope,v:std.json.Value)->Vec<plasma.db.sqlite.BoardGrantPrincipal> needs {sql.Db} fails {Error,sql.Error} {
     let .List{items}=v else {fail Error.InvalidRequest}
     if items.len()==0u64||items.len()>32u64 {fail Error.InvalidRequest}
-    let out:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
+    let out:Vec<plasma.db.sqlite.BoardGrantPrincipal>=[]
     for i in 0u64..items.len() {
         let row=items.get(i)
         let kind=required(row,"kind")?
         let key=match kind {
             "user"=>{validate(row,["kind","userId"],[])?;required(row,"userId")?},
-            "app"=>{validate(row,["kind","app"],[])?;board.db.sqlite.board_app_key(s,required(row,"app")?)? ?? fail Error.InvalidRequest},
+            "app"=>{validate(row,["kind","app"],[])?;plasma.db.sqlite.board_app_key(s,required(row,"app")?)? ?? fail Error.InvalidRequest},
             "everyone"|"all-users"|"all-apps"=>{validate(row,["kind"],[])?;""},
             _=>fail Error.InvalidRequest,
         }
         if ((kind=="user"||kind=="app")&&key=="")||key.len()>200u64 {fail Error.InvalidRequest}
         if has_subject(out,kind,key) {continue}
-        out.push(board.db.sqlite.BoardGrantPrincipal{kind,principal_key:key})
+        out.push(plasma.db.sqlite.BoardGrantPrincipal{kind,principal_key:key})
     }
     out
 }
-priv fn has_subject(xs:Vec<board.db.sqlite.BoardGrantPrincipal>,kind:str,key:str)->bool {
+priv fn has_subject(xs:Vec<plasma.db.sqlite.BoardGrantPrincipal>,kind:str,key:str)->bool {
     for p in xs {if p.kind==kind&&p.principal_key==key {return true}};false
 }
-priv fn written_rules(v:std.json.Value)->Vec<board.db.sqlite.BoardGrantRule> fails {Error} {
+priv fn written_rules(v:std.json.Value)->Vec<plasma.db.sqlite.BoardGrantRule> fails {Error} {
     let .Object{keys,values}=v else {fail Error.InvalidRequest}
     if keys.len()==0u64||keys.len()>64u64 {fail Error.GrantInvalid}
-    let out:Vec<board.db.sqlite.BoardGrantRule>=[]
+    let out:Vec<plasma.db.sqlite.BoardGrantRule>=[]
     for i in 0u64..keys.len() {
         let pat=keys.get(i)
-        if !board.auth.policy.can_valid_pattern(pat) {fail Error.GrantInvalid}
+        if !plasma.auth.policy.can_valid_pattern(pat) {fail Error.GrantInvalid}
         let x=values.get(i)
         let raw=0i64
         if x.as_str()==.Some("all") {raw=64i64}
         else {
             let .List{items}=x else {fail Error.InvalidRequest}
             if items.len()>8u64 {fail Error.InvalidRequest}
-            for j in 0u64..items.len() {let v=items.get(j).as_str()??fail Error.InvalidRequest;let bit=board.auth.policy.can_verb(v);if bit<0i64 {fail Error.GrantInvalid};raw=raw|bit}
+            for j in 0u64..items.len() {let v=items.get(j).as_str()??fail Error.InvalidRequest;let bit=plasma.auth.policy.can_verb(v);if bit<0i64 {fail Error.GrantInvalid};raw=raw|bit}
         }
-        out.push(board.db.sqlite.BoardGrantRule{pattern:pat.clone(),written:raw,permissions:if raw==64i64 {63i64} else {board.auth.policy.can_expand(raw)}})
+        out.push(plasma.db.sqlite.BoardGrantRule{pattern:pat.clone(),written:raw,permissions:if raw==64i64 {63i64} else {plasma.auth.policy.can_expand(raw)}})
     }
     out
 }
-priv fn grant_view(mut w:std.json.Writer,s:board.db.sqlite.Scope,g:board.db.sqlite.BoardGrant) needs {sql.Db} fails {Error,sql.Error} {
+priv fn grant_view(mut w:std.json.Writer,s:plasma.db.sqlite.Scope,g:plasma.db.sqlite.BoardGrant) needs {sql.Db} fails {Error,sql.Error} {
     w.begin_object();w.field_str("id",g.grant_id);w.key("principals");w.begin_array()
     let capped=false
     // Stored principals are a set, not an ordered policy. Use one canonical
@@ -55,7 +55,7 @@ priv fn grant_view(mut w:std.json.Writer,s:board.db.sqlite.Scope,g:board.db.sqli
             w.begin_object();w.field_str("kind",p.kind)
             if p.kind=="user" {w.field_str("userId",p.principal_key);w.field_null("email");capped=true}
             if p.kind=="all-users"||p.kind=="everyone" {capped=true}
-            if p.kind=="app" {w.field_str("clientId",board.db.sqlite.board_client_id(s,p.principal_key)?);w.field_null("name")}
+            if p.kind=="app" {w.field_str("clientId",plasma.db.sqlite.board_client_id(s,p.principal_key)?);w.field_null("name")}
             w.end_object()
             break
         }
@@ -64,57 +64,57 @@ priv fn grant_view(mut w:std.json.Writer,s:board.db.sqlite.Scope,g:board.db.sqli
     for r in g.can {
         w.key(r.pattern)
         if r.written==64i64 {w.str("all")}
-        else {w.begin_array();for v in board.auth.policy.can_verbs(r.written) {w.str(v)};w.end_array()}
+        else {w.begin_array();for v in plasma.auth.policy.can_verbs(r.written) {w.str(v)};w.end_array()}
     }
     w.end_object();w.field_bool("capped",capped)
     if g.updated_by_actor_id is .Some(by) {w.field_str("by",by)} else {w.field_null("by")}
     if g.updated_ms is .Some(at) {w.field_str("at",timestamp(at)?)} else {w.field_null("at")}
     w.end_object()
 }
-priv fn board_grants_response(p:board.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error,board.auth.trust.Error} {
+priv fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error,plasma.auth.trust.Error} {
     let route=req.route_id
     if route==LIST_BOARD_GRANTS {
         let _=query(req,[],[])?
-        return board.db.sqlite.read(ws,|s:board.db.sqlite.Scope|->http.Response {
-            let ctx=board.workspaces.browser_context(s,p,rid)?
-            let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
-            let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
-            if m.role!="owner"&&(m.role!="admin"||(board.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)==0i64) {fail board.workspaces.Error.Forbidden}
-            let rows=board.db.sqlite.list_board_grants(s)?
+        return plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->http.Response {
+            let ctx=plasma.workspaces.browser_context(s,p,rid)?
+            let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
+            let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+            if m.role!="owner"&&(m.role!="admin"||(plasma.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)==0i64) {fail plasma.workspaces.Error.Forbidden}
+            let rows=plasma.db.sqlite.list_board_grants(s)?
             let w=std.json.Writer.new();w.begin_object();w.key("grants");w.begin_array();for g in rows {grant_view(mut w,s,g)?};w.end_array();w.end_object();reply(200u16,w.finish())
         })?
     }
     if route==BATCH_BOARD_GRANTS {return board_grants_batch(p,ws,rid,req)?}
-    let id=if route==CREATE_BOARD_GRANT {board.auth.trust.new_token()?} else {path_arg(req,1u64,256u64)?}
+    let id=if route==CREATE_BOARD_GRANT {plasma.auth.trust.new_token()?} else {path_arg(req,1u64,256u64)?}
     let allowed:Vec<str>=match route {CREATE_BOARD_GRANT=>["principals","can","lockMeOut"],UPDATE_BOARD_GRANT=>["add","remove","can","lockMeOut"],REVOKE_BOARD_GRANT=>["lockMeOut"],_=>fail Error.InvalidRequest}
     let v=if route==REVOKE_BOARD_GRANT&&req.body_bytes().len()==0u64 {std.json.object().finish()} else {body(req,allowed,[],131072u64)?}
     let lockout=if (try v.get("lockMeOut")) is .Ok(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
-    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->http.Response {
-        let ctx=board.workspaces.browser_context(s,p,rid)?
-        let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
-        if m.role!="admin"&&m.role!="owner" {fail board.workspaces.Error.Forbidden}
-        let before=board.db.sqlite.list_board_grants(s)?
-        let old:Option<board.db.sqlite.BoardGrant>=.None
-        let after:Vec<board.db.sqlite.BoardGrant>=[]
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|s:plasma.db.sqlite.Scope|->http.Response {
+        let ctx=plasma.workspaces.browser_context(s,p,rid)?
+        let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+        if m.role!="admin"&&m.role!="owner" {fail plasma.workspaces.Error.Forbidden}
+        let before=plasma.db.sqlite.list_board_grants(s)?
+        let old:Option<plasma.db.sqlite.BoardGrant>=.None
+        let after:Vec<plasma.db.sqlite.BoardGrant>=[]
         for g in before {if g.grant_id==id {old=.Some(g.clone())} else {after.push(g.clone())}}
         if route!=CREATE_BOARD_GRANT {
             let .Some(prior)=old else {
-                if m.role=="owner"||(board.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)!=0i64 {
+                if m.role=="owner"||(plasma.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)!=0i64 {
                     if route==REVOKE_BOARD_GRANT {return reply(200u16,"{\"revoked\":false}")}
                     fail Error.GrantNotFound
                 }
-                fail board.workspaces.Error.Forbidden
+                fail plasma.workspaces.Error.Forbidden
             }
-            if !board.auth.governance.may_change(ws,p.user_id,m.role,before,after,old,.None,true) {fail board.workspaces.Error.Forbidden}
+            if !plasma.auth.governance.may_change(ws,p.user_id,m.role,before,after,old,.None,true) {fail plasma.workspaces.Error.Forbidden}
         }
         if route==REVOKE_BOARD_GRANT {
             check_change(ws,p.user_id,m.role,before,after,old,.None,lockout)?
-            if !board.db.sqlite.remove_board_grant(s,id)? {fail sql.Error.NotFound}
+            if !plasma.db.sqlite.remove_board_grant(s,id)? {fail sql.Error.NotFound}
             return reply(200u16,"{\"revoked\":true}")
         }
-        let principals:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
-        let rules:Vec<board.db.sqlite.BoardGrantRule>=[]
+        let principals:Vec<plasma.db.sqlite.BoardGrantPrincipal>=[]
+        let rules:Vec<plasma.db.sqlite.BoardGrantRule>=[]
         let widened=route==CREATE_BOARD_GRANT
         if old is .Some(prior) {
             principals=prior.principals.clone();rules=prior.can.clone()
@@ -122,7 +122,7 @@ priv fn board_grants_response(p:board.auth.accounts.Principal,ws:str,rid:str,req
             if add.is_none()&&remove.is_none()&&!(try v.get("can")).is_ok() {fail Error.InvalidRequest}
             if remove is .Some(r) {for x in subjects(s,r)? {
                 if !has_subject(principals,x.kind,x.principal_key) {fail Error.GrantMissingPrincipal}
-                let kept:Vec<board.db.sqlite.BoardGrantPrincipal>=[]
+                let kept:Vec<plasma.db.sqlite.BoardGrantPrincipal>=[]
                 for prev in principals {if prev.kind!=x.kind||prev.principal_key!=x.principal_key {kept.push(prev.clone())}}
                 principals=kept
             }}
@@ -131,44 +131,44 @@ priv fn board_grants_response(p:board.auth.accounts.Principal,ws:str,rid:str,req
         if (try v.get("can")) is .Ok(c) {widened=true;rules=written_rules(c)?}
         if principals.len()==0u64 {fail Error.GrantEmpty}
         if principals.len()>32u64 {fail Error.GrantInvalid}
-        let next=board.db.sqlite.BoardGrant{grant_id:id.clone(),principals,can:rules,updated_by_actor_id:.Some(p.actor_id.clone()),updated_ms:.Some(board.db.sqlite.clock_ms(s))}
+        let next=plasma.db.sqlite.BoardGrant{grant_id:id.clone(),principals,can:rules,updated_by_actor_id:.Some(p.actor_id.clone()),updated_ms:.Some(plasma.db.sqlite.clock_ms(s))}
         after.push(next.clone())
         check_change(ws,p.user_id,m.role,before,after,old,if widened {.Some(next.clone())} else {.None},lockout)?
-        board.db.sqlite.store_board_grant(s,next,route==CREATE_BOARD_GRANT,p.actor_id)?
+        plasma.db.sqlite.store_board_grant(s,next,route==CREATE_BOARD_GRANT,p.actor_id)?
         let w=std.json.Writer.new();w.begin_object();w.key("grant");grant_view(mut w,s,next)?;w.end_object();reply(200u16,w.finish())
     })?
 }
 
-priv fn check_change(ws:str,uid:str,role:str,before:Vec<board.db.sqlite.BoardGrant>,after:Vec<board.db.sqlite.BoardGrant>,old:Option<board.db.sqlite.BoardGrant>,next:Option<board.db.sqlite.BoardGrant>,go_ahead:bool) fails {Error,board.workspaces.Error} {
-    if board.auth.governance.may_change(ws,uid,role,before,after,old,next,go_ahead) {return ()}
-    if !go_ahead&&board.auth.governance.may_change(ws,uid,role,before,after,old,next,true) {fail Error.GrantLockout}
-    fail board.workspaces.Error.Forbidden
+priv fn check_change(ws:str,uid:str,role:str,before:Vec<plasma.db.sqlite.BoardGrant>,after:Vec<plasma.db.sqlite.BoardGrant>,old:Option<plasma.db.sqlite.BoardGrant>,next:Option<plasma.db.sqlite.BoardGrant>,go_ahead:bool) fails {Error,plasma.workspaces.Error} {
+    if plasma.auth.governance.may_change(ws,uid,role,before,after,old,next,go_ahead) {return ()}
+    if !go_ahead&&plasma.auth.governance.may_change(ws,uid,role,before,after,old,next,true) {fail Error.GrantLockout}
+    fail plasma.workspaces.Error.Forbidden
 }
 
 // A batch is one workspace writer: every grant is judged against the same
 // initial standing and the same final lockout result. A grant earlier in the
 // request can never furnish authority for a later one.
-priv fn board_grants_batch(p:board.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error,board.auth.trust.Error} {
+priv fn board_grants_batch(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error,plasma.auth.trust.Error} {
     let v=body(req,["grants","lockMeOut"],[],262144u64)?
     let lockout=if (try v.get("lockMeOut")) is .Ok(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
     let .List{items}=(try v.get("grants")).ok()??fail Error.InvalidRequest else {fail Error.InvalidRequest}
     if items.len()==0u64||items.len()>16u64 {fail Error.InvalidRequest}
-    board.db.sqlite.write_authorized(ws,board.auth.accounts.auth_locks(p),|s:board.db.sqlite.Scope|->http.Response {
-        let ctx=board.workspaces.browser_context(s,p,rid)?
-        let .Some(m)=ctx.membership else {fail board.workspaces.Error.Forbidden}
-        let _=board.workspaces.consume(ctx,"workspace.read",board.workspaces.workspace_target(s)?)?
-        if m.role!="owner"&&m.role!="admin" {fail board.workspaces.Error.Forbidden}
-        let before=board.db.sqlite.list_board_grants(s)?
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|s:plasma.db.sqlite.Scope|->http.Response {
+        let ctx=plasma.workspaces.browser_context(s,p,rid)?
+        let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+        if m.role!="owner"&&m.role!="admin" {fail plasma.workspaces.Error.Forbidden}
+        let before=plasma.db.sqlite.list_board_grants(s)?
         let after=before.clone()
-        let created:Vec<board.db.sqlite.BoardGrant>=[]
+        let created:Vec<plasma.db.sqlite.BoardGrant>=[]
         for i in 0u64..items.len() {
             let item=items.get(i)
             validate(item,["principals","can"],[])?
-            let g=board.db.sqlite.BoardGrant{grant_id:board.auth.trust.new_token()?,principals:subjects(s,(try item.get("principals")).ok()??fail Error.InvalidRequest)?,can:written_rules((try item.get("can")).ok()??fail Error.InvalidRequest)?,updated_by_actor_id:.Some(p.actor_id.clone()),updated_ms:.Some(board.db.sqlite.clock_ms(s))}
+            let g=plasma.db.sqlite.BoardGrant{grant_id:plasma.auth.trust.new_token()?,principals:subjects(s,(try item.get("principals")).ok()??fail Error.InvalidRequest)?,can:written_rules((try item.get("can")).ok()??fail Error.InvalidRequest)?,updated_by_actor_id:.Some(p.actor_id.clone()),updated_ms:.Some(plasma.db.sqlite.clock_ms(s))}
             after.push(g.clone());created.push(g.clone())
         }
         for g in created {check_change(ws,p.user_id,m.role,before,after,.None,.Some(g.clone()),lockout)?}
-        for g in created {board.db.sqlite.store_board_grant(s,g,true,p.actor_id)?}
+        for g in created {plasma.db.sqlite.store_board_grant(s,g,true,p.actor_id)?}
         let w=std.json.Writer.new();w.begin_object();w.key("grants");w.begin_array()
         for g in created {grant_view(mut w,s,g)?}
         w.end_array();w.end_object();reply(200u16,w.finish())

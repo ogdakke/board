@@ -1,4 +1,4 @@
-namespace board.interactions
+namespace plasma.interactions
 
 @derive(Copy, Eq, Show)
 pub enum ActorError { InvalidRequest, Corrupt }
@@ -26,7 +26,7 @@ pub struct ActorPage {
     pub event_head:i64,
 }
 
-priv fn actor_view(a:board.db.sqlite.VisibleActor) -> ActorView {
+priv fn actor_view(a:plasma.db.sqlite.VisibleActor) -> ActorView {
     ActorView{id:a.actor_id.clone(),kind:"person",name:a.display_name.clone(),handle:a.handle.clone(),avatar:a.avatar.clone(),verified:true}
 }
 
@@ -43,15 +43,15 @@ priv fn valid_filter(value:str,allow_empty:bool) -> bool {
 // channel, never a global directory. V6 adds an independently resolved
 // board-policy ceiling. Fill the returned page only from authorized rows;
 // do not stop at an inaccessible candidate or seal its cursor.
-priv fn readable_humans(scope:board.db.sqlite.Scope,channel:str,mode:str,term:str,after_handle:str,after_id:str,limit:i64)->Vec<board.db.sqlite.VisibleActor> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn readable_humans(scope:plasma.db.sqlite.Scope,channel:str,mode:str,term:str,after_handle:str,after_id:str,limit:i64)->Vec<plasma.db.sqlite.VisibleActor> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let handle=after_handle.clone()
     let id=after_id.clone()
-    let out:Vec<board.db.sqlite.VisibleActor>=[]
+    let out:Vec<plasma.db.sqlite.VisibleActor>=[]
     while out.len()<limit.to_u64() {
-        let rows=board.db.sqlite.visible_actors(scope,channel,mode,term,handle,id,64i64)?
+        let rows=plasma.db.sqlite.visible_actors(scope,channel,mode,term,handle,id,64i64)?
         for row in rows {
             handle=row.handle_key.clone();id=row.actor_id.clone()
-            if board.auth.agents.inbox_recipient(scope,channel,row.actor_id)? {
+            if plasma.auth.agents.inbox_recipient(scope,channel,row.actor_id)? {
                 out.push(row.clone())
                 if out.len()>=limit.to_u64() {return out}
             }
@@ -64,10 +64,10 @@ priv fn readable_humans(scope:board.db.sqlite.Scope,channel:str,mode:str,term:st
 // Prefix matches safe name or handle, SQLite ASCII case-folding with exact
 // Unicode bytes outside ASCII. Cursor key is lower(handle), stable ID tie-break.
 // H1 seals the cursor bound to actor, channel, workspace and exact prefix.
-pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64) -> ActorPage needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn list_actors(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64) -> ActorPage needs {sql.Db} fails {ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if !valid_filter(prefix,true) || limit<1 || limit>500 {fail ActorError.InvalidRequest}
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> ActorPage {
-        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> ActorPage {
+        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
         let key=after??ActorCursor{handle_key:"",id:""}
         if !valid_filter(key.handle_key,true) || !valid_filter(key.id,true) {fail ActorError.InvalidRequest}
         let channel=auth.channel.channel_id
@@ -82,16 +82,16 @@ pub fn list_actors(p:board.auth.accounts.Principal,request_id:str,ws:str,path:st
         else if next is .Some(k) {
             if readable_humans(scope,channel,"prefix",prefix,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
         }
-        ActorPage{actors:views,next:next,event_head:board.db.sqlite.head(scope)?.last_seq}
+        ActorPage{actors:views,next:next,event_head:plasma.db.sqlite.head(scope)?.last_seq}
     })?
 }
 
 pub struct Everyone {pub actors:Vec<ActorView>,pub next:Option<ActorCursor>,pub position:i64}
-priv fn listed_view(a:board.db.sqlite.Listed) -> ActorView {
+priv fn listed_view(a:plasma.db.sqlite.Listed) -> ActorView {
     ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},name:a.display_name.clone(),handle:a.handle.clone(),avatar:a.avatar.clone(),verified:true}
 }
 // The workspace's actors, a page at a time by handle, or only those named.
-pub fn everyone(p:board.auth.accounts.Principal,request_id:str,ws:str,want:board.db.sqlite.Who,after:Option<ActorCursor>,limit:i64) -> Everyone needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn everyone(p:plasma.auth.accounts.Principal,request_id:str,ws:str,want:plasma.db.sqlite.Who,after:Option<ActorCursor>,limit:i64) -> Everyone needs {sql.Db} fails {ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 || !valid_filter(want.prefix,true) {fail ActorError.InvalidRequest}
     let who=want.clone()
     who.prefix=std.text.lower(want.prefix);who.handles=[];who.bare=[]
@@ -104,11 +104,11 @@ pub fn everyone(p:board.auth.accounts.Principal,request_id:str,ws:str,want:board
         if list.len()>100u64 {fail ActorError.InvalidRequest}
         for v in list {if !valid_filter(v,false) {fail ActorError.InvalidRequest}}
     }
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Everyone {
-        let _=board.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Everyone {
+        let _=plasma.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
         let at=after??ActorCursor{handle_key:"",id:""}
-        let me=board.auth.accounts.acting(p)
-        let rows=board.db.sqlite.list_everyone(scope,me,board.workspaces.reach(p),who,at.handle_key,at.id,limit)?
+        let me=plasma.auth.accounts.acting(p)
+        let rows=plasma.db.sqlite.list_everyone(scope,me,plasma.workspaces.reach(p),who,at.handle_key,at.id,limit)?
         let actors:Vec<ActorView>=[]
         let next:Option<ActorCursor>=.None
         for row in rows {
@@ -117,18 +117,18 @@ pub fn everyone(p:board.auth.accounts.Principal,request_id:str,ws:str,want:board
         }
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if board.db.sqlite.list_everyone(scope,me,board.workspaces.reach(p),who,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
+            if plasma.db.sqlite.list_everyone(scope,me,plasma.workspaces.reach(p),who,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
         }
-        Everyone{actors,next,position:board.db.sqlite.head(scope)?.last_seq}
+        Everyone{actors,next,position:plasma.db.sqlite.head(scope)?.last_seq}
     })?
 }
 
 // Exact ID lookup for rendering selected actor mentions. Hidden, inactive,
 // absent and foreign IDs all produce None. Never use global actor lookup.
-pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str,id:str) -> Option<ActorView> needs {sql.Db} fails {ActorError,board.workspaces.Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+pub fn read_actor(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,id:str) -> Option<ActorView> needs {sql.Db} fails {ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if !valid_filter(id,false) || id.len>256u64 {fail ActorError.InvalidRequest}
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope| -> Option<ActorView> {
-        let auth=board.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<ActorView> {
+        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"actor.list")?
         let rows=readable_humans(scope,auth.channel.channel_id,"id",id,"","",2i64)?
         if rows.len()==0u64 {return .None}
         if rows.len()!=1u64 {fail ActorError.Corrupt}
@@ -139,15 +139,15 @@ pub fn read_actor(p:board.auth.accounts.Principal,request_id:str,ws:str,path:str
 @derive(std.Json)
 pub struct Participant {pub id:str,pub kind:str,pub handle:str,pub name:str}
 pub struct Directory {pub actors:Vec<Participant>,pub next:Option<str>}
-priv fn participants(s:board.db.sqlite.Scope,ch:str,mode:str,term:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+priv fn participants(s:plasma.db.sqlite.Scope,ch:str,mode:str,term:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let pos=after ?? ActorCursor{handle_key:"",id:""}
     let actors:Vec<Participant>=[]
     let next:Option<str>=.None
     loop {
-        let rows=board.db.sqlite.participant_candidates(s,mode,term,pos.handle_key,pos.id,64i64)?
+        let rows=plasma.db.sqlite.participant_candidates(s,mode,term,pos.handle_key,pos.id,64i64)?
         for row in rows {
             pos.handle_key=row.handle_key.clone();pos.id=row.actor_id.clone()
-            if !board.auth.agents.inbox_recipient(s,ch,row.actor_id)? {continue}
+            if !plasma.auth.agents.inbox_recipient(s,ch,row.actor_id)? {continue}
             if actors.len()>=limit.to_u64() {return Directory{actors,next}}
             actors.push(Participant{id:row.actor_id.clone(),kind:row.kind.clone(),handle:row.handle.clone(),name:row.display_name.clone()})
             next=.Some(std.json.encode(pos))
@@ -156,13 +156,13 @@ priv fn participants(s:board.db.sqlite.Scope,ch:str,mode:str,term:str,after:Opti
     }
     Directory{actors,next:.None}
 }
-pub fn directory(v:board.auth.agents.VerifiedAccess,rid:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    if !valid_filter(prefix,true) || limit<1 || limit>50 {fail board.auth.policy.AuthError.InvalidInput}
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope|->Directory {
-        let ctx=board.auth.agents.revalidate(s,v,rid)?
-        let .Some(row)=board.db.sqlite.channel_path(s,path)? else {fail board.auth.agents.Error.NotFound}
+pub fn directory(v:plasma.auth.agents.VerifiedAccess,rid:str,path:str,prefix:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if !valid_filter(prefix,true) || limit<1 || limit>50 {fail plasma.auth.policy.AuthError.InvalidInput}
+    plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope|->Directory {
+        let ctx=plasma.auth.agents.revalidate(s,v,rid)?
+        let .Some(row)=plasma.db.sqlite.channel_path(s,path)? else {fail plasma.auth.agents.Error.NotFound}
         let ch=row.channel_id.clone()
-        let _=board.workspaces.consume(ctx,"actor.discover",board.auth.agents.channel_target(s,ctx,ch)?)?
+        let _=plasma.workspaces.consume(ctx,"actor.discover",plasma.auth.agents.channel_target(s,ctx,ch)?)?
         participants(s,ch,"prefix",prefix,after,limit)?
     })?
 }

@@ -23,7 +23,7 @@ caller-provided header. Generate opaque channel IDs using the maintained
 randomness boundary (A1 new_browser_binding or A0 trust).
 Do not accept arbitrary client-supplied channel IDs as the trusted ID argument.
 
-| Operation | Typed API in board.workspaces | Authorization |
+| Operation | Typed API in plasma.workspaces | Authorization |
 |---|---|---|
 | list current workspaces | list_workspaces(p,after_id,limit) | A2 exact current principal under global read; active memberships only |
 | read workspace | read_workspace(p,request_id,ws) | workspace.read |

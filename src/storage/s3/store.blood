@@ -1,4 +1,4 @@
-namespace board.storage.s3
+namespace plasma.storage.s3
 
 // Same behavioral interface as local S1; root constructs provider-specific
 // variants and never exposes these configuration/IPC types to an HTTP caller.

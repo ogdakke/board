@@ -1,41 +1,41 @@
-namespace board
+namespace plasma
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, board.auth.trust.Native, board.db.migrate.Native, board.storage.local.Native, board.db.postgres.Native, board.cli.Native } {
-        if board.cli.is_client() {return board.cli.run()?}
-        match board.runtime.config.load_host() {
+    provide { std.sys.Host, plasma.auth.trust.Native, plasma.db.migrate.Native, plasma.storage.local.Native, plasma.db.postgres.Native, plasma.cli.Native } {
+        if plasma.cli.is_client() {return plasma.cli.run()?}
+        match plasma.runtime.config.load_host() {
             .Valid(config) => {
                 if config.server is .Some(server) {
-                    if board.runtime.limits.for_server(server) is .None {
+                    if plasma.runtime.limits.for_server(server) is .None {
                         std.sys.Stdio.write_err_bytes("config: INVALID_VALUE server.max_request_bytes\n")?
                         return 78u8
                     }
                 }
-                if config.command == board.runtime.config.Command.CheckConfig {
-                    std.sys.Stdio.write_out(board.runtime.config.redacted_summary(config))?
+                if config.command == plasma.runtime.config.Command.CheckConfig {
+                    std.sys.Stdio.write_out(plasma.runtime.config.redacted_summary(config))?
                     0u8
-                } else if config.command == board.runtime.config.Command.Migrate {
-                    let mode = if config.migrations == board.runtime.config.MigrationMode.Auto { board.db.migrate.Mode.Auto } else { board.db.migrate.Mode.Check }
+                } else if config.command == plasma.runtime.config.Command.Migrate {
+                    let mode = if config.migrations == plasma.runtime.config.MigrationMode.Auto { plasma.db.migrate.Mode.Auto } else { plasma.db.migrate.Mode.Check }
                     match config.database {
                         .Sqlite { path } => {
                             let report = try {
-                                provide { board.db.migrate.Native } {
-                                    let lock=board.db.migrate.acquire_sqlite(path,mode==.Auto)?
-                                    defer board.db.migrate.release_sqlite(move lock)
-                                    provide { sql.sqlite.Open(board.db.migrate.database_path(lock),busy_ms:3000u64) } {
-                                        board.db.migrate.apply_sqlite(lock,mode)?
+                                provide { plasma.db.migrate.Native } {
+                                    let lock=plasma.db.migrate.acquire_sqlite(path,mode==.Auto)?
+                                    defer plasma.db.migrate.release_sqlite(move lock)
+                                    provide { sql.sqlite.Open(plasma.db.migrate.database_path(lock),busy_ms:3000u64) } {
+                                        plasma.db.migrate.apply_sqlite(lock,mode)?
                                     }
                                 }
                             } catch {
-                                board.db.migrate.Error.InvalidPath => { std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?; return 78u8 },
-                                board.db.migrate.Error.AlreadyRunning => { std.sys.Stdio.write_err_bytes("migration: ALREADY_RUNNING\n")?; return 75u8 },
-                                board.db.migrate.Error.PendingAt { current: c, target: t } => { std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?; return 78u8 },
-                                board.db.migrate.Error.NewerAt { current: c, app: a } => { std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?; return 78u8 },
-                                board.db.migrate.Error.Pending => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
-                                board.db.migrate.Error.SchemaMismatch => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
-                                board.db.migrate.Error.CommitUnknown => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_COMMIT_UNKNOWN; verify before retry\n")?; return 75u8 },
-                                board.db.migrate.Error.Unavailable => { std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?; return 70u8 },
-                                board.db.migrate.Error.MigrationFailed => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?; return 70u8 },
+                                plasma.db.migrate.Error.InvalidPath => { std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?; return 78u8 },
+                                plasma.db.migrate.Error.AlreadyRunning => { std.sys.Stdio.write_err_bytes("migration: ALREADY_RUNNING\n")?; return 75u8 },
+                                plasma.db.migrate.Error.PendingAt { current: c, target: t } => { std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?; return 78u8 },
+                                plasma.db.migrate.Error.NewerAt { current: c, app: a } => { std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?; return 78u8 },
+                                plasma.db.migrate.Error.Pending => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
+                                plasma.db.migrate.Error.SchemaMismatch => { std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?; return 78u8 },
+                                plasma.db.migrate.Error.CommitUnknown => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_COMMIT_UNKNOWN; verify before retry\n")?; return 75u8 },
+                                plasma.db.migrate.Error.Unavailable => { std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?; return 70u8 },
+                                plasma.db.migrate.Error.MigrationFailed => { std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?; return 70u8 },
                                 _ => { std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?; return 70u8 }
                             }
                             std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
@@ -43,43 +43,43 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                         },
                         .Postgres {dsn} => {
                             let report=try {
-                                let pg=board.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),30000u64)?
-                                provide {board.db.postgres.Open(pg)} {
-                                    let (guard,result)=board.db.migrate.acquire_postgres(mode)?
-                                    board.db.migrate.release_postgres(move guard)?
+                                let pg=plasma.runtime.pg_config.parse(std.Redacted.expose(dsn).to_owned(),30000u64)?
+                                provide {plasma.db.postgres.Open(pg)} {
+                                    let (guard,result)=plasma.db.migrate.acquire_postgres(mode)?
+                                    plasma.db.migrate.release_postgres(move guard)?
                                     result
                                 }
                             } catch {
-                                board.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?;return 78u8},
-                                board.db.migrate.Error.PendingAt { current: c, target: t }=>{std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?;return 78u8},
-                                board.db.migrate.Error.NewerAt { current: c, app: a }=>{std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?;return 78u8},
-                                board.db.migrate.Error.Pending | board.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?;return 78u8},
-                                board.db.migrate.Error.AlreadyRunning | board.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("migration: RETRY_OR_VERIFY\n")?;return 75u8},
-                                sql.Error.Connection | board.db.migrate.Error.Unavailable=>{std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?;return 70u8},
-                                board.db.migrate.Error.MigrationFailed=>{std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?;return 70u8},
+                                plasma.runtime.pg_config.Error.Invalid=>{std.sys.Stdio.write_err_bytes("migration: CONFIG_INVALID\n")?;return 78u8},
+                                plasma.db.migrate.Error.PendingAt { current: c, target: t }=>{std.sys.Stdio.write_out("migration: PENDING current ${c} target ${t}\n")?;return 78u8},
+                                plasma.db.migrate.Error.NewerAt { current: c, app: a }=>{std.sys.Stdio.write_out("migration: NEWER_SCHEMA current ${c} app ${a}\n")?;return 78u8},
+                                plasma.db.migrate.Error.Pending | plasma.db.migrate.Error.SchemaMismatch=>{std.sys.Stdio.write_err_bytes("migration: SCHEMA_MISMATCH\n")?;return 78u8},
+                                plasma.db.migrate.Error.AlreadyRunning | plasma.db.migrate.Error.CommitUnknown=>{std.sys.Stdio.write_err_bytes("migration: RETRY_OR_VERIFY\n")?;return 75u8},
+                                sql.Error.Connection | plasma.db.migrate.Error.Unavailable=>{std.sys.Stdio.write_err_bytes("migration: CANNOT_CONNECT\n")?;return 70u8},
+                                plasma.db.migrate.Error.MigrationFailed=>{std.sys.Stdio.write_err_bytes("migration: MIGRATION_FAILED\n")?;return 70u8},
                                 _=>{std.sys.Stdio.write_err_bytes("migration: DEPENDENCY_UNAVAILABLE or MIGRATION_FAILED\n")?;return 70u8}
                             }
                             std.sys.Stdio.write_out("migration: schema version ${report.current_version}, applied ${report.applied}\n")?
                             0u8
                         },
                     }
-                } else if config.command==board.runtime.config.Command.BootstrapOwner {
-                    board.runtime.server.bootstrap(config)?
-                } else if config.command==board.runtime.config.Command.Stdio {
-                    board.runtime.stdio.serve(config)?
+                } else if config.command==plasma.runtime.config.Command.BootstrapOwner {
+                    plasma.runtime.server.bootstrap(config)?
+                } else if config.command==plasma.runtime.config.Command.Stdio {
+                    plasma.runtime.stdio.serve(config)?
                 } else {
                     let signals=std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
                     defer {signals.close() ?? ()}
                     let transfer_key:Option<str>=match config.oidc {.Some(g) if g.mcp_enabled=>.Some(std.Redacted.expose(g.cursor_key).to_owned()),_=>.None}
                     let upload_limit=match config.uploads {.Some(u)=>u.max_bytes,_=>0u64}
-                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,board.runtime.server.Routes(transfer_key,upload_limit)} {
-                        board.runtime.server.serve(config)?
+                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,plasma.runtime.server.Routes(transfer_key,upload_limit)} {
+                        plasma.runtime.server.serve(config)?
                     }
                 }
             },
             .Invalid(errors) => {
-                for e in errors { std.sys.Stdio.write_err_bytes(board.runtime.config.ConfigError.render(e))? }
-                if errors.len() > 0u64 { board.runtime.config.ConfigError.exit_code(errors[0u64]) } else { 78u8 }
+                for e in errors { std.sys.Stdio.write_err_bytes(plasma.runtime.config.ConfigError.render(e))? }
+                if errors.len() > 0u64 { plasma.runtime.config.ConfigError.exit_code(errors[0u64]) } else { 78u8 }
             }
         }
     }

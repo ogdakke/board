@@ -1,4 +1,4 @@
-namespace board.db.migrate
+namespace plasma.db.migrate
 
 priv fn pg_fixture_plan() -> Vec<Migration> {
     let plan=pg_manifest_v1()

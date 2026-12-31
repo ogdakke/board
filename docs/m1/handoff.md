@@ -7,7 +7,7 @@ is included in this lane.
 
 ## Registration contract and integration
 
-Module `board.mcp.protocol`: `src/mcp/protocol/protocol.blood`. Consumes C6 v1
+Module `plasma.mcp.protocol`: `src/mcp/protocol/protocol.blood`. Consumes C6 v1
 at d2d92bca63769b2532f7f3017c5c543ab5073b69, MCP 2026-07-28 core
 b01915d4bbce59b39f65a36a89282f40e72921a4; Events
 537c03d0815f422ce2b347651185164d53abbd32; Skills

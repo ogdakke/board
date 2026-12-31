@@ -5,7 +5,7 @@ slice only. A4 delegate visibility and PostgreSQL D2 are not implemented here.
 
 ## Actor lookup (H1)
 
-Namespace `board.interactions`:
+Namespace `plasma.interactions`:
 ```
 list_actors(p,request_id,ws,path,prefix,after:Option<ActorCursor>,limit)
   -> ActorPage {actors:Vec<ActorView>,next:Option<ActorCursor>,event_head:i64}

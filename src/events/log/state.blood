@@ -1,4 +1,4 @@
-namespace board.events.log
+namespace plasma.events.log
 
 // What an event left its message like, so a reader that comes to it later sees
 // the change that was made and not only how things stand now. No text: a
@@ -17,20 +17,20 @@ pub struct EventState {
     pub emoji:Option<str>,pub removed:bool,
 }
 
-pub fn label_states(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Vec<LabelState> needs {sql.Db} fails {sql.Error,board.db.sqlite.Error} {
+pub fn label_states(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message) -> Vec<LabelState> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let out:Vec<LabelState>=[]
     if m.deleted {return out}
-    for l in board.db.sqlite.labels(scope,m.message_id,500i64)? {out.push(LabelState{key:l.key.clone(),value:l.value.clone()})}
+    for l in plasma.db.sqlite.labels(scope,m.message_id,500i64)? {out.push(LabelState{key:l.key.clone(),value:l.value.clone()})}
     out
 }
 // Same transaction as the event itself, so there is never one without the other.
-pub fn record_state(scope:board.db.sqlite.Scope,seq:i64,id:str,before:Vec<LabelState>,emoji:Option<str>,removed:bool) needs {sql.Db} fails {sql.Error,board.db.sqlite.Error,Error} {
-    let .Some(m)=board.db.sqlite.message(scope,id)? else {fail Error.Integrity}
-    let task:Option<TaskState>=if board.db.sqlite.task(scope,id)? is .Some(t) {
+pub fn record_state(scope:plasma.db.sqlite.Scope,seq:i64,id:str,before:Vec<LabelState>,emoji:Option<str>,removed:bool) needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,Error} {
+    let .Some(m)=plasma.db.sqlite.message(scope,id)? else {fail Error.Integrity}
+    let task:Option<TaskState>=if plasma.db.sqlite.task(scope,id)? is .Some(t) {
         let needs:Vec<str>=[]
-        for d in board.db.sqlite.dependencies(scope,id)? {needs.push(d.depends_on_id.clone())}
+        for d in plasma.db.sqlite.dependencies(scope,id)? {needs.push(d.depends_on_id.clone())}
         .Some(TaskState{state:t.state.clone(),assigned:t.assigned_actor_id.clone(),needs,epoch:t.epoch,claim_actor:t.claim_actor_id.clone(),claim_until_ms:t.claim_until_ms,blocked:t.blocked_kind.clone(),reason:t.reason.clone(),result:t.result.clone()})
     } else {.None}
     let state=EventState{version:m.version,revision:m.revision,deleted:m.deleted,edited_ms:m.edited_ms,labels:label_states(scope,m)?,before:before.clone(),task,emoji:emoji.clone(),removed}
-    board.db.sqlite.insert_event_state(scope,seq,std.json.encode(state))?
+    plasma.db.sqlite.insert_event_state(scope,seq,std.json.encode(state))?
 }

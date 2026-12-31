@@ -54,12 +54,12 @@ jobs:
           blood --frozen check
           blood --frozen test --engine native
           python3 tests/coordinator/lint_gate.py
-          blood --frozen build -o "$RUNNER_TEMP/board"
-          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/board" --scratch "$RUNNER_TEMP"
+          blood --frozen build -o "$RUNNER_TEMP/plasma"
+          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/plasma" --scratch "$RUNNER_TEMP"
       - name: Pack exact same-run native binary and libpq
         id: pack
         run: |
-          SHA=$(python3 tests/coordinator/root_artifact.py pack --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/board" --libpq "$PWD/vendor/libpq/lib/libpq.so" --out "$RUNNER_TEMP/root-bundle.tar")
+          SHA=$(python3 tests/coordinator/root_artifact.py pack --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/plasma" --libpq "$PWD/vendor/libpq/lib/libpq.so" --out "$RUNNER_TEMP/root-bundle.tar")
           echo "bundle-sha256=$SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -97,7 +97,7 @@ jobs:
         run: |
           python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
-          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/board")
+          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
@@ -107,8 +107,8 @@ jobs:
         if: matrix.lane == 'cli'
         run: |
           sh tests/r1/run.sh
-          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/board"
-          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/board"
+          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/plasma"
+          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/plasma"
       - name: Actual native service persistence and authorization smoke
         if: matrix.lane == 'smoke'
         run: |
@@ -117,7 +117,7 @@ jobs:
           "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
           mkdir -m 700 "$RUNNER_TEMP/service-smoke"
           python3 tests/perf/test_harness.py
-          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/board" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
+          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
           python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Native optimized signed-fixture listener persistence and 50/50 HTTP requests PASS")' "$RUNNER_TEMP/service-smoke.json"
       - name: Prepare exact disposable signed Google provider fixture
         if: matrix.lane != 'cli' && matrix.lane != 'smoke'
@@ -142,7 +142,7 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           cd ..
-          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
+          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Prepare independently pinned disposable databases and object store
         if: startsWith(matrix.lane, 'sqlite-') || startsWith(matrix.lane, 'pg-') || matrix.lane == 'b5-search' || matrix.lane == 'mcp-postgres'
         run: |
@@ -165,12 +165,12 @@ jobs:
           umask 077
           python3 -m venv "$RUNNER_TEMP/s3-test"
           "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
-          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$RUNNER_TEMP/root-artifact/board" --revision "$(git rev-parse HEAD)" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native "$D2_PG_NATIVE" --weed "$RUNNER_TEMP/seaweed/weed" --scratch "$RUNNER_TEMP/service-smoke" --only "${{ matrix.lane }}"
+          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native "$D2_PG_NATIVE" --weed "$RUNNER_TEMP/seaweed/weed" --scratch "$RUNNER_TEMP/service-smoke" --only "${{ matrix.lane }}"
       - name: Actual native authorized B5 search on both databases
         if: matrix.lane == 'b5-search'
         run: |
           "$RUNNER_TEMP/service-auth/bin/pip" install 'psycopg[binary]==3.2.13'
-          "$RUNNER_TEMP/service-auth/bin/python" tests/b5/live.py --binary "$RUNNER_TEMP/root-artifact/board" --revision "$(git rev-parse HEAD)" --auth-venv "$RUNNER_TEMP/service-auth" --pg-native "$D2_PG_NATIVE" --scratch "$RUNNER_TEMP/service-smoke"
+          "$RUNNER_TEMP/service-auth/bin/python" tests/b5/live.py --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --auth-venv "$RUNNER_TEMP/service-auth" --pg-native "$D2_PG_NATIVE" --scratch "$RUNNER_TEMP/service-smoke"
       - name: Actual signed root OAuth MCP authorization and revocation
         if: matrix.lane == 'mcp-sqlite' || matrix.lane == 'mcp-postgres'
         run: |
@@ -181,16 +181,16 @@ jobs:
             "$RUNNER_TEMP/service-auth/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
             args=(--pg-native "$D2_PG_NATIVE")
           fi
-          binary="$RUNNER_TEMP/root-artifact/board"
+          binary="$RUNNER_TEMP/root-artifact/plasma"
           "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/mcp_oauth_root.py --revision "$(git rev-parse HEAD)" --sha256 "$(sha256sum "$binary" | cut -d ' ' -f 1)" --build-kind optimized --backend "$backend" "${args[@]}" --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/root-mcp-diagnostic.json" --scratch "$RUNNER_TEMP/service-smoke"
       - name: Actual public admission limiter TCP regression
         if: matrix.lane == 'mcp-sqlite'
         run: |
-          binary="$RUNNER_TEMP/root-artifact/board"
+          binary="$RUNNER_TEMP/root-artifact/plasma"
           "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/public_admission.py --repo "$GITHUB_WORKSPACE" --revision "$GITHUB_SHA" --binary "$binary" --sha256 "$(sha256sum "$binary" | cut -d ' ' -f 1)" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/public-admission.json"
       - name: Required actual native C2 HTTP cases
         if: matrix.lane == 'c2'
-        run: python3 tests/c2/live_native.py "$RUNNER_TEMP/root-artifact/board" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
+        run: python3 tests/c2/live_native.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Design acceptance contract
         if: matrix.lane == 'cli'
         run: node --test tests/c9/contract.test.mjs
@@ -673,7 +673,7 @@ jobs:
         run: |
           python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
-          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/board")
+          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
@@ -739,7 +739,7 @@ jobs:
         run: |
           umask 077
           mkdir "$RUNNER_TEMP/build"
-          cp "$RUNNER_TEMP/root-artifact/board" "$RUNNER_TEMP/build/native-release"
+          cp "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/build/native-release"
           for member in baseline mutant libpq.so.5 comparator.patch; do cp "$RUNNER_TEMP/native-fixtures/$member" "$RUNNER_TEMP/build/"; done
           "$A2_PYTHON" verification/fresh/native_challenge_producer.py build --checkout "$PWD" --artifacts "$RUNNER_TEMP/build" --lean-fragment "$RUNNER_TEMP/lean-products" --browser-fragment "$RUNNER_TEMP/browser-products" --oci-fragment "$RUNNER_TEMP/oci-products"
           echo "sha=$(sha256sum "$RUNNER_TEMP/build/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"

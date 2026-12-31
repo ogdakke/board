@@ -1,4 +1,4 @@
-namespace board.runtime.http.admission
+namespace plasma.runtime.http.admission
 
 // Process-wide admission before provider authentication or database open.
 // This is a shared ingress bound, not an authenticated agent quota. No
@@ -45,13 +45,13 @@ priv enum Class { Login,Callback,Consent,Token,Revoke,Metadata,Mcp,Register,Othe
 priv fn category(route:u32)->Class {
     if route==21002u32 || route==21005u32 || route==21017u32 {return .Login}
     if route==21003u32 {return .Callback}
-    if route==board.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==board.api.mcp_auth.AUTHORIZE_POST_ROUTE || route==board.api.mcp_auth.RESUME_ROUTE {return .Consent}
-    if route==board.api.mcp_auth.TOKEN_ROUTE {return .Token}
-    if route==board.api.mcp_auth.REVOKE_ROUTE {return .Revoke}
-    if route==board.api.mcp_auth.REGISTER_ROUTE {return .Register}
-    if route==board.api.mcp_auth.AS_METADATA_ROUTE || route==board.api.mcp_auth.RESOURCE_METADATA_ROUTE {return .Metadata}
-    if route>=board.mcp.http.POST_ROUTE && route<=board.mcp.http.BAD_METHOD_ROUTE+1u32 {return .Mcp}
-    if route==board.attachments.http.TRANSFER_PUT || route==board.attachments.http.TRANSFER_GET {return .Mcp}
+    if route==plasma.api.mcp_auth.AUTHORIZE_GET_ROUTE || route==plasma.api.mcp_auth.AUTHORIZE_POST_ROUTE || route==plasma.api.mcp_auth.RESUME_ROUTE {return .Consent}
+    if route==plasma.api.mcp_auth.TOKEN_ROUTE {return .Token}
+    if route==plasma.api.mcp_auth.REVOKE_ROUTE {return .Revoke}
+    if route==plasma.api.mcp_auth.REGISTER_ROUTE {return .Register}
+    if route==plasma.api.mcp_auth.AS_METADATA_ROUTE || route==plasma.api.mcp_auth.RESOURCE_METADATA_ROUTE {return .Metadata}
+    if route>=plasma.mcp.http.POST_ROUTE && route<=plasma.mcp.http.BAD_METHOD_ROUTE+1u32 {return .Mcp}
+    if route==plasma.attachments.http.TRANSFER_PUT || route==plasma.attachments.http.TRANSFER_GET {return .Mcp}
     .Other
 }
 pub fn Limiter.admit(l:Limiter,route:u32,now:u64)->bool {
@@ -81,15 +81,15 @@ test "public admission exact route categories and ordinary routes unmetered" {
     assert category(21003u32)==.Callback
     assert category(21005u32)==.Login
     assert category(21017u32)==.Login
-    assert category(board.api.mcp_auth.AUTHORIZE_GET_ROUTE)==.Consent
-    assert category(board.api.mcp_auth.AUTHORIZE_POST_ROUTE)==.Consent
-    assert category(board.api.mcp_auth.TOKEN_ROUTE)==.Token
-    assert category(board.api.mcp_auth.REVOKE_ROUTE)==.Revoke
-    assert category(board.api.mcp_auth.REGISTER_ROUTE)==.Register
-    assert category(board.api.mcp_auth.AS_METADATA_ROUTE)==.Metadata
-    assert category(board.api.mcp_auth.RESOURCE_METADATA_ROUTE)==.Metadata
-    assert category(board.mcp.http.POST_ROUTE)==.Mcp
-    assert category(board.mcp.http.BAD_METHOD_ROUTE+1u32)==.Mcp
+    assert category(plasma.api.mcp_auth.AUTHORIZE_GET_ROUTE)==.Consent
+    assert category(plasma.api.mcp_auth.AUTHORIZE_POST_ROUTE)==.Consent
+    assert category(plasma.api.mcp_auth.TOKEN_ROUTE)==.Token
+    assert category(plasma.api.mcp_auth.REVOKE_ROUTE)==.Revoke
+    assert category(plasma.api.mcp_auth.REGISTER_ROUTE)==.Register
+    assert category(plasma.api.mcp_auth.AS_METADATA_ROUTE)==.Metadata
+    assert category(plasma.api.mcp_auth.RESOURCE_METADATA_ROUTE)==.Metadata
+    assert category(plasma.mcp.http.POST_ROUTE)==.Mcp
+    assert category(plasma.mcp.http.BAD_METHOD_ROUTE+1u32)==.Mcp
     assert category(21001u32)==.Other
     assert category(21006u32)==.Other
     assert category(22001u32)==.Other
@@ -108,27 +108,27 @@ test "public admission exact fractional refill, capped capacity, backward time i
 test "public admission fixed shared budgets and independent emergency revoke" {
     let l=Limiter.new(1u64)
     defer Limiter.release(move l)
-    for _ in 0u64..16u64 {assert l.admit(board.api.mcp_auth.TOKEN_ROUTE,1u64)}
-    assert !l.admit(board.api.mcp_auth.TOKEN_ROUTE,1u64)
-    for _ in 0u64..8u64 {assert l.admit(board.api.mcp_auth.REVOKE_ROUTE,1u64)}
-    assert !l.admit(board.api.mcp_auth.REVOKE_ROUTE,1u64)
-    for _ in 0u64..8u64 {assert l.admit(board.api.mcp_auth.REGISTER_ROUTE,1u64)}
-    assert !l.admit(board.api.mcp_auth.REGISTER_ROUTE,1u64)
-    assert l.admit(board.api.mcp_auth.AUTHORIZE_GET_ROUTE,1u64)
+    for _ in 0u64..16u64 {assert l.admit(plasma.api.mcp_auth.TOKEN_ROUTE,1u64)}
+    assert !l.admit(plasma.api.mcp_auth.TOKEN_ROUTE,1u64)
+    for _ in 0u64..8u64 {assert l.admit(plasma.api.mcp_auth.REVOKE_ROUTE,1u64)}
+    assert !l.admit(plasma.api.mcp_auth.REVOKE_ROUTE,1u64)
+    for _ in 0u64..8u64 {assert l.admit(plasma.api.mcp_auth.REGISTER_ROUTE,1u64)}
+    assert !l.admit(plasma.api.mcp_auth.REGISTER_ROUTE,1u64)
+    assert l.admit(plasma.api.mcp_auth.AUTHORIZE_GET_ROUTE,1u64)
     assert l.admit(21003u32,1u64)
-    assert l.admit(board.mcp.http.POST_ROUTE,1u64)
+    assert l.admit(plasma.mcp.http.POST_ROUTE,1u64)
     for _ in 0u64..256u64 {assert l.admit(22001u32,1u64)}
-    assert !l.admit(board.api.mcp_auth.TOKEN_ROUTE,125000000u64)
-    assert l.admit(board.api.mcp_auth.TOKEN_ROUTE,125000001u64)
-    assert !l.admit(board.api.mcp_auth.TOKEN_ROUTE,125000001u64)
+    assert !l.admit(plasma.api.mcp_auth.TOKEN_ROUTE,125000000u64)
+    assert l.admit(plasma.api.mcp_auth.TOKEN_ROUTE,125000001u64)
+    assert !l.admit(plasma.api.mcp_auth.TOKEN_ROUTE,125000001u64)
 }
 test "public admission all MCP methods consume one bounded budget" {
     let l=Limiter.new(0u64)
     defer Limiter.release(move l)
-    for _ in 0u64..159u64 {assert l.admit(board.mcp.http.POST_ROUTE,0u64)}
-    assert l.admit(board.mcp.http.OPTIONS_ROUTE,0u64)
-    assert !l.admit(board.mcp.http.BAD_METHOD_ROUTE,0u64)
-    assert l.admit(board.api.mcp_auth.RESOURCE_METADATA_ROUTE,0u64)
-    assert l.admit(board.mcp.http.POST_ROUTE,12500000u64)
-    assert !l.admit(board.mcp.http.POST_ROUTE,12500000u64)
+    for _ in 0u64..159u64 {assert l.admit(plasma.mcp.http.POST_ROUTE,0u64)}
+    assert l.admit(plasma.mcp.http.OPTIONS_ROUTE,0u64)
+    assert !l.admit(plasma.mcp.http.BAD_METHOD_ROUTE,0u64)
+    assert l.admit(plasma.api.mcp_auth.RESOURCE_METADATA_ROUTE,0u64)
+    assert l.admit(plasma.mcp.http.POST_ROUTE,12500000u64)
+    assert !l.admit(plasma.mcp.http.POST_ROUTE,12500000u64)
 }

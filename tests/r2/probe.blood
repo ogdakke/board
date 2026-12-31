@@ -6,7 +6,7 @@ priv fn nap(ms: u64) {
     let _ = f.wait_timeout(ms * 1_000_000u64)
 }
 
-priv layer Probe(control: board.runtime.http.Control): http.Exchange {
+priv layer Probe(control: plasma.runtime.http.Control): http.Exchange {
     let closed: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/ping", 1u32)?
@@ -50,7 +50,7 @@ priv layer Worker: http.WorkerHandler {
     }
 }
 
-priv layer Refresh(c: board.runtime.http.Control, path: str): http.Ticker needs { std.sys.Fs, std.sys.Clock } {
+priv layer Refresh(c: plasma.runtime.http.Control, path: str): http.Ticker needs { std.sys.Fs, std.sys.Clock } {
     fn on_tick(_now_ms: u64) -> http.TickAction {
         // Test dependency is a real independently removable tempfile; the
         // actual Board integration must report all configured adapters.
@@ -61,7 +61,7 @@ priv layer Refresh(c: board.runtime.http.Control, path: str): http.Ticker needs 
     }
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.runtime.http.LimitError } {
+pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, plasma.runtime.http.LimitError } {
     provide { std.sys.Host } {
         let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
         defer { signals.close() ?? () }
@@ -69,13 +69,13 @@ pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.run
         if args.len() != 2u64 { return 64u8 }
         let port = std.num.parse_u64(args[0]) ?? 0u64
         if port < 1024u64 || port > 65535u64 { return 64u8 }
-        let limits = board.runtime.http.Limits {
+        let limits = plasma.runtime.http.Limits {
             port: port.to_u16(), max_request_bytes: 1024u64,
             max_header_bytes: 1024u64, request_ms: 1000u64,
             shutdown_ms: 1000u64, readiness_max_age_ms: 500u64,
             max_connections: 8u64, max_operations: 4u64,
         }
-        let c = board.runtime.http.Control.new(limits)?
+        let c = plasma.runtime.http.Control.new(limits)?
         defer c.release()
         provide { std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
             let pool = http.WorkerPool.new(http.WorkerConfig {
@@ -84,7 +84,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.run
             defer pool.release()
             let (server, handle) = http.BoundServer.bind(limits.native()?)?
             defer handle.release()
-            provide { Worker, board.runtime.http.WorkerGate(c, handle, 1_000_000_000u64) } {
+            provide { Worker, plasma.runtime.http.WorkerGate(c, handle, 1_000_000_000u64) } {
             scope {
                 let t_supervise = fork {
                     provide { std.sys.Signals.Live, std.sys.SystemProcess, std.sys.Clock.Live } {
@@ -92,7 +92,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.run
                         match move own {
                             .Ok(watcher) => {
                                 defer { watcher.close() ?? () }
-                                board.runtime.http.supervise(c, handle, watcher)
+                                plasma.runtime.http.supervise(c, handle, watcher)
                             },
                             .Err(_) => { c.request_stop(handle); c.force(); std.sys.Process.exit(75u8) },
                         }
@@ -100,7 +100,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.run
                 }
                 let t_pool = fork { pool.run() }
                 let result: Option<bool> = try {
-                    provide { Probe(c), board.runtime.http.Gate(c, handle, 1_000_000_000u64),
+                    provide { Probe(c), plasma.runtime.http.Gate(c, handle, 1_000_000_000u64),
                         Refresh(c, args[1]), http.WorkerLane.FromPool(pool) } {
                         server.run()?
                     }
@@ -121,8 +121,8 @@ pub fn main() -> u8 fails { std.sys.IoError, http.WorkerLimitExceeded, board.run
 
 test "limit validation and fail-closed control" {
     provide { std.sys.Clock.Live } {
-        let l = board.runtime.http.Limits { max_operations: 1u64 }
-        let c = board.runtime.http.Control.new(l)?
+        let l = plasma.runtime.http.Limits { max_operations: 1u64 }
+        let c = plasma.runtime.http.Control.new(l)?
         defer c.release()
         assert !c.ready()
         assert !c.try_admit()
@@ -148,7 +148,7 @@ test "limit validation and fail-closed control" {
 
 test "readiness cannot remain fresh indefinitely and SSE options stay bounded" {
     provide { std.sys.Clock.Live } {
-        let c = board.runtime.http.Control.new(board.runtime.http.Limits { readiness_max_age_ms: 10u64, stream_idle_ms: 5000u64 })?
+        let c = plasma.runtime.http.Control.new(plasma.runtime.http.Limits { readiness_max_age_ms: 10u64, stream_idle_ms: 5000u64 })?
         defer c.release()
         c.report(true)
         assert c.start_serving()

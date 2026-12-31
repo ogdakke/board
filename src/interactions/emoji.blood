@@ -1,4 +1,4 @@
-namespace board.interactions
+namespace plasma.interactions
 
 // Adapted alias data from vercel/board @ b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478,
 // packages/board/src/contract/emoji{,-table}.ts, Apache-2.0.

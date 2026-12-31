@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Global identity bootstrap is independent of tenant context. The caller must
 // establish trusted C3 enrollment/authentication flow; only global auth rows

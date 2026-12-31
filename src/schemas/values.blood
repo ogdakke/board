@@ -1,4 +1,4 @@
-namespace board.schemas
+namespace plasma.schemas
 // Pure structural evaluation. No client regex, external references or fetches.
 priv fn value_type(v:std.json.Value,kind:str)->bool {
     match kind {"object"=>v.is_object(),"array"=>v is .List{items:_},"string"=>v.as_str().is_some(),"boolean"=>v.as_bool().is_some(),"null"=>v.is_null(),"number"=>number(v).is_some(),"integer"=>match number(v) {.Some(n)=>whole(n),_=>false},_=>false}

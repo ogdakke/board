@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Canonical SQLite migration statements. D3 owns the migration lock, hash and
 // manifest: this returns individual statements so they can be applied on one

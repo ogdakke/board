@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual native `board client` over real TCP, signed disposable owner OAuth, both databases, restart. No production data. Diagnostic, not formal proof."""
+"""Actual native `plasma client` over real TCP, signed disposable owner OAuth, both databases, restart. No production data. Diagnostic, not formal proof."""
 import argparse,contextlib,base64,hashlib,json,os,pathlib,secrets,shutil,sqlite3,subprocess,sys,tempfile,time
 from html.parser import HTMLParser
 from types import SimpleNamespace
@@ -12,11 +12,12 @@ VERSION='2026-07-28'
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 class Page(HTMLParser):
- def __init__(self):super().__init__();self.inputs={};self.options=[]
+ def __init__(self):super().__init__();self.inputs={};self.options=[];self.mask=0
  def handle_starttag(self,tag,attrs):
   a=dict(attrs)
   if tag=='input' and 'name' in a:self.inputs[a['name']]=a.get('value','')
   if tag=='option':self.options.append(a.get('value'))
+  if tag=='input' and 'data-bit' in a and 'checked' in a:self.mask|=int(a['data-bit'])
 
 class Failure(Exception):pass
 
@@ -205,9 +206,9 @@ def main():
       s,raw,h=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode())
       require(s==200 and 'review' in pg.inputs,'login consent form unavailable')
       observe('no client row before public client consent',fetch('SELECT COUNT(*) FROM mcp_oauth_clients WHERE client_id=?',(dynamic_id,))==[(0,)])
-      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
+      s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':f'x:{pg.mask}'},True)
       loc=urlsplit(dict((k.lower(),v) for k,v in h).get('location',''))
-      require(s==303 and loc.netloc==callback.netloc,'invalid approval redirect')
+      require(s==303 and loc.netloc==callback.netloc,f'invalid approval redirect ({s})')
       stat,_,_=bench.request(loc.port,loc.path+'?'+loc.query,'GET',None,{},10)
       out,err=login.communicate(timeout=20)
       observe('native PKCE login with exact loopback callback',stat==200 and login.returncode==0 and json.loads(out)['loggedIn'] and not err)
@@ -226,8 +227,8 @@ def main():
        # A desktop app may listen on another port at its next login (RFC 8252).
        s,raw,_=browser.call(link.path+'?'+link.query);pg=Page();pg.feed(raw.decode());require(s==200 and 'review' in pg.inputs,'SDK consent form unavailable')
        observe('consent warns about a self-registered app',b'unverified app' in raw and b'http://localhost:53682' in raw)
-       s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':'0'},True)
-       loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),'invalid SDK approval redirect')
+       s,_,h=form('/oauth/authorize',{'review':pg.inputs['review'],'query':link.query,'choice':'0','decision':'approve','csrf':browser.csrf,'confirm':'yes','channels':f'x:{pg.mask}'},True)
+       loc=dict((k.lower(),v) for k,v in h).get('location','');require(s==303 and loc.startswith('http://localhost:53682/callback?'),f'invalid SDK approval redirect ({s})')
        out,err=sdk.communicate((loc+'\n').encode(),timeout=45)
        if sdk.returncode:raise Failure(err.decode('utf-8','replace')[:400])
        observe('official SDK connects from URL only and refreshes',set(json.loads(out)['tools'])==READ_TOOLS|{'board_post','board_reply','board_message_edit','board_message_delete','board_typing'})
@@ -247,7 +248,7 @@ def main():
     r=cli(write_file,*replyargs);rid=r['message_id'];observe('native CLI reply and exact replay',bool(rid) and not r['replayed'] and cli(write_file,*replyargs)=={'message_id':rid,'replayed':True})
     th=cli(read_file,'thread','show',mid);observe('native CLI authorized thread read',th['root']['id']==mid and th['replies'][0]['id']==rid)
     listed=cli(read_file,'thread','list','--channel','integration');observe('native CLI thread list only root projection',any(x['id']==mid for x in listed['threads']) and all(x['root_id'] is None for x in listed['threads']))
-    observe('delegated message search',mid in [x['id'] for x in cli(read_file,'search','--query','fixture','--channel','integration')['messages']])
+    observe('delegated message search',[x['id'] for x in cli(read_file,'search','--query','fixture','--channel','integration')['messages']]==[rid])
     observe('wait after root',cli(read_file,'wait',mid,'--after',mid,'--timeout','3')['reply']['id']==rid)
     task=browser.json_call(base+'/tasks','POST',{'channel':'integration','text':'CLI fixture task'})['task'];tid=task['id']
     task0=cli(task_file,'task','show',tid)['task'];observe('native CLI task read safe projection',task0['id']==tid and task0['claim'] is None and 'token' not in task0)

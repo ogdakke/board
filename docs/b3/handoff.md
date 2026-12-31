@@ -5,9 +5,9 @@ agents, MCP or D2 functionality is advertised by this lane.
 
 ## Public service
 
-Namespace `board.interactions` owns:
+Namespace `plasma.interactions` owns:
 
-- `add_reaction(p:board.auth.accounts.Principal, request_id, ws, message_id, emoji)`
+- `add_reaction(p:plasma.auth.accounts.Principal, request_id, ws, message_id, emoji)`
 - `remove_reaction(p, request_id, ws, message_id, emoji)`
 
 Both return E1 `WriteResult{result_ref,replayed,changed}`. H1 authenticates the
@@ -29,7 +29,7 @@ Message tombstones reject add/remove and have empty reaction views. No automatic
 retry of uncertain commit; repeating the same add/remove is intrinsically safe
 in the absence of an intervening contrary write.
 
-Error `board.interactions.Error.InvalidEmoji` maps to C2 400 invalid_request,
+Error `plasma.interactions.Error.InvalidEmoji` maps to C2 400 invalid_request,
 InvalidRequest likewise; MessageNotFound maps to message_not_found 404;
 MessageDeleted maps to 409 message_deleted; Corrupt maps redacted 500.
 A2/A3/B1/D1/E1 errors remain preserved and H1 sanitizes membership/tenant/hidden
@@ -65,7 +65,7 @@ bounded across a whole B2 response (including repeated root/last summaries):
 a conservative 1 MiB reaction-only encoded-size estimate, using six bytes
 per source byte plus per-record overhead. Pages of 500 are internal
 repository batches, not a result ceiling. If response would exceed budget,
-fail `board.messages.Error.ReactionProjectionTooLarge` explicitly
+fail `plasma.messages.Error.ReactionProjectionTooLarge` explicitly
 (e.g. 413 response_too_large; smaller message page may be retried), never
 truncate or substitute empty data. No schema/migration change.
 

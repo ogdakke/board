@@ -1,4 +1,4 @@
-namespace board.cli
+namespace plasma.cli
 
 pub shareable extern service Native {
     fn request(url:[u8],method:[u8],headers:[u8],body:[u8],limit:u64,timeout:u64,mut status:i32,mut flags:i32,mut retry:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_http"
@@ -118,7 +118,7 @@ priv fn integer(s:str,min:i64,max:i64)->i64 fails {Failure} {
     n
 }
 priv fn channel(s:str)->str fails {Failure} {
-    if !board.workspaces.valid_path(s) {fail usage()}
+    if !plasma.workspaces.valid_path(s) {fail usage()}
     s.clone()
 }
 priv fn channel_tree(s:str)->str fails {Failure} {

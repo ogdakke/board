@@ -1,4 +1,4 @@
-namespace board.typing
+namespace plasma.typing
 
 // Presence belongs to a running process, not the durable event log. A renewal
 // keeps its original position until a lease expires or a post is committed.
@@ -58,7 +58,7 @@ pub fn Presence.end_wait(p:Presence) {
 }
 
 @derive(std.Json)
-pub struct View { pub thread:str,pub channel:str,pub actor:board.messages.ActorView,pub status:Option<str> }
+pub struct View { pub thread:str,pub channel:str,pub actor:plasma.messages.ActorView,pub status:Option<str> }
 
 // HTTP and MCP share this exact process state and status interpretation.
 pub service Port default Port.Unavailable {

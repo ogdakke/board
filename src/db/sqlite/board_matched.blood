@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Match only the caller's own verified ID, its verified group, and everyone.
 // Rows for an empty named grant have null can fields: it can admit an app

@@ -1,4 +1,4 @@
-namespace board.schemas
+namespace plasma.schemas
 // Finite lexical scans for the pinned upstream ajv-formats 2.1.1 full-mode
 // behavior. Syntax only: a URI is never contacted, no client regular expressions.
 priv fn alpha(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}

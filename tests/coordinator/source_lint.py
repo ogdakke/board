@@ -14,7 +14,7 @@ TASK_CREATION = re.compile(
 
 
 def source_findings(root):
-    for path in sorted((root / "src/api/board").glob("*.blood")):
+    for path in sorted((root / "src/api/plasma").glob("*.blood")):
         for line_number, line in enumerate(path.read_text().splitlines(), 1):
             code = line.partition("//")[0].strip()
             if BOARD_ROUTE_ID.search(code):

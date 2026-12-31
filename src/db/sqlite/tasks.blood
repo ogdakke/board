@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Safe internal task projection. Claim proof digest never appears here.
 @derive(sql.Row)

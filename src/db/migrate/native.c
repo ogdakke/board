@@ -58,7 +58,7 @@ static int sync_fd(int fd) {
  * single-link files. Only auto mode may create the DB file. Lock is adjacent
  * to DB, never unlinked; all trusted service/migrate processes use same lock.
  */
-int32_t board_d3_lock(const unsigned char *path, size_t n, int32_t allow_create, int32_t *out) {
+int32_t plasma_d3_lock(const unsigned char *path, size_t n, int32_t allow_create, int32_t *out) {
     if (!out || !path || n < 4 || n > 4096 || path[0] != '/' || path[n-1] == '/' || memchr(path,0,n))
         return D3_INVALID;
     int dir=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -124,9 +124,9 @@ done:
     return result;
 }
 
-void board_d3_close(int32_t fd) { if (fd>=0) close(fd); }
+void plasma_d3_close(int32_t fd) { if (fd>=0) close(fd); }
 
-int32_t board_d3_sha256(const unsigned char *bytes,size_t n,unsigned char *out,size_t cap) {
+int32_t plasma_d3_sha256(const unsigned char *bytes,size_t n,unsigned char *out,size_t cap) {
     if ((!bytes && n) || n>2097152 || !out || cap!=32) return D3_INVALID;
 #ifdef __APPLE__
     return CC_SHA256(bytes,(CC_LONG)n,out) ? D3_OK : D3_CRYPTO;

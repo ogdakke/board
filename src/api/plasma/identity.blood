@@ -1,4 +1,4 @@
-namespace board.api.board
+namespace plasma.api.plasma
 
 // Who the caller is and where the board is, as Vercel Board's client asks.
 priv fn discovery(c:Config,req:http.Request,ws:str)->http.Response fails {Error} {
@@ -15,8 +15,8 @@ priv fn discovery(c:Config,req:http.Request,ws:str)->http.Response fails {Error}
 // The Vercel Board release whose HTTP protocol these routes follow.
 priv const WIRE_VERSION:str="0.89.0"
 
-priv fn me(p:board.auth.accounts.Principal,rid:str,ws:str)->http.Response needs {sql.Db} fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
-    let who=board.workspaces.identity(p,rid,ws)?
+priv fn me(p:plasma.auth.accounts.Principal,rid:str,ws:str)->http.Response needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    let who=plasma.workspaces.identity(p,rid,ws)?
     let w=std.json.Writer.new()
     w.begin_object()
     if p.profile is .Some(a) {

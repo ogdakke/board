@@ -1,4 +1,4 @@
-namespace board.mcp.http
+namespace plasma.mcp.http
 
 // Coordinator reserves these IDs; HTTP routes have exact paths only.
 pub const POST_ROUTE: u32 = 420101u32
@@ -67,7 +67,7 @@ pub fn Config.protected_metadata(c: Config) -> str { c.metadata_url.clone() }
 // is an opaque server-side reference, never a bearer token. No cookie fallback.
 pub struct Verified {
     pub credential_ref: str,
-    pub access: board.mcp.protocol.AccessView,
+    pub access: plasma.mcp.protocol.AccessView,
 }
 pub enum Auth {
     Valid { principal: Verified },
@@ -77,14 +77,14 @@ pub enum Auth {
 }
 pub enum Invocation {
     Result { value: std.json.Value },
-    Failure { reason: board.mcp.protocol.HandlerFailure },
+    Failure { reason: plasma.mcp.protocol.HandlerFailure },
     Stream { producer_ref: str },
 }
 pub enum StreamItem {
     Wait,
     Notification { name: str, params: std.json.Value },
     Complete { result: std.json.Value },
-    Failure { reason: board.mcp.protocol.HandlerFailure },
+    Failure { reason: plasma.mcp.protocol.HandlerFailure },
     Abort,
 }
 
@@ -95,21 +95,21 @@ pub enum StreamItem {
 // Stream refs only live within this transport request. A provider must bound
 // and close any resources allocated by an unsuccessful start itself.
 pub service Backend default Backend.Unavailable {
-    fn registry() -> Option<board.mcp.protocol.Registry>;
+    fn registry() -> Option<plasma.mcp.protocol.Registry>;
     fn authenticate(bearer: str, audience: str, deadline_ns: u64) -> Auth;
     fn revalidate(principal: Verified, audience: str, deadline_ns: u64) -> Auth;
-    fn invoke(principal: Verified, request: board.mcp.protocol.Request, method: board.mcp.protocol.Method, deadline_ns: u64) -> Invocation;
-    fn next(principal: Verified, producer_ref: str, request: board.mcp.protocol.Request, deadline_ns: u64) -> StreamItem;
+    fn invoke(principal: Verified, request: plasma.mcp.protocol.Request, method: plasma.mcp.protocol.Method, deadline_ns: u64) -> Invocation;
+    fn next(principal: Verified, producer_ref: str, request: plasma.mcp.protocol.Request, deadline_ns: u64) -> StreamItem;
     fn close(producer_ref: str);
 }
 pub layer Backend.Unavailable: Backend {
-    fn registry() -> Option<board.mcp.protocol.Registry> { .None }
+    fn registry() -> Option<plasma.mcp.protocol.Registry> { .None }
     fn authenticate(_bearer: str, _audience: str, _deadline_ns: u64) -> Auth { .Unavailable }
     fn revalidate(_principal: Verified, _audience: str, _deadline_ns: u64) -> Auth { .Unavailable }
-    fn invoke(_principal: Verified, _request: board.mcp.protocol.Request, _method: board.mcp.protocol.Method, _deadline_ns: u64) -> Invocation {
+    fn invoke(_principal: Verified, _request: plasma.mcp.protocol.Request, _method: plasma.mcp.protocol.Method, _deadline_ns: u64) -> Invocation {
         .Failure { reason: .Internal }
     }
-    fn next(_principal: Verified, _producer_ref: str, _request: board.mcp.protocol.Request, _deadline_ns: u64) -> StreamItem { .Abort }
+    fn next(_principal: Verified, _producer_ref: str, _request: plasma.mcp.protocol.Request, _deadline_ns: u64) -> StreamItem { .Abort }
     fn close(_producer_ref: str) {}
 }
 
@@ -404,7 +404,7 @@ priv struct Active {
     connection: http.ConnId,
     flight: u64,
     principal: Verified,
-    request: board.mcp.protocol.Request,
+    request: plasma.mcp.protocol.Request,
     producer_ref: str,
     deadline_ns: u64,
     last_ns: u64,
@@ -438,9 +438,9 @@ pub fn TransportState.shutdown(s: TransportState) needs { Backend } {
 pub fn TransportState.active_count(s: TransportState) -> u64 {
     std.sync.Shared.with_mutex(s.inner, |mut state: State| -> u64 { state.streams.len() })
 }
-priv fn active_ids(s: TransportState, key: str) -> Vec<board.mcp.protocol.RpcId> {
-    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Vec<board.mcp.protocol.RpcId> {
-        let ids: Vec<board.mcp.protocol.RpcId> = []
+priv fn active_ids(s: TransportState, key: str) -> Vec<plasma.mcp.protocol.RpcId> {
+    std.sync.Shared.with_mutex(s.inner, |mut state: State| -> Vec<plasma.mcp.protocol.RpcId> {
+        let ids: Vec<plasma.mcp.protocol.RpcId> = []
         for stream in state.streams {
             if stream.principal.access.principal_key == key { ids.push(stream.request.id.clone()) }
         }
@@ -511,7 +511,7 @@ priv fn permitted(p: Verified, method: str) -> bool {
     for name in p.access.allowed_methods { if method == name { return true } }
     false
 }
-priv fn reply_decision(c: Config, origin: str, decision: board.mcp.protocol.Decision) -> http.Response {
+priv fn reply_decision(c: Config, origin: str, decision: plasma.mcp.protocol.Decision) -> http.Response {
     match decision {
         .Reply { body, http_status } => {
             if body.len() > c.settings.max_response_bytes { return plain_status(500u16,origin) }
@@ -520,11 +520,11 @@ priv fn reply_decision(c: Config, origin: str, decision: board.mcp.protocol.Deci
         _ => plain_status(500u16,origin),
     }
 }
-priv fn mismatch(c: Config, origin: str, id: Option<board.mcp.protocol.RpcId>) -> http.Response {
-    reply_decision(c,origin,board.mcp.protocol.header_mismatch(id))
+priv fn mismatch(c: Config, origin: str, id: Option<plasma.mcp.protocol.RpcId>) -> http.Response {
+    reply_decision(c,origin,plasma.mcp.protocol.header_mismatch(id))
 }
 priv fn parse_failure(c: Config, origin: str) -> http.Response {
-    reply_decision(c,origin,.Reply { body:board.mcp.protocol.encode_error(board.mcp.protocol.RpcError {
+    reply_decision(c,origin,.Reply { body:plasma.mcp.protocol.encode_error(plasma.mcp.protocol.RpcError {
         id:.None, code:-32700, message:"Parse error", data:.None, http_status:400u16
     }), http_status:400u16 })
 }
@@ -585,7 +585,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
     let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
     if !bounded_nesting(raw) { return .Reply(parse_failure(c,origin)) }
-    let parsed = board.mcp.protocol.decode(raw)
+    let parsed = plasma.mcp.protocol.decode(raw)
     match parsed {
         .Call { request } => {
             if !mirror(req,raw) { return .Reply(mismatch(c,origin,.Some(request.id.clone()))) }
@@ -593,7 +593,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         .Reject { error } => {
             // Unsupported version still must mirror the exact supplied version.
             if error.code == -32022 && !mirror(req,raw) { return .Reply(mismatch(c,origin,error.id)) }
-            return .Reply(reply_decision(c,origin,.Reply { body:board.mcp.protocol.encode_error(error), http_status:error.http_status }))
+            return .Reply(reply_decision(c,origin,.Reply { body:plasma.mcp.protocol.encode_error(error), http_status:error.http_status }))
         },
         // Modern HTTP defines no client-to-server notifications. In particular
         // notifications/cancelled can never cancel another HTTP connection.
@@ -607,11 +607,11 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
     if !same_principal(principal,verified) { return .Reply(challenge(c,origin,401u16,"invalid_token")) }
     if std.sys.Clock.now() >= deadline { return .Reply(plain_status(408u16,origin)) }
     let reg = Backend.registry() ?? return .Reply(plain_status(503u16,origin))
-    let decision = board.mcp.protocol.route(parsed,reg,verified.access,active_ids(s,verified.access.principal_key))
+    let decision = plasma.mcp.protocol.route(parsed,reg,verified.access,active_ids(s,verified.access.principal_key))
     match decision {
         .Invoke { request,method } => {
             if request.method == "events/stream" && !stream_room(s,c,verified.access.principal_key) {
-                return .Reply(reply_decision(c,origin,board.mcp.protocol.handler_failure(request,.EventQuota {
+                return .Reply(reply_decision(c,origin,plasma.mcp.protocol.handler_failure(request,.EventQuota {
                     limit:.ConcurrentStreams, maximum:.Some(c.settings.max_streams_per_subject)
                 })).with_header("Retry-After","1"))
             }
@@ -638,19 +638,19 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
             }
             match invoked {
                 .Result { value } => {
-                    let result = board.mcp.protocol.complete(request,method,value)
+                    let result = plasma.mcp.protocol.complete(request,method,value)
                     if result is .Reply { body, .. } {
                         if body.len() > c.settings.max_response_bytes {
-                            return .Reply(reply_decision(c,origin,board.mcp.protocol.internal_error(request.id)))
+                            return .Reply(reply_decision(c,origin,plasma.mcp.protocol.internal_error(request.id)))
                         }
                     }
                     .Reply(reply_decision(c,origin,result))
                 },
-                .Failure { reason } => .Reply(reply_decision(c,origin,board.mcp.protocol.handler_failure(request,reason))),
+                .Failure { reason } => .Reply(reply_decision(c,origin,plasma.mcp.protocol.handler_failure(request,reason))),
                 .Stream { producer_ref } => {
                     if request.method != "events/stream" || producer_ref.is_empty() || producer_ref.len() > 256u64 {
                         Backend.close(producer_ref)
-                        return .Reply(reply_decision(c,origin,board.mcp.protocol.internal_error(request.id)))
+                        return .Reply(reply_decision(c,origin,plasma.mcp.protocol.internal_error(request.id)))
                     }
                     add_stream(s,Active {
                         connection:meta.conn_id, flight:meta.request_id,
@@ -680,8 +680,8 @@ priv fn sse_frame(c: Config, data: str, mut out: std.bytes.Bytes) -> bool {
 priv fn terminal(c: Config, stream: Active, mut out: std.bytes.Bytes) -> http.PullStep {
     // Revocation notification is generic, contains no private event data.
     let params = std.json.decode<std.json.Value>("{\"error\":{\"code\":-32024,\"message\":\"Forbidden\"}}") ?? return .Abort
-    let frame = board.mcp.protocol.stream_notification(stream.request,"notifications/events/terminated",params) ?? return .Abort
-    let result = board.mcp.protocol.handler_failure(stream.request,.ForbiddenEvent)
+    let frame = plasma.mcp.protocol.stream_notification(stream.request,"notifications/events/terminated",params) ?? return .Abort
+    let result = plasma.mcp.protocol.handler_failure(stream.request,.ForbiddenEvent)
     if result is .Reply { body, .. } {
         if !stream.started || stream.terminated { return if sse_frame(c,body,mut out) { .Done } else { .Abort } }
         if frame.len()+body.len()+16u64 > c.settings.max_frame_bytes { return .Abort }
@@ -699,7 +699,7 @@ priv fn fresh_stream(c: Config, stream: Active, deadline: u64) -> Option<Verifie
     }
     .None
 }
-priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Registry, meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) ->
+priv fn pull_stream(c: Config, s: TransportState, reg: plasma.mcp.protocol.Registry, meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) ->
     http.PullStep needs { Backend,std.sys.Clock } {
     if meta.cancelled || flight.raw() != meta.request_id { close_stream(s,meta); return .Abort }
     let stream = find_stream(s,meta) ?? return .Abort
@@ -717,7 +717,7 @@ priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Regist
         return done
     }
     let producer = verified ?? return .Abort
-    let route = board.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
+    let route = plasma.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
     if !(route is .Invoke) {
         let done = terminal(c,stream,mut out)
         close_stream(s,meta)
@@ -746,7 +746,7 @@ priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Regist
                 close_stream(s,meta)
                 return .Abort
             }
-            let frame = try board.mcp.protocol.stream_notification(stream.request,name,params)
+            let frame = try plasma.mcp.protocol.stream_notification(stream.request,name,params)
             if frame is .Ok(data) {
                 if sse_frame(c,data,mut out) {
                     touch_stream(s,meta,now,true,name == "notifications/events/terminated")
@@ -758,9 +758,9 @@ priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Regist
         },
         .Complete { result } => {
             if !stream.started { close_stream(s,meta); return .Abort }
-            let routed = board.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
+            let routed = plasma.mcp.protocol.route(.Call { request:stream.request.clone() },reg,producer.access,[])
             let .Invoke { method,.. } = routed else { close_stream(s,meta); return .Abort }
-            let decision = board.mcp.protocol.complete(stream.request,method,result)
+            let decision = plasma.mcp.protocol.complete(stream.request,method,result)
             close_stream(s,meta)
             if decision is .Reply { body, .. } {
                 if sse_frame(c,body,mut out) { return .Done }
@@ -768,7 +768,7 @@ priv fn pull_stream(c: Config, s: TransportState, reg: board.mcp.protocol.Regist
             .Abort
         },
         .Failure { reason } => {
-            let decision = board.mcp.protocol.handler_failure(stream.request,reason)
+            let decision = plasma.mcp.protocol.handler_failure(stream.request,reason)
             close_stream(s,meta)
             if decision is .Reply { body, .. } {
                 if sse_frame(c,body,mut out) { return .Done }

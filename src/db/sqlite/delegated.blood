@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // A4 read ports. No schema changes and no unscoped user-facing listing. The
 // digest is server-computed from the presented opaque handle; workspace and

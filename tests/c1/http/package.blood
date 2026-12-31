@@ -1,6 +1,6 @@
 Package {
-    name: "board_probe"
-    entry: "board_probe.main"
+    name: "plasma_probe"
+    entry: "plasma_probe.main"
     toolchain: "0.0.28"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

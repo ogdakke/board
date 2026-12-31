@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Where a message was posted in the workspace's one event order. Only within
 // retention: the caller has already refused a position below the floor.

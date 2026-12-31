@@ -1,12 +1,12 @@
 # D1 SQLite repository handoff
 
-Pinned compiler Blood v0.0.26, upstream commit 5e39bf1df33b6f948a10ad29dc8060682bf0233d. D1 consumes C4 v0.1.1, C2/C3/C8; production native source lives at `src/db/sqlite/` namespace `board.db.sqlite`.
+Pinned compiler Blood v0.0.26, upstream commit 5e39bf1df33b6f948a10ad29dc8060682bf0233d. D1 consumes C4 v0.1.1, C2/C3/C8; production native source lives at `src/db/sqlite/` namespace `plasma.db.sqlite`.
 
 ## Registration
 
 Coordinator adds direct `.Blood` dependencies `sql` caps `[.Clock]`, `sql.sqlite` caps `[.Clock,.Fs,.Stdio]` and grant `Grant { via: ["sql.sqlite","bsqlite"], caps: [.Clock,.Fs,.Stdio] }`; regenerate pinned lock. This lane does not change shared manifests. Test package has exact separate lock (3 packages).
 
-Use one file-backed `sql.sqlite.Open(path,busy_ms: bound)` on a private local directory; do not use a network FS, real customer file or trusted=true. Set private process umask and verify directory ownership at runtime boundary. Then `board.db.sqlite.configure()` (WAL, foreign_keys=ON, synchronous=FULL verified). The adapter serializes write transactions, and its read transactions also use the writer slot; no independent snapshot throughput promise. Every new write checks all three PRAGMAs inside the acquired writer, so a poisoned replacement that reverts to NORMAL refuses writes rather than accepting weaker durability. Re-open/configure only after confirmed failed operation; no automatic retry after uncertain commit.
+Use one file-backed `sql.sqlite.Open(path,busy_ms: bound)` on a private local directory; do not use a network FS, real customer file or trusted=true. Set private process umask and verify directory ownership at runtime boundary. Then `plasma.db.sqlite.configure()` (WAL, foreign_keys=ON, synchronous=FULL verified). The adapter serializes write transactions, and its read transactions also use the writer slot; no independent snapshot throughput promise. Every new write checks all three PRAGMAs inside the acquired writer, so a poisoned replacement that reverts to NORMAL refuses writes rather than accepting weaker durability. Re-open/configure only after confirmed failed operation; no automatic retry after uncertain commit.
 
 D3 takes `initial_schema() -> Vec<str>` as canonical ordered migration statements, applies them under its exclusive migration lock and immutable SHA-256 manifest, inserts migration history in the same transaction. Do not mount new instance as ready without D3. Test harness deliberately migrates a **fresh disposable** file, without claiming D3 integration or hash verification.
 

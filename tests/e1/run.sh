@@ -21,4 +21,4 @@ cd "$out"
 blood pkg fetch
 blood --frozen check
 blood --frozen build --dev --opt 0 --lto off -o "$out/e1"
-python3 "$here/native_race.py" "$out/e1" "$out/board.db"
+python3 "$here/native_race.py" "$out/e1" "$out/plasma.db"

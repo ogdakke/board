@@ -1,4 +1,4 @@
-namespace board.runtime.pg_config
+namespace plasma.runtime.pg_config
 
 // The operator passes one PostgreSQL URI, never arbitrary libpq conninfo.
 // Only explicit TLS/address query parameters are recognized.
@@ -11,7 +11,7 @@ priv fn decoded(s:str)->str fails {Error} {
     for b in bytes {if b<32u8 || b==127u8 {fail Error.Invalid}}
     v
 }
-pub fn parse(dsn:str,budget_ms:u64)->board.db.postgres.Config fails {Error} {
+pub fn parse(dsn:str,budget_ms:u64)->plasma.db.postgres.Config fails {Error} {
     let u=try {std.url.parse(dsn)?} catch {_=>fail Error.Invalid}
     if (u.scheme!="postgresql" && u.scheme!="postgres") || u.fragment.is_some() || u.host=="" || u.userinfo=="" || u.path.len()<2u64 || !u.path.starts_with("/") {fail Error.Invalid}
     let user=decoded(u.username().to_owned())?
@@ -35,7 +35,7 @@ pub fn parse(dsn:str,budget_ms:u64)->board.db.postgres.Config fails {Error} {
     let connect=if budget_ms/3u64<3000u64 {budget_ms/3u64} else {3000u64}
     let stmt=if budget_ms/2u64<5000u64 {budget_ms/2u64} else {5000u64}
     let tx=if budget_ms<20000u64 {budget_ms} else {20000u64}
-    board.db.postgres.Config {host:u.host.clone(),hostaddr:addr,port:(u.port ?? 5432u16).to_u32(),
+    plasma.db.postgres.Config {host:u.host.clone(),hostaddr:addr,port:(u.port ?? 5432u16).to_u32(),
         database:db,user,password,tls_ca_file:file,connect_ms:connect.to_u32(),statement_ms:stmt.to_u32(),lock_ms:connect.to_u32(),transaction_ms:tx.to_u32()}
 }
 test "postgres DSN strict TLS address and only trusted fields" {

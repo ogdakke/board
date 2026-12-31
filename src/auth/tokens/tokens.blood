@@ -1,4 +1,4 @@
-namespace board.auth.tokens
+namespace plasma.auth.tokens
 
 // Personal access tokens: one person, one workspace, chosen in the browser.
 // They sign in to the board API only. A token never makes or lists tokens,
@@ -19,7 +19,7 @@ priv fn valid_name(name:str)->bool {
     for b in bs {if b<32u8 || b==127u8 {return false}}
     true
 }
-priv fn browser_only(p:board.auth.accounts.Principal) fails {Error} {
+priv fn browser_only(p:plasma.auth.accounts.Principal) fails {Error} {
     if p.token_workspace is .Some(_) {fail Error.Forbidden}
 }
 // The secret behind a presented bearer value, or nothing for any other kind.
@@ -30,40 +30,40 @@ pub fn secret(bearer:str)->Option<str> {
     .Some(s.clone())
 }
 
-pub fn issue(p:board.auth.accounts.Principal,rid:str,ws:str,audience:str,name:str,read_only:bool,days:i64)->Issued needs {sql.Db,board.auth.trust.Native}
-    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+pub fn issue(p:plasma.auth.accounts.Principal,rid:str,ws:str,audience:str,name:str,read_only:bool,days:i64)->Issued needs {sql.Db,plasma.auth.trust.Native}
+    fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     browser_only(p)?
     if !valid_name(name) || days<1i64 || days>max_days {fail Error.InvalidInput}
-    let token=board.auth.trust.new_token()?
-    let cid=board.auth.trust.new_token()?
-    let digest=board.auth.trust.token_digest(token)?
-    let scopes=if read_only {board.auth.accounts.TOKEN_READ_SCOPES} else {board.auth.accounts.TOKEN_FULL_SCOPES}
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(p),.None,|scope:board.db.sqlite.Scope|->Issued {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        if board.db.sqlite.active_personal_tokens(scope,p.actor_id)?>=max_active {fail Error.TooMany}
-        let expiry=board.db.sqlite.clock_ms(scope)+days*day_ms
-        board.db.sqlite.insert_personal_token(scope,board.db.sqlite.Credential{credential_id:cid.clone(),actor_id:p.actor_id.clone(),kind:"local-cli",audience:audience.clone(),
+    let token=plasma.auth.trust.new_token()?
+    let cid=plasma.auth.trust.new_token()?
+    let digest=plasma.auth.trust.token_digest(token)?
+    let scopes=if read_only {plasma.auth.accounts.TOKEN_READ_SCOPES} else {plasma.auth.accounts.TOKEN_FULL_SCOPES}
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(p),.None,|scope:plasma.db.sqlite.Scope|->Issued {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        if plasma.db.sqlite.active_personal_tokens(scope,p.actor_id)?>=max_active {fail Error.TooMany}
+        let expiry=plasma.db.sqlite.clock_ms(scope)+days*day_ms
+        plasma.db.sqlite.insert_personal_token(scope,plasma.db.sqlite.Credential{credential_id:cid.clone(),actor_id:p.actor_id.clone(),kind:"local-cli",audience:audience.clone(),
             scopes_json:scopes,expires_ms:expiry,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.None},digest,name)?
         Issued{credential_id:cid.clone(),token:"${PREFIX}${token}",expires_ms:expiry}
     })?
 }
 
-pub fn list(p:board.auth.accounts.Principal,rid:str,ws:str)->Vec<board.db.sqlite.PersonalToken> needs {sql.Db}
-    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+pub fn list(p:plasma.auth.accounts.Principal,rid:str,ws:str)->Vec<plasma.db.sqlite.PersonalToken> needs {sql.Db}
+    fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
     browser_only(p)?
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Vec<board.db.sqlite.PersonalToken> {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        board.db.sqlite.personal_tokens(scope,p.actor_id)?
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->Vec<plasma.db.sqlite.PersonalToken> {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        plasma.db.sqlite.personal_tokens(scope,p.actor_id)?
     })?
 }
 
-pub fn revoke(p:board.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db}
-    fails {Error,board.auth.accounts.Error,board.auth.policy.AuthError,board.workspaces.Error,board.db.sqlite.Error,sql.Error} {
+pub fn revoke(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) needs {sql.Db}
+    fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
     browser_only(p)?
-    board.db.sqlite.delegated_write(ws,board.auth.accounts.auth_locks(p),.Some(id.clone()),|scope:board.db.sqlite.Scope| {
-        let _=board.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
-        if !board.db.sqlite.personal_token_owned(scope,id,p.actor_id)? {fail Error.NotFound}
-        if !board.db.sqlite.revoke_credential(scope,id,p.actor_id)? {fail Error.NotFound}
+    plasma.db.sqlite.delegated_write(ws,plasma.auth.accounts.auth_locks(p),.Some(id.clone()),|scope:plasma.db.sqlite.Scope| {
+        let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+        if !plasma.db.sqlite.personal_token_owned(scope,id,p.actor_id)? {fail Error.NotFound}
+        if !plasma.db.sqlite.revoke_credential(scope,id,p.actor_id)? {fail Error.NotFound}
     })?
 }
 

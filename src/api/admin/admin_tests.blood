@@ -1,4 +1,4 @@
-namespace board.api.admin
+namespace plasma.api.admin
 
 // Local sign-in has no provider. Every provider or invitation route must be in
 // provider_route, so the local guard answers 404 for each of them.

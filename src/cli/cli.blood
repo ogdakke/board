@@ -1,11 +1,11 @@
-namespace board.cli
+namespace plasma.cli
 
 pub fn is_client()->bool needs {std.sys.Env} {
     let .Some(a)=std.sys.Env.arg_bytes(0u64) else {return false}
     (std.text.from_utf8_slice(a.view_of()) ?? "")=="client"
 }
 
-pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,Native,board.auth.trust.Native} fails {std.sys.IoError} {
+pub fn run()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,Native,plasma.auth.trust.Native} fails {std.sys.IoError} {
     let result=try {
         let args=read_args()?
         if args.words.len()==0u64 && args.options.len()==0u64 || args.words==["help"] && args.options.len()==0u64 {

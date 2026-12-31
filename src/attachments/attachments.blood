@@ -1,4 +1,4 @@
-namespace board.attachments
+namespace plasma.attachments
 
 // One file is held in memory while it moves. This is the storage contract's
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
@@ -6,7 +6,7 @@ pub const MAX_FILE:u64=104857600u64
 @derive(Copy, Eq, Show)
 pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
 @derive(Copy)
-pub enum BlobAccess {Local(board.storage.local.StoreAccess),Remote(board.storage.s3.StoreAccess)}
+pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
 @derive(std.Json)
 pub struct AttachmentView {pub id:str,pub name:str,@std.Json(rename:"type") pub media_type:str,pub size:u64}
 @derive(Copy)
@@ -14,10 +14,10 @@ pub struct ByteRange {pub offset:u64,pub length:u64}
 pub enum RangeRequest {Full,From {start:u64,end:Option<u64>},Suffix(u64)}
 pub struct Download {pub attachment:AttachmentView,pub sha256:str,pub range:Option<ByteRange>,pub data:std.bytes.Bytes}
 priv struct Info {key:str,size:u64,sha256:str}
-priv fn local_error(e:board.storage.local.Error)->Error {
+priv fn local_error(e:plasma.storage.local.Error)->Error {
     match e {.Forbidden=>.Forbidden,.LimitExceeded=>.TooLarge,.UnknownCommit=>.UnknownCommit,.AlreadyExists=>.Corrupt,.InvalidContent | .InvalidKey | .Corrupt | .InvalidRange=>.Corrupt,.Cancelled=>.Cancelled,.NotFound=>.NotFound,_=>.Unavailable}
 }
-priv fn remote_error(e:board.storage.s3.Error)->Error {
+priv fn remote_error(e:plasma.storage.s3.Error)->Error {
     match e {.Forbidden=>.Forbidden,.LimitExceeded=>.TooLarge,.UnknownCommit=>.UnknownCommit,.AlreadyExists=>.Corrupt,.InvalidContent | .InvalidKey | .Corrupt | .InvalidRange=>.Corrupt,.Cancelled=>.Cancelled,.NotFound=>.NotFound,_=>.Unavailable}
 }
 priv fn same(a:Info,b:Info)->bool {a.key==b.key && a.size==b.size && a.sha256==b.sha256}
@@ -41,34 +41,34 @@ priv fn media_ok(s:str)->bool {
     }
     slash==1u64 && b[0]!=47u8 && b[b.len-1u64]!=47u8
 }
-priv fn view_of(a:board.db.sqlite.Attachment)->AttachmentView fails {Error} {
+priv fn view_of(a:plasma.db.sqlite.Attachment)->AttachmentView fails {Error} {
     let size=a.size ?? fail Error.Corrupt
     if size<0i64 || size>MAX_FILE.to_i64() || !name_ok(a.name) || !media_ok(a.media_type) {fail Error.Corrupt}
     AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()}
 }
-priv fn stored(a:board.db.sqlite.Attachment)->Info fails {Error} {
+priv fn stored(a:plasma.db.sqlite.Attachment)->Info fails {Error} {
     let size=a.size ?? fail Error.Corrupt
     let hash=a.checksum ?? fail Error.Corrupt
-    if size<0i64 || size>MAX_FILE.to_i64() || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.Corrupt}
+    if size<0i64 || size>MAX_FILE.to_i64() || !plasma.storage.local.valid_sha256(hash) || !plasma.storage.local.valid_key(a.object_key) {fail Error.Corrupt}
     Info{key:a.object_key.clone(),size:size.to_u64(),sha256:hash.clone()}
 }
-priv fn expected(a:board.db.sqlite.Attachment)->Info fails {Error} {
+priv fn expected(a:plasma.db.sqlite.Attachment)->Info fails {Error} {
     let size=a.expected_size ?? fail Error.UnknownCommit
     let hash=a.expected_checksum ?? fail Error.UnknownCommit
-    if size<0i64 || size>MAX_FILE.to_i64() || !board.storage.local.valid_sha256(hash) || !board.storage.local.valid_key(a.object_key) {fail Error.UnknownCommit}
+    if size<0i64 || size>MAX_FILE.to_i64() || !plasma.storage.local.valid_sha256(hash) || !plasma.storage.local.valid_key(a.object_key) {fail Error.UnknownCommit}
     Info{key:a.object_key.clone(),size:size.to_u64(),sha256:hash.clone()}
 }
-priv fn key(access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->str needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
+priv fn key(access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->str needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
     match access {
-        .Local(_)=>try {board.storage.local.allocate_key()?} catch {e=>fail local_error(e)},
-        .Remote(s)=>try {board.storage.s3.allocate_key(s,deadline,cancelled)?} catch {e=>fail remote_error(e)},
+        .Local(_)=>try {plasma.storage.local.allocate_key()?} catch {e=>fail local_error(e)},
+        .Remote(s)=>try {plasma.storage.s3.allocate_key(s,deadline,cancelled)?} catch {e=>fail remote_error(e)},
     }
 }
-priv fn write_bytes(access:BlobAccess,i:Info,bytes:[u8],limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
+priv fn write_bytes(access:BlobAccess,i:Info,bytes:[u8],limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
     let pos=0u64
     match access {
         .Local(s)=>{
-            let got=try {board.storage.local.put_new(s,board.storage.local.PutRequest{key:i.key.clone(),size:.Some(i.size),expected_sha256:.Some(i.sha256.clone()),limit},deadline,{want=>
+            let got=try {plasma.storage.local.put_new(s,plasma.storage.local.PutRequest{key:i.key.clone(),size:.Some(i.size),expected_sha256:.Some(i.sha256.clone()),limit},deadline,{want=>
                 if pos==bytes.len { .Ok(.Eof) } else {
                     let n=if bytes.len-pos<want {bytes.len-pos} else {want}
                     let b=std.bytes.Bytes.with_capacity(n);b.push_bytes(bytes[pos..pos+n]);pos+=n
@@ -78,7 +78,7 @@ priv fn write_bytes(access:BlobAccess,i:Info,bytes:[u8],limit:u64,deadline:u64,c
             Info{key:got.key.clone(),size:got.size,sha256:got.sha256.clone()}
         },
         .Remote(s)=>{
-            let got=try {board.storage.s3.put_new(s,board.storage.s3.PutRequest{key:i.key.clone(),size:.Some(i.size),expected_sha256:.Some(i.sha256.clone()),limit},deadline,{want=>
+            let got=try {plasma.storage.s3.put_new(s,plasma.storage.s3.PutRequest{key:i.key.clone(),size:.Some(i.size),expected_sha256:.Some(i.sha256.clone()),limit},deadline,{want=>
                 if pos==bytes.len { .Ok(.Eof) } else {
                     let n=if bytes.len-pos<want {bytes.len-pos} else {want}
                     let b=std.bytes.Bytes.with_capacity(n);b.push_bytes(bytes[pos..pos+n]);pos+=n
@@ -89,101 +89,101 @@ priv fn write_bytes(access:BlobAccess,i:Info,bytes:[u8],limit:u64,deadline:u64,c
         },
     }
 }
-priv fn stat(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
+priv fn stat(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
     match access {
-        .Local(s)=>{let r=try {board.storage.local.stat(s,i.key,deadline,cancelled)?} catch {e=>fail local_error(e)};Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}},
-        .Remote(s)=>{let r=try {board.storage.s3.stat(s,i.key,deadline,cancelled)?} catch {e=>fail remote_error(e)};Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}},
+        .Local(s)=>{let r=try {plasma.storage.local.stat(s,i.key,deadline,cancelled)?} catch {e=>fail local_error(e)};Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}},
+        .Remote(s)=>{let r=try {plasma.storage.s3.stat(s,i.key,deadline,cancelled)?} catch {e=>fail remote_error(e)};Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}},
     }
 }
-priv fn read_bytes(access:BlobAccess,i:Info,range:Option<ByteRange>,deadline:u64,cancelled:()->bool from{cancelled})->std.bytes.Bytes needs {std.sys.Process,std.sys.Clock,board.storage.local.Native} fails {Error} {
+priv fn read_bytes(access:BlobAccess,i:Info,range:Option<ByteRange>,deadline:u64,cancelled:()->bool from{cancelled})->std.bytes.Bytes needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
     let n=if range is .Some(r) {r.length} else {i.size}
     if n>MAX_FILE {fail Error.TooLarge}
     let out=std.bytes.Bytes.with_capacity(n)
     match access {
         .Local(s)=>{
-            let selected:Option<board.storage.local.ByteRange>=if range is .Some(r) {.Some(board.storage.local.ByteRange{offset:r.offset,length:r.length})} else {.None}
-            let rd=try {board.storage.local.open(s,i.key,board.storage.local.ObjectInfo{key:i.key.clone(),size:i.size,sha256:i.sha256.clone()},selected,deadline,cancelled)?} catch {e=>fail local_error(e)}
-            defer board.storage.local.close_reader(move rd)
-            loop {let c=try {board.storage.local.read(mut rd,65536u64,cancelled)?} catch {e=>fail local_error(e)};match move c {.Eof=>break,.Data(b)=>{if b.len()>n-out.len() {fail Error.Corrupt};out.push_bytes(b.view_of())}}}
+            let selected:Option<plasma.storage.local.ByteRange>=if range is .Some(r) {.Some(plasma.storage.local.ByteRange{offset:r.offset,length:r.length})} else {.None}
+            let rd=try {plasma.storage.local.open(s,i.key,plasma.storage.local.ObjectInfo{key:i.key.clone(),size:i.size,sha256:i.sha256.clone()},selected,deadline,cancelled)?} catch {e=>fail local_error(e)}
+            defer plasma.storage.local.close_reader(move rd)
+            loop {let c=try {plasma.storage.local.read(mut rd,65536u64,cancelled)?} catch {e=>fail local_error(e)};match move c {.Eof=>break,.Data(b)=>{if b.len()>n-out.len() {fail Error.Corrupt};out.push_bytes(b.view_of())}}}
         },
         .Remote(s)=>{
-            let selected:Option<board.storage.s3.ByteRange>=if range is .Some(r) {.Some(board.storage.s3.ByteRange{offset:r.offset,length:r.length})} else {.None}
-            let rd=try {board.storage.s3.open(s,i.key,board.storage.s3.ObjectInfo{key:i.key.clone(),size:i.size,sha256:i.sha256.clone()},selected,deadline,cancelled)?} catch {e=>fail remote_error(e)}
-            defer board.storage.s3.close_reader(move rd)
-            loop {let c=try {board.storage.s3.read(mut rd,65536u64,cancelled)?} catch {e=>fail remote_error(e)};match move c {.Eof=>break,.Data(b)=>{if b.len()>n-out.len() {fail Error.Corrupt};out.push_bytes(b.view_of())}}}
+            let selected:Option<plasma.storage.s3.ByteRange>=if range is .Some(r) {.Some(plasma.storage.s3.ByteRange{offset:r.offset,length:r.length})} else {.None}
+            let rd=try {plasma.storage.s3.open(s,i.key,plasma.storage.s3.ObjectInfo{key:i.key.clone(),size:i.size,sha256:i.sha256.clone()},selected,deadline,cancelled)?} catch {e=>fail remote_error(e)}
+            defer plasma.storage.s3.close_reader(move rd)
+            loop {let c=try {plasma.storage.s3.read(mut rd,65536u64,cancelled)?} catch {e=>fail remote_error(e)};match move c {.Eof=>break,.Data(b)=>{if b.len()>n-out.len() {fail Error.Corrupt};out.push_bytes(b.view_of())}}}
         },
     }
     if out.len()!=n {fail Error.Corrupt}
     move out
 }
-priv fn verify_unknown(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool from{cancelled}) needs {std.sys.Process,std.sys.Clock,board.storage.local.Native,board.auth.trust.Native} fails {Error} {
+priv fn verify_unknown(access:BlobAccess,i:Info,deadline:u64,cancelled:()->bool from{cancelled}) needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native,plasma.auth.trust.Native} fails {Error} {
     // HEAD alone does not prove ownership or integrity; compare same-key full digest.
     let ok:Option<bool>=try {
         if !same(i,stat(access,i,deadline,cancelled)?) {false} else {
             let bytes=read_bytes(access,i,.None,deadline,cancelled)?
-            board.auth.trust.sha256(bytes.view_of())?==i.sha256
+            plasma.auth.trust.sha256(bytes.view_of())?==i.sha256
         }
     }
     if !(ok ?? false) {fail Error.UnknownCommit}
 }
-priv fn auth_row(scope:board.db.sqlite.Scope,p:Caller,rid:str,a:board.db.sqlite.Attachment,op:str) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn auth_row(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,a:plasma.db.sqlite.Attachment,op:str) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let ctx=context(scope,p,rid)?
-    let ch=board.db.sqlite.channel(scope,a.channel_id)? ?? fail Error.NotFound
+    let ch=plasma.db.sqlite.channel(scope,a.channel_id)? ?? fail Error.NotFound
     let t=target(scope,p,ctx,ch)?
     t.object_id=.Some(a.attachment_id.clone());t.owner_actor_id=.Some(a.owner_actor_id.clone())
-    let _=board.workspaces.consume(ctx,op,t)?
+    let _=plasma.workspaces.consume(ctx,op,t)?
 }
-priv fn pending(scope:board.db.sqlite.Scope,p:Caller,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let a=board.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
-    if a.status!="pending" || a.owner_actor_id!=actor_id(p) || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+priv fn pending(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
+    if a.status!="pending" || a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     auth_row(scope,p,rid,a,"attachment.upload")?
     a
 }
 priv fn mark_unwritten(p:Caller,ws:str,id:str,i:Info) needs {sql.Db} {
-    let _=(try {board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.abandon_unwritten_upload(scope,id,actor_id(p),i.key)?})?}).ok()
+    let _=(try {plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.abandon_unwritten_upload(scope,id,actor_id(p),i.key)?})?}).ok()
 }
 priv fn mark_orphan(p:Caller,ws:str,id:str) needs {sql.Db} {
-    let _=(try {board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->bool {board.db.sqlite.orphan_upload(scope,id,actor_id(p),"pending")?})?}).ok()
+    let _=(try {plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.orphan_upload(scope,id,actor_id(p),"pending")?})?}).ok()
 }
-priv fn finalize(p:Caller,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn finalize(p:Caller,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     try {
-        board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->AttachmentView {
+        plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->AttachmentView {
             let a=pending(scope,p,rid,id)?
             if !same(i,expected(a)?) {fail Error.UnknownCommit}
-            if !board.db.sqlite.finalize_upload(scope,id,actor_id(p),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
-            view_of(board.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
+            if !plasma.db.sqlite.finalize_upload(scope,id,actor_id(p),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
+            view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
         })?
     } catch {
-        board.db.sqlite.Error.CommitUnknown=>fail Error.UnknownCommit,
+        plasma.db.sqlite.Error.CommitUnknown=>fail Error.UnknownCommit,
         e=>{mark_orphan(p,ws,id);fail e},
     }
 }
 // A3 upload is exact-self: bind authoritative current actor even before
 // the attachment row exists, not an anonymous channel-only permit.
-priv fn authorize_upload_channel(scope:board.db.sqlite.Scope,p:Caller,rid:str,path:str)->board.db.sqlite.Channel needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
+priv fn authorize_upload_channel(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,path:str)->plasma.db.sqlite.Channel needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let ctx=context(scope,p,rid)?
-    let c=board.db.sqlite.channel_path(scope,path)? ?? fail board.workspaces.Error.ChannelNotFound
+    let c=plasma.db.sqlite.channel_path(scope,path)? ?? fail plasma.workspaces.Error.ChannelNotFound
     let t=target(scope,p,ctx,c)?
     t.owner_actor_id=.Some(actor_id(p).clone())
-    let a=board.workspaces.consume(ctx,"attachment.upload",t)?
+    let a=plasma.workspaces.consume(ctx,"attachment.upload",t)?
     if a.actor_id!=actor_id(p) {fail Error.Forbidden}
     c
 }
-pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    upload_as(p,rid,ws,board.auth.trust.new_token()?,path,name,media,data,access,limit,deadline,cancelled)?
+pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    upload_as(p,rid,ws,plasma.auth.trust.new_token()?,path,name,media,data,access,limit,deadline,cancelled)?
 }
 // The caller picks the ID so one transfer can never create two files.
-priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
+priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if !upload_name_ok(name) || !media_ok(media) {fail Error.InvalidAttachment}
-    if !board.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
-    let _=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
-    let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:board.auth.trust.sha256(data)?}
-    board.db.sqlite.write_authorized(ws,locks(p),|scope:board.db.sqlite.Scope|->u8 {
+    let _=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
+    let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:plasma.auth.trust.sha256(data)?}
+    plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->u8 {
         let ch=authorize_upload_channel(scope,p,rid,path)?
-        let now=board.db.sqlite.clock_ms(scope)
+        let now=plasma.db.sqlite.clock_ms(scope)
         if now>9223372036853875807i64 {fail Error.Unavailable}
-        board.db.sqlite.create_upload_intent(scope,board.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor_id(p).clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
+        plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor_id(p).clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
         0u8
     })?
     let actual=try {write_bytes(access,i,data,limit,deadline,cancelled)?} catch {
@@ -194,17 +194,17 @@ priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,dat
     if cancelled() {mark_orphan(p,ws,id);fail Error.Cancelled}
     finalize(p,rid,ws,id,i)?
 }
-pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let i=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Info {expected(pending(scope,p,rid,id)?)?})?
+pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let i=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->Info {expected(pending(scope,p,rid,id)?)?})?
     verify_unknown(access,i,deadline,cancelled)?
     finalize(p,rid,ws,id,i)?
 }
-priv fn readable(scope:board.db.sqlite.Scope,p:Caller,rid:str,id:str)->board.db.sqlite.Attachment needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    let a=board.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
+priv fn readable(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
     if a.status=="staged" {
-        if a.owner_actor_id!=actor_id(p) || a.expires_ms<=board.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+        if a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     } else if a.status=="attached" {
-        let m=board.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound
+        let m=plasma.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound
         if m.deleted || m.channel_id!=a.channel_id {fail Error.NotFound}
     } else {fail Error.NotFound}
     auth_row(scope,p,rid,a,"attachment.read")?
@@ -223,16 +223,16 @@ priv fn select_range(r:RangeRequest,size:u64)->Option<ByteRange> fails {Error} {
         .Suffix(n)=>{if n==0u64 || size==0u64 {fail Error.InvalidRange};let len=if n>size {size} else {n};.Some(ByteRange{offset:size-len,length:len})},
     }
 }
-pub fn metadata(p:Caller,rid:str,ws:str,id:str)->AttachmentView needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,sql.Error} {
-    board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->AttachmentView {view_of(readable(scope,p,rid,id)?)?})?
+pub fn metadata(p:Caller,rid:str,ws:str,id:str)->AttachmentView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->AttachmentView {view_of(readable(scope,p,rid,id)?)?})?
 }
-pub fn download(p:Caller,rid:str,ws:str,id:str,request:RangeRequest,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,board.auth.trust.Native,board.storage.local.Native} fails {Error,board.workspaces.Error,board.auth.accounts.Error,board.auth.agents.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.auth.trust.Error,sql.Error} {
-    let i=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->Info {stored(readable(scope,p,rid,id)?)?})?
+pub fn download(p:Caller,rid:str,ws:str,id:str,request:RangeRequest,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->Download needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let i=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->Info {stored(readable(scope,p,rid,id)?)?})?
     let range=select_range(request,i.size)?
     let data=try {read_bytes(access,i,range,deadline,cancelled)?} catch {Error.NotFound=>fail Error.Corrupt,e=>fail e}
-    if range.is_none() && board.auth.trust.sha256(data.view_of())?!=i.sha256 {fail Error.Corrupt}
+    if range.is_none() && plasma.auth.trust.sha256(data.view_of())?!=i.sha256 {fail Error.Corrupt}
     // Revocation or deletion during buffered network I/O must withhold every byte.
-    let a=board.db.sqlite.read(ws,|scope:board.db.sqlite.Scope|->AttachmentView {
+    let a=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->AttachmentView {
         let row=readable(scope,p,rid,id)?
         if !same(i,stored(row)?) {fail Error.Corrupt}
         view_of(row)?

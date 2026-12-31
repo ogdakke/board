@@ -1,47 +1,47 @@
-namespace board.probe
-fn emit(s: str) needs { std.sys.Stdio } fails { board.auth.trust.Error } {
-    try { std.sys.Stdio.write_out(s)? } catch { _ => fail board.auth.trust.Error.Unavailable }
+namespace plasma.probe
+fn emit(s: str) needs { std.sys.Stdio } fails { plasma.auth.trust.Error } {
+    try { std.sys.Stdio.write_out(s)? } catch { _ => fail plasma.auth.trust.Error.Unavailable }
 }
-fn run(a: Vec<str>) needs { board.auth.trust.Native, std.sys.Stdio } fails { board.auth.trust.Error } {
-    if a.len() == 1 && a[0] == "random" { emit(board.auth.trust.new_token()?)?; return }
+fn run(a: Vec<str>) needs { plasma.auth.trust.Native, std.sys.Stdio } fails { plasma.auth.trust.Error } {
+    if a.len() == 1 && a[0] == "random" { emit(plasma.auth.trust.new_token()?)?; return }
     if a.len() < 2 { fail .InvalidInput }
     let op = a[0]
     let value = a[1]
     match op {
-        "hash" => emit(board.auth.trust.sha256(value)?)?,
-        "digest" => emit(board.auth.trust.token_digest(value)?)?,
-        "access" => emit(board.auth.trust.namespaced_token_digest(.McpAccess, value)?)?,
-        "code" => emit(board.auth.trust.namespaced_token_digest(.McpCode, value)?)?,
+        "hash" => emit(plasma.auth.trust.sha256(value)?)?,
+        "digest" => emit(plasma.auth.trust.token_digest(value)?)?,
+        "access" => emit(plasma.auth.trust.namespaced_token_digest(.McpAccess, value)?)?,
+        "code" => emit(plasma.auth.trust.namespaced_token_digest(.McpCode, value)?)?,
         "equal" => {
             if a.len() != 3 { fail .InvalidInput }
-            emit(if board.auth.trust.same_digest(value, a[2]) { "yes" } else { "no" })?
+            emit(if plasma.auth.trust.same_digest(value, a[2]) { "yes" } else { "no" })?
         },
         "seal" => {
             if a.len() != 3 { fail .InvalidInput }
-            emit(board.auth.trust.seal_cursor(value, a[2])?)?
+            emit(plasma.auth.trust.seal_cursor(value, a[2])?)?
         },
         "open" => {
             if a.len() != 3 { fail .InvalidInput }
-            let raw = board.auth.trust.open_cursor(value, a[2])?
+            let raw = plasma.auth.trust.open_cursor(value, a[2])?
             let s = raw.into_str() ?? { fail .InvalidInput }
             emit(s)?
         },
-        "tree" => board.auth.trust.verify_package_tree(value, .LocalDevelopment)?,
-        "prod-tree" => board.auth.trust.verify_package_tree(value, .Production)?,
+        "tree" => plasma.auth.trust.verify_package_tree(value, .LocalDevelopment)?,
+        "prod-tree" => plasma.auth.trust.verify_package_tree(value, .Production)?,
         "install" => {
             if a.len() != 3 { fail .InvalidInput }
-            board.auth.trust.verify_installation(value, a[2], .LocalDevelopment)?
+            plasma.auth.trust.verify_installation(value, a[2], .LocalDevelopment)?
         },
         _ => { fail .InvalidInput },
     }
 }
 pub fn main() -> u8 {
-    provide { board.auth.trust.Native, std.sys.Host } {
+    provide { plasma.auth.trust.Native, std.sys.Host } {
         try {
             run(std.os.args())?
             0
         } catch { e => {
-            std.sys.Stdio.eprintln(board.auth.trust.error_code(e))
+            std.sys.Stdio.eprintln(plasma.auth.trust.error_code(e))
             1
         } }
     }

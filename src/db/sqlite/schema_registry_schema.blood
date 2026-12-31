@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // V7 immutable structured-schema registry. Never backfill or change old rows.
 pub fn schema_registry_migration()->Vec<str> {

@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Canonical board-wide StoredGrant: a set of principals sharing one can map.
 // Matching precedence is derived from the verified caller, not stored here.

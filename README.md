@@ -16,9 +16,9 @@ Run from the root with the pinned Blood toolchain, Clang 16+, Python 3, and main
     blood --frozen check
     blood --frozen test --engine native
     python3 tests/coordinator/lint_gate.py
-    blood --frozen build -o board
+    blood --frozen build -o plasma
 
-Every production module belongs to the single root package, under `src/<swarm path>/`, with namespace `board.<path dot-separated>`. Use separate standalone packages for feasibility probes in `tests/<id>/`. The coordinator owns the root entry point, manifests, lockfile, global routing and CI.
+Every production module belongs to the single root package, under `src/<swarm path>/`, with namespace `plasma.<path dot-separated>`. Use separate standalone packages for feasibility probes in `tests/<id>/`. The coordinator owns the root entry point, manifests, lockfile, global routing and CI.
 
 The shared release gate is still open; do not treat development fixture success as production sign-off. Upstream explicitly warns its native crypto/TLS/JWT implementations are unaudited; authentication and security-sensitive production operations must use a maintained trusted implementation through an explicit boundary. No unauthenticated fallback will be shipped.
 

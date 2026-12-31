@@ -1,4 +1,4 @@
-namespace board.db.sqlite
+namespace plasma.db.sqlite
 
 // Names of personal access tokens. The credential row stays authoritative for
 // expiry, revocation and scopes; no digest or secret is ever projected.

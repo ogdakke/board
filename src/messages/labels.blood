@@ -1,4 +1,4 @@
-namespace board.messages
+namespace plasma.messages
 
 // Triage state anyone who may write here can set, such as status=planned.
 // board.author.* speaks for the message's author and only they set it. Every
@@ -36,7 +36,7 @@ pub fn valid_label_value(value:str) -> bool {
     units<=256u64
 }
 // key has the label, key=value has that value, key=a|b has either.
-pub fn label_filter(text:str) -> board.db.sqlite.LabelMatch fails {Error} {
+pub fn label_filter(text:str) -> plasma.db.sqlite.LabelMatch fails {Error} {
     let bs:[u8]=text
     let at=0u64
     while at<bs.len && bs[at]!=61u8 {at+=1u64}
@@ -53,7 +53,7 @@ pub fn label_filter(text:str) -> board.db.sqlite.LabelMatch fails {Error} {
             start=i+1u64
         }
     }
-    board.db.sqlite.LabelMatch{key:key.clone(),values}
+    plasma.db.sqlite.LabelMatch{key:key.clone(),values}
 }
 priv fn validate_labels(set:Vec<LabelView>) fails {Error} {
     if set.len()>MAX_LABELS {fail Error.TooManyLabels}
@@ -64,33 +64,33 @@ priv fn validate_labels(set:Vec<LabelView>) fails {Error} {
         seen.push(l.key.clone())
     }
 }
-priv fn label_kind(key:str) -> board.auth.policy.LabelKind fails {Error} {
-    if std.text.starts_with(key,"board.author.") {return board.auth.policy.LabelKind.AuthorOnly}
+priv fn label_kind(key:str) -> plasma.auth.policy.LabelKind fails {Error} {
+    if std.text.starts_with(key,"board.author.") {return plasma.auth.policy.LabelKind.AuthorOnly}
     if std.text.starts_with(key,"board.") {fail Error.ReservedLabel}
-    board.auth.policy.LabelKind.Ordinary
+    plasma.auth.policy.LabelKind.Ordinary
 }
 // The task state is told by the task itself, which also knows an ended lease.
-priv fn label_views(scope:board.db.sqlite.Scope,m:board.db.sqlite.Message) -> Vec<LabelView> needs {sql.Db} fails {Error,sql.Error,board.db.sqlite.Error} {
+priv fn label_views(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message) -> Vec<LabelView> needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let out:Vec<LabelView>=[]
     if m.deleted {return out}
-    for l in board.db.sqlite.labels(scope,m.message_id,500i64)? {
+    for l in plasma.db.sqlite.labels(scope,m.message_id,500i64)? {
         if l.key!="board.task" {out.push(LabelView{key:l.key.clone(),value:l.value.clone()})}
     }
     out
 }
 // Labels a new post starts with. message.created covers them.
-priv fn label_posted(scope:board.db.sqlite.Scope,ctx:board.auth.policy.AuthContext,t:board.auth.policy.Target,id:str,actor:str,set:Vec<LabelView>) needs {sql.Db} fails {Error,board.workspaces.Error,board.auth.policy.AuthError,sql.Error} {
+priv fn label_posted(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,t:plasma.auth.policy.Target,id:str,actor:str,set:Vec<LabelView>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     for l in set {
         let own=t.clone()
         own.object_id=.Some(id.clone());own.owner_actor_id=.Some(actor.clone());own.label_kind=.Some(label_kind(l.key)?)
-        let _=board.workspaces.consume(ctx,"label.write",own)?
-        let _=board.db.sqlite.set_label(scope,id,l.key,l.value)?
+        let _=plasma.workspaces.consume(ctx,"label.write",own)?
+        let _=plasma.db.sqlite.set_label(scope,id,l.key,l.value)?
     }
 }
 
 // All of the change or none. expect names what labels must be now, checked in
 // the same write, so two agents cannot both take owner. True when it changed.
-pub fn write_labels(who:board.events.delivery.Access,rid:str,ws:str,id:str,w:LabelWrite) -> bool needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
+pub fn write_labels(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,w:LabelWrite) -> bool needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     if !valid_id(id) || (w.set.len()==0u64 && w.unset.len()==0u64) || w.unset.len()>MAX_LABELS || w.expect.len()>16u64 {fail Error.InvalidRequest}
     validate_labels(w.set)?
     let keys:Vec<str>=[]
@@ -101,41 +101,41 @@ pub fn write_labels(who:board.events.delivery.Access,rid:str,ws:str,id:str,w:Lab
         keys.push(k.clone())
     }
     for e in w.expect {if !valid_label_key(e.key) {fail Error.InvalidRequest}}
-    let kinds:Vec<board.auth.policy.LabelKind>=[]
+    let kinds:Vec<plasma.auth.policy.LabelKind>=[]
     for k in keys {kinds.push(label_kind(k)?)}
     own_workspace(who,ws)?
-    let event_id=board.auth.trust.new_token()?
-    board.db.sqlite.write_authorized(ws,reader_locks(who),|s:board.db.sqlite.Scope| -> bool {
+    let event_id=plasma.auth.trust.new_token()?
+    plasma.db.sqlite.write_authorized(ws,reader_locks(who),|s:plasma.db.sqlite.Scope| -> bool {
         let r=reader(s,who,rid)?
         let m=visible_message(s,r,id)?
         let t=own_target(s,r,m)?
         let actor=""
         for kind in kinds {
             t.label_kind=.Some(kind)
-            actor=board.workspaces.consume(r.ctx,"label.write",t)?.actor_id.clone()
+            actor=plasma.workspaces.consume(r.ctx,"label.write",t)?.actor_id.clone()
         }
         if m.deleted {fail Error.MessageDeleted}
-        let now=board.db.sqlite.labels(s,id,500i64)?
+        let now=plasma.db.sqlite.labels(s,id,500i64)?
         for e in w.expect {
             let has:Option<str>=.None
             for l in now {if l.key==e.key {has=.Some(l.value.clone())}}
             if has!=e.value {fail Error.LabelConflict}
         }
-        let .Proceed(plan)=board.events.log.begin_message(s,.LabelChanged,id,.None,actor)? else {fail Error.Corrupt}
+        let .Proceed(plan)=plasma.events.log.begin_message(s,.LabelChanged,id,.None,actor)? else {fail Error.Corrupt}
         let changed=false
-        for l in w.set {if board.db.sqlite.set_label(s,id,l.key,l.value)? {changed=true}}
-        for k in w.unset {if board.db.sqlite.unset_label(s,id,k)? {changed=true}}
+        for l in w.set {if plasma.db.sqlite.set_label(s,id,l.key,l.value)? {changed=true}}
+        for k in w.unset {if plasma.db.sqlite.unset_label(s,id,k)? {changed=true}}
         if changed {
-            if board.db.sqlite.labels(s,id,500i64)?.len()>MAX_LABELS {fail Error.TooManyLabels}
-            if !board.db.sqlite.touch_message(s,id,m.version)? {fail Error.Corrupt}
+            if plasma.db.sqlite.labels(s,id,500i64)?.len()>MAX_LABELS {fail Error.TooManyLabels}
+            if !plasma.db.sqlite.touch_message(s,id,m.version)? {fail Error.Corrupt}
         }
-        let _=board.events.log.finish_message(s,plan,changed,if changed {event_id.clone()} else {""})?
+        let _=plasma.events.log.finish_message(s,plan,changed,if changed {event_id.clone()} else {""})?
         changed
     })?
 }
-pub fn label_delegated(v:board.auth.agents.VerifiedAccess,rid:str,id:str,w:LabelWrite) -> DelegatedChange needs {sql.Db,board.auth.trust.Native} fails {Error,board.auth.accounts.Error,board.auth.agents.Error,board.workspaces.Error,board.auth.policy.AuthError,board.db.sqlite.Error,board.events.log.Error,board.auth.trust.Error,sql.Error} {
-    let changed=write_labels(.Delegated(v.clone()),rid,board.auth.agents.verified_workspace(v),id,w)?
-    board.db.sqlite.read(board.auth.agents.verified_workspace(v),|s:board.db.sqlite.Scope| -> DelegatedChange {
+pub fn label_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,w:LabelWrite) -> DelegatedChange needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let changed=write_labels(.Delegated(v.clone()),rid,plasma.auth.agents.verified_workspace(v),id,w)?
+    plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> DelegatedChange {
         let r=reader(s,.Delegated(v.clone()),rid)?
         let _=visible_message(s,r,id)?
         delegated_change(s,id,changed)?

@@ -39,7 +39,7 @@ Google OIDC and browser session cookies never substitute for a Board token.
 
 ## Native integration contract
 
-`board.auth.mcp.invoke(Installation, Config, Operation, arguments)` uses a fixed
+`plasma.auth.mcp.invoke(Installation, Config, Operation, arguments)` uses a fixed
 absolute installed Python executable and helper script (Python -I, empty
 environment, stderr discarded, bounded private inherited JSON-lines pipes,
 20s deadline). Package authorization.py, helper.py, requirements in a
@@ -211,7 +211,7 @@ is PostgreSQL REPEATABLE READ READ ONLY; admission proof is not a permission.
 For delegated domain mutations, use the new A4
 `auth_locks(v:VerifiedAccess)` deriving actual credential, delegated actor,
 current immutable owner user and human actor from private verified snapshot.
-Then `board.db.sqlite.write_authorized(workspace,auth_locks(v),...)` and
+Then `plasma.db.sqlite.write_authorized(workspace,auth_locks(v),...)` and
 `agents.revalidate(scope,v,rid)`, resolve actual target and consume A3
 permit in that transaction. Never accept lock IDs from request input.
 A4 native manual grant lifecycle now uses global-clock lock (cross-workspace
@@ -244,7 +244,7 @@ Test commands:
 
 ## Stage 4: HTTP consent adapter and M2 authentication port
 
-board.api.mcp_auth.routes, owns and handle are the native HTTP adapter;
+plasma.api.mcp_auth.routes, owns and handle are the native HTTP adapter;
 root R2 must register it on a bounded worker, not reactor. Exact route IDs:
 430101 GET AS metadata, 430102 GET resource metadata, 430103 GET authorize,
 430104 POST authorize, 430105 POST token, 430106 POST revoke, 430107 GET
@@ -295,7 +295,7 @@ no private account or client listing.
 
 ### M2 backend integration
 
-Root real producer must pass actual registry Vec<board.mcp.protocol.Method>
+Root real producer must pass actual registry Vec<plasma.mcp.protocol.Method>
 to authenticate_mcp(Config,bearer,audience,methods,deadline_ns) and
 revalidate_mcp(Config,Verified,audience,methods,deadline_ns). Initial
 bearer MUST traverse Authlib authenticate_durable; thereafter only

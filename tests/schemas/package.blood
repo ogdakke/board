@@ -1,6 +1,6 @@
 Package {
- name: "board"
+ name: "plasma"
  src: "src"
- entry: "board.schema_fixture.main"
+ entry: "plasma.schema_fixture.main"
  toolchain: "0.0.28"
 }
