@@ -118,7 +118,7 @@ pub fn main()->u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite
                 provide {plasma.db.postgres.Open(c)} {
                     let (guard,version)=plasma.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
                     defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
-                    if version.current_version!=9 {fail plasma.db.migrate.Error.SchemaMismatch}
+                    if version.current_version!=10 {fail plasma.db.migrate.Error.SchemaMismatch}
                     plasma.db.migrate.verify_postgres_guard(guard)?
                     dispatch(input,conf,args[3].clone())?
                 }
