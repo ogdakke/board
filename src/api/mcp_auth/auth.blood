@@ -154,10 +154,10 @@ priv fn escaped(s:str) -> str {
     buf.into_str()??""
 }
 priv fn html(status:u16,body:str,redirect_origin:str="") -> http.Response {
-    let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Board authorization</title><style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:5vh auto;padding:1.2rem;color:#20242a;background:#fafafa}main{background:white;border:1px solid #dedfe4;border-radius:12px;padding:1.5rem}h1{font-size:1.45rem}p,li{line-height:1.5}label{display:block;margin:1rem 0}select{width:100%;padding:.55rem;border:1px solid #aaa;border-radius:6px}button{padding:.65rem 1rem;margin:.5rem .3rem .5rem 0;border-radius:6px;border:1px solid #888;background:white}button[value=approve]{background:#20242a;color:white}button:disabled{opacity:.5}small{overflow-wrap:anywhere;display:block}</style></head><body><main>${body}</main></body></html>"
+    let page="<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Connect to Plasma</title><style>${CONSENT_CSS}</style></head><body><main><div class=\"brand\"><span class=\"brand-mark\" aria-hidden=\"true\">P</span> Plasma</div>${body}</main></body></html>"
     reply(status,page,"text/html; charset=utf-8","Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self' ${redirect_origin}; base-uri 'none'; frame-ancestors 'none'\r\n","strict-origin")
 }
-priv const script:str="(()=>{'use strict';const key='board-oauth-resume-v1',next=document.querySelector('#oauth-continuation');if(next instanceof HTMLAnchorElement){location.replace(next.href);return}const valid=q=>typeof q==='string'&&q.length>0&&q.length<=16384&&!q.includes('#')&&(()=>{const p=new URLSearchParams(q),keys=[...p.keys()],required=['response_type','client_id','redirect_uri','state','code_challenge','code_challenge_method','resource'];return keys.length<=16&&new Set(keys).size===keys.length&&!p.has('client_secret')&&required.every(k=>p.get(k))&&(!p.has('scope')||!!p.get('scope'))&&p.get('response_type')==='code'&&p.get('code_challenge_method')==='S256'})();if(document.querySelector('#oauth-resume')){let q='';try{const raw=sessionStorage.getItem(key);sessionStorage.removeItem(key);const x=JSON.parse(raw||'null');if(x&&Object.keys(x).length===2&&Number.isFinite(x.expires)&&x.expires>Date.now()&&x.expires<=Date.now()+600000&&valid(x.query))q=x.query}catch(_){}location.replace(q?'/oauth/authorize?'+q:'/board/workspaces');return}const login=document.querySelector('#oauth-signin'),status=document.querySelector('#status');if(login){login.disabled=false;login.addEventListener('click',async()=>{login.disabled=true;try{const query=location.search.slice(1);if(!valid(query))throw new Error();const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||typeof s.csrf!=='string')throw new Error();if(s.state==='signedIn'){location.reload();return}if(s.state!=='signedOut')throw new Error();sessionStorage.setItem(key,JSON.stringify({query,expires:Date.now()+600000}));const id=document.getElementById('oauth-provider').value,p=s.providers.find(x=>x.id===id);if(!p||!/^[a-z][a-z0-9-]{0,39}$/.test(id)||p.signInUrl!=='/auth/'+id+'/start')throw new Error();const g=await fetch(p.signInUrl,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json','X-Board-CSRF':s.csrf},body:JSON.stringify({enrollment:'existing',resumeOAuth:true})}),b=await g.json();if(!g.ok||typeof b.authorizationUrl!=='string')throw new Error();const u=new URL(b.authorizationUrl);if(u.protocol!=='https:'||u.origin!==new URL(p.issuer).origin||u.username||u.password||u.hash)throw new Error();location.assign(u.href)}catch(_){try{sessionStorage.removeItem(key)}catch(_){}status.textContent='Sign-in could not be started. Please retry.';login.disabled=false}});return}for(const f of document.querySelectorAll('form#consent,form#consent-edit')){const e=f.querySelector('[role=status]');const enroll=f.dataset.enrollment==='true',approve=f.querySelector('button[value=approve]'),deny=f.querySelector('button[value=deny]'),workspace=f.elements.namedItem('choice'),confirm=f.querySelector('#grant-confirm'),groups=[...f.querySelectorAll('[data-workspace]')];const selected=()=>groups.find(g=>g.dataset.workspace===workspace.value);const checks=()=>[...(selected()?.querySelectorAll('[data-can-selected]:checked')||[])];const update=()=>{approve.disabled=enroll&&(!selected()||checks().length===0||!confirm.checked);deny.disabled=false};if(enroll){workspace.addEventListener('change',()=>{for(const g of groups){const active=g.dataset.workspace===workspace.value;g.hidden=!active;for(const c of g.querySelectorAll('[data-can-selected]')){c.checked=false;c.disabled=!active}}confirm.checked=false;update()});for(const g of groups)g.addEventListener('change',()=>{confirm.checked=false;update()});confirm.addEventListener('change',update)}update();f.addEventListener('submit',async ev=>{ev.preventDefault();const choice=ev.submitter?.value;if(choice!=='approve'&&choice!=='deny')return;if(enroll&&choice==='approve'&&(!selected()||checks().length===0||!confirm.checked))return;approve.disabled=true;deny.disabled=true;try{const r=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',redirect:'error'}),s=await r.json();if(!r.ok||s.state!=='signedIn'||typeof s.csrf!=='string')throw new Error();f.elements.namedItem('csrf').value=s.csrf;f.elements.namedItem('query').value=location.search.slice(1);f.elements.namedItem('decision').value=choice;if(enroll){f.elements.namedItem('channels').value=choice==='approve'?checks().map(c=>c.value+':'+[...c.closest('[data-can-row]').querySelectorAll('[data-bit]:checked')].reduce((n,b)=>n|Number(b.dataset.bit),0)).join(','):'-';f.elements.namedItem('confirm').value=choice==='approve'?'yes':'no';if(choice==='deny')workspace.value=''}f.submit()}catch(_){e.textContent='Your session could not be verified. Sign in to Board and reload this page.';update()}})}})();"
+
 
 @derive(std.Json)
 priv struct Seal {purpose:str,issuer:str,session_credential_id:str,request_digest:str,choices_digest:str,expires_ms:i64}
@@ -176,16 +176,43 @@ priv fn consent_verb_cap(scopes:Vec<str>)->i64 {
     for scope in scopes {if scope=="workspace:manage" {manage=plasma.auth.policy.CAN_MANAGE} else {normal.push(scope.clone())}}
     plasma.auth.policy.can_from_scopes(normal) | manage
 }
-priv fn can_controls(key:str,label:str,cap:i64)->str {
-    let html="<div data-can-row><label><input type=\"checkbox\" data-can-selected value=\"${escaped(key)}\" disabled> ${escaped(label)}</label><span>"
+// Show the exact, subtree and global rules independently so exact overrides
+// and zero-mask denial remain selectable, not silently collapsed to a prefix.
+priv fn can_controls(key:str,path:str,kind:str,cap:i64)->str {
+    let title=if kind=="global" {"All current and future channels (*)"} else if kind=="subtree" {"Include this channel and descendants"} else {path.clone()}
+    let accessible=if kind=="global" {title.clone()} else if kind=="subtree" {"Select ${path} and descendants"} else {"Select only ${path}"}
+    let subtree=if kind=="subtree" {" class=\"subtree-row\" data-channel-panel hidden"} else {""}
+    let html="<div data-can-row data-rule-kind=\"${kind}\" data-path=\"${escaped(path)}\" data-cap=\"${cap}\"${subtree}><div class=\"row-main\"><label class=\"rule-select\"><input type=\"checkbox\" data-can-selected value=\"${escaped(key)}\" aria-label=\"${escaped(accessible)}\" disabled> <span>"
+    if kind=="exact" {html.push("<span class=\"channel-icon\" aria-hidden=\"true\"># </span>")}
+    html.push("${escaped(title)}</span></label><span data-rule-summary>No rule</span>")
+    if kind=="exact" {html.push("<button type=\"button\" data-edit-toggle aria-expanded=\"false\" aria-label=\"Configure rules for ${escaped(path)}\">Configure</button>")}
+    html.push("</div>")
+    let panel=if kind=="exact" {" data-channel-panel hidden"} else {""}
+    html.push("<div class=\"rule-panel\"${panel}><div class=\"rights\" role=\"group\" aria-label=\"Actions for ${escaped(accessible)}\">")
     for verb in plasma.auth.policy.can_verbs(cap) {
         let bit=plasma.auth.policy.can_verb(verb)
         let checked=if verb=="manage" {""} else {" checked"}
-        let caption=if verb=="manage" {"register shared schemas (includes all requested channel actions)"} else {verb.clone()}
-        html.push("<label><input type=\"checkbox\" data-bit=\"${bit}\"${checked}> ${escaped(caption)}</label>")
+        let caption=if verb=="manage" {"Register shared schemas"} else {match verb {"read"=>"Read","post"=>"Post","react"=>"React","label"=>"Label","sync"=>"Sync",_=>verb.clone()}}
+        html.push("<label class=\"bit\"><input type=\"checkbox\" data-bit=\"${bit}\"${checked} disabled> <span>${escaped(caption)}</span></label>")
     }
-    html.push("</span></div>");html
+    html.push("</div></div></div>");html
 }
+priv fn steps()->str {
+    "<div class=\"steps\" aria-label=\"Authorization steps\"><span data-step-indicator=\"select\" aria-current=\"step\"><b class=\"step-index\">1</b> Permissions</span><i class=\"step-line\" aria-hidden=\"true\"></i><span data-step-indicator=\"review\"><b class=\"step-index\">2</b> Review</span></div>"
+}
+priv fn review_footer()->str {
+    "<div class=\"footer\"><button type=\"submit\" value=\"deny\" formnovalidate disabled>Deny</button><button type=\"button\" data-back hidden>Back</button><button type=\"button\" data-next class=\"primary\" disabled>Review permissions</button><button type=\"submit\" value=\"approve\" class=\"primary\" hidden disabled>Approve access</button></div><p role=\"status\" aria-live=\"polite\"></p>"
+}
+priv fn review_screen(enrollment:bool)->str {
+    let body="<section data-review-step hidden inert><h2 tabindex=\"-1\">Review permissions</h2><p class=\"subtle\">Confirm exactly what this app will be able to access.</p><div class=\"review-card\"><span class=\"field-label\">Workspace and app identity</span><strong data-review-workspace></strong></div>"
+    if enrollment {
+        body.push("<div class=\"review-card\"><h3>Channel rules</h3><p class=\"subtle\" data-review-count></p><ul class=\"review-list\" data-review-rules tabindex=\"0\" aria-label=\"Exact channel rules\"></ul><p class=\"review-note\">The most specific rule wins. Unmatched channels are denied. A rule with no actions denies access. React, label and sync also allow read. Requested permissions and your existing access still limit these actions.</p></div><p class=\"subtle\">Access expires after 30 days or if revoked sooner. Access tokens last up to one hour and can be renewed while authorization remains valid.</p>")
+    } else {
+        body.push("<div class=\"review-card\" data-existing-card></div><p class=\"subtle\">Access tokens last up to one hour. This client may renew the same permissions for up to 30 days or until the chosen grant ends, whichever comes first. You can revoke the grant at any time.</p>")
+    }
+    body.push("</section>");body
+}
+
 priv fn digest(review:plasma.auth.mcp.Review) -> str needs {plasma.auth.trust.Native} fails {Error} {
     let raw=std.json.encode(DisplaySnapshot{client_id:review.client_id.clone(),client_name:review.client_name.clone(),resource:review.resource.clone(),requested_scopes:review.requested_scopes.clone(),choices:review.choices.clone(),enrollments:review.enrollments.clone()})
     try {plasma.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
@@ -261,14 +288,14 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
     }
     let proof=new_review(c,review,p)?
     let destination=callback_origin(query)?
-    let body="<h1>Authorize an unverified app</h1><p>The app calls itself <strong>${escaped(review.client_name)}</strong>. Only continue if you started this connection and trust the callback at <strong>${escaped(destination)}</strong>.</p><p>Requested permissions:</p><ul>"
+    let body="<header><h1>Connect ${escaped(review.client_name)}</h1><p class=\"subtle\">Allow this app to work in Plasma on your behalf.</p><div class=\"notice\"><strong>This is an unverified app.</strong> Only continue if you started this connection and trust <strong>${escaped(destination)}</strong>.</div></header><details class=\"requested\"><summary>Requested permissions · ${review.requested_scopes.len()}</summary><ul>"
     for scope in review.requested_scopes {
         let label=match scope {"board:read"=>"Read selected channels and their files","message:write"=>"Write messages in selected channels, and edit or delete its own","task:read"=>"Read tasks in selected channels","actor:read"=>"Discover channel participants","interaction:write"=>"React to messages, and notify people and agents with mentions","task:work"=>"Claim and finish tasks","task:manage"=>"Create tasks, and change, assign, cancel or reopen its own","attachment:write"=>"Upload files to selected channels","inbox:read"=>"Read this agent’s inbox","inbox:write"=>"Mark this agent’s notifications read","events:read"=>"Read authorized changes","workspace:manage"=>"Register immutable shared schemas, only when approved for all channels (*)",_=>"Requested permission"}
-        body.push("<li><strong>${escaped(scope)}</strong> — ${label}</li>")
+        body.push("<li><span>${label}</span><code>${escaped(scope)}</code></li>")
     }
-    body.push("</ul>")
+    body.push("</ul></details>")
     if review.choices.len()>0u64 {
-        body.push("<p>Use the existing authorization without changing any channel permissions:</p><form id=\"consent\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><label>Delegated grant<select name=\"choice\" required>")
+        body.push("<form id=\"consent\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\">${steps()}<section data-select-step><h2 tabindex=\"-1\">Use the existing authorization</h2><p class=\"subtle\">Choose an existing grant without changing its channel permissions.</p><label class=\"field-label\" for=\"existing-choice\">Delegated grant</label><select id=\"existing-choice\" name=\"choice\" required>")
         for i in 0u64..review.choices.len() {
             let choice=review.choices[i]
             let descriptions:Vec<str>=[]
@@ -278,16 +305,16 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
                 descriptions.push("${line.pattern}: ${rights}")
             }
             let constraint=escaped(describe_list(descriptions,"; "))
-            body.push("<option value=\"${i}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)} (${constraint})</option>")
+            body.push("<option value=\"${i}\" data-constraint=\"${constraint}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)}</option>")
         }
-        body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Each access token expires within one hour. This client may renew the same permissions for up to 30 days or until the chosen grant ends, whichever comes first. You can revoke the grant at any time.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form>")
+        body.push("</select><p class=\"current\" data-existing-preview></p></section>${review_screen(false)}${review_footer()}</form>")
     }
     if review.enrollments.len()>0u64 {
         let editing=review.enrollments[0].previous.is_some()
         let form_id=if review.choices.len()>0u64 {"consent-edit"} else {"consent"}
         if editing {
-            if review.choices.len()>0u64 {body.push("<details><summary>Change channel access</summary>")}
-            body.push("<h2>Replace this app’s authorization</h2><p>Approving these choices stops this app’s existing tokens for this workspace. The replacement grants only the permissions you select below. Denying or closing this page leaves current access unchanged.</p>")
+            if review.choices.len()>0u64 {body.push("<details class=\"edit-access\"><summary>Change channel access</summary>")}
+            body.push("<div class=\"notice\"><strong>Replace this app’s authorization.</strong> Approving stops this app’s existing tokens for the selected workspace. Denying or closing leaves current access unchanged.</div><details><summary>View current channel access</summary><div class=\"current\">")
             for choice in review.enrollments {
                 if choice.previous is .Some(old) {
                     let current_scopes=escaped(describe_list(old.scopes,", "))
@@ -300,22 +327,22 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
                     body.push("</ul>")
                 }
             }
+            body.push("</div></details>")
         }
-        body.push("<p>Choose one workspace. For each channel rule, select the actions this app may take. A more specific path overrides a broader one; an empty selection denies access. React, label and sync also allow read. These permissions expire after 30 days and can be revoked at any time.</p><form id=\"${form_id}\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\"><label>Workspace<select name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
+        body.push("<form id=\"${form_id}\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\">${steps()}<section data-select-step><h2 tabindex=\"-1\">Choose permissions</h2><p class=\"subtle\">Select the workspace and channels this app can access. No access is granted until you approve the review.</p><label class=\"field-label\" for=\"${form_id}-workspace\">Workspace</label><select id=\"${form_id}-workspace\" name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
         for i in 0u64..review.enrollments.len() {let e=review.enrollments[i];body.push("<option value=\"${i}\">${escaped(e.workspace_name)} · ${escaped(e.actor_name)}</option>")}
-        body.push("</select></label>")
+        body.push("</select>")
         for i in 0u64..review.enrollments.len() {
-            let e=review.enrollments[i];body.push("<fieldset data-workspace=\"${i}\" hidden><legend>Channels in ${escaped(e.workspace_name)}</legend>")
+            let e=review.enrollments[i]
             let cap=consent_verb_cap(review.requested_scopes)
-            body.push(can_controls("x","All current and future channels (*)",cap))
+            body.push("<fieldset data-workspace=\"${i}\" class=\"workspace-picker\" aria-label=\"Channel permissions in ${escaped(e.workspace_name)}\" hidden><div class=\"rule-section-head\"><h3>Workspace-wide access</h3><small>Optional</small></div><div class=\"global-entry\">${can_controls("x","*","global",cap)}</div><div class=\"rule-section-head\"><h3>Channels</h3><small data-channel-count></small></div><div class=\"channel-tools\"><input type=\"search\" data-channel-search aria-label=\"Search channels\" placeholder=\"Search channels…\" autocomplete=\"off\"><button type=\"button\" data-filter-selected aria-pressed=\"false\">Selected</button></div><div class=\"bulk-line\"><span data-rule-count aria-live=\"polite\"></span><span class=\"bulk-buttons\"><button type=\"button\" data-add-visible disabled>Add visible channels</button><button type=\"button\" data-clear class=\"ghost\" disabled>Clear</button></span></div><p class=\"rules-help\" data-limit-note hidden>Up to 64 explicit rules. Narrow the search or use a channel subtree to cover more channels.</p><div class=\"channel-list\" role=\"region\" aria-label=\"Available channels\" tabindex=\"0\">")
             for j in 0u64..e.channels.len() {
                 let ch=e.channels[j]
-                body.push(can_controls("e${j}","Only ${ch.path}",cap & 31i64))
-                body.push(can_controls("s${j}","${ch.path} and all descendants",cap & 31i64))
+                body.push("<div class=\"channel-entry\" data-channel data-path=\"${escaped(ch.path)}\">${can_controls("e${j}",ch.path,"exact",cap & 31i64)}${can_controls("s${j}",ch.path,"subtree",cap & 31i64)}</div>")
             }
-            body.push("</fieldset>")
+            body.push("<div class=\"empty\" data-empty hidden>No matching channels.</div></div><p class=\"rules-help\">Select a channel to set its actions. Configure a subtree to include future descendants. Unselected channels have no access unless a broader rule applies. A selected rule with no actions denies access.</p></fieldset>")
         }
-        body.push("<label><input id=\"grant-confirm\" type=\"checkbox\"> I approve the exact permissions above for the selected channels for 30 days.</label><p>Each access token expires within one hour. The app can renew access only until the grant expires or is revoked.</p><button type=\"submit\" value=\"deny\" formnovalidate disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p role=\"status\"></p></form>")
+        body.push("</section>${review_screen(true)}${review_footer()}</form>")
         if editing&&review.choices.len()>0u64 {body.push("</details>")}
     }
     body.push("<script src=\"/oauth/consent.js\" defer></script>")
@@ -434,7 +461,7 @@ priv fn execute(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
             if !v.is_object() {fail Error.Unavailable}
             reply(200u16,v.encode())
         },
-        SCRIPT_ROUTE=>reply(200u16,script,"application/javascript; charset=utf-8"),
+        SCRIPT_ROUTE=>reply(200u16,CONSENT_SCRIPT,"application/javascript; charset=utf-8"),
         RESUME_ROUTE=>{if req.query().len()!=0u64 {fail Error.InvalidRequest};html(200u16,"<h1 id=\"oauth-resume\">Returning to authorization</h1><p><a href=\"/board/workspaces\">Open Board</a></p><script src=\"/oauth/consent.js\" defer></script>")},
         AUTHORIZE_GET_ROUTE=>show(c,req,rid)?,
         AUTHORIZE_POST_ROUTE=>approve(c,req,rid)?,

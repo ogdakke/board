@@ -52,6 +52,7 @@ jobs:
         run: python3 tests/coordinator/test_root_artifact.py
       - name: Native root checks
         run: |
+          python3 toolchain/gen-consent-assets.py --check
           blood pkg fetch
           blood --frozen check
           blood --frozen test --engine native
@@ -145,6 +146,7 @@ jobs:
           npx playwright install --with-deps chromium
           cd ..
           python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
+          python3 tests/coordinator/consent_picker.py --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --revision "$(git rev-parse HEAD)" --scratch "$RUNNER_TEMP/service-smoke"
       - name: Prepare independently pinned disposable databases and object store
         if: startsWith(matrix.lane, 'sqlite-') || startsWith(matrix.lane, 'pg-') || matrix.lane == 'b5-search' || matrix.lane == 'mcp-postgres'
         run: |
