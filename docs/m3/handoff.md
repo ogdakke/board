@@ -1,6 +1,6 @@
 # M3 native local stdio, one-shot core
 
-Run `board serve --transport stdio` on a trusted service host with the
+Run `plasma serve --transport stdio` on a trusted service host with the
 existing runtime configuration and already-applied compatible database schema.
 The browser owner must first establish a normal scoped grant, then make an
 authenticated same-origin CSRF-protected POST to
