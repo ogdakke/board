@@ -192,7 +192,7 @@ jobs:
         if: matrix.lane == 'c2'
         run: python3 tests/c2/live_native.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
       - name: Design acceptance contract
-        if: matrix.lane == 'cli'
+        if: matrix.lane == 'browser'
         run: node --test tests/c9/contract.test.mjs
   native-root:
     needs: [native-root-build, native-root-checks]
