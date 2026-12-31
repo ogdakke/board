@@ -191,7 +191,7 @@ priv fn digest(review:plasma.auth.mcp.Review) -> str needs {plasma.auth.trust.Na
     try {plasma.auth.trust.sha256(raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn new_review(c:Config,review:plasma.auth.mcp.Review,p:plasma.auth.accounts.Principal) -> str needs {plasma.auth.trust.Native} fails {Error} {
-    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v3",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
+    let raw=std.json.encode(Seal{purpose:"board-mcp-consent-v4",issuer:c.oauth.origin.clone(),session_credential_id:p.credential_id.clone(),request_digest:review.request_digest.clone(),choices_digest:digest(review)?,expires_ms:review.expires_ms})
     try {plasma.auth.trust.seal_cursor(c.review_key,raw)?} catch {_=>fail Error.Unavailable}
 }
 priv fn open_review(c:Config,raw:str) -> Seal needs {plasma.auth.trust.Native} fails {Error} {
@@ -280,7 +280,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
             let constraint=escaped(describe_list(descriptions,"; "))
             body.push("<option value=\"${i}\">${escaped(choice.workspace_name)} · ${escaped(choice.actor_name)} (${constraint})</option>")
         }
-        body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Each access token expires within one hour. This client may renew the same permissions for up to 30 days or until the chosen grant ends, whichever comes first. You can revoke the grant at any time.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form>")
+        body.push("</select></label><p>Only the listed permissions and the chosen grant are authorized. Each access token expires within one hour. The chosen grant keeps its existing expiration, if any. This client can renew the same permissions until the grant expires or is revoked.</p><button type=\"submit\" value=\"deny\" disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p id=\"status\" role=\"status\"></p></form>")
     }
     if review.enrollments.len()>0u64 {
         let editing=review.enrollments[0].previous.is_some()
@@ -301,7 +301,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
                 }
             }
         }
-        body.push("<p>Choose one workspace. For each channel rule, select the actions this app may take. A more specific path overrides a broader one; an empty selection denies access. React, label and sync also allow read. These permissions expire after 30 days and can be revoked at any time.</p><form id=\"${form_id}\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\"><label>Workspace<select name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
+        body.push("<p>Choose one workspace. For each channel rule, select the actions this app may take. A more specific path overrides a broader one; an empty selection denies access. React, label and sync also allow read. This new grant lasts until you revoke it.</p><form id=\"${form_id}\" data-enrollment=\"true\" method=\"post\" action=\"/oauth/authorize\" autocomplete=\"off\"><input type=\"hidden\" name=\"review\" value=\"${escaped(proof)}\"><input type=\"hidden\" name=\"csrf\"><input type=\"hidden\" name=\"query\"><input type=\"hidden\" name=\"decision\"><input type=\"hidden\" name=\"channels\"><input type=\"hidden\" name=\"confirm\"><label>Workspace<select name=\"choice\" required><option value=\"\" selected>Choose a workspace</option>")
         for i in 0u64..review.enrollments.len() {let e=review.enrollments[i];body.push("<option value=\"${i}\">${escaped(e.workspace_name)} · ${escaped(e.actor_name)}</option>")}
         body.push("</select></label>")
         for i in 0u64..review.enrollments.len() {
@@ -315,7 +315,7 @@ priv fn show(c:Config,req:http.Request,rid:str) -> http.Response needs {std.sys.
             }
             body.push("</fieldset>")
         }
-        body.push("<label><input id=\"grant-confirm\" type=\"checkbox\"> I approve the exact permissions above for the selected channels for 30 days.</label><p>Each access token expires within one hour. The app can renew access only until the grant expires or is revoked.</p><button type=\"submit\" value=\"deny\" formnovalidate disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p role=\"status\"></p></form>")
+        body.push("<label><input id=\"grant-confirm\" type=\"checkbox\"> I approve the exact permissions above for the selected channels.</label><p>Each access token expires within one hour. The app can renew access until you revoke this grant.</p><button type=\"submit\" value=\"deny\" formnovalidate disabled>Deny</button><button type=\"submit\" value=\"approve\" disabled>Approve</button><p role=\"status\"></p></form>")
         if editing&&review.choices.len()>0u64 {body.push("</details>")}
     }
     body.push("<script src=\"/oauth/consent.js\" defer></script>")
@@ -367,7 +367,7 @@ priv fn approve(c:Config,req:http.Request,rid:str) -> http.Response needs {std.s
     let p=plasma.api.admin.authenticate_form(c.admin,req,f.csrf)?
     let proof=open_review(c,f.review)?
     let now=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> i64 {plasma.db.sqlite.global_now(g)})?
-    if proof.purpose!="board-mcp-consent-v3"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
+    if proof.purpose!="board-mcp-consent-v4"||proof.issuer!=c.oauth.origin||proof.session_credential_id!=p.credential_id||proof.expires_ms<=now||proof.expires_ms>now+300000i64 {fail Error.Forbidden}
     let pending=pending_registration(c,f.query)?
     let review=try {plasma.auth.mcp.review_durable(c.installation,c.oauth,p,f.query,rid,pending)?} catch {plasma.auth.mcp.Error.InvalidInput=>fail Error.InvalidRequest,_=>fail Error.Unavailable}
     if proof.request_digest!=review.request_digest||!plasma.auth.trust.same_digest(proof.choices_digest,digest(review)?) {fail Error.Forbidden}

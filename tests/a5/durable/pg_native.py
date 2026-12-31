@@ -40,7 +40,7 @@ class PgOAuth(base.DurableOAuth):
                 db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
         self.addCleanup(cleanup)
         self.assert_ok(self.call("init"))
-        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres"),(3,"postgres"),(4,"postgres"),(5,"postgres"),(6,"postgres"),(7,"postgres"),(8,"postgres"),(9,"postgres")])
+        self.assertEqual(self.sql("SELECT version,driver FROM schema_migrations ORDER BY version"),[(1,"postgres"),(2,"postgres"),(3,"postgres"),(4,"postgres"),(5,"postgres"),(6,"postgres"),(7,"postgres"),(8,"postgres"),(9,"postgres"),(10,"postgres")])
         self.assertFalse(self.db.exists())
     def call(self,action,**kw):
         payload=json.dumps(dict(action=action,config=fixture.CONFIG,mcp_helper=base.HELPER,pg=self.pg,**kw))

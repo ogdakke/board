@@ -18,10 +18,10 @@ with tempfile.TemporaryDirectory() as raw:
         return res
     run("check",False)
     assert not db.exists()
-    assert "applied 9" in run("auto", True).stdout
+    assert "applied 10" in run("auto", True).stdout
     assert db.is_file()
     with sqlite3.connect(db) as c:
-        assert c.execute("SELECT version,driver FROM schema_migrations").fetchall()==[(1,"sqlite"),(2,"sqlite"),(3,"sqlite"),(4,"sqlite"),(5,"sqlite"),(6,"sqlite"),(7,"sqlite"),(8,"sqlite"),(9,"sqlite")]
+        assert c.execute("SELECT version,driver FROM schema_migrations").fetchall()==[(1,"sqlite"),(2,"sqlite"),(3,"sqlite"),(4,"sqlite"),(5,"sqlite"),(6,"sqlite"),(7,"sqlite"),(8,"sqlite"),(9,"sqlite"),(10,"sqlite")]
         c.execute("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('fixture-w','fixture','Fixture',1)")
     assert "applied 0" in run("check", True).stdout
     assert "applied 0" in run("auto", True).stdout

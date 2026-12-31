@@ -170,7 +170,7 @@ priv fn sqlite_manifest_v8() -> Vec<Migration> {
     plan
 }
 
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v9() -> Vec<Migration> {
     let plan=sqlite_manifest_v8()
     plan.push(Migration {
         version: 9,
@@ -180,6 +180,20 @@ priv fn sqlite_manifest() -> Vec<Migration> {
     })
     plan
 }
+
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v9()
+    let statements=plasma.db.sqlite.grant_lifetime_migration()
+    for ddl in plasma.db.sqlite.refresh_lifetime_migration() {statements.push(ddl.clone())}
+    plan.push(Migration {
+        version: 10,
+        checksum: "c2d92211c27ad12d781bb156bf9e962c6ff593fcaafb5b8fbfb52785298d189b",
+        catalog_hash: "979ba6ad9b94cb64ecc1d9a152acfb353b223eef67c50b5de2b4d16b17f563d1",
+        statements,
+    })
+    plan
+}
+
 
 priv fn digest(data: [u8]) -> str needs { Native } fails { Error } {
     let out: [u8;32] = [0;32]

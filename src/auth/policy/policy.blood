@@ -48,7 +48,7 @@ pub struct Grant {
     pub id: str, pub actor_id: str, pub workspace_id: str,
     pub owner_user_id: Option<str>, pub service_actor_id: Option<str>,
     pub scopes: Vec<str>, pub can:Vec<CanLine>,
-    pub expires_at: i64, pub revoked: bool,
+    pub expires_at: Option<i64>, pub revoked: bool,
 }
 
 pub struct AuthContext {
@@ -123,7 +123,7 @@ pub struct DelegationRequest {
     pub channel_ids: Option<Vec<str>>,
     pub bound_can:Option<Vec<CanLine>>,
     pub channels: Vec<Channel>,
-    pub expires_at: i64,
+    pub expires_at: Option<i64>,
 }
 pub struct Target {
     // Requested workspace and channel are matched against resolved DB row scope.
@@ -279,7 +279,7 @@ pub fn revalidate(ctx: AuthContext) -> Option<AuthError> {
     if !has_opt(p.grant_id,g.id) || g.actor_id != p.actor_id || g.workspace_id == "" ||
        !known_scopes(g.scopes) { return .Some(.InvalidCredential) }
     if g.revoked { return .Some(.RevokedCredential) }
-    if ctx.now >= g.expires_at { return .Some(.ExpiredCredential) }
+    if g.expires_at is .Some(end) && ctx.now>=end { return .Some(.ExpiredCredential) }
     if p.kind == PrincipalKind.Agent {
         if g.service_actor_id.is_some() || ctx.service.is_some() { return .Some(.InvalidCredential) }
         let .Some(u) = ctx.user else { return .Some(.RevokedCredential) }
@@ -486,7 +486,8 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
         return grant_authority(ctx,t,g,rank)
     }
     let .Some(d) = t.delegation_request else { return false }
-    if d.actor_id == "" || d.actor_id == p.actor_id || d.expires_at <= ctx.now || d.scopes.len() == 0 { return false }
+    if d.actor_id == "" || d.actor_id == p.actor_id || (d.expires_at is .Some(end) && end<=ctx.now) || d.scopes.len() == 0 { return false }
+    if d.expires_at.is_none() && (op!="grant.create" || d.kind!=PrincipalKind.Agent) { return false }
     let recipient_rank = if d.kind == PrincipalKind.Agent {
         if d.service.is_some() { return false }
         let .Some(m) = d.owner_membership else { return false }
@@ -526,7 +527,7 @@ fn delegation_permitted(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8)
     if op == "credential.issue" {
         let .Some(g) = t.current_grant else { return false }
         if !grant_authority(ctx,t,g,rank) || g.actor_id != d.actor_id || g.revoked ||
-           ctx.now >= g.expires_at || d.expires_at > g.expires_at { return false }
+           (g.expires_at is .Some(end) && (ctx.now>=end || (d.expires_at??0i64)>end)) { return false }
         if d.kind == PrincipalKind.Agent && g.owner_user_id != t.owner_user_id { return false }
         if d.kind == PrincipalKind.Service && !has_opt(g.service_actor_id,d.actor_id) { return false }
         for scope in d.scopes { if !has(g.scopes,scope) { return false } }

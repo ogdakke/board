@@ -583,6 +583,71 @@ class HttpOAuth(unittest.TestCase):
         self.assertFalse(self.json_response(self.post_json(path,inp))["created"])
         self.assertEqual(len(self.json_response(self.get(path))["schemas"]),502)
 
+    def _persistent_enrollment(self):
+        actor,q,verifier=self.enrollment()
+        code=self.code(self.form("/oauth/authorize",self.enrollment_form(q),origin=ORIGIN),q)["code"][0]
+        token=self.json_response(self.exchange(q,code,verifier))
+        self.assertEqual(self.sql("SELECT persistent,expires_ms FROM delegations WHERE actor_id=?",(actor,)),[(True,0)])
+        self.assertEqual(self.sql("SELECT persistent FROM mcp_oauth_refresh_families f JOIN mcp_oauth_codes c ON c.digest=f.code_digest WHERE c.client_id=?",(q["client_id"],)),[(True,)])
+        return actor,q,token
+
+    def _refresh(self,q,tokens,resource=RESOURCE):
+        form=dict(grant_type="refresh_token",client_id=q["client_id"],refresh_token=tokens["refresh_token"])
+        if resource is not None: form["resource"]=resource
+        return self.form("/oauth/token",form,auth=False)
+
+    def test_persistent_consent_refresh_after_31_days_finite_access_and_legacy_expiry(self):
+        # The independently authorized manual finite grant must not become persistent.
+        q0,v0=self.query();code0=self.code(self.authorize(q0),q0)["code"][0]
+        old=self.json_response(self.exchange(q0,code0,v0))
+        self.assertEqual(self.sql("SELECT persistent FROM delegations WHERE grant_id=?",(self.grant,)),[(False,)])
+        self.assertEqual(self.sql("SELECT persistent FROM mcp_oauth_refresh_families f JOIN mcp_oauth_codes c ON c.digest=f.code_digest WHERE c.client_id=?",(self.client,)),[(False,)])
+        other=self.ok(self.admin("create_channel",path="other"))["channel_id"]
+        actor,q,token=self._persistent_enrollment()
+        managed=self.json_response(self.get("/api/grants/manage/"+self.ws,origin=ORIGIN))
+        record=next(g for g in managed["grants"] if g["actorId"]==actor)
+        self.assertIsNone(record["expiresMs"]);self.assertEqual(record["state"],"active")
+        anchor=self.sql("SELECT f.expires_at FROM mcp_oauth_refresh_families f JOIN mcp_oauth_codes c ON c.digest=f.code_digest WHERE c.client_id=?",(q["client_id"],))[0][0]
+        # Advance only a synthetic repository's authoritative monotonic clock;
+        # no production clock bypass, fake token or altered expiry validation.
+        future=(anchor+86400)*1000
+        self.sql("UPDATE auth_clock SET last_wall_ms=? WHERE singleton=1",(future,))
+        self.assertNotEqual(self.m2(token["access_token"])["actor"],actor)
+        self.assertEqual(self.json_response(self._refresh(q0,old),400)["error"],"invalid_grant")
+        # Standard clients may omit resource on renewal. Explicitly changing
+        # it is refused and does not consume the valid refresh generation.
+        wrong=self._refresh(q,token,ORIGIN+"/different-resource")
+        self.assertEqual(self.json_response(wrong,400)["error"],"invalid_request")
+        rotated=self.json_response(self._refresh(q,token,None))
+        self.assertTrue(0<rotated["expires_in"]<=3600)
+        self.assertNotEqual(rotated["refresh_token"],token["refresh_token"])
+        self.assertEqual(self.m2(rotated["access_token"])["actor"],actor)
+        fresh=self.call("mcp_auth",access="Bearer "+rotated["access_token"],workspace=self.ws,channel=other,operation="channel.read",scopes=["board:read"])
+        self.assertIsNotNone(fresh["error"])
+        expiry=self.sql("SELECT expires_ms FROM credentials WHERE digest_or_issuer_ref=?",(hashlib.sha256(b"board-mcp:access\0"+rotated["access_token"].encode()).hexdigest(),))[0][0]
+        self.assertTrue(0<expiry-future<=3600000)
+        # Replaying a consumed generation revokes the family, including rotated access.
+        self.assertEqual(self.json_response(self._refresh(q,token),400)["error"],"invalid_grant")
+        self.assertNotEqual(self.m2(rotated["access_token"])["actor"],actor)
+        self.assertEqual(self.json_response(self._refresh(q,rotated),400)["error"],"invalid_grant")
+
+    def test_persistent_refresh_explicit_revoke_and_current_membership(self):
+        actor,q,token=self._persistent_enrollment()
+        rotated=self.json_response(self._refresh(q,token))
+        self.assertEqual(self.m2(rotated["access_token"])["actor"],actor)
+        self.assertEqual(self.form("/oauth/revoke",dict(client_id=q["client_id"],token=rotated["refresh_token"],token_type_hint="refresh_token"),auth=False)["status"],200)
+        self.assertNotEqual(self.m2(rotated["access_token"])["actor"],actor)
+        self.assertEqual(self.json_response(self._refresh(q,rotated),400)["error"],"invalid_grant")
+        actor,q,token=self._persistent_enrollment()
+        gid=self.sql("SELECT grant_id FROM delegations WHERE actor_id=?",(actor,))[0][0]
+        self.assertEqual(self.post_json("/api/grants/revoke",dict(workspaceId=self.ws,grantId=gid))["status"],204)
+        self.assertNotEqual(self.m2(token["access_token"])["actor"],actor)
+        self.assertEqual(self.json_response(self._refresh(q,token),400)["error"],"invalid_grant")
+        actor,q,token=self._persistent_enrollment()
+        self.sql("UPDATE memberships SET active=FALSE WHERE workspace_id=? AND user_id=?",(self.ws,self.uid))
+        self.assertNotEqual(self.m2(token["access_token"])["actor"],actor)
+        self.assertEqual(self.json_response(self._refresh(q,token),400)["error"],"invalid_grant")
+
     def test_signed_consent_path_verb_map(self):
         child=self.ok(self.admin("create_channel",path="general/child"))["channel_id"]
         other=self.ok(self.admin("create_channel",path="other"))["channel_id"]

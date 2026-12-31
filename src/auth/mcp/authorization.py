@@ -191,7 +191,7 @@ class Grant:
     kind: str  # agent or service, not a Google identity/browser user
     workspace_id: str
     scopes: frozenset[str]
-    expires_at: int
+    expires_at: int | None
     on_behalf_of_user_id: str | None = None
 
     @property
@@ -201,7 +201,7 @@ class Grant:
     def usable(self, now: int, scopes: frozenset[str]) -> bool:
         return (self.kind in ("agent", "service") and bool(self.grant_id and self.actor_id and self.workspace_id)
                 and (self.on_behalf_of_user_id is not None if self.kind == "agent" else self.on_behalf_of_user_id is None)
-                and 0 <= now < self.expires_at and bool(scopes) and scopes <= self.scopes <= SCOPES)
+                and now >= 0 and (self.expires_at is None and self.kind == "agent" or self.expires_at is not None and now < self.expires_at) and bool(scopes) and scopes <= self.scopes <= SCOPES)
 
 
 @dataclass(frozen=True)
@@ -283,7 +283,7 @@ class RefreshRow(TokenMixin):
     scopes: frozenset[str]
     generation: int
     issued_at: int
-    expires_at: int
+    expires_at: int | None
     consumed: bool
     revoked: bool
     now: int
@@ -294,8 +294,8 @@ class RefreshRow(TokenMixin):
 
     def check_client(self, client): return self.client_id == client.get_client_id()
     def get_scope(self): return " ".join(sorted(self.scopes))
-    def get_expires_in(self): return max(0, self.expires_at - self.now)
-    def is_expired(self): return self.now < self.issued_at or self.now >= self.expires_at
+    def get_expires_in(self): return 0 if self.expires_at is None else max(0, self.expires_at - self.now)
+    def is_expired(self): return self.now < self.issued_at or (self.expires_at is not None and self.now >= self.expires_at)
     def is_revoked(self): return self.revoked or self.consumed
     def is_refresh_token_active(self): return not self.is_revoked() and not self.is_expired()
 
@@ -470,7 +470,7 @@ class BoardGrant(AuthorizationCodeGrant):
             _scope_set(request.scope), server.config.resource, grant.grant_id,
             grant.actor_id, grant.kind, grant.workspace_id, grant.on_behalf_of_user_id,
             request.payload.data["code_challenge"], server.tx.now,
-            min(server.tx.now + CODE_TTL, grant.expires_at)))
+            server.tx.now + CODE_TTL if grant.expires_at is None else min(server.tx.now + CODE_TTL, grant.expires_at)))
 
     def query_authorization_code(self, code, client):
         row = self.server.tx.code(_digest("code", code), client.client_id)
@@ -575,8 +575,8 @@ class Server(AuthorizationServer):
         self.register_endpoint(BoardRevocation)
         generator = BearerTokenGenerator(lambda **kw: "board_at_" + generate_token(64), lambda **kw: "board_rt_" + generate_token(64))
         def generate(grant_type, client, user=None, scope=None, expires_in=None, include_refresh_token=False, request=None):
-            ttl = min(self.config.token_ttl, user.expires_at - self.tx.now)
-            if grant_type == "refresh_token":
+            ttl = self.config.token_ttl if user.expires_at is None else min(self.config.token_ttl, user.expires_at - self.tx.now)
+            if grant_type == "refresh_token" and request.refresh_token.expires_at is not None:
                 ttl = min(ttl, request.refresh_token.expires_at - self.tx.now)
             if ttl < 1:
                 raise InvalidGrantError()
@@ -794,7 +794,7 @@ class McpAuthorization:
                     raise RuntimeError("missing validated grant")
                 return AccessDecision(Principal(grant.actor_id, grant.kind, grant.workspace_id,
                     grant.grant_id, row.credential_id, row.audience, row.scopes,
-                    min(row.expires_at, grant.expires_at), grant.on_behalf_of_user_id), None)
+                    row.expires_at if grant.expires_at is None else min(row.expires_at, grant.expires_at), grant.on_behalf_of_user_id), None)
         except OAuth2Error as exc:
             scope = required_scopes if exc.error == "insufficient_scope" else frozenset()
             return AccessDecision(None, _response(exc.status_code, {"error": exc.error}, self.challenge(exc.error, scope)))
