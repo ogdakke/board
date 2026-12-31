@@ -21,10 +21,11 @@ function request(){
   return {q,verifier};
 }
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
-let page;
+let context,page;
 try{
   const viewport=count===50?{width:390,height:844}:{width:1280,height:840};
-  page=await browser.newPage({viewport,colorScheme:count===50?"dark":"light"});
+  context=await browser.newContext({viewport,colorScheme:count===50?"dark":"light"});
+  page=await context.newPage();
   const errors=[],posts=[];let returned;
   page.on("pageerror",e=>errors.push(e.message));
   page.on("request",r=>{if(r.url()===origin+"/oauth/authorize"&&r.method()==="POST")posts.push(new URLSearchParams(r.postData()))});
@@ -162,4 +163,4 @@ try{
     await page.screenshot({path:join(process.env.CONSENT_SCREENSHOTS,"failure-"+count+".png"),fullPage:true,animations:"disabled",timeout:5000}).catch(()=>{});
   }
   throw error;
-}finally{await browser.close()}
+}finally{try{if(context)await context.close()}finally{await browser.close()}}
