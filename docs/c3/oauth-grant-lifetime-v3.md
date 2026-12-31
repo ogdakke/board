@@ -25,5 +25,5 @@ loss of membership, and applicable actor/permission changes prevent continuing
 access. No refresh flow expands previously approved authority.
 
 V1–V9 migration scripts and fingerprints remain unchanged. V10 is additive;
-historical rows default to finite without a data rewrite. V8 binaries must reject
+historical rows default to finite without a data rewrite. V9 binaries must reject
 a V10 database rather than reinterpret the new discriminator.
