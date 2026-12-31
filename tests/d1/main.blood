@@ -5,7 +5,7 @@ const D2:str="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 fn initial_schema() needs { sql.Db } fails { sql.Error } {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
-        for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
+        for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.sqlite.grant_lifetime_migration()] { for s in batch { let _=tx.exec(sql"${sql.frag(s)}")? } }
         0
     })?
 }
@@ -164,7 +164,7 @@ fn verify_extended() needs { sql.Db } fails { sql.Error,plasma.db.sqlite.Error }
         assert plasma.db.sqlite.authorization_epoch(scope)?==epoch+2
         plasma.db.sqlite.insert_actor(scope,plasma.db.sqlite.Actor { actor_id:"agent",kind:"agent",user_id:.None,handle:"agent",display_name:"Agent",avatar:.None,active:true })?
         let now=plasma.db.sqlite.clock_ms(scope)
-        plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:now+60000,revoked_ms:.None })?
+        plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation { grant_id:"grant",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:true,expires_ms:.Some(now+60000),revoked_ms:.None })?
         assert plasma.db.sqlite.add_grant_channel(scope,"grant","public")?
         assert plasma.db.sqlite.auth_grant_channel(scope,"grant","public")?
         let migrated=plasma.db.sqlite.grant_can(scope,"grant")?
@@ -248,7 +248,7 @@ fn verify_board_grants() needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error}
         let agent=plasma.db.sqlite.BoardGrantPrincipal{kind:"app",principal_key:"agent"}
         plasma.db.sqlite.store_board_grant(scope,plasma.db.sqlite.BoardGrant{grant_id:"app",principals:[agent.clone()],can:[can_read.clone()],updated_by_actor_id:.None,updated_ms:.None},true,"a")?
         let tick=plasma.db.sqlite.clock_ms(scope)
-        plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation{grant_id:"governance-probe",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:false,expires_ms:tick+60000,revoked_ms:.None})?
+        plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation{grant_id:"governance-probe",actor_id:"agent",owner_user_id:.Some("alice"),service_actor_id:.None,scopes_json:"[]",restricted_channels:false,expires_ms:.Some(tick+60000),revoked_ms:.None})?
         assert plasma.db.sqlite.delegated_tasks(scope,"governance-probe","","all",.None,plasma.db.sqlite.TimelineKey{ms:0i64,id:""},1i64)?.len()==1u64
         // Narrow named app to write-only: no delegated list/read candidates.
         let post=plasma.db.sqlite.BoardGrantRule{pattern:"public",permissions:2i64,written:2i64}

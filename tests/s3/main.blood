@@ -39,7 +39,7 @@ priv layer Initial:http.App {
     fn handle(mut req:http.Request)->http.Response {http.Response.status(404u16)}
 }
 priv fn schema() needs {sql.Db} fails {sql.Error} {
-    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
+    let _=sql.tx_write(|mut tx:sql.Tx|->u8 {for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.sqlite.grant_lifetime_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} };0u8})?
 }
 priv fn request(input:Input,conf:plasma.api.admin.Config,access:plasma.attachments.BlobAccess)->Output needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,http.App} {
     provide {Probe(plasma.api.plasma.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()},access)} {

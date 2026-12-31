@@ -52,6 +52,7 @@ jobs:
         run: python3 tests/coordinator/test_root_artifact.py
       - name: Native root checks
         run: |
+          python3 toolchain/gen-consent-assets.py --check
           blood pkg fetch
           blood --frozen check
           blood --frozen test --engine native
@@ -145,6 +146,17 @@ jobs:
           npx playwright install --with-deps chromium
           cd ..
           python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
+          export CONSENT_SCREENSHOTS="$RUNNER_TEMP/consent-screenshots"
+          mkdir -m 700 "$CONSENT_SCREENSHOTS"
+          python3 tests/coordinator/consent_picker.py --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --revision "$(git rev-parse HEAD)" --scratch "$RUNNER_TEMP/service-smoke"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.lane == 'browser'
+        with:
+          name: plasma-consent-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/consent-screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0
       - name: Prepare independently pinned disposable databases and object store
         if: startsWith(matrix.lane, 'sqlite-') || startsWith(matrix.lane, 'pg-') || matrix.lane == 'b5-search' || matrix.lane == 'mcp-postgres'
         run: |

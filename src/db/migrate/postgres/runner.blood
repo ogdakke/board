@@ -94,7 +94,7 @@ priv fn pg_manifest_v8() -> Vec<Migration> {
     plan
 }
 
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v9() -> Vec<Migration> {
     let plan=pg_manifest_v8()
     plan.push(Migration {
         version: 9,
@@ -104,6 +104,20 @@ priv fn pg_manifest() -> Vec<Migration> {
     })
     plan
 }
+
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v9()
+    let statements=plasma.db.postgres.grant_lifetime_migration()
+    for ddl in plasma.db.postgres.refresh_lifetime_migration() {statements.push(ddl.clone())}
+    plan.push(Migration {
+        version: 10,
+        checksum: "c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f",
+        catalog_hash: "6d0ef4a37448344a0f61466c173298e7cd87eaa6ea08eecb44b74ebbb0408e88",
+        statements,
+    })
+    plan
+}
+
 
 priv fn pg_script_checksum(statements:Vec<str>) -> str needs {Native} fails {Error} {
     let buf=std.bytes.Bytes.with_capacity(32768)

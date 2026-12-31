@@ -311,8 +311,10 @@ pub fn revoke_invitation(scope:Scope,id:str) -> bool needs { sql.Db } fails { sq
 
 pub fn create_grant(scope:Scope,g:Delegation) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    if g.expires_ms<=scope.now_ms || g.revoked_ms is .Some(_) { fail Error.InvalidInput }
-    require_one(execute(scope,sql"INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms) VALUES($ws,${g.grant_id},${g.actor_id},${g.owner_user_id},${g.service_actor_id},${g.scopes_json},${g.expires_ms})")?)?
+    if g.revoked_ms.is_some() || (g.expires_ms is .Some(end) && end<=scope.now_ms) || (g.expires_ms.is_none() && (g.owner_user_id.is_none() || g.service_actor_id.is_some())) { fail Error.InvalidInput }
+    let persistent=g.expires_ms.is_none()
+    let stored_expiry=g.expires_ms??0i64
+    require_one(execute(scope,sql"INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms,persistent) VALUES($ws,${g.grant_id},${g.actor_id},${g.owner_user_id},${g.service_actor_id},${g.scopes_json},$stored_expiry,${db_bool(persistent)})")?)?
     if !g.restricted_channels {
         require_one(execute(scope,sql"INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,permissions,level) VALUES($ws,${g.grant_id},'path','*',63,3)")?)?
     }

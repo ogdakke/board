@@ -94,7 +94,7 @@ function grantSession(session:Extract<Session,{state:"signedIn"}>,workspaceId:st
 export type ManagedClient={clientId:string;actorId:string;displayName:string;scopes:string[];active:boolean}
 const channelPattern=(p:string)=>p==="*"||p.length<=2049&&/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/.test(p)
 const canMap=(c:unknown):c is Record<string,string[]>=>obj(c)&&Object.entries(c).length<=500&&Object.entries(c).every(([p,v])=>channelPattern(p)&&strings(v)&&v.length<=6&&new Set(v).size===v.length&&v.every(s=>["read","post","react","label","sync","manage"].includes(s)))
-export type ManagedGrant={grantId:string;actorId:string;scopes:string[];can:Record<string,string[]>;hiddenRules:number;expiresMs:number;state:"active"|"expired"|"revoked"}
+export type ManagedGrant={grantId:string;actorId:string;scopes:string[];can:Record<string,string[]>;hiddenRules:number;expiresMs:number|null;state:"active"|"expired"|"revoked"}
 export type OwnerGrantManagement={workspaceId:string;clients:ManagedClient[];grants:ManagedGrant[];moreClients:boolean;moreGrants:boolean}
 export async function getOwnerGrantManagement(session:Extract<Session,{state:"signedIn"}>,workspaceId:string,signal:AbortSignal):Promise<OwnerGrantManagement>{
   grantSession(session,workspaceId)
@@ -102,7 +102,7 @@ export async function getOwnerGrantManagement(session:Extract<Session,{state:"si
   const r=await request("/api/grants/manage/"+encodeURIComponent(workspaceId),signal)
   if(!obj(r)||r.workspaceId!==workspaceId||typeof r.moreClients!=="boolean"||typeof r.moreGrants!=="boolean"||!Array.isArray(r.clients)||r.clients.length>100||!Array.isArray(r.grants)||r.grants.length>100)return bad()
   const clients:ManagedClient[]=r.clients.map(c=>{if(!obj(c)||!(nonempty(c.clientId)&&c.clientId.length<=2048)||!grantActorId(c.actorId)||!nonempty(c.displayName)||c.displayName.length>256||!strings(c.scopes)||!c.scopes.length||c.scopes.length>16||typeof c.active!=="boolean")return bad();return {clientId:c.clientId,actorId:c.actorId,displayName:c.displayName,scopes:[...c.scopes],active:c.active}})
-  const grants:ManagedGrant[]=r.grants.map(g=>{if(!obj(g)||!grantActorId(g.grantId)||!grantActorId(g.actorId)||!strings(g.scopes)||!g.scopes.length||g.scopes.length>16||!canMap(g.can)||!integer(g.hiddenRules)||!integer(g.expiresMs)||g.expiresMs===0||!(g.state==="active"||g.state==="expired"||g.state==="revoked"))return bad();return {grantId:g.grantId,actorId:g.actorId,scopes:[...g.scopes],can:g.can,hiddenRules:g.hiddenRules,expiresMs:g.expiresMs,state:g.state}})
+  const grants:ManagedGrant[]=r.grants.map(g=>{if(!obj(g)||!grantActorId(g.grantId)||!grantActorId(g.actorId)||!strings(g.scopes)||!g.scopes.length||g.scopes.length>16||!canMap(g.can)||!integer(g.hiddenRules)||(g.expiresMs!==null&&(!integer(g.expiresMs)||g.expiresMs===0))||!(g.state==="active"||g.state==="expired"||g.state==="revoked"))return bad();return {grantId:g.grantId,actorId:g.actorId,scopes:[...g.scopes],can:g.can,hiddenRules:g.hiddenRules,expiresMs:g.expiresMs,state:g.state}})
   if(new Set(clients.map(c=>c.clientId)).size!==clients.length||new Set(grants.map(g=>g.grantId)).size!==grants.length)return bad()
   return {workspaceId,clients,grants,moreClients:r.moreClients,moreGrants:r.moreGrants}
 }

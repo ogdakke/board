@@ -3,7 +3,7 @@ namespace plasma.auth.mcp
 @derive(std.Json)
 pub struct ReviewChoice {
     pub workspace_id:str,pub workspace_name:str,pub grant_id:str,pub actor_id:str,pub actor_name:str,
-    pub expires_ms:i64,pub scopes:Vec<str>,pub can:Vec<plasma.auth.policy.CanLine>,
+    pub expires_ms:Option<i64>,pub scopes:Vec<str>,pub can:Vec<plasma.auth.policy.CanLine>,
 }
 @derive(std.Json)
 pub struct EnrollmentChannel {pub channel_id:str,pub path:str}

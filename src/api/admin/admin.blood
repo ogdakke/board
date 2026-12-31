@@ -328,7 +328,7 @@ priv struct GrantResult {
     @std.Json(rename:"workspaceId") workspace_id:str,
     @std.Json(rename:"onBehalfOfUserId") owner:Option<str>,
     scopes:Vec<str>,
-    @std.Json(rename:"expiresMs") expires_ms:i64,
+    @std.Json(rename:"expiresMs") expires_ms:Option<i64>,
     can:std.json.Value,
 }
 priv fn can_bits(v:std.json.Value,cap:i64)->i64 fails {plasma.auth.accounts.Error} {

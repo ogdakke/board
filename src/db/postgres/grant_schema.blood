@@ -12,3 +12,12 @@ pub fn grant_can_migration() -> Vec<str> {
         "CREATE VIEW grant_can_channels AS SELECT g.workspace_id,g.grant_id,c.channel_id,(SELECT MAX(permissions & 1)+MAX(permissions & 2)+MAX(permissions & 4)+MAX(permissions & 8)+MAX(permissions & 16)+MAX(permissions & 32) FROM (SELECT r.permissions,DENSE_RANK() OVER (ORDER BY CASE WHEN (r.basis='id' OR r.pattern=c.path) THEN 2 WHEN r.pattern='*' THEN 0 ELSE 1 END DESC,CASE WHEN NOT (r.basis='id' OR r.pattern=c.path) AND r.pattern<>'*' THEN length(r.pattern) ELSE 0 END DESC,r.level DESC) AS priority FROM grant_can_rules r WHERE r.workspace_id=g.workspace_id AND r.grant_id=g.grant_id AND ((r.basis='id' AND r.anchor_id=c.channel_id) OR (r.basis='path' AND (r.pattern='*' OR r.pattern=c.path OR (substr(r.pattern,length(r.pattern),1)='/' AND (c.path=substr(r.pattern,1,length(r.pattern)-1) OR substr(c.path,1,length(r.pattern))=r.pattern)))))) ranked WHERE priority=1) AS permissions FROM delegations g JOIN channels c ON c.workspace_id=g.workspace_id WHERE EXISTS (SELECT 1 FROM grant_can_rules admitted WHERE admitted.workspace_id=g.workspace_id AND admitted.grant_id=g.grant_id AND admitted.level>1) AND EXISTS (SELECT 1 FROM grant_can_rules r WHERE r.workspace_id=g.workspace_id AND r.grant_id=g.grant_id AND ((r.basis='id' AND r.anchor_id=c.channel_id) OR (r.basis='path' AND (r.pattern='*' OR r.pattern=c.path OR (substr(r.pattern,length(r.pattern),1)='/' AND (c.path=substr(r.pattern,1,length(r.pattern)-1) OR substr(c.path,1,length(r.pattern))=r.pattern))))))",
     ]
 }
+
+// V10: no expiry is a typed durable flag, never a timestamp sentinel.
+// Original V1–9 rows default to finite and keep their original boundary.
+pub fn grant_lifetime_migration() -> Vec<str> {
+    ["ALTER TABLE delegations ADD COLUMN persistent BOOLEAN NOT NULL DEFAULT FALSE CHECK(persistent IN (FALSE,TRUE) AND (NOT persistent OR (expires_ms=0 AND owner_user_id IS NOT NULL AND service_actor_id IS NULL)))"]
+}
+pub fn refresh_lifetime_migration() -> Vec<str> {
+    ["ALTER TABLE mcp_oauth_refresh_families ADD COLUMN persistent BOOLEAN NOT NULL DEFAULT FALSE CHECK(persistent IN (FALSE,TRUE) AND (NOT persistent OR issued_at IS NOT NULL))"]
+}

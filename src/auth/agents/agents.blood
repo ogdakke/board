@@ -43,7 +43,7 @@ pub struct GrantSnapshot {
     pub workspace_id:str,
     pub on_behalf_of_user_id:Option<str>,
     pub scopes:Vec<str>,
-    pub expires_ms:i64,
+    pub expires_ms:Option<i64>,
     pub can:Vec<plasma.auth.policy.CanLine>,
 }
 
@@ -144,7 +144,7 @@ priv fn get_grant(scope:plasma.db.sqlite.Scope,id:str) -> plasma.auth.policy.Gra
 priv fn live_grant(scope:plasma.db.sqlite.Scope,id:str) -> (plasma.auth.policy.Grant,Recipient) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let g=get_grant(scope,id)?
     if g.revoked {fail Error.RevokedCredential}
-    if plasma.db.sqlite.clock_ms(scope)>=g.expires_at {fail Error.ExpiredCredential}
+    if g.expires_at is .Some(end) && plasma.db.sqlite.clock_ms(scope)>=end {fail Error.ExpiredCredential}
     let r=recipient(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
     let (_,matching)=plasma.db.sqlite.delegated_actor_binding(scope,g.actor_id,g.owner_user_id,g.service_actor_id)?
     if !matching {fail Error.InvalidCredential}
@@ -182,7 +182,7 @@ priv fn grant_channels(scope:plasma.db.sqlite.Scope,admin:plasma.auth.accounts.P
     }
     out
 }
-priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<plasma.auth.policy.Channel>,expiry:i64) -> plasma.auth.policy.DelegationRequest {
+priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<plasma.auth.policy.Channel>,expiry:Option<i64>) -> plasma.auth.policy.DelegationRequest {
     plasma.auth.policy.DelegationRequest{actor_id:r.actor.actor_id.clone(),kind:r.kind,owner_membership:r.owner.clone(),service:r.service.clone(),scopes:scopes.clone(),channel_ids:ids.clone(),bound_can:.None,channels:channels.clone(),expires_at:expiry}
 }
 // Actor registration is explicitly operator-owned outside this API. A first
@@ -192,13 +192,18 @@ priv fn request(r:Recipient,scopes:Vec<str>,ids:Option<Vec<str>>,channels:Vec<pl
 // and selected workspace lock. All original A4/C3 grant checks are shared;
 // never construct a scope from an HTTP identity or open a nested transaction.
 pub fn create_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    write_grant(scope,h,rid,req,.None)?
+    write_grant(scope,h,rid,req,.None,false)?
 }
 pub fn create_can_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,can:Vec<plasma.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if req.channel_ids.is_some() {fail Error.InvalidInput}
-    write_grant(scope,h,rid,req,.Some(can.clone()))?
+    write_grant(scope,h,rid,req,.Some(can.clone()),false)?
 }
-priv fn write_grant(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,requested:Option<Vec<plasma.auth.policy.CanLine>>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+// Only the explicit OAuth approval transaction calls this function.
+pub fn create_persistent_can_grant_in_scope(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,can:Vec<plasma.auth.policy.CanLine>) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if req.channel_ids.is_some() || req.owner_user_id!=.Some(h.user_id.clone()) {fail Error.InvalidInput}
+    write_grant(scope,h,rid,req,.Some(can.clone()),true)?
+}
+priv fn write_grant(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principal,rid:str,req:GrantRequest,requested:Option<Vec<plasma.auth.policy.CanLine>>,persistent:bool) -> GrantSnapshot needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if !valid_id(req.actor_id) {fail Error.InvalidInput}
     input_scopes(req.scopes)?
     let id=plasma.auth.trust.new_token()?
@@ -236,7 +241,7 @@ priv fn write_grant(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principa
             }
         }
     }
-    let expiry=scoped_expiry(plasma.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?
+    let expiry:Option<i64>=if persistent {.None} else {.Some(scoped_expiry(plasma.db.sqlite.clock_ms(scope),req.ttl_ms,2592000000i64)?)}
     let t=plasma.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
     t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
@@ -270,10 +275,10 @@ pub fn issue_local(h:plasma.auth.accounts.Principal,rid:str,ws:str,id:str,audien
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let (g,r)=live_grant(scope,id)?
         let expiry=scoped_expiry(plasma.db.sqlite.clock_ms(scope),ttl,3600000i64)?
-        if expiry>g.expires_at {fail Error.InvalidInput}
+        if g.expires_at is .Some(end) && expiry>end {fail Error.InvalidInput}
         let t=plasma.workspaces.workspace_target(scope)?
         t.object_id=.Some(g.id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
-        let request=request(r,scopes,.None,[],expiry)
+        let request=request(r,scopes,.None,[],.Some(expiry))
         request.bound_can=.Some(g.can.clone())
         t.delegation_request=.Some(request)
         let _=plasma.workspaces.consume(ctx,"credential.issue",t)?
@@ -325,7 +330,7 @@ priv fn check_context(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> 
         _=>fail Error.InvalidCredential,
     }
     let (g,r)=live_grant(scope,v.grant_id)?
-    if g.actor_id!=c.actor_id || c.expires_ms>g.expires_at || g.owner_user_id!=v.owner_user_id || r.human_actor!=v.owner_human_actor_id {fail Error.InvalidCredential}
+    if g.actor_id!=c.actor_id || (g.expires_at is .Some(end) && c.expires_ms>end) || g.owner_user_id!=v.owner_user_id || r.human_actor!=v.owner_human_actor_id {fail Error.InvalidCredential}
     let scopes=parse_scopes(c.scopes_json)?
     for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
     let user:Option<plasma.auth.policy.User>=match r.owner {.Some(m)=>.Some(plasma.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
@@ -429,7 +434,7 @@ pub struct ManagedGrant {
     scopes:Vec<str>,
     can:std.json.Value,
     @std.Json(rename:"hiddenRules") hidden_rules:i64,
-    @std.Json(rename:"expiresMs") expires_ms:i64,
+    @std.Json(rename:"expiresMs") expires_ms:Option<i64>,
     state:str,
 }
 @derive(std.Json)
@@ -484,7 +489,7 @@ pub fn owner_grant_management(h:plasma.auth.accounts.Principal,rid:str,ws:str)->
             let full=get_grant(scope,g.grant_id)?
             let visible=displayable_can(scope,ctx,full.can)?
             let rights=plasma.auth.policy.can_json(visible,plasma.auth.policy.can_from_scopes(full.scopes))
-            let state=if g.revoked_ms is .Some(_) {"revoked"} else if g.expires_ms<=now {"expired"} else {"active"}
+            let state=if g.revoked_ms is .Some(_) {"revoked"} else if (g.expires_ms is .Some(end) && end<=now) {"expired"} else {"active"}
             grants.push(ManagedGrant{grant_id:g.grant_id.clone(),actor_id:g.actor_id.clone(),scopes:parse_scopes(g.scopes_json)?,can:rights,hidden_rules:(full.can.len()-visible.len()).to_i64(),expires_ms:g.expires_ms,state})
         }
         OwnerGrantManagement{workspace_id:ws.clone(),clients,grants,more_clients:cc.len()>100u64,more_grants:gg.len()>100u64}

@@ -48,7 +48,7 @@ pub struct Delegation {
     pub service_actor_id: Option<str>,
     pub scopes_json: str,
     pub restricted_channels: bool,
-    pub expires_ms: i64,
+    pub expires_ms: Option<i64>,
     pub revoked_ms: Option<i64>,
 }
 
@@ -172,7 +172,7 @@ pub fn auth_credential(scope:Scope,credential_id:str,actor_id:str) -> Option<Cre
 
 pub fn auth_grant(scope:Scope,grant_id:str) -> Option<Delegation> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    one<Delegation>(scope,sql"SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,NOT ((SELECT COUNT(*) FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id)=1 AND EXISTS(SELECT 1 FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id AND r.basis='path' AND r.pattern='*' AND r.permissions=63 AND r.level>1)) AS restricted_channels,expires_ms,revoked_ms FROM delegations d WHERE workspace_id=$ws AND grant_id=$grant_id")?
+    one<Delegation>(scope,sql"SELECT grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,NOT ((SELECT COUNT(*) FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id)=1 AND EXISTS(SELECT 1 FROM grant_can_rules r WHERE r.workspace_id=d.workspace_id AND r.grant_id=d.grant_id AND r.basis='path' AND r.pattern='*' AND r.permissions=63 AND r.level>1)) AS restricted_channels,CASE WHEN persistent THEN NULL ELSE expires_ms END AS expires_ms,revoked_ms FROM delegations d WHERE workspace_id=$ws AND grant_id=$grant_id")?
 }
 
 pub fn auth_grant_channel(scope:Scope,grant_id:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error } {

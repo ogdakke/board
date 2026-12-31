@@ -31,13 +31,13 @@ def channel(d):
 def ref(d):
     return obj("ScopedReference",dict(object_id=q(d["objectId"]),exists=b(d.get("exists",True)),visible=b(d.get("visible",True)),workspace_id=q(d["workspaceId"]),channel_id=opt(d.get("channelId")),channel=some(channel(d))))
 def grant_record(g):
-    return obj("Grant",dict(id=q(g["id"]),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId")),service_actor_id=opt(g.get("serviceActorId")),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(g.get("revoked",False))))
+    return obj("Grant",dict(id=q(g["id"]),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId")),service_actor_id=opt(g.get("serviceActorId")),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=".Some("+str(g["expiresAt"])+"i64)",revoked=b(g.get("revoked",False))))
 def member_record(m):
     return obj("Membership",dict(id=q(m.get("id","membership-A")),user_id=q(m["userId"]),workspace_id=q(m["workspaceId"]),role=q(m["role"]),active=b(m.get("active",True))))
 def service_record(s):
     return obj("ServiceIdentity",dict(actor_id=q(s["actorId"]),workspace_id=q(s["workspaceId"]),role=q(s["role"]),active=b(s.get("active",True))))
 def delegation(d):
-    return obj("DelegationRequest",dict(actor_id=q(d["actorId"]),kind="PrincipalKind."+d["kind"].title(),owner_membership=some(member_record(d["ownerMembership"]) if d.get("ownerMembership") else None),service=some(service_record(d["service"]) if d.get("service") else None),scopes=vec(d["scopes"]),channel_ids=ov(d.get("channelIds")),bound_can=".None",channels="["+",".join(channel(ch) for ch in d.get("channels",[]))+"]",expires_at=str(d["expiresAt"])+"i64"))
+    return obj("DelegationRequest",dict(actor_id=q(d["actorId"]),kind="PrincipalKind."+d["kind"].title(),owner_membership=some(member_record(d["ownerMembership"]) if d.get("ownerMembership") else None),service=some(service_record(d["service"]) if d.get("service") else None),scopes=vec(d["scopes"]),channel_ids=ov(d.get("channelIds")),bound_can=".None",channels="["+",".join(channel(ch) for ch in d.get("channels",[]))+"]",expires_at=".Some("+str(d["expiresAt"])+"i64)"))
 def target(op,d):
     glob=op in ["skills.read","workspace.create","session.revoke_self"]
     if glob:
@@ -66,7 +66,7 @@ def context(d,op):
     if kind=="service":
         s=d.get("service",{"actorId":p["actorId"],"workspaceId":g["workspaceId"],"role":"member","active":True})
         service=obj("ServiceIdentity",dict(actor_id=q(s["actorId"]),workspace_id=q(s["workspaceId"]),role=q(s["role"]),active=b(s["active"])))
-    grant=None if kind=="human" or d.get("noGrant") else obj("Grant",dict(id=q(g.get("id",p["grantId"])),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId") if kind=="agent" else None),service_actor_id=opt(g.get("serviceActorId",p["actorId"]) if kind=="service" else None),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=str(g["expiresAt"])+"i64",revoked=b(not g["active"])))
+    grant=None if kind=="human" or d.get("noGrant") else obj("Grant",dict(id=q(g.get("id",p["grantId"])),actor_id=q(g["actorId"]),workspace_id=q(g["workspaceId"]),owner_user_id=opt(g.get("ownerUserId") if kind=="agent" else None),service_actor_id=opt(g.get("serviceActorId",p["actorId"]) if kind=="service" else None),scopes=vec(g["scopes"]),can=can_lines(g.get("channelIds")),expires_at=".Some("+str(g["expiresAt"])+"i64)",revoked=b(not g["active"])))
     board_access=obj("BoardAccess",dict(workspace_id=q(d.get("boardWorkspace",d["target"].get("workspaceId") or m["workspaceId"])),admitted=b(d.get("boardAdmitted",True)),lines="["+",".join(obj("CanLine",dict(pattern=q(p),anchor_id=".None",permissions=str(mask)+"i64",level=str(level)+"i64")) for p,mask,level in d.get("boardRules",[("*",63,3)]))+"]"))
     return obj("AuthContext",dict(available=b(d.get("available",True)),transaction_id=q(d.get("transactionId","tx-A")),request_id=q("req-A"),now=str(d["now"])+"i64",expected_audience=q(d.get("expectedAudience",base["credential"]["audience"])),transport="Transport."+d.get("transport","McpHttp"),principal=some(None if d.get("noPrincipal") else principal),credential=some(None if d.get("noCredential") else cred),user=some(user),membership=some(member),service=some(service),grant=some(grant),board_access=board_access,allow_workspace_create=b(d.get("allowWorkspaceCreate",False))))
 # Extra independently declared cases are not a policy-derived expected-value oracle.
