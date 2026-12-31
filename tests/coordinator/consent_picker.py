@@ -5,6 +5,9 @@ No production endpoints, credential seeds, event capture, or server restarts.
 The upstream Google proof transport alone is the established signed fixture.
 """
 import argparse
+import base64
+import hashlib
+import json
 import os
 import pathlib
 import secrets
@@ -14,9 +17,55 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlencode, urlsplit
 REPO=pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(REPO/"tests/perf"))
 import bench
+
+def native_dom(module, owner, session, count, client, callback, scopes, counts, existing=False):
+    """Run the actual served script/session against jsdom, then the native POST."""
+    verifier=secrets.token_urlsafe(48)
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    resource=owner.origin+"/mcp"
+    params={"response_type":"code","client_id":client,"redirect_uri":callback,"scope":" ".join(scopes),
+        "state":secrets.token_urlsafe(24),"resource":resource,"code_challenge":challenge,"code_challenge_method":"S256"}
+    path="/oauth/authorize?"+urlencode(params)
+    before=counts()
+    status,html,_=owner.call(path)
+    assert status==200
+    status,script,_=owner.call("/oauth/consent.js")
+    assert status==200
+    payload=json.dumps(dict(html=html.decode(),script=script.decode(),url=owner.origin+path,session=session,count=count,existing=existing))
+    result=subprocess.run(["node",str(REPO/"tests/coordinator/consent-picker-dom.mjs"),str(module)],
+        input=payload,text=True,stdout=subprocess.PIPE,timeout=60,check=True)
+    values=json.loads(result.stdout)
+    assert counts()==before, "review produced database changes"
+    headers=owner.headers();headers.update({"Content-Type":"application/x-www-form-urlencoded","Origin":owner.origin})
+    def submit(values):
+        return bench.request(owner.port,"/oauth/authorize","POST",urlencode(values).encode(),headers,30)
+    if values["decision"]=="approve":
+        for bad in (dict(values,csrf="invalid-csrf"),dict(values,channels="e0:32")):
+            status,_,_=submit(bad)
+            assert status in (400,403)
+            assert counts()==before
+    status,_,h=submit(values)
+    assert status==303
+    loc=urlsplit(dict((k.lower(),v) for k,v in h)["location"])
+    actual=parse_qs(loc.query)
+    assert actual["state"]==[params["state"]] and actual["iss"]==[owner.origin]
+    if values["decision"]=="deny":
+        assert actual["error"]==["access_denied"]
+        assert counts()==before
+    else:
+        assert counts()==[1,3,1]
+        token=dict(grant_type="authorization_code",client_id=client,redirect_uri=callback,
+            code=actual["code"][0],code_verifier=verifier,resource=resource)
+        status,body,_=bench.request(owner.port,"/oauth/token","POST",urlencode(token).encode(),
+            {"Content-Type":"application/x-www-form-urlencoded"},30)
+        assert status==200
+        assert json.loads(body)["access_token"]
+    decision="existing review then deny" if existing else values["decision"]
+    print(f"Native HTTP + exact embedded JS DOM: {count} channels, {decision}, no writes before submit",flush=True)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -24,7 +73,11 @@ def main():
     parser.add_argument("--venv",required=True,type=pathlib.Path)
     parser.add_argument("--revision",required=True)
     parser.add_argument("--scratch",required=True,type=pathlib.Path)
+    parser.add_argument("--dom-module",type=pathlib.Path,
+        help="optional absolute pinned jsdom CJS entry point (for example node_modules/jsdom/lib/api.js); use DOM-only instead of Chromium")
     a=parser.parse_args()
+    if a.dom_module:
+        a.dom_module=a.dom_module.resolve(strict=True)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=a.scratch,prefix="consent-native-") as raw:
         root=pathlib.Path(raw);provider=root/"providers";provider.mkdir()
@@ -53,12 +106,22 @@ def main():
             before=counts();assert before==[0,0,0]
             paths=[path for i in range(10) for path in [f"team-{i:02}"]+[f"team-{i:02}/topic-{j:02}" for j in range(1,10)]]
             seeded=0
+            if a.dom_module:
+                session=owner.json_call("/api/session")
+                scopes=["board:read","message:write"]
+                callback="http://127.0.0.1:38080/callback"
             for n in (10,50,100):
                 for path in paths[seeded:n]:owner.json_call(base+"/channels","POST",{"path":path})
                 seeded=n
                 assert query("SELECT count(*) FROM channels")==[(n,)]
-                subprocess.run(["node",str(REPO/"tests/coordinator/consent-picker.mjs"),owner.origin,str(n)],check=True,timeout=180)
+                if a.dom_module:
+                    client=bench.dcr_register(owner,f"Fixture assistant {n}",callback,scopes)
+                    native_dom(a.dom_module,owner,session,n,client,callback,scopes,counts)
+                else:
+                    subprocess.run(["node",str(REPO/"tests/coordinator/consent-picker.mjs"),owner.origin,str(n)],check=True,timeout=180)
                 if n!=100:assert counts()==before
+            if a.dom_module:
+                native_dom(a.dom_module,owner,session,100,client,callback,scopes,counts,existing=True)
             assert counts()==[1,3,1]
             assert query("SELECT pattern,permissions FROM grant_can_rules ORDER BY pattern")==[("*",0),("team-00",2),("team-00/",1)]
             assert query("SELECT COUNT(*) FROM grant_can_channels WHERE permissions<>0")==[(10,)]
