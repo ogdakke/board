@@ -10,7 +10,7 @@ See [swarm.md](swarm.md) for lane ownership and integration gates.
 
 Blood compiler: v0.0.28, upstream commit `c3b7430d145ebedb7248e0b92a86780d14c8c211`. HTTP library and transitive dependencies are pinned in `package.lock`.
 
-Run from the root with the pinned Blood toolchain, Clang 16+, Python 3, and maintained libpq >=17 with headers. Install Blood into a new directory with `sh toolchain/install.sh NEW_INSTALL_DIR` and add it to your PATH. Prepare libpq with `sh toolchain/prepare-libpq.sh`.
+Run from the root with the pinned Blood toolchain, Clang, Python 3, libcurl development headers, and maintained libpq >=17 with headers. Install Blood into a new directory with `sh toolchain/install.sh NEW_INSTALL_DIR` and add it to your PATH. Prepare libpq with `sh toolchain/prepare-libpq.sh`.
 
     blood pkg fetch
     blood --frozen check

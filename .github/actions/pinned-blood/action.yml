@@ -11,17 +11,17 @@ runs:
       id: archive
       continue-on-error: true
       with:
-        path: ${{ runner.temp }}/board-blood-cache
+        path: ${{ runner.temp }}/plasma-blood-cache
         key: plasma-blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain/blood.lock', 'toolchain/install.sh') }}
     - name: Verify and install pinned archive
       shell: bash
       run: |
-        BLOOD_ARCHIVE_CACHE_DIR="$RUNNER_TEMP/board-blood-cache" sh toolchain/install.sh "$RUNNER_TEMP/board-blood"
-        echo "$RUNNER_TEMP/board-blood" >> "$GITHUB_PATH"
+        BLOOD_ARCHIVE_CACHE_DIR="$RUNNER_TEMP/plasma-blood-cache" sh toolchain/install.sh "$RUNNER_TEMP/plasma-blood"
+        echo "$RUNNER_TEMP/plasma-blood" >> "$GITHUB_PATH"
         clang --version
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
       if: inputs.cache-writer == 'true' && steps.archive.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
       continue-on-error: true
       with:
-        path: ${{ runner.temp }}/board-blood-cache
+        path: ${{ runner.temp }}/plasma-blood-cache
         key: plasma-blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain/blood.lock', 'toolchain/install.sh') }}
