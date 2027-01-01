@@ -40,9 +40,9 @@ mention-materialization change is included here.
 
 # Intake candidate 2a — non-parking inbox slice
 
-Branch `swarm/candidate-intake-2a` is based on `origin/main` (Relay's pending
-merge is folded in before push). It keeps only the Board inbox parts that do
-not park rows:
+Branch `swarm/candidate-intake-2a` is based on `origin/main` and merges Relay's
+main `eb1074a` normally before push (including message-post 201 status
+assertions). It keeps only the Board inbox parts that do not park rows:
 
 - **Page window and lookahead**: `inbox_browser` reads up to 500 raw items
   from `inbox_rows_window` before applying thread-root label filters, advances
@@ -65,3 +65,22 @@ message wire `noSync` and task wire author fields (`src/api/plasma/plasma.blood`
 
 Parked hidden delivery is split to `swarm/candidate-intake-2b` and is not part
 of this branch.
+
+
+Verification evidence for candidate 2a (merged main `eb1074a`, working tree
+with the test status adaptation below):
+
+- Locked heavy build through `/home/dw/plasma-build/heavy --lane intake --mem
+  4g`: `blood pkg fetch`, `blood --frozen check --all-errors`,
+  `python3 tests/coordinator/lint_gate.py` (`1` tracked unfinished integration
+  port, no other warnings/errors), and `tests/intake/run.sh` build passed.
+- Artifact `/home/dw/plasma-build/out/intake-cand2a/intake`, sha256
+  `21d97e1e98a05448d8bb2bb0a54b34f19df11766339ef1ff7b25dc948d853373`.
+- SQLite `tests/intake/test_native.py`: 8/8 passed (24.9s), including
+  `test_board_inbox_page_window_and_lookahead` and
+  `test_board_inbox_snooze_beyond_two_years` plus Relay's updated channel/post
+  status test.
+- SQLite H1: 7/7 passed (18.2s).
+- PostgreSQL 18.7 TLS/SCRAM `tests/intake/pg_native.py`: 8/8 passed (43.4s).
+- No `src/api/plasma/plasma.blood` or `src/mcp/tools/tools.blood` change and no
+  route pin update are part of 2a.

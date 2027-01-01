@@ -339,8 +339,8 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:1169: a page looks at 500 raw items, filters labels
         # within that window, and still hands back older cursor positions.
         import secrets
-        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "dev"})
+        posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         template = self.req(posts, {"channel": "dev", "text": f"@[{mid}] seed"})
@@ -378,8 +378,8 @@ class Intake(unittest.TestCase):
     def test_board_inbox_snooze_beyond_two_years(self):
         # inbox.test.ts:1280: upstream snooze has no two-year maximum; times
         # already past are still invalid.
-        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "dev"})
+        posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] snooze me"})["message"]["id"]
