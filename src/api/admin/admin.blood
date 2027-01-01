@@ -168,6 +168,15 @@ pub fn authenticate(c:Config,req:http.Request,unsafe_verb:bool) -> plasma.auth.a
     }
 }
 
+// Exposes the session handle so a long-lived stream can re-check it later through
+// the same non-unsafe browser path; the handle is never returned to the client.
+pub fn session_handle(c:Config,req:http.Request) -> str fails {plasma.auth.accounts.Error} {
+    session_token(c,req)?
+}
+pub fn revalidate(c:Config,handle:str) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+    plasma.auth.accounts.authenticate_browser(c.installation,c.google,handle)?
+}
+
 // HTML form consent needs a browser navigation (303 to the registered client),
 // not a fetch that cannot follow a cross-origin redirect. Use the same cookie
 // and exact-origin verifier as JSON/header-based unsafe verbs. The proof
