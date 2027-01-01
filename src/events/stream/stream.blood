@@ -505,7 +505,8 @@ priv fn start_checked(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http
     }
     if !register(r,meta.request_id,p,ws,resume,initial_sent,handle,now) {fail StartError.Limited}
     let head=http.ResponseHead.sse()
-    head.headers.set("Cache-Control","no-store") ?? ()
+    head.headers.set("Cache-Control","no-store, no-transform") ?? ()
+    head.headers.set("X-Accel-Buffering","no") ?? ()
     head.headers.set("Vary","Cookie") ?? ()
     http.Outcome.Pull{head:head,flight:http.FlightId.new(meta.request_id)}
 }
