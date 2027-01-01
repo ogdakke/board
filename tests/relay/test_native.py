@@ -14,7 +14,25 @@ from urllib.parse import parse_qs, urlsplit, urlencode, quote
 
 repo = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repo / "tests/perf"))
+sys.path.insert(0, str(repo / "tests/d2"))
 import bench
+
+
+@contextmanager
+def pg_database(base):
+    from fixture import cluster
+    from psycopg import sql
+    import psycopg
+    with cluster(base) as (admin, _):
+        def conn(c):
+            return psycopg.connect(host=c["host"], hostaddr=c["hostaddr"], port=c["port"], dbname=c["database"], user=c["user"], password=c["password"], sslmode="verify-full", sslrootcert=c["ca"], channel_binding="require", autocommit=True)
+        runtime = dict(admin, user="plasma_runtime", database="plasma_fixture", password=secrets.token_urlsafe(36))
+        with conn(admin) as db:
+            db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(runtime["user"]), sql.Literal(runtime["password"])))
+            db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(runtime["database"]), sql.Identifier(runtime["user"])))
+            db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(runtime["database"])))
+        dsn = "postgresql://" + quote(runtime["user"], safe="") + ":" + quote(runtime["password"], safe="") + "@" + runtime["host"] + ":" + str(runtime["port"]) + "/" + runtime["database"] + "?" + urlencode({"hostaddr": runtime["hostaddr"], "sslmode": "verify-full", "sslrootcert": runtime["ca"]})
+        yield {"BOARD_DB_DRIVER": "postgres", "BOARD_DB_URL": dsn}
 
 def suite(owner, base, port, connection):
     owner_id = owner.json_call("/api/session")["actor"]["id"]
@@ -63,7 +81,7 @@ def suite(owner, base, port, connection):
     # Posts, replies, noSync, mentions response, idempotency including label order.
     first_events = events()
     status, raw, _ = owner.call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"z": "last", "a": "first"}})
-    assert status == 200
+    assert status == 201, (status, raw[:200])
     root = json.loads(raw)["message"]
     assert root["noSync"] is False and root["by"] == {"actor": owner_id, "principal": owner_id, "profile": None}
     assert root["author"]["id"] == owner_id and root["author"]["kind"] == "person" and root["author"]["verified"] is True
@@ -78,6 +96,13 @@ def suite(owner, base, port, connection):
     reply = json.loads(reply_raw[1])["message"]; assert reply["noSync"] is True and reply["re"] == root["id"] and reply["replyTo"] is None
     assert owner.json_call(base + "/posts/reply-key")["message"]["id"] == reply["id"]
     error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "noSync": "yes"})
+    # Board-reserved client IDs: UUIDv8, sync: and another principal's key:.
+    error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "id": "00000000-0000-8000-8000-000000000000"})
+    error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "id": "sync:abc"})
+    error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "id": "key:someone-else:" + "a" * 32})
+    own_key = "key:" + owner_id + ":" + "b" * 32
+    assert owner.json_call(posts, "POST", {"channel": "alpha", "text": "keyed", "id": own_key})["message"]["id"]
+    assert owner.json_call(base + "/posts/" + quote(own_key, safe=""))["message"]["text"] == "keyed"
     # Mentions response on post and edit: canonical atom and mentions outcome.
     mraw = owner.json_call(posts, "POST", {"channel": "alpha", "text": "hello @bob and @nobody", "id": "mention-key"})
     assert "@[" + member_id + "]" in mraw["message"]["text"] and "@nobody" in mraw["message"]["text"]
@@ -152,9 +177,9 @@ def suite(owner, base, port, connection):
     assert repeat["deleted"] and repeat["revision"] == tomb["revision"] and repeat["version"] == tomb["version"]
     assert events() == ev_before_repeat
     error(posts + "/" + reply["id"] + "/delete", 409, "revision_conflict", "POST", {"revision": revision})
-    error(posts + "/" + reply["id"] + "/edit", 409, "message_deleted", "POST", {"text": "late", "revision": tomb["revision"]})
-    error(posts + "/" + reply["id"] + "/reactions", 409, "message_deleted", "POST", {"emoji": "eyes"})
-    error(posts + "/" + reply["id"] + "/labels", 409, "message_deleted", "POST", {"set": {"x": "y"}})
+    error(posts + "/" + reply["id"] + "/edit", 400, "message_deleted", "POST", {"text": "late", "revision": tomb["revision"]})
+    error(posts + "/" + reply["id"] + "/reactions", 400, "message_deleted", "POST", {"emoji": "eyes"})
+    error(posts + "/" + reply["id"] + "/labels", 400, "message_deleted", "POST", {"set": {"x": "y"}})
 
     # Reactions: canonical alias, idempotent, no version bump on no-op, removal and deletion clearing.
     re_target = owner.json_call(posts, "POST", {"channel": "alpha", "text": "react target", "id": "react-target"})["message"]
@@ -223,16 +248,12 @@ def suite(owner, base, port, connection):
     assert events() == tev + 2  # typed_post create + delete; no durable typing events
     error(tint, 400, "invalid_request", "POST", {"lease": 0})
     error(tint, 400, "invalid_request", "POST", {"status": " "})
-    print(json.dumps({"backend": "pg" if os.environ.get("BOARD_DB_DRIVER") == "postgres" else "sqlite", "relayNative": "pass"}), flush=True)
+    print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument("--binary", type=Path, required=True); p.add_argument("--venv", type=Path, required=True)
     p.add_argument("--revision", required=True); p.add_argument("--pg", type=Path); a = p.parse_args()
-    if a.pg:
-        from providers import database
-        db = database(a.pg, True)
-    else:
-        db = nullcontext({"BOARD_DB_DRIVER": "sqlite"})
+    db = pg_database(a.pg) if a.pg else nullcontext({"BOARD_DB_DRIVER": "sqlite"})
     os.umask(0o077)
     with db as envdb, tempfile.TemporaryDirectory() as raw:
         root = Path(raw); provider = root / "provider"; provider.mkdir(); port = bench.free_port()

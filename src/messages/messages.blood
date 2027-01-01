@@ -586,9 +586,14 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
 // using current A2/A3 visibility. A key is not a message ID or credential.
 pub fn read_post(p:plasma.auth.accounts.Principal,request_id:str,ws:str,key:str) -> MessageView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let bs:[u8]=key
-    let chars=0u64
-    for b in bs {if b==0u8 {fail Error.InvalidRequest};if b<128u8 || b>=192u8 {chars+=1u64}}
-    if chars==0u64 || chars>200u64 {fail Error.InvalidRequest}
+    let units=0u64
+    for b in bs {
+        if b==0u8 {fail Error.InvalidRequest}
+        if b<128u8 {units+=1u64}
+        else if b>=240u8 {units+=2u64}
+        else if b>=192u8 {units+=1u64}
+    }
+    if units==0u64 || units>200u64 {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MessageView {
         let a=plasma.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
         let .Some(old)=plasma.db.sqlite.idempotency(scope,a.actor_id,"post.create",key)? else {fail Error.MessageNotFound}

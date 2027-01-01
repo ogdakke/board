@@ -153,6 +153,30 @@ priv fn path_arg(req:http.Request,index:u64,max:u64) -> str fails {Error} {
     if !valid_key(out,max) {fail Error.InvalidRequest}
     out
 }
+priv fn hex_char(b:u8)->bool {(b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)}
+priv fn uuidv8_id(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len!=36u64 {return false}
+    for i in 0u64..36u64 {
+        let b=bs[i]
+        if i==8u64||i==13u64||i==18u64||i==23u64 {if b!=45u8 {return false}}
+        else if i==14u64 {if b!=56u8 {return false}}
+        else if i==19u64 {if !(b==56u8||b==57u8||b==97u8||b==98u8) {return false}}
+        else if !hex_char(b) {return false}
+    }
+    true
+}
+priv fn valid_board_id(p:plasma.auth.accounts.Principal,id:str) fails {Error} {
+    if uuidv8_id(id.clone()) || std.text.starts_with(id,"sync:") {fail Error.InvalidRequest}
+    if std.text.starts_with(id,"key:") {
+        let expected="key:${p.actor_id}:"
+        if !std.text.starts_with(id,expected.clone()) {fail Error.InvalidRequest}
+        let rest=std.text.strip_prefix(id,expected) ?? fail Error.InvalidRequest
+        let bs:[u8]=rest
+        if bs.len!=32u64 {fail Error.InvalidRequest}
+        for b in bs {if !hex_char(b) {fail Error.InvalidRequest}}
+    }
+}
 priv fn idem(req:http.Request,v:std.json.Value) -> Option<str> fails {Error} {
     let b=optional(v,"id")?
     match header(req,"idempotency-key") {
@@ -459,11 +483,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             }
             let typed=optional(v,"text")? ?? ""
             let no_sync=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
+            if optional(v,"id")? is .Some(id) {valid_board_id(p,id)?}
             let r=plasma.messages.create_with(p,rid,ws,target,typed.clone(),idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync})?
             let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
             let shown=m.text.clone()
             let out=std.json.Writer.new();out.begin_object();out.key("message");message(mut out,m)?;what_became(mut out,p,rid,ws,typed,shown)?;out.end_object()
-            reply(200u16,out.finish())
+            reply(201u16,out.finish())
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
@@ -474,7 +499,8 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,500i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
-            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?);w.end_object()
+            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)
+            w.key("schedules");w.begin_array();w.end_array();w.end_object()
             reply(200u16,w.finish())
         },
         EDIT_MESSAGE=>{
@@ -491,7 +517,9 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["revision"],[],8192u64)?
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
-            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
+            let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;out.end_object()
+            reply(200u16,out.finish())
         },
         GET_POST=>{
             let m=try {plasma.messages.read_post(p,rid,ws,path_arg(req,1u64,800u64)?)?} catch {
@@ -711,7 +739,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         plasma.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         plasma.messages.Error.NewerMessage=>err(409u16,"newer_message"),
         plasma.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(400u16,"message_deleted"),
         plasma.messages.Error.MessageNotFound | plasma.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
         plasma.messages.Error.AttachmentNotFound=>err(404u16,"attachment_not_found"),
         plasma.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
@@ -839,7 +867,7 @@ priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Proces
         plasma.messages.Error.InvalidAfter=>err(400u16,"invalid_after"),
         plasma.messages.Error.NewerMessage=>err(409u16,"newer_message"),
         plasma.messages.Error.RevisionConflict=>err(409u16,"revision_conflict"),
-        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        plasma.messages.Error.MessageDeleted | plasma.interactions.Error.MessageDeleted=>err(400u16,"message_deleted"),
         plasma.messages.Error.MessageNotFound | plasma.interactions.Error.MessageNotFound=>err(404u16,"message_not_found"),
         plasma.workspaces.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
         plasma.workspaces.Error.ChannelExists=>err(409u16,"channel_exists"),
