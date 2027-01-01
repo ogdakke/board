@@ -35,11 +35,13 @@ pub fn inbox_events(p:plasma.auth.accounts.Principal,rid:str,ws:str,after:Option
         let from=after ?? InboxPosition{seq:head.last_seq,ms:now}
         if from.seq<head.retention_floor || from.seq>head.last_seq {fail plasma.db.sqlite.Error.CursorExpired}
         let rows=plasma.db.sqlite.inbox_changes(s,r.actor,from.seq,CHANGE_SCAN)?
+        let woken:Vec<plasma.db.sqlite.InboxItem>=if rows.len()==CHANGE_SCAN.to_u64() {[]} else {plasma.db.sqlite.inbox_woken(s,r.actor,from.ms,100i64)?}
         // Upstream answers one event per item changed in this window: the
-        // latest arrival/wake if one happened, else the item's last change.
-        // An arrival stays the told change even when the reader changed the
-        // item afterwards; a removal cancels an earlier arrival and resets
-        // what was told before a later add begins a new item.
+        // latest arrival if one happened, else the item's last change. A
+        // timer wake supersedes a row change for the same item while it is
+        // still due. An arrival stays the told change even when the reader
+        // changed the item afterwards; a removal cancels an earlier arrival
+        // and resets what was told before a later add begins a new item.
         let chosen:Vec<u64>=[]
         let seen_items:Vec<str>=[]
         for i in 0u64..rows.len() {
@@ -57,7 +59,6 @@ pub fn inbox_events(p:plasma.auth.accounts.Principal,rid:str,ws:str,after:Option
                     if c=="arrived" {active=true;came=j.to_i64()}
                     else if c=="removed" {active=false;came=-1i64}
                     else if c=="added" {if !active {came=-1i64};active=true}
-                    else if c=="woke" {if active {came=j.to_i64()}}
                 }
                 let pick=if came>=0i64 {came.to_u64()} else {last}
                 chosen.push(pick)
@@ -66,6 +67,9 @@ pub fn inbox_events(p:plasma.auth.accounts.Principal,rid:str,ws:str,after:Option
         for i in 0u64..rows.len() {
             if !has_index(chosen,i) {continue}
             let row=rows[i].clone()
+            let woken_same=false
+            for x in woken.view_of() {if x.item_id==row.item_id && !plasma.db.sqlite.inbox_removed(x) {woken_same=true}}
+            if woken_same {continue}
             let change=change_of(row)?
             if inbox_event(s,p,rid,r,row.item_id,change,InboxPosition{seq:row.seq,ms:from.ms})? is .Some(e) {events.push(e.clone())}
         }
@@ -73,7 +77,7 @@ pub fn inbox_events(p:plasma.auth.accounts.Principal,rid:str,ws:str,after:Option
         // A snooze that has run out wakes without a write; told once per
         // cursor window, with its current item state and without a version
         // change until the durable wake protocol is shared with Beacon.
-        for x in plasma.db.sqlite.inbox_woken(s,r.actor,from.ms,100i64)? {
+        for x in woken {
             if plasma.db.sqlite.inbox_removed(x) {continue}
             if inbox_event(s,p,rid,r,x.item_id,"woke",InboxPosition{seq:head.last_seq,ms:x.snoozed_until_ms ?? now})? is .Some(e) {events.push(e.clone())}
         }
