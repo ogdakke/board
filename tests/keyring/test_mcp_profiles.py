@@ -199,6 +199,15 @@ class ProfileMcp(m2.NativeMcp):
             self.assertIsNone(self.actor(actor))
             self.assertEqual(self.profile_rows(ws,actor),[])
 
+    def test_narrowed_schema_read(self):
+        h,ws,g,ch,other=self.setup_live()
+        full=self.issue_scope(h,ws,g,m4.SCOPES)
+        for extra in (None,{"x-board-profile":"Alpha"}):
+            listing=self.ok_extra(full,"schemas_list",{},extra)
+            self.assertEqual([x["id"] for x in listing["schemas"]],["git-commit@1","vercel-deployment@1"])
+            got=self.ok_extra(full,"schema_get",{"id":"git-commit@1"},extra)
+            self.assertEqual(got["schema"]["id"],"git-commit@1")
+
     def test_concurrent_same_profile_avatar_race(self):
         import concurrent.futures
         h,ws,g,ch,other=self.setup_live()
