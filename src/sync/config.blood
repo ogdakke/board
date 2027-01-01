@@ -102,11 +102,13 @@ fn valid_endpoint(s:str) -> bool {
 fn valid_slack_app(s:str) -> bool {
     if !std.text.starts_with(s,"slack/") || s.len<=6u64 || s.len>100u64 {return false}
     let bs:[u8]=s
-    for b in bs {if b.to_u32()<=32u32 || b.to_u32()==47u32 {return false}}
-    // one slash after slack/ is allowed only as the prefix separator
-    let slashes=0u64
-    for b in bs {if b.to_u32()==47u32 {slashes+=1u64}}
-    slashes==1u64
+    let i=6u64
+    while i<bs.len {
+        let n=bs[i].to_u32()
+        if n<=32u32 || n==47u32 || n==58u32 || n==127u32 {return false}
+        i+=1u64
+    }
+    true
 }
 
 fn parse_channels(v:std.json.Value) -> Vec<ChannelPair> {

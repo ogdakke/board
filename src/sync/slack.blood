@@ -216,7 +216,6 @@ priv fn slack_webhook_inner(ws:str,audience:str,cfg:SlackConfig,req:http.Request
         let author=slack_author_from_event(cfg.clone(),ev.clone())
         let act=empty_input("react",author,cfg.clone())
         act.origin=.Some(OriginInput{channel:.Some("${cfg.key}:${item_channel}"),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
-        act.message=.Some(board_id.clone())
         act.emoji=.Some(str_from(ev.clone(),"reaction"))
         act.remove=et=="reaction_removed"
         let event_json=try {slack_kind_event("reaction","${cfg.key}:${item_channel}",thread_ext.clone(),.None,ts.clone(),"",act.author.id.clone(),false)?} catch {_=>"{}".clone()}
@@ -256,7 +255,6 @@ priv fn slack_webhook_inner(ws:str,audience:str,cfg:SlackConfig,req:http.Request
         let author=slack_system_author(cfg.clone())
         let act=empty_input("delete",author.clone(),cfg.clone())
         act.origin=.Some(OriginInput{channel:.Some("${cfg.key}:${channel}"),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
-        act.message=.Some(board_id)
         let event_json=try {slack_kind_event("deleted","${cfg.key}:${channel}",thread_ext.clone(),.None,ts.clone(),"",author.id.clone(),false)?} catch {_=>"{}".clone()}
         let _:bool=try {ingest_imports(ws,audience,cfg.key.clone(),"slack",dedupe,"${cfg.key}:${channel}",thread_ext,.None,event_json,raw_json,[act])?} catch {_=>false}
         return resp_json(200u16,"{\"ok\":true}")

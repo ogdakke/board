@@ -408,7 +408,6 @@ pub fn slack_post_retry(cfg:SlackConfig, channel:str, text:str, thread_ts:Option
             return SlackDelivery{ok:true,message:ts.clone(),error:"".clone()}
         }
         last=r
-        if !slack_error_retryable(last.clone()) {break}
         if attempt<5u64 {sleep_ms(attempt*80u64)}
     }
     let err=if last.error=="" {"sync_failed".clone()} else {last.error.clone()}
@@ -492,3 +491,17 @@ pub fn slack_get_permalink(cfg:SlackConfig, channel:str, ts:str) -> str needs { 
 
 // Slack file upload is a tracked remaining gap; text/replies/edits/deletes/
 // typing/reactions are handled directly over Web API.
+
+// String or JSON number as display text (GitHub IDs/numbers are numbers).
+pub fn str_or_num(v:std.json.Value,k:str)->str {
+    match cfield(v.clone(),k) {
+        .Some(x)=>match x.as_str() {
+            .Some(s)=>s.clone(),
+            .None=>match x.as_i64() {
+                .Some(n)=>{let out="";std.text.push_i64(mut out,n);out},
+                .None=>"".clone(),
+            },
+        },
+        .None=>"".clone(),
+    }
+}

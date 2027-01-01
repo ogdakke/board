@@ -384,7 +384,8 @@ pub fn outbound_edited_inner(ws:str,audience:str,rid:str,message_id:str)->bool n
             let scfg=cfg.slack??continue
             if !scfg.outbound {continue}
             let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
-            let (channel,ts)=parsed
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
             let body=board_to_slack(key.clone(),msg.text.clone())
             let _=slack_chat_update(scfg,channel,ts,body)
         } else if kind==3i32 {
@@ -428,7 +429,8 @@ pub fn outbound_deleted_inner(ws:str,audience:str,rid:str,message_id:str)->bool 
             let scfg=cfg.slack??continue
             if !scfg.outbound {continue}
             let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
-            let (channel,ts)=parsed
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
             let _=slack_chat_delete(scfg,channel,ts)
         } else if kind==3i32 {
             let lcfg=cfg.linear??continue
@@ -466,7 +468,8 @@ pub fn outbound_reaction_inner(ws:str,audience:str,rid:str,message_id:str,emoji:
             let scfg=cfg.slack??continue
             if !scfg.outbound {continue}
             let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
-            let (channel,ts)=parsed
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
             let _=slack_react(scfg,channel,ts,emoji.clone(),added)
         } else if kind==3i32 {
             let lcfg=cfg.linear??continue

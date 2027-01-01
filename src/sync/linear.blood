@@ -200,7 +200,6 @@ priv fn linear_webhook_inner(ws:str,audience:str,cfg:LinearConfig,req:http.Reque
             let op=if action=="update" {"edit".clone()} else {"delete".clone()}
             let input=base_message_input(op.clone(),author.clone(),cfg.key.clone())
             input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.None,message:.Some(cid.clone()),context:.None})
-            input.message=.Some(board_id)
             if action=="update" {input.text=text0.clone()}
             let ej=try {linear_kind_json(if action=="update" {"edited".clone()} else {"deleted".clone()},channel_ext.clone(),thread_ext.clone(),.None,cid.clone(),text0.clone(),author.id.clone())?} catch {_=>"{}".clone()}
             let _=ingest_imports(ws,audience,cfg.key.clone(),"linear",ev_id.clone(),channel_ext,thread_ext,.None,ej,raw_json,[input])?

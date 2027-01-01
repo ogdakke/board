@@ -52,7 +52,10 @@ priv fn perr(status:u16,code:str,message:str)->http.Response {
 
 pub fn read_source_route(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,target:str,limit:i64,after:Option<str>)->Option<http.Response> needs {Native,sql.Db,plasma.auth.trust.Native} {
     let cfg=load_config(ws)
-    let matches=if cfg.slack is .Some(s) {s.key==key} else if cfg.github is .Some(g) {g.key==key} else if cfg.linear is .Some(l) {l.key==key} else {false}
+    let matches=false
+    if cfg.slack is .Some(s) {if s.key==key {matches=true}}
+    if cfg.github is .Some(g) {if g.key==key {matches=true}}
+    if cfg.linear is .Some(l) {if l.key==key {matches=true}}
     if !matches {return .None}
     let allowed:bool=try {plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {
         let ctx=plasma.workspaces.browser_context(scope,p,rid.clone())?
@@ -68,7 +71,10 @@ pub fn read_source_route(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str
 
 pub fn join_source_route(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,target:str)->Option<http.Response> needs {Native,sql.Db,plasma.auth.trust.Native} {
     let cfg=load_config(ws)
-    let matches=if cfg.slack is .Some(s) {s.key==key} else if cfg.github is .Some(g) {g.key==key} else if cfg.linear is .Some(l) {l.key==key} else {false}
+    let matches=false
+    if cfg.slack is .Some(s) {if s.key==key {matches=true}}
+    if cfg.github is .Some(g) {if g.key==key {matches=true}}
+    if cfg.linear is .Some(l) {if l.key==key {matches=true}}
     if !matches {return .None}
     let allowed:bool=try {plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {
         let ctx=plasma.workspaces.browser_context(scope,p,rid.clone())?

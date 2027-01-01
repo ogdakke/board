@@ -27,7 +27,7 @@ priv fn arr_items(v:std.json.Value,k:str)->Vec<std.json.Value> {
 
 pub fn github_author(user:std.json.Value)->PlatformAuthor {
     let login=str_from(user.clone(),"login")
-    let id=str_from(user.clone(),"id")
+    let id=str_or_num(user.clone(),"id")
     let uid=if id!="" {id.clone()} else if login!="" {login.clone()} else {"unknown".clone()}
     let shown=if login!="" {login.clone()} else {"unknown".clone()}
     let avatar0=str_from(user.clone(),"avatar_url")
@@ -239,7 +239,7 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
         let pull=name=="pull_request"
         let action=str_from(v.clone(),"action")
         let item_x=cfield(v.clone(),if pull {"pull_request".clone()} else {"issue".clone()}) ?? return resp_json(200u16,"{\"ok\":true}")
-        let number=str_from(item_x.clone(),"number")
+        let number=str_or_num(item_x.clone(),"number")
         if number=="" {return resp_json(200u16,"{\"ok\":true}")}
         let title=str_from(item_x.clone(),"title")
         let url=str_from(item_x.clone(),"html_url")
@@ -302,7 +302,7 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
     if name=="pull_request_review" {
         let action=str_from(v.clone(),"action")
         let pr=cfield(v.clone(),"pull_request") ?? return resp_json(200u16,"{\"ok\":true}")
-        let number=str_from(pr.clone(),"number")
+        let number=str_or_num(pr.clone(),"number")
         if number=="" {return resp_json(200u16,"{\"ok\":true}")}
         let sender=github_author(cfield(v.clone(),"sender") ?? std.json.Value.Null)
         let review=cfield(v.clone(),"review") ?? std.json.Value.Null
@@ -338,8 +338,8 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
         let action=str_from(v.clone(),"action")
         let comment=cfield(v.clone(),"comment") ?? return resp_json(200u16,"{\"ok\":true}")
         let subject=if review {cfield(v.clone(),"pull_request") ?? std.json.Value.Null} else {cfield(v.clone(),"issue") ?? std.json.Value.Null}
-        let number=str_from(subject.clone(),"number")
-        let cid=str_from(comment.clone(),"id")
+        let number=str_or_num(subject.clone(),"number")
+        let cid=str_or_num(comment.clone(),"id")
         if number=="" || cid=="" {return resp_json(200u16,"{\"ok\":true}")}
         let pull=review || cfield(subject.clone(),"pull_request").is_some()
         let thread_ext=github_thread_ext(cfg.key.clone(),repo.clone(),number.clone(),pull)
@@ -377,7 +377,7 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
                 }
             } else {.None}
             let sub:Option<str>=if review {
-                let parent=str_from(comment.clone(),"in_reply_to_id")
+                let parent=str_or_num(comment.clone(),"in_reply_to_id")
                 let rootc=if parent!="" {parent.clone()} else {cid.clone()}
                 .Some("${thread_ext}:rc:${rootc}")
             } else {.None}
@@ -396,7 +396,6 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
             if action=="edited" && text=="" {return resp_json(200u16,"{\"ok\":true}")}
             let input=base_message_input(if action=="edited" {"edit".clone()} else {"delete".clone()},commenter.clone(),cfg.key.clone())
             input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.None,message:.Some(cid.clone()),context:.None})
-            input.message=.Some(board_id)
             if action=="edited" {input.text=text.clone()}
             let ej=try {kind_json(if action=="edited" {"edited".clone()} else {"deleted".clone()},channel_ext.clone(),thread_ext.clone(),cid.clone(),text.clone(),commenter.id.clone())?} catch {_=>"{}".clone()}
             let _=ingest_safe(ws,audience,cfg.key.clone(),"github",ev_id,channel_ext,thread_ext.clone(),.None,ej,raw_json,[input])?
