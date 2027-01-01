@@ -751,6 +751,69 @@ priv fn bhttp(ctx: BCtx, method: str, path: str, query: str, body: str, auth: bo
     if rc!=0 { fail bf_class("network", "network_error", "Couldn't reach the board.") }
     BResp{status:status.to_i64(), flags, retry, body:copy_frame(frame,n)}
 }
+priv fn bhttp_interruptible(ctx: BCtx, method: str, path: str, query: str, body: str, auth: bool, watcher: view std.sys.SignalWatcher)->BResp needs {Native,std.sys.Poll,std.sys.Signals} fails {BFailure} {
+    let url=ctx.url??""
+    let target=url.clone()
+    if path!="" { target.push(path) }
+    if query!="" { target.push("?"); target.push(query) }
+    let headers="Accept: application/json\nCache-Control: no-store\nUser-Agent: plasma-cli/${board_version}"
+    if auth {
+        if ctx.token!="" { headers.push("\nAuthorization: Bearer ${ctx.token}") }
+        if ctx.profile!="" { headers.push("\nx-board-profile: ${ctx.profile}") }
+    }
+    if body!="" { headers.push("\nContent-Type: application/json") }
+    let bytes:[u8]=body
+    let handle=0u64
+    let rc=Native.request_start(target, method, headers, bytes, 8_388_608u64, 130_000u64, mut handle)
+    if rc==2 { fail bf_class("platform", "response_too_large", "The board's answer was too large.") }
+    if rc!=0 { fail bf_class("network", "network_error", "Couldn't reach the board.") }
+    let fd=Native.request_fd(handle)
+    let poll=try { std.sys.Poll.open()? } catch { std.sys.IoError { kind:_, path:_ }=>{ Native.request_abort(handle); fail bf_class("platform", "poll_failed", "Couldn't wait for the board.") } }
+    defer {std.sys.Poll.close(mut poll)??()}
+    try { std.sys.Poll.register(mut poll, fd, std.sys.Token{raw:1u64}, std.sys.Interest.of(.Readable))? } catch { std.sys.IoError { kind:_, path:_ }=>{ Native.request_abort(handle); fail bf_class("platform", "poll_failed", "Couldn't wait for the board.") } }
+    let sig_registered=false
+    let sig_raw=0i32
+    match std.sys.Signals.poll_fd(watcher) {
+        .Some(bfd)=>{
+            sig_raw=bfd.raw_fd()
+            try { std.sys.Poll.register(mut poll, sig_raw, std.sys.Token{raw:2u64}, std.sys.Interest.of(.Readable))? } catch { std.sys.IoError { kind:_, path:_ }=>{ Native.request_abort(handle); fail bf_class("platform", "poll_failed", "Couldn't wait for the board.") } }
+            sig_registered=true
+        },
+        .None=>{},
+    }
+    let saw_done=false
+    let saw_sig=false
+    while !saw_done && !saw_sig {
+        let events: Vec<std.sys.PollEvent>=Vec.new()
+        let wait_res=try std.sys.Poll.wait(mut poll, mut events, .None)
+        match wait_res {
+            .Ok(_)=>{
+                for ev in events {
+                    if ev.token.raw==1u64 && (ev.readable || ev.hangup || ev.error) { saw_done=true }
+                    if ev.token.raw==2u64 { saw_sig=true }
+                }
+            },
+            .Err(err)=>{
+                if !err.is_interrupted() {
+                    Native.request_abort(handle)
+                    fail bf_class("platform", "poll_failed", "Couldn't wait for the board.")
+                }
+            },
+        }
+    }
+    if sig_registered { std.sys.Poll.deregister(mut poll, sig_raw) ?? () }
+    std.sys.Poll.deregister(mut poll, fd) ?? ()
+    if saw_sig {
+        Native.request_abort(handle)
+        fail bf_class("canceled", "interrupted", "Interrupted.")
+    }
+    let status=0i32; let flags=0i32; let retry=0i32; let frame=0u64; let n=0u64
+    let rc2=Native.request_finish(handle, mut status, mut flags, mut retry, mut frame, mut n)
+    if rc2==3 { fail bf_class("canceled", "interrupted", "Interrupted.") }
+    if rc2==2 { fail bf_class("platform", "response_too_large", "The board's answer was too large.") }
+    if rc2!=0 { fail bf_class("network", "network_error", "Couldn't reach the board.") }
+    BResp{status:status.to_i64(), flags, retry, body:copy_frame(frame,n)}
+}
 priv fn bjson_body(r: BResp)->std.json.Value fails {BFailure} {
     if r.body.len()==0u64 { return .Null }
     (try std.json.Value.parse_bytes(r.body.view_of())).ok() ?? fail bf_class("platform", "api_error", "The board answered something that wasn't JSON.")
@@ -808,6 +871,12 @@ priv fn bboard_failure(r: BResp, doing: str)->BFailure {
 priv fn bcall(ctx: BCtx, method: str, path: str, query: str, body: std.json.Value, auth: bool, doing: str)->std.json.Value needs {Native} fails {BFailure} {
     let raw=if body.is_null() { "" } else { std.json.encode(body) }
     let r=bhttp(ctx, method, path, query, raw, auth)?
+    if r.status<200 || r.status>=300 { fail bboard_failure(r, doing) }
+    bjson_body(r)?
+}
+priv fn bcall_interruptible(ctx: BCtx, method: str, path: str, query: str, body: std.json.Value, auth: bool, doing: str, watcher: view std.sys.SignalWatcher)->std.json.Value needs {Native,std.sys.Poll,std.sys.Signals} fails {BFailure} {
+    let raw=if body.is_null() { "" } else { std.json.encode(body) }
+    let r=bhttp_interruptible(ctx, method, path, query, raw, auth, watcher)?
     if r.status<200 || r.status>=300 { fail bboard_failure(r, doing) }
     bjson_body(r)?
 }
@@ -962,6 +1031,32 @@ priv fn bwrite_out(s: str) needs {std.sys.Stdio} {
 }
 priv fn bwrite_raw(s: str) needs {std.sys.Stdio} {
     let _=(try std.sys.Stdio.write_out(s))
+}
+priv fn bshell_word(arg: str)->str {
+    let b:[u8]=arg
+    if b.len>=3u64 && b[0]==60u8 && b[b.len-1u64]==62u8 {
+        let ok=true
+        for i in 1u64..b.len-1u64 {
+            let c=b[i]
+            if !(c>=65u8 && c<=90u8) && c!=95u8 { ok=false; break }
+        }
+        if ok { return arg.clone() }
+    }
+    let safe=b.len>0u64
+    for c in b {
+        if !((c>=48u8&&c<=57u8)||(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||c==95u8||c==64u8||c==37u8||c==43u8||c==61u8||c==58u8||c==44u8||c==46u8||c==47u8||c==45u8) { safe=false; break }
+    }
+    if safe { return arg.clone() }
+    let out="'"
+    for c in b {
+        if c==39u8 { out.push("'"); out.push("\\"); out.push("'"); out.push("'") }
+        else {
+            let one:[u8]=[c]
+            out.push(std.text.from_utf8_slice(one)??"")
+        }
+    }
+    out.push("'")
+    out
 }
 priv fn bcommand_line(argv: Vec<str>)->str {
     let parts: Vec<str>=Vec.new()

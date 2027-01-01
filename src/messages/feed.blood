@@ -227,7 +227,7 @@ priv fn project_last(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princip
         if !same {return .None}
     }
     let kept_set:Vec<LabelView>=[]
-    for l in ev.set {if has_label(current.labels.clone(),plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {kept_set.push(l.clone())}}
+    for l in ev.set {if has_label(current.labels,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {kept_set.push(l.clone())}}
     .Some(FeedEvent{seq:ev.seq,kind:ev.kind.clone(),at_ms:ev.at_ms,actor:ev.actor.clone(),message:current,set:kept_set,unset:ev.unset.clone(),emoji:ev.emoji.clone(),text_changed:ev.text_changed})
 }
 // Up to 100 events, and where to read on from. A read that stopped short of
