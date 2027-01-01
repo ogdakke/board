@@ -7,7 +7,7 @@ write-only root posts stay blind, cannot read or address their own thread, may
 edit/delete only blind writes, label permission differs from post, and readers
 see blind:true on messages/events. No production writes or credentials.
 """
-import argparse, json, os, secrets, sys, tempfile
+import argparse, json, os, secrets, shutil, subprocess, sys, tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,6 +134,51 @@ def suite(owner, base, port):
     err(None, posts + "/" + blind_sighted["id"] + "/delete", 403, "forbidden", "POST", {}, browser=member)
     # Deleting our blind sighted root clears it for readers; blind markers persist only on tombstones.
     assert call(route=posts + "/" + blind_sighted["id"])["message"]["blind"] is True
+
+    # Delegated MCP post-only token: same blind root, replay, own edit/delete, no thread addressing.
+    owner.json_call(chans, "POST", {"path": "mcpblind"})
+    redirect = "http://127.0.0.1:38080/callback"
+    scopes = ["message:write"]
+    client = bench.dcr_register(owner, "relay blind fixture", redirect, scopes)
+    _, verifier, code = bench.dcr_enroll(owner, client, redirect, scopes, channels="x:2")
+    fields = {"grant_type": "authorization_code", "client_id": client, "redirect_uri": redirect, "resource": owner.origin + "/mcp", "code": code, "code_verifier": verifier}
+    status, raw, _ = bench.request(port, "/oauth/token", "POST", urlencode(fields).encode(), {"Content-Type": "application/x-www-form-urlencoded"}, 30)
+    assert status == 200, ("blind MCP token", status)
+    token = json.loads(raw)["access_token"]
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+    def rpc(method, args=None):
+        h = {"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+        if method == "tools/call": h["Mcp-Name"] = args["name"]
+        payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": meta, **(args or {})}}
+        status, raw, _ = bench.request(port, "/mcp", "POST", json.dumps(payload).encode(), h, 30)
+        assert status == 200 and token.encode() not in raw, (method, status, raw[:300])
+        data = json.loads(raw); assert data.get("id") == 1 and "result" in data, data
+        return data["result"]
+    def tool(name, args=None):
+        return rpc("tools/call", {"name": name, "arguments": args or {}})
+    def mcp_ok(name, args=None):
+        r = tool(name, args)
+        assert not r.get("isError"), (name, r.get("content", [{}])[0].get("text"))
+        return r["structuredContent"]
+    def mcp_deny(name, reason, args=None):
+        r = tool(name, args)
+        assert r.get("isError") is True and r["content"][0]["text"] == reason, (name, r.get("content"))
+    listed = {t["name"] for t in rpc("tools/list")["tools"]}
+    assert {"board_post", "board_message_edit", "board_message_delete"} <= listed and "board_thread_get" not in listed
+    made_mcp = mcp_ok("board_post", {"channel": "mcpblind", "text": "mcp blind root @alice", "idempotencyKey": "mbl-1"})
+    replay_mcp = mcp_ok("board_post", {"channel": "mcpblind", "text": "mcp blind root @alice", "idempotencyKey": "mbl-1"})
+    assert replay_mcp["message_id"] == made_mcp["message_id"] and replay_mcp["replayed"] is True
+    mcp_msg = call(route=posts + "/" + made_mcp["message_id"])["message"]
+    assert mcp_msg["blind"] is True and mcp_msg["text"] == "mcp blind root @alice"
+    mcp_edited = mcp_ok("board_message_edit", {"id": made_mcp["message_id"], "text": "mcp blind edited", "revision": mcp_msg["revision"]})
+    assert mcp_edited["changed"] is True
+    mcp_read = call(route=posts + "/" + made_mcp["message_id"])["message"]
+    assert mcp_read["blind"] is True and mcp_read["text"] == "mcp blind edited"
+    mcp_deny("board_reply", "not_found", {"parent": made_mcp["message_id"], "text": "cannot reply"})
+    mcp_deny("board_post", "forbidden", {"channel": "mcpblind", "text": "labeled", "labels": {"kind": "bug"}, "idempotencyKey": "mbl-label"})
+    mcp_deleted = mcp_ok("board_message_delete", {"id": made_mcp["message_id"], "revision": mcp_read["revision"]})
+    assert mcp_deleted["changed"] is True
+    assert call(route=posts + "/" + made_mcp["message_id"])["message"]["deleted"] is True
     print(json.dumps({"relayAccessNative": "pass"}), flush=True)
 
 
@@ -145,11 +190,15 @@ def main():
     with db as envdb, tempfile.TemporaryDirectory() as raw:
         root = Path(raw); provider = root / "provider"; provider.mkdir(); port = bench.free_port()
         bench.create_fixture_provider(SimpleNamespace(fixture_repo=repo, fixture_venv=a.venv, revision=a.revision), provider)
+        mcp = provider / "mcp"; mcp.mkdir()
+        shutil.copytree(provider / "google/venv", mcp / "venv")
+        for name in ("helper.py", "authorization.py"):
+            (mcp / name).write_bytes(subprocess.check_output(["git", "-C", str(repo), "show", a.revision + ":src/auth/mcp/" + name]))
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": raw, "BOARD_DATA_DIR": str(root / "data"), **envdb,
                "BOARD_STORAGE_DRIVER": "local", "BOARD_BIND": "127.0.0.1", "BOARD_PORT": str(port), "BOARD_PUBLIC_URL": f"http://127.0.0.1:{port}",
                "BOARD_AUTH_PROVIDER_ROOT": str(provider), "BOARD_GOOGLE_CLIENT_ID": "relay-fixture", "BOARD_GOOGLE_CLIENT_SECRET": secrets.token_urlsafe(32),
                "BOARD_AUTH_SESSION_KEY": secrets.token_urlsafe(32), "BOARD_AUTH_CURSOR_KEY": secrets.token_urlsafe(32), "BOARD_MIGRATIONS": "auto",
-               "BOARD_REQUEST_TIMEOUT_SECONDS": "30", "BLOOD_WORKERS": "8"}
+               "BOARD_REQUEST_TIMEOUT_SECONDS": "30", "BLOOD_WORKERS": "8", "BOARD_MCP_ENABLED": "true"}
         bench.operator(a.binary.resolve(), "migrate", root, env, 60); proof = bench.operator(a.binary.resolve(), "bootstrap-owner", root, env, 60).decode().strip()
         with bench.process([a.binary.resolve(), "serve"], root, env, port, 60, grace=25) as (proc, *_):
             owner = bench.Browser(port); base, _ = owner.login(proof, 60); suite(owner, base, port)
