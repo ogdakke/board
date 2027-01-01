@@ -11,10 +11,11 @@ priv struct ForwardCompat {
     checksum: str,
     catalog_hash: str,
 }
-// Relay schema 11 adds messages.blind with a constant default; Bridge schema
-// 12 adds sync tables. Both are additive: a schema 10 binary omits the new
-// column on INSERT and SQLite/PostgreSQL fill its default, and old queries
-// keep their explicit column lists. Catalog schema 13 is not yet named.
+// Relay schema 11 adds messages.blind with a constant default. It is
+// additive: a schema 10 binary omits the column on INSERT and SQLite or
+// PostgreSQL fill its default, while old queries keep explicit columns.
+// Bridge schema 12 and Catalog schema 13 are not named until both final
+// migrations are approved and their exact checksums/catalog hashes confirmed.
 priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
     match version {
         11 => .Some(ForwardCompat {
@@ -23,16 +24,10 @@ priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
             checksum: "4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a",
             catalog_hash: "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099",
         }),
-        12 => .Some(ForwardCompat {
-            version: 12,
-            name: "sync_records",
-            checksum: "968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e",
-            catalog_hash: "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb",
-        }),
         _ => .None,
     }
 }
-priv fn forward_max_sqlite() -> i64 {12}
+priv fn forward_max_sqlite() -> i64 {11}
 priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
     match version {
         11 => .Some(ForwardCompat {
@@ -41,13 +36,7 @@ priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
             checksum: "cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92",
             catalog_hash: "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532",
         }),
-        12 => .Some(ForwardCompat {
-            version: 12,
-            name: "sync_records",
-            checksum: "c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661",
-            catalog_hash: "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98",
-        }),
         _ => .None,
     }
 }
-priv fn forward_max_postgres() -> i64 {12}
+priv fn forward_max_postgres() -> i64 {11}

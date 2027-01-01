@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Schema-10 compatibility release checks against disposable SQLite/PostgreSQL.
+"""Schema-10 compatibility checks against disposable SQLite/PostgreSQL.
 
-This candidate remains schema 10. It accepts only the two named additive
-future schemas (11 messages.blind, 12 Bridge sync records) by exact recorded
-checksum and exact final catalog fingerprint; every other newer schema, any
-checksum drift, or any catalog drift must fail before serving. The future DDL
-below exists only as disposable test-fixture setup, never in this release's
-migration manifest. No production database or credential is used.
+The compatible binary remains schema 10 and applies zero migrations. It may
+start on the single named additive future schema 11 (messages.blind) only when
+the recorded checksum and final catalog fingerprint both match exactly. Every
+other newer version, checksum alteration, catalog drift or history gap fails
+before serving. No production database or credential is used.
 """
 import argparse
 import hashlib
@@ -32,47 +31,11 @@ import bench
 SQLITE_V11 = ["ALTER TABLE messages ADD COLUMN blind INTEGER NOT NULL DEFAULT 0 CHECK(blind IN (0,1))"]
 PG_V11 = ["ALTER TABLE messages ADD COLUMN blind BOOLEAN NOT NULL DEFAULT FALSE"]
 CHECKS = {
-    "sqlite": {
-        11: ("4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a", "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099"),
-        12: ("968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e", "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb"),
-    },
-    "postgres": {
-        11: ("cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92", "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532"),
-        12: ("c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661", "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98"),
-    },
+    "sqlite": (11, "4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a",
+               "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099"),
+    "postgres": (11, "cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92",
+                 "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532"),
 }
-
-SQLITE_V12 = [
-    'CREATE TABLE sync_entries(workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), principal_id TEXT NOT NULL, key TEXT NOT NULL, platform TEXT NOT NULL, PRIMARY KEY(workspace_id,principal_id,key))',
-    'CREATE TABLE sync_registrations(workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), principal_id TEXT NOT NULL, url TEXT, watch_json TEXT NOT NULL, sync_json TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(workspace_id,principal_id))',
-    "CREATE TABLE sync_message_meta(workspace_id TEXT NOT NULL, message_id TEXT NOT NULL, no_sync INTEGER NOT NULL DEFAULT 0 CHECK(no_sync IN (0,1)), origin_json TEXT, from_key TEXT, imported_by TEXT, links_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))",
-    'CREATE TABLE sync_external_actors(workspace_id TEXT NOT NULL, actor_id TEXT NOT NULL, principal_id TEXT NOT NULL, external_id TEXT NOT NULL, platform TEXT NOT NULL, person TEXT, handle TEXT NOT NULL, name TEXT NOT NULL, avatar TEXT, via_name TEXT NOT NULL, is_bot INTEGER NOT NULL DEFAULT 0 CHECK(is_bot IN (0,1)), PRIMARY KEY(workspace_id,actor_id))',
-    "CREATE TABLE sync_targets(workspace_id TEXT NOT NULL, board_thread TEXT NOT NULL, target TEXT NOT NULL, target_kind TEXT NOT NULL CHECK(target_kind IN ('channel','thread')), external_thread TEXT, owner_principal TEXT NOT NULL, created_ms INTEGER NOT NULL CHECK(created_ms>=0), PRIMARY KEY(workspace_id,board_thread,target))",
-    'CREATE INDEX sync_targets_target ON sync_targets(workspace_id,target)',
-    'CREATE TABLE sync_external_threads(workspace_id TEXT NOT NULL, external_thread TEXT NOT NULL, board_thread TEXT NOT NULL, owner_principal TEXT NOT NULL, PRIMARY KEY(workspace_id,external_thread))',
-    'CREATE TABLE sync_external_messages(workspace_id TEXT NOT NULL, external_thread TEXT NOT NULL, external_message TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY(workspace_id,external_thread,external_message), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    "CREATE TABLE sync_copies(workspace_id TEXT NOT NULL, message_id TEXT NOT NULL, target TEXT NOT NULL, owner_principal TEXT NOT NULL, external_thread TEXT NOT NULL, external_message TEXT NOT NULL, files_state TEXT NOT NULL DEFAULT 'unknown' CHECK(files_state IN ('unknown','refused','stored')), files_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(workspace_id,message_id,target), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))",
-    'CREATE TABLE sync_failures(workspace_id TEXT NOT NULL, message_id TEXT NOT NULL, target TEXT NOT NULL, error TEXT NOT NULL, PRIMARY KEY(workspace_id,message_id,target), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_imports(workspace_id TEXT NOT NULL, principal_id TEXT NOT NULL, client_id TEXT NOT NULL, message_id TEXT NOT NULL, author_actor TEXT NOT NULL, channel_id TEXT NOT NULL, root_id TEXT, reply_to_id TEXT, PRIMARY KEY(workspace_id,principal_id,client_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_inbox_events(workspace_id TEXT NOT NULL, owner_principal TEXT NOT NULL, key TEXT NOT NULL, event_id TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL, subthread TEXT, event_json TEXT NOT NULL, raw_json TEXT NOT NULL, created_ms INTEGER NOT NULL CHECK(created_ms>=0), acked_ms INTEGER, failed INTEGER NOT NULL DEFAULT 0 CHECK(failed IN (0,1)), lease_token TEXT, lease_until_ms INTEGER, attempt INTEGER NOT NULL DEFAULT 0 CHECK(attempt>=0), available_ms INTEGER NOT NULL CHECK(available_ms>=0), PRIMARY KEY(workspace_id,owner_principal,key,event_id))',
-    'CREATE INDEX sync_inbox_lane ON sync_inbox_events(workspace_id,owner_principal,key,thread,created_ms,event_id)',
-]
-
-PG_V12 = [
-    'CREATE TABLE sync_entries(workspace_id TEXT COLLATE "C" NOT NULL REFERENCES workspaces(workspace_id), principal_id TEXT COLLATE "C" NOT NULL, key TEXT COLLATE "C" NOT NULL, platform TEXT COLLATE "C" NOT NULL, PRIMARY KEY(workspace_id,principal_id,key))',
-    'CREATE TABLE sync_registrations(workspace_id TEXT COLLATE "C" NOT NULL REFERENCES workspaces(workspace_id), principal_id TEXT COLLATE "C" NOT NULL, url TEXT COLLATE "C", watch_json TEXT COLLATE "C" NOT NULL, sync_json TEXT COLLATE "C" NOT NULL, hash TEXT COLLATE "C" NOT NULL, PRIMARY KEY(workspace_id,principal_id))',
-    'CREATE TABLE sync_message_meta(workspace_id TEXT COLLATE "C" NOT NULL, message_id TEXT COLLATE "C" NOT NULL, no_sync BOOLEAN NOT NULL DEFAULT FALSE, origin_json TEXT COLLATE "C", from_key TEXT COLLATE "C", imported_by TEXT COLLATE "C", links_json TEXT COLLATE "C" NOT NULL DEFAULT \'[]\', PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_external_actors(workspace_id TEXT COLLATE "C" NOT NULL, actor_id TEXT COLLATE "C" NOT NULL, principal_id TEXT COLLATE "C" NOT NULL, external_id TEXT COLLATE "C" NOT NULL, platform TEXT COLLATE "C" NOT NULL, person TEXT COLLATE "C", handle TEXT COLLATE "C" NOT NULL, name TEXT COLLATE "C" NOT NULL, avatar TEXT COLLATE "C", via_name TEXT COLLATE "C" NOT NULL, is_bot BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY(workspace_id,actor_id))',
-    'CREATE TABLE sync_targets(workspace_id TEXT COLLATE "C" NOT NULL, board_thread TEXT COLLATE "C" NOT NULL, target TEXT COLLATE "C" NOT NULL, target_kind TEXT COLLATE "C" NOT NULL CHECK(target_kind IN (\'channel\',\'thread\')), external_thread TEXT COLLATE "C", owner_principal TEXT COLLATE "C" NOT NULL, created_ms BIGINT NOT NULL CHECK(created_ms>=0), PRIMARY KEY(workspace_id,board_thread,target))',
-    'CREATE INDEX sync_targets_target ON sync_targets(workspace_id,target)',
-    'CREATE TABLE sync_external_threads(workspace_id TEXT COLLATE "C" NOT NULL, external_thread TEXT COLLATE "C" NOT NULL, board_thread TEXT COLLATE "C" NOT NULL, owner_principal TEXT COLLATE "C" NOT NULL, PRIMARY KEY(workspace_id,external_thread))',
-    'CREATE TABLE sync_external_messages(workspace_id TEXT COLLATE "C" NOT NULL, external_thread TEXT COLLATE "C" NOT NULL, external_message TEXT COLLATE "C" NOT NULL, message_id TEXT COLLATE "C" NOT NULL, PRIMARY KEY(workspace_id,external_thread,external_message), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_copies(workspace_id TEXT COLLATE "C" NOT NULL, message_id TEXT COLLATE "C" NOT NULL, target TEXT COLLATE "C" NOT NULL, owner_principal TEXT COLLATE "C" NOT NULL, external_thread TEXT COLLATE "C" NOT NULL, external_message TEXT COLLATE "C" NOT NULL, files_state TEXT COLLATE "C" NOT NULL DEFAULT \'unknown\' CHECK(files_state IN (\'unknown\',\'refused\',\'stored\')), files_json TEXT COLLATE "C" NOT NULL DEFAULT \'[]\', PRIMARY KEY(workspace_id,message_id,target), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_failures(workspace_id TEXT COLLATE "C" NOT NULL, message_id TEXT COLLATE "C" NOT NULL, target TEXT COLLATE "C" NOT NULL, error TEXT COLLATE "C" NOT NULL, PRIMARY KEY(workspace_id,message_id,target), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_imports(workspace_id TEXT COLLATE "C" NOT NULL, principal_id TEXT COLLATE "C" NOT NULL, client_id TEXT COLLATE "C" NOT NULL, message_id TEXT COLLATE "C" NOT NULL, author_actor TEXT COLLATE "C" NOT NULL, channel_id TEXT COLLATE "C" NOT NULL, root_id TEXT COLLATE "C", reply_to_id TEXT COLLATE "C", PRIMARY KEY(workspace_id,principal_id,client_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,message_id))',
-    'CREATE TABLE sync_inbox_events(workspace_id TEXT COLLATE "C" NOT NULL, owner_principal TEXT COLLATE "C" NOT NULL, key TEXT COLLATE "C" NOT NULL, event_id TEXT COLLATE "C" NOT NULL, channel TEXT COLLATE "C" NOT NULL, thread TEXT COLLATE "C" NOT NULL, subthread TEXT COLLATE "C", event_json TEXT COLLATE "C" NOT NULL, raw_json TEXT COLLATE "C" NOT NULL, created_ms BIGINT NOT NULL CHECK(created_ms>=0), acked_ms BIGINT, failed BOOLEAN NOT NULL DEFAULT FALSE, lease_token TEXT COLLATE "C", lease_until_ms BIGINT, attempt BIGINT NOT NULL DEFAULT 0 CHECK(attempt>=0), available_ms BIGINT NOT NULL CHECK(available_ms>=0), PRIMARY KEY(workspace_id,owner_principal,key,event_id))',
-    'CREATE INDEX sync_inbox_lane ON sync_inbox_events(workspace_id,owner_principal,key,thread,created_ms,event_id)',
-]
 
 
 def digest(domain, values):
@@ -86,8 +49,8 @@ def digest(domain, values):
 
 def assert_fixture_hashes():
     for driver in ("sqlite", "postgres"):
-        assert digest(f"board-migration/{driver}/v1", SQLITE_V11 if driver == "sqlite" else PG_V11) == CHECKS[driver][11][0]
-        assert digest(f"board-migration/{driver}/v1", SQLITE_V12 if driver == "sqlite" else PG_V12) == CHECKS[driver][12][0]
+        statements = SQLITE_V11 if driver == "sqlite" else PG_V11
+        assert digest(f"board-migration/{driver}/v1", statements) == CHECKS[driver][1]
 
 
 def literal(value):
@@ -178,14 +141,18 @@ class Fixture:
             finally:
                 con.close()
 
+    def run_migrate(self, mode):
+        return subprocess.run([str(self.binary), "migrate"], cwd=self.root, env=self.env(mode),
+            capture_output=True, text=True, timeout=60)
+
+    def run_binary_migrate(self, binary, mode):
+        return subprocess.run([str(binary), "migrate"], cwd=self.root, env=self.env(mode),
+            capture_output=True, text=True, timeout=60)
+
     def init(self):
         result = self.run_migrate("auto")
         assert result.returncode == 0 and result.stdout.strip() == "migration: schema version 10, applied 10", (
             result.returncode, result.stdout, result.stderr)
-
-    def run_migrate(self, mode):
-        return subprocess.run([str(self.binary), "migrate"], cwd=self.root, env=self.env(mode),
-            capture_output=True, text=True, timeout=60)
 
     def assert_migrate(self, mode, version):
         result = self.run_migrate(mode)
@@ -208,12 +175,7 @@ class Fixture:
             f"{int(version)},{literal(driver)},{literal(checksum)},{int(time.time()*1000)})")
 
     def apply_v11(self):
-        self.apply_statements(SQLITE_V11 if self.kind == "sqlite" else PG_V11, 11, CHECKS[self.kind][11][0])
-
-    def apply_v12(self, statements=None):
-        if statements is None:
-            statements = SQLITE_V12 if self.kind == "sqlite" else PG_V12
-        self.apply_statements(statements, 12, CHECKS[self.kind][12][0])
+        self.apply_statements(SQLITE_V11 if self.kind == "sqlite" else PG_V11, 11, CHECKS[self.kind][1])
 
     def blind(self, message_id):
         with self.connection() as con:
@@ -222,8 +184,9 @@ class Fixture:
         return bool(int(row[0]))
 
     @contextmanager
-    def serving(self, mode):
-        with bench.process([self.binary, "serve"], self.root, self.env(mode), self.port, 60, grace=25) as (proc, *_):
+    def serving(self, mode, binary=None):
+        binary = Path(binary or self.binary)
+        with bench.process([binary, "serve"], self.root, self.env(mode), self.port, 60, grace=25) as (proc, *_):
             yield proc
         assert proc.returncode == 0, proc.returncode
 
@@ -256,53 +219,88 @@ def bootstrap(fixture):
     return bench.operator(fixture.binary, "bootstrap-owner", fixture.root, fixture.env("auto"), 60).decode().strip()
 
 
-def positive(kind, fixture, browser=None):
+def read_message(browser, base, mid):
+    return browser.json_call(base + "/messages/" + quote(mid, safe=""))["message"]
+
+
+def post_message(browser, base, channel, text, key):
+    return browser.json_call(base + "/messages", "POST", {
+        "channel": channel, "text": text, "id": key})["message"]
+
+
+def positive(kind, fixture, old_binary=None, newer_binary=None):
     fixture.init()
     fixture.assert_migrate("check", 10)
     proof = bootstrap(fixture)
+    browser = bench.Browser(fixture.port)
+    base = None
+    ids = {}
+
+    # Schema 10: start, write, read, restart, read again.
     with fixture.serving("auto"):
-        browser = bench.Browser(fixture.port)
         base, _ = browser.login(proof, 60)
-        base_chans = base + "/channels"
-        posts = base + "/messages"
-        browser.json_call(base_chans, "POST", {"path": "compat"})
-        seed = browser.json_call(posts, "POST", {
-            "channel": "compat", "text": "seed-v10", "id": "seed-v10"})["message"]
-        assert seed["id"] and "blind" not in seed
+        browser.json_call(base + "/channels", "POST", {"path": "compat"})
+        ids["seed"] = post_message(browser, base, "compat", "seed-v10", "seed-v10")["id"]
+        ids["v10"] = post_message(browser, base, "compat", "v10-write", "compat-v10")["id"]
+    with fixture.serving("check"):
+        assert read_message(browser, base, ids["seed"])["text"] == "seed-v10"
+        assert read_message(browser, base, ids["v10"])["text"] == "v10-write"
+        ids["v10b"] = post_message(browser, base, "compat", "v10-restart-write", "compat-v10b")["id"]
+
+    # Optional pre-change schema-10 binary writes on the same schema-10 DB,
+    # followed by a start of this compat binary reading that write.
+    old_write_verified = False
+    if old_binary:
+        with fixture.serving("auto", binary=old_binary):
+            ids["old"] = post_message(browser, base, "compat", "old-binary-write", "compat-old")["id"]
+        with fixture.serving("check"):
+            assert read_message(browser, base, ids["old"])["text"] == "old-binary-write"
+        old_write_verified = True
+
     # Named additive schema 11: messages.blind.
     fixture.apply_v11()
     fixture.assert_migrate("check", 11)
     fixture.assert_migrate("auto", 11)
     with fixture.serving("check"):
-        old = browser.json_call(base + "/messages/" + quote(seed["id"], safe=""))
-        assert old["message"]["text"] == "seed-v10"
-        listed = browser.json_call(posts + "?channel=compat")
-        assert any(m["id"] == seed["id"] for m in listed["messages"])
-        written11 = browser.json_call(posts, "POST", {
-            "channel": "compat", "text": "v11-write", "id": "compat-v11"})["message"]
-        assert written11["id"]
-        assert fixture.blind(seed["id"]) is False
-        assert fixture.blind(written11["id"]) is False
-    # Named additive schema 12: Bridge sync records after schema 11.
-    fixture.apply_v12()
-    fixture.assert_migrate("check", 12)
-    fixture.assert_migrate("auto", 12)
-    with fixture.connection() as con:
-        assert con.execute("SELECT count(*) FROM sync_entries").fetchone()[0] == 0
+        for key in ("seed", "v10", "v10b"):
+            assert read_message(browser, base, ids[key])["text"] == {
+                "seed": "seed-v10", "v10": "v10-write", "v10b": "v10-restart-write"}[key]
+        if old_write_verified:
+            assert read_message(browser, base, ids["old"])["text"] == "old-binary-write"
+        ids["v11"] = post_message(browser, base, "compat", "v11-write", "compat-v11")["id"]
+        assert fixture.blind(ids["seed"]) is False
+        assert fixture.blind(ids["v11"]) is False
+    # Restart and write again on the same accepted schema.
     with fixture.serving("auto"):
-        assert browser.json_call(base + "/messages/" + quote(seed["id"], safe=""))["message"]["text"] == "seed-v10"
-        assert browser.json_call(base + "/messages/" + quote(written11["id"], safe=""))["message"]["text"] == "v11-write"
-        written12 = browser.json_call(posts, "POST", {
-            "channel": "compat", "text": "v12-write", "id": "compat-v12"})["message"]
-        assert written12["id"]
-        assert fixture.blind(seed["id"]) is False
-        assert fixture.blind(written11["id"]) is False
-        assert fixture.blind(written12["id"]) is False
-    with fixture.serving("check"):
-        listed = browser.json_call(posts + "?channel=compat")
-        assert {m["id"] for m in listed["messages"]} == {seed["id"], written11["id"], written12["id"]}
-        assert all("blind" not in m for m in listed["messages"])
-    return {"schema10_seed_blind": False, "schema11_write_blind": False, "schema12_write_blind": False}
+        assert read_message(browser, base, ids["v11"])["text"] == "v11-write"
+        ids["v11b"] = post_message(browser, base, "compat", "v11-restart-write", "compat-v11b")["id"]
+        assert fixture.blind(ids["v11b"]) is False
+
+    compat_write_read_by_schema11 = False
+    if newer_binary:
+        # The approved schema-11 binary starts and correctly reads rows this
+        # schema-10 compat binary wrote without filling messages.blind.
+        with fixture.serving("check", binary=newer_binary):
+            for key, text in (("seed", "seed-v10"), ("v11", "v11-write"), ("v11b", "v11-restart-write")):
+                assert read_message(browser, base, ids[key])["text"] == text
+            ids["s11"] = post_message(browser, base, "compat", "schema11-write", "compat-s11")["id"]
+        with fixture.serving("check"):
+            assert read_message(browser, base, ids["s11"])["text"] == "schema11-write"
+            assert fixture.blind(ids["s11"]) is False
+        # A pre-change schema-10 binary must still refuse the newer schema.
+        old_checked = fixture.run_binary_migrate(old_binary or fixture.binary, "check")
+        if old_binary:
+            assert old_checked.returncode == 78 and "NEWER_SCHEMA current 11 app 10" in old_checked.stdout, (
+                old_checked.returncode, old_checked.stdout, old_checked.stderr)
+        compat_write_read_by_schema11 = True
+
+    return {
+        "schema10_write_read_restart": True,
+        "old_binary_write_read_by_compat": old_write_verified,
+        "schema11_compat_write_blind_false": True,
+        "compat_write_read_by_schema11": compat_write_read_by_schema11,
+    }
+
 
 def negatives(kind, new_fixture):
     results = []
@@ -311,13 +309,14 @@ def negatives(kind, new_fixture):
         case.init()
         return case
 
-    # Unknown schema 13 is never treated as a generic newer database.
-    case = fresh("negative-unknown-13")
-    case.apply_v11(); case.apply_v12(); case.insert_history(13, "a" * 64)
-    case.assert_rejected("check", stdout="migration: NEWER_SCHEMA current 13 app 12")
-    case.assert_rejected("auto", stdout="migration: NEWER_SCHEMA current 13 app 12")
+    # Unknown schema 12 is never treated as a generic newer database, even
+    # after a valid named schema 11 marker exists.
+    case = fresh("negative-unknown-12")
+    case.apply_v11(); case.insert_history(12, "a" * 64)
+    case.assert_rejected("check", stdout="migration: NEWER_SCHEMA current 12 app 11")
+    case.assert_rejected("auto", stdout="migration: NEWER_SCHEMA current 12 app 11")
     case.assert_server_rejected("auto")
-    results.append("unknown13")
+    results.append("unknown12")
 
     # Recorded checksum drift for named schema 11 fails without catalog trust.
     case = fresh("negative-checksum-11")
@@ -327,39 +326,32 @@ def negatives(kind, new_fixture):
     case.insert_history(11, "0" * 64)
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
+    case.assert_server_rejected("auto")
     results.append("checksum11")
 
     # Exact recorded checksum cannot substitute for the exact v11 catalog.
     case = fresh("negative-missing-ddl-11")
-    case.insert_history(11, CHECKS[kind][11][0])
+    case.insert_history(11, CHECKS[kind][1])
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_server_rejected("auto")
     results.append("missing_ddl11")
 
-    # Named v12 requires all sync statements; partial DDL changes the catalog.
-    case = fresh("negative-missing-ddl-12")
+    # Even with exact v11 history/catalog, an extra catalog object is rejected.
+    case = fresh("negative-extra-object-11")
     case.apply_v11()
-    v12 = SQLITE_V12 if kind == "sqlite" else PG_V12
-    case.apply_v12(v12[:-1])
-    case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
-    case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
-    results.append("missing_ddl12")
-
-    # Even after exact v11/v12 fixtures, an extra catalog object is rejected.
-    case = fresh("negative-extra-object-12")
-    case.apply_v11(); case.apply_v12()
     with case.connection() as con:
         con.execute("CREATE TABLE unexpected_compat_object(id INTEGER PRIMARY KEY)")
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
-    results.append("extra_object12")
+    results.append("extra_object11")
 
-    # Version gaps are rejected rather than filled or treated as newer.
-    case = fresh("negative-gap-12")
-    case.apply_v11(); case.insert_history(13, "b" * 64)
+    # A history gap (v12 without v11) is rejected, not filled or ignored.
+    case = fresh("negative-gap-11")
+    case.insert_history(12, "b" * 64)
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
-    results.append("gap12")
+    case.assert_server_rejected("auto")
+    results.append("gap11")
     return results
 
 
@@ -369,6 +361,8 @@ def main():
     parser.add_argument("--venv", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--pg", type=Path)
+    parser.add_argument("--old-binary", type=Path)
+    parser.add_argument("--newer-binary", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     assert_fixture_hashes()
@@ -378,7 +372,6 @@ def main():
         provider.mkdir(mode=0o700)
         bench.create_fixture_provider(SimpleNamespace(
             fixture_repo=repo, fixture_venv=args.venv.resolve(), revision=args.revision), provider)
-        sqlite_root = base / "sqlite"
         driver_cases = [("sqlite", None, None)]
         if args.pg:
             pg_context = pg_cluster(args.pg.resolve())
@@ -398,8 +391,7 @@ def main():
                     envdb = create_db(dbname)
                     return Fixture(kind, args.binary, provider, root, envdb, connect_db, dbname)
 
-                main_case = new_fixture("positive")
-                evidence = positive(kind, main_case)
+                evidence = positive(kind, new_fixture("positive"), args.old_binary, args.newer_binary)
                 rejected = negatives(kind, new_fixture)
                 print(json.dumps({"schemaCompat": kind, "writes": evidence, "rejected": rejected}), flush=True)
         finally:
