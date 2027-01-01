@@ -1,0 +1,388 @@
+{
+  "names": [
+    {
+      "input": ".npmrc",
+      "name": ".npmrc",
+      "problem": "attachment names can't start with a dot: \".npmrc\""
+    },
+    {
+      "input": "config/.envrc",
+      "name": ".envrc",
+      "problem": "attachment names can't start with a dot: \".envrc\""
+    },
+    {
+      "input": "invoice‮fdp.exe",
+      "name": "invoice‮fdp.exe",
+      "problem": "attachment names can't hold invisible formatting characters: \"invoice‮fdp.exe\""
+    },
+    {
+      "input": "shot​.png",
+      "name": "shot​.png",
+      "problem": "attachment names can't hold invisible formatting characters: \"shot​.png\""
+    },
+    {
+      "input": "two lines.png",
+      "name": "two lines.png",
+      "problem": "attachment names can't hold invisible formatting characters: \"two lines.png\""
+    },
+    {
+      "input": "screens/after fix.png",
+      "name": "after fix.png",
+      "problem": null
+    },
+    {
+      "input": "config\\nested\\shot.png",
+      "name": "shot.png",
+      "problem": null
+    },
+    {
+      "input": "  a\tb  ",
+      "name": "ab",
+      "problem": null
+    },
+    {
+      "input": "",
+      "name": "file",
+      "problem": null
+    },
+    {
+      "input": "   ",
+      "name": "file",
+      "problem": null
+    },
+    {
+      "input": "a/b/",
+      "name": "file",
+      "problem": null
+    },
+    {
+      "input": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "problem": null
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "problem": null
+    },
+    {
+      "input": "..",
+      "name": "..",
+      "problem": "attachment names can't start with a dot: \"..\""
+    },
+    {
+      "input": ".",
+      "name": ".",
+      "problem": "attachment names can't start with a dot: \".\""
+    },
+    {
+      "input": "/",
+      "name": "file",
+      "problem": null
+    },
+    {
+      "input": "file\u0000name",
+      "name": "filename",
+      "problem": null
+    },
+    {
+      "input": "evil\r\nheader",
+      "name": "evilheader",
+      "problem": null
+    }
+  ],
+  "media": [
+    {
+      "input": "Video/MP4; codecs=avc1",
+      "type": "video/mp4"
+    },
+    {
+      "input": " IMAGE/PNG ",
+      "type": "image/png"
+    },
+    {
+      "input": "application/x-custom.v1+json",
+      "type": "application/x-custom.v1+json"
+    },
+    {
+      "input": "not a type",
+      "type": "application/octet-stream"
+    },
+    {
+      "input": "text/plain/extra",
+      "type": "application/octet-stream"
+    },
+    {
+      "input": "text/plain;charset=utf-8",
+      "type": "text/plain"
+    },
+    {
+      "input": "image/svg+xml",
+      "type": "image/svg+xml"
+    },
+    {
+      "input": "text/HTML",
+      "type": "text/html"
+    },
+    {
+      "input": "a/b",
+      "type": "a/b"
+    }
+  ],
+  "ranges": [
+    {
+      "size": 10,
+      "header": "bytes=0-1",
+      "value": {
+        "kind": "range",
+        "start": 0,
+        "end": 1
+      }
+    },
+    {
+      "size": 10,
+      "header": "BYTES=5-",
+      "value": {
+        "kind": "range",
+        "start": 5,
+        "end": 9
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=-3",
+      "value": {
+        "kind": "range",
+        "start": 7,
+        "end": 9
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=10-",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=0-1,4-5",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "lines=0-1",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=5-2",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=-",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes= 0-1",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=0-999",
+      "value": {
+        "kind": "range",
+        "start": 0,
+        "end": 9
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=-999",
+      "value": {
+        "kind": "range",
+        "start": 0,
+        "end": 9
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=2-2",
+      "value": {
+        "kind": "range",
+        "start": 2,
+        "end": 2
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=00-01",
+      "value": {
+        "kind": "range",
+        "start": 0,
+        "end": 1
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=1-0",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=-0",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=0-0",
+      "value": {
+        "kind": "range",
+        "start": 0,
+        "end": 0
+      }
+    },
+    {
+      "size": 10,
+      "header": "bytes=x",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=0-1",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "BYTES=5-",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=-3",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=10-",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=0-1,4-5",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 0,
+      "header": "lines=0-1",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=5-2",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=-",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes= 0-1",
+      "value": {
+        "kind": "full"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=0-999",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=-999",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=2-2",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=00-01",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=1-0",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=-0",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=0-0",
+      "value": {
+        "kind": "unsatisfiable"
+      }
+    },
+    {
+      "size": 0,
+      "header": "bytes=x",
+      "value": {
+        "kind": "full"
+      }
+    }
+  ]
+}
