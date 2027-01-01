@@ -312,6 +312,23 @@
         {
           "argv": [
             "{venv_python}",
+            "tests/beacon/test_capacity_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_capacity_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
             "tests/beacon/test_backpressure_native.py",
             "--binary",
             "{binary}",
@@ -356,6 +373,25 @@
             "{pg_native}"
           ],
           "if_file": "tests/beacon/test_sse_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_capacity_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_capacity_native.py"
         }
       ]
     },

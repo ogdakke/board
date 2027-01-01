@@ -190,7 +190,8 @@ def run_engine(repo, binary, venv, scratch, revision, pg_native, postgres):
             held = []
             metrics = {}
             try:
-                with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
+                with bench.serve(binary, root, env, port, 60, grace=25) as (proc, *_, port, origin):
+                    browser.port, browser.origin = port, origin
                     base, _ = browser.login(proof, 60)
                     browser.json_call(base + "/channels", "POST", {"path": "integration"})
                     cookie = "; ".join(k + "=" + v for k, v in browser.cookies.items())
