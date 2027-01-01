@@ -341,7 +341,10 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
 
     fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         // Producer receives the close callback even when this gate aborts.
-        if !handle.is_ready() || !control.ready() { return .Abort }
+        // Dependency readiness is not checked here: an active stream must get
+        // its documented closed frame (for example unavailable) from its own
+        // producer before ending, never an abrupt connection reset/EOF.
+        if !handle.is_ready() { return .Abort }
         let before = out.len()
         let step = http.Exchange.pull(meta, flight, mut out)
         if out.len() > before + 65_536u64 { return .Abort }

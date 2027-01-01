@@ -286,32 +286,43 @@ priv service StreamPump {
 }
 priv fn pump_sqlite(path: str, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config) -> () needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,plasma.auth.trust.Native} {
     while !plasma.events.stream.closing(streams) {
-        let jobs = plasma.events.stream.due(streams, std.sys.Clock.now())
+        let now=std.sys.Clock.now()
+        let jobs = plasma.events.stream.due(streams, now)
         if jobs.len() > 0u64 {
+            let keys:Vec<u64>=Vec.new()
+            for job in jobs.view_of() {keys.push(job.key)}
             let done:Result<(),sql.Error> = try {
                 provide {sql.sqlite.Open(path, busy_ms: 3000u64)} {
                     plasma.db.sqlite.configure()?
                     plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
                 }
             }
-            let _=done
+            if done.is_err() {plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())}
         }
         nap(plasma.events.stream.PUMP_NAP_MS)
     }
 }
 priv fn pump_pg_batch(pg: plasma.db.postgres.Config, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config, move jobs: Vec<plasma.events.stream.Job>) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
+    let keys:Vec<u64>=Vec.new()
+    for job in jobs.view_of() {keys.push(job.key)}
     let done:Result<(),sql.Error> = try {
         provide {plasma.db.postgres.Open(pg.clone())} {
             plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
         }
     }
-    let _=done
+    if done.is_err() {plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())}
 }
 priv fn pump_postgres(pg: plasma.db.postgres.Config, flag: PgFlag, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
     while !plasma.events.stream.closing(streams) {
-        let jobs = plasma.events.stream.due(streams, std.sys.Clock.now())
+        let now=std.sys.Clock.now()
+        let jobs = plasma.events.stream.due(streams, now)
         if jobs.len() > 0u64 {
             if flag.get() == 1u64 {pump_pg_batch(pg, streams, key, admin, move jobs)}
+            else {
+                let keys:Vec<u64>=Vec.new()
+                for job in jobs.view_of() {keys.push(job.key)}
+                plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())
+            }
         }
         nap(plasma.events.stream.PUMP_NAP_MS)
     }

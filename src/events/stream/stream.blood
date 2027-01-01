@@ -259,6 +259,12 @@ pub fn due(r:Registry,now:u64)->Vec<Job> {
     })
 }
 
+// Ends due streams with the documented transient reason when their database
+// batch cannot even open/configure. The browser reconnects from its last cursor.
+pub fn unavailable(r:Registry,move keys:Vec<u64>,now:u64) {
+    for key in move keys {apply(r,key,closed("unavailable"),-1i64,now)}
+}
+
 // Stores one checked step. A stream that vanished while the pump ran is ignored.
 pub fn apply(r:Registry,key:u64,step:Step,head:i64,now:u64) {
     let text=step.text
@@ -489,7 +495,7 @@ pub fn start(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http.RequestM
         .Err(StartError.Unauthorized)=>.Reply(error(401u16,"unauthorized")),
         .Err(StartError.Forbidden)=>.Reply(error(403u16,"forbidden")),
         .Err(StartError.Limited)=>.Reply(rate_limited()),
-        .Err(_)=>.Reply(error(503u16,"unavailable")),
+        .Err(_)=>.Reply(error(503u16,"unavailable").with_header("Retry-After","1")),
     }
 }
 priv fn error(status:u16,code:str)->http.Response {
