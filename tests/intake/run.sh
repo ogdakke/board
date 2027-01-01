@@ -24,6 +24,11 @@ D2_LIBPQ_INCLUDE="$INCLUDE" D2_LIBPQ_SO="$LIB" sh "$TMP/toolchain/prepare-libpq.
 cp "$ROOT/src/auth/google/helper.py" "$TMP/fixture/provider.py"
 cp "$ROOT/tests/a2/helper_fixture.py" "$TMP/fixture/helper_fixture.py"
 (cd "$TMP"; blood pkg fetch; blood --frozen check --all-errors; blood --frozen build --dev --opt 0 --lto off -o "$TMP/intake")
+if test -n "${INTAKE_OUT:-}"; then
+    mkdir -p "$INTAKE_OUT"
+    cp "$TMP/intake" "$INTAKE_OUT/intake"
+    sha256sum "$INTAKE_OUT/intake" 2>/dev/null || true
+fi
 export LD_LIBRARY_PATH="$TMP/vendor/libpq/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 "$PYTHON" "$ROOT/tests/intake/test_native.py" "$TMP/intake" "$TMP/fixture/helper_fixture.py" "$PYTHON"
 if test -f "$ROOT/tests/h1/test_native.py"; then
