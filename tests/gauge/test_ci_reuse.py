@@ -172,6 +172,8 @@ def make_scenario(tmp: pathlib.Path, fixtures: list[str] | None = None,
         "sha": SHA,
         "result": "pass",
         "errors": [],
+        "binarySha256": "e" * 64,
+        "dispatchInputs": {"formal_release_gate": False},
         "selectedSuites": ["demo"],
         "riskJobs": ["live-web:sqlite", "live-web:postgres"],
         "fixtures": list(fixtures),
@@ -257,10 +259,11 @@ def make_scenario(tmp: pathlib.Path, fixtures: list[str] | None = None,
     return main_plan, decision
 
 
-def verify(main_plan, decision, tmp, event="push", ref="refs/heads/main"):
+def verify(main_plan, decision, tmp, event="push", ref="refs/heads/main",
+           main_inputs=None):
     return ci_reuse.verify_reuse(
         main_plan, tmp, REPO, CURRENT, api=FakeApi(decision),
-        event=event, ref=ref,
+        event=event, ref=ref, main_inputs=main_inputs,
     )
 
 
@@ -280,6 +283,38 @@ class ReuseVerifierTests(unittest.TestCase):
         self.assertEqual(result["candidateRunAttempt"], 1)
         self.assertEqual(result["selectedSuites"], ["demo"])
         self.assertEqual(result["riskJobs"], ["live-web:sqlite", "live-web:postgres"])
+        self.assertEqual(result["candidateBinarySha256"], "e" * 64)
+
+    def test_changed_suites_json_hash_declines_same_sha(self):
+        plan, decision = make_scenario(self.tmp)
+        self.assertTrue(verify(plan, decision, self.tmp)["reuse"])
+        table = self.tmp / ".github/ci/suites.json"
+        table.write_text(table.read_text() + "\n", encoding="utf-8")
+        result = verify(plan, decision, self.tmp)
+        self.assertFalse(result["reuse"])
+        self.assertIn("table digest mismatch", result["reason"])
+
+    def test_candidate_dispatch_inputs_must_match_main(self):
+        plan, decision = make_scenario(self.tmp)
+        raw = zipfile.ZipFile(io.BytesIO(decision["downloads"][102])).read("ci-fast-metrics.json")
+        metrics = json.loads(raw)
+        metrics["dispatchInputs"] = {"formal_release_gate": True}
+        decision["downloads"][102] = zip_bytes({"ci-fast-metrics.json": json.dumps(metrics).encode()})
+        result = verify(plan, decision, self.tmp)
+        self.assertFalse(result["reuse"])
+        self.assertIn("dispatch inputs differ", result["reason"])
+
+        plan, decision = make_scenario(self.tmp)
+        raw = zipfile.ZipFile(io.BytesIO(decision["downloads"][102])).read("ci-fast-metrics.json")
+        metrics = json.loads(raw)
+        del metrics["dispatchInputs"]
+        decision["downloads"][102] = zip_bytes({"ci-fast-metrics.json": json.dumps(metrics).encode()})
+        result = verify(plan, decision, self.tmp)
+        self.assertFalse(result["reuse"])
+        self.assertIn("dispatch inputs missing", result["reason"])
+
+        plan, decision = make_scenario(self.tmp)
+        self.assertFalse(verify(plan, decision, self.tmp, main_inputs={"formal_release_gate": True})["reuse"])
 
     def test_fixture_manifest_is_required_and_bound_to_candidate(self):
         plan, decision = make_scenario(self.tmp, fixtures=["queue"])
@@ -376,6 +411,7 @@ class ReuseVerifierTests(unittest.TestCase):
             ("result", "blocked"), ("errors", ["bad"]), ("runId", RID + 1),
             ("runAttempt", 2), ("sha", "f" * 40), ("selectedSuites", ["other"]),
             ("riskJobs", ["live-web:sqlite"]), ("nativeInputHash", "e" * 64),
+            ("binarySha256", "not-a-sha256"), ("dispatchInputs", {"formal_release_gate": True}),
         ):
             with self.subTest(key=key):
                 plan, decision = make_scenario(self.tmp)
@@ -511,7 +547,7 @@ class ReuseResultValidationTests(unittest.TestCase):
             "fresh-browser-build": {"result": "success"},
             "fresh-oci-build": {"result": "success"},
             "native-unit-tests": {"result": "skipped" if reuse else "success"},
-            "fast-smoke": {"result": "skipped" if reuse else "success"},
+            "fast-smoke": {"result": "success"},
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
             "fast-risk-live-web-sqlite": {"result": "skipped"},
@@ -525,9 +561,13 @@ class ReuseResultValidationTests(unittest.TestCase):
         needs = self.base_needs(reuse=True)
         jobs = ["live-web:sqlite"]
         self.assertEqual(mod.validate(needs, True, False, True, True, True, [], jobs, reuse=True), [])
-        needs["fast-smoke"] = {"result": "success"}
+        needs["fast-smoke"] = {"result": "skipped"}
         errors = mod.validate(needs, True, False, True, True, True, [], jobs, reuse=True)
-        self.assertTrue(any("reuse expected fast-smoke=skipped" in e for e in errors), errors)
+        self.assertTrue(any("reuse expected fast-smoke=success" in e for e in errors), errors)
+        needs = self.base_needs(reuse=True)
+        needs["fast-smoke"] = {"result": "failure"}
+        errors = mod.validate(needs, True, False, True, True, True, [], jobs, reuse=True)
+        self.assertTrue(any("reuse expected fast-smoke=success" in e for e in errors), errors)
         needs = self.base_needs(reuse=True)
         needs["native-root-build"] = {"result": "failure"}
         errors = mod.validate(needs, True, False, True, True, True, [], jobs, reuse=True)
@@ -551,6 +591,7 @@ class ReuseResultValidationTests(unittest.TestCase):
             "fixtures": [],
             "planSha256": "1" * 64,
             "metricsSha256": "2" * 64,
+            "candidateBinarySha256": "4" * 64,
             "artifacts": [{"id": 1, "name": "plasma-ci-plan", "sha256": "3" * 64}],
         }
         self.assertEqual(mod.validate_reuse_decision(
@@ -566,6 +607,7 @@ class ReuseResultValidationTests(unittest.TestCase):
             "fixtures": lambda d: d.update(fixtures=["queue"]),
             "plan hash": lambda d: d.update(planSha256="x"),
             "metrics hash": lambda d: d.update(metricsSha256="x"),
+            "candidate binary hash": lambda d: d.update(candidateBinarySha256="x"),
             "artifacts": lambda d: d.update(artifacts=[]),
             "artifact row": lambda d: d.update(artifacts=[{"id": 1}]),
         }
@@ -588,12 +630,18 @@ class ReuseResultValidationTests(unittest.TestCase):
         self.assertIn("--evidence-out", risk)
         self.assertIn("Upload behavior-suite evidence", risk)
         self.assertIn("plasma-suite-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.shard }}-${{ inputs.backend }}", risk)
-        self.assertGreaterEqual(ci.count("needs.plan.outputs.reuse != 'true'"), 7)
+        self.assertEqual(ci.count("needs.plan.outputs.reuse != 'true'"), 7)
         self.assertIn("continue-on-error: true", ci)
+        plan_job = ci.split("  plan:", 1)[1].split("  fixture-queue:", 1)[0]
+        self.assertIn("actions: read", plan_job)
+        smoke_job = ci.split("  fast-smoke:", 1)[1].split("  fast-risk-live-web-sqlite:", 1)[0]
+        self.assertNotIn("reuse != 'true'", smoke_job)
+        self.assertIn("MAIN_DISPATCH_INPUTS: ${{ toJSON(inputs) }}", plan_job)
         fast_result = ci.split("  fast-result:", 1)[1]
         self.assertIn("actions: read", fast_result)
         self.assertIn("actions/download-artifact", fast_result)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", fast_result)
+        self.assertIn("DISPATCH_INPUTS: ${{ toJSON(inputs) }}", fast_result)
 
 
 class FailureSummaryTests(unittest.TestCase):
@@ -672,6 +720,94 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("AssertionError: timestamp mismatch", text)
         self.assertIn("fast-result (failure)", text)
         self.assertIn("not a behavior-suite shard job", text)
+
+    def test_fast_result_summary_reports_not_used_and_records_both_binary_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            summary = root / "summary.md"
+            output = root / "output"
+            metrics_file = root / "metrics.json"
+            decision_file = root / "decision.json"
+            base_env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_WORKFLOW": "Plasma checks",
+                "GITHUB_RUN_ID": "123",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": SHA,
+                "GITHUB_REPOSITORY": REPO,
+                "GITHUB_TOKEN": "",
+                "PLAN_RUN_BUILD": "true",
+                "PLAN_DOCS_ONLY": "false",
+                "MAIN_REF": "true",
+                "PLAN_RISK_ANY": "false",
+                "PLAN_HAS_POSTGRES": "false",
+                "PLAN_FIXTURES": "",
+                "PLAN_RISK_JOBS": "",
+                "PLAN_SELECTED_SUITES": "",
+                "PLAN_BASELINE": BASE,
+                "PLAN_CHANGED": "1",
+                "PLAN_HIGH_RISK": "false",
+                "PLAN_FULL_OUTER": "false",
+                "PLAN_NATIVE_HASH": "c" * 64,
+                "PLAN_WEB_HASH": "d" * 64,
+                "PLAN_TARGET_SCHEMA": "10",
+                "REUSE_DECISION_FILE": str(decision_file),
+            }
+
+            def run(extra_env, needs):
+                for path in (summary, output, metrics_file):
+                    if path.exists():
+                        path.unlink()
+                env = dict(base_env, **extra_env, NEEDS_JSON=json.dumps(needs))
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "ci_fast_result.py")],
+                    env=env, text=True, capture_output=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                metrics = json.loads((root / "ci-fast-metrics.json").read_text())
+                return metrics, summary.read_text()
+
+            normal_needs = {
+                "plan": {"result": "success"}, "native-root-build": {"result": "success"},
+                "native-unit-tests": {"result": "success"}, "fresh-browser-build": {"result": "success"},
+                "fresh-oci-build": {"result": "success"}, "fast-smoke": {"result": "success"},
+                "fixture-queue": {"result": "skipped"}, "fixture-intake": {"result": "skipped"},
+                "fast-risk-live-web-sqlite": {"result": "skipped"},
+                "fast-risk-live-web-postgres": {"result": "skipped"},
+                "fast-risk-core-domain-sqlite": {"result": "skipped"},
+                "fast-risk-core-domain-postgres": {"result": "skipped"},
+            }
+            decision_file.write_text(json.dumps({
+                "reuse": False, "reason": "candidate dispatch inputs differ from main's",
+            }))
+            metrics, text = run({"PLAN_REUSE": "false", "BINARY_SHA": "b" * 64}, normal_needs)
+            self.assertEqual(metrics["result"], "pass", metrics["errors"])
+            self.assertIn("exact-SHA reuse: not used: candidate dispatch inputs differ from main's", text)
+
+            reuse_needs = dict(normal_needs,
+                               **{"native-unit-tests": {"result": "skipped"},
+                                  "fast-smoke": {"result": "success"}})
+            decision_file.write_text(json.dumps({
+                "reuse": True, "candidate": SHA, "baseline": BASE,
+                "candidateRunId": RID, "candidateRunAttempt": 1,
+                "selectedSuites": [], "riskJobs": [], "fixtures": [],
+                "planSha256": "1" * 64, "metricsSha256": "2" * 64,
+                "candidateBinarySha256": "a" * 64,
+                "artifacts": [{"id": 1, "name": "plasma-ci-plan", "sha256": "3" * 64}],
+            }))
+            metrics, text = run({"PLAN_REUSE": "true", "BINARY_SHA": "b" * 64}, reuse_needs)
+            self.assertEqual(metrics["result"], "pass", metrics["errors"])
+            self.assertEqual(metrics["reuse"]["binarySha256"],
+                             {"candidate": "a" * 64, "main": "b" * 64})
+            self.assertEqual(metrics["reuseDecision"]["mainBinarySha256"], "b" * 64)
+            self.assertIn("exact-SHA reuse binary sha256 (informational)", text)
+            self.assertIn("candidate=`" + "a" * 64 + "`", text)
 
     def test_fast_result_summary_without_api_remains_visible(self):
         details = ci_fast_result.collect_failure_details(

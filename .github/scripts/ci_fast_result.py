@@ -139,11 +139,11 @@ def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
             errors.append("reuse is only valid on main")
         if docs_only or not run_build:
             errors.append("reuse requires a building non-docs run")
-        for name in ("native-root-build", "fresh-browser-build", "fresh-oci-build"):
+        for name in ("native-root-build", "fresh-browser-build", "fresh-oci-build", "fast-smoke"):
             result = needs.get(name, {}).get("result")
             if result != "success":
                 errors.append(f"reuse expected {name}=success, got {result}")
-        for name in ("native-unit-tests", "fast-smoke", "fixture-queue", "fixture-intake"):
+        for name in ("native-unit-tests", "fixture-queue", "fixture-intake"):
             result = needs.get(name, {}).get("result")
             if result != "skipped":
                 errors.append(f"reuse expected {name}=skipped, got {result}")
@@ -261,7 +261,7 @@ def validate_reuse_decision(decision: dict | None, sha: str, baseline: str | Non
         errors.append("reuse decision risk jobs mismatch")
     if decision.get("fixtures") != fixtures:
         errors.append("reuse decision fixtures mismatch")
-    for key in ("planSha256", "metricsSha256"):
+    for key in ("planSha256", "metricsSha256", "candidateBinarySha256"):
         if not re.fullmatch(r"[0-9a-f]{64}", str(decision.get(key) or "")):
             errors.append(f"reuse decision {key} is invalid")
     artifacts = decision.get("artifacts")
@@ -306,6 +306,18 @@ def main() -> int:
             ))
     elif isinstance(decision, dict) and decision.get("reuse") is True:
         errors.append("reuse decision true while plan output reuse is not true")
+    raw_dispatch_inputs = os.environ.get("DISPATCH_INPUTS")
+    dispatch_inputs = None
+    if raw_dispatch_inputs is not None:
+        try:
+            dispatch_inputs = json.loads(raw_dispatch_inputs) if raw_dispatch_inputs.strip() else {}
+        except Exception:
+            dispatch_inputs = {"invalid": raw_dispatch_inputs[:200]}
+    main_binary_sha = os.environ.get("BINARY_SHA") or None
+    decision_record = None
+    if isinstance(decision, dict):
+        decision_record = dict(decision)
+        decision_record["mainBinarySha256"] = main_binary_sha
     metrics = {
         "schemaVersion": 1,
         "workflow": os.environ["GITHUB_WORKFLOW"],
@@ -314,6 +326,7 @@ def main() -> int:
         "event": os.environ["GITHUB_EVENT_NAME"],
         "ref": os.environ["GITHUB_REF"],
         "sha": os.environ["GITHUB_SHA"],
+        "dispatchInputs": dispatch_inputs,
         "runBuild": run_build,
         "docsOnly": docs_only,
         "mainRef": main_ref,
@@ -347,8 +360,12 @@ def main() -> int:
             "candidateRunId": decision.get("candidateRunId") if isinstance(decision, dict) else None,
             "candidateRunAttempt": decision.get("candidateRunAttempt") if isinstance(decision, dict) else None,
             "reason": decision.get("reason") if isinstance(decision, dict) else decision_error,
+            "binarySha256": {
+                "candidate": decision.get("candidateBinarySha256") if isinstance(decision, dict) else None,
+                "main": main_binary_sha,
+            },
         },
-        "reuseDecision": decision,
+        "reuseDecision": decision_record,
         "errors": errors,
         "result": "pass" if not errors else "blocked",
     }
@@ -371,12 +388,19 @@ def main() -> int:
         reuse_info = metrics["reuse"]
         if reuse_info.get("used"):
             lines.append(
-                f"- exact-SHA reuse: `used` candidateRunId=`{reuse_info.get('candidateRunId')}` "
+                f"- exact-SHA reuse: used candidateRunId=`{reuse_info.get('candidateRunId')}` "
                 f"candidateRunAttempt=`{reuse_info.get('candidateRunAttempt')}`"
             )
-        elif reuse_info.get("candidateRunId") or reuse_info.get("reason"):
+            binary_info = reuse_info.get("binarySha256") or {}
+            if binary_info.get("candidate") or binary_info.get("main"):
+                lines.append(
+                    f"- exact-SHA reuse binary sha256 (informational): "
+                    f"candidate=`{binary_info.get('candidate') or 'unknown'}` "
+                    f"main=`{binary_info.get('main') or 'unknown'}`"
+                )
+        else:
             lines.append(
-                f"- exact-SHA reuse: `not used` reason=`{reuse_info.get('reason')}`"
+                f"- exact-SHA reuse: not used: {reuse_info.get('reason') or 'no verified candidate result'}"
             )
         if errors:
             lines.append(f"- blockers: `{'; '.join(errors)}`")

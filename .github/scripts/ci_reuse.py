@@ -24,7 +24,9 @@ WORKFLOW_PATH = ".github/workflows/ci.yml"
 WORKFLOW_REF = "ci.yml"
 API_VERSION = "2022-11-28"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 RISK_KEY_RE = re.compile(r"^([a-z0-9][a-z0-9-]*):(sqlite|postgres)$")
+WORKFLOW_INPUT_DEFAULTS = {"formal_release_gate": False}
 RISK_JOB_PREFIX = "fast-risk-"
 PLAN_ARTIFACT_PREFIX = "plasma-ci-plan-"
 METRICS_ARTIFACT_PREFIX = "plasma-ci-fast-metrics-"
@@ -182,6 +184,31 @@ def _sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _normalize_inputs(value) -> dict:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raw = {}
+    elif isinstance(value, str):
+        try:
+            raw = json.loads(value)
+        except Exception as exc:
+            raise ReuseRejected(f"dispatch inputs are not valid JSON: {type(exc).__name__}")
+    elif isinstance(value, dict):
+        raw = dict(value)
+    else:
+        raise ReuseRejected("dispatch inputs have an unexpected shape")
+    if not isinstance(raw, dict):
+        raise ReuseRejected("dispatch inputs are not a JSON object")
+    normalized = dict(WORKFLOW_INPUT_DEFAULTS)
+    for key, item in raw.items():
+        if (key in WORKFLOW_INPUT_DEFAULTS
+                and isinstance(WORKFLOW_INPUT_DEFAULTS[key], bool)
+                and isinstance(item, str)
+                and item.lower() in ("true", "false")):
+            item = item.lower() == "true"
+        normalized[str(key)] = item
+    return normalized
+
+
 def _artifact_for(artifacts: list, name: str, run_id: int) -> dict:
     matches = [a for a in artifacts if isinstance(a, dict) and a.get("name") == name]
     _require(len(matches) == 1, f"artifact {name} missing or ambiguous")
@@ -332,7 +359,8 @@ def _verify_evidence(evidence: dict, plan: dict, table: dict, table_sha: str,
 
 
 def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_id: int,
-                      api, detail: dict, table: dict, table_sha: str) -> dict:
+                      api, detail: dict, table: dict, table_sha: str,
+                      main_inputs: dict) -> dict:
     sha = main_plan["candidate"]
     rid = detail["id"]
     attempt = detail["run_attempt"]
@@ -371,6 +399,14 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
              "candidate metrics native input hash mismatch")
     _require(metrics.get("webInputHash") == main_plan.get("webInputHash"),
              "candidate metrics web input hash mismatch")
+    dispatch_inputs = metrics.get("dispatchInputs")
+    _require(isinstance(dispatch_inputs, dict), "candidate metrics dispatch inputs missing or invalid")
+    _require(_normalize_inputs(dispatch_inputs) == main_inputs,
+             "candidate dispatch inputs differ from main's")
+    candidate_binary_sha = metrics.get("binarySha256")
+    _require(isinstance(candidate_binary_sha, str)
+             and bool(SHA256_RE.fullmatch(candidate_binary_sha)),
+             "candidate metrics binary sha256 missing or invalid")
     job_results = metrics.get("jobResults")
     _require(isinstance(job_results, dict), "candidate metrics job results missing")
 
@@ -429,6 +465,8 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
         "candidateRunAttempt": attempt,
         "planSha256": plan_sha,
         "metricsSha256": metrics_sha,
+        "candidateBinarySha256": candidate_binary_sha,
+        "candidateDispatchInputs": _normalize_inputs(dispatch_inputs),
         "artifacts": [plan_meta, metrics_meta, *evidence_records],
         "fixtures": list(main_plan.get("fixtures") or []),
         "selectedSuites": list(main_plan.get("selectedSuites") or []),
@@ -438,16 +476,20 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
 
 def verify_reuse(main_plan: dict, root: pathlib.Path, repo: str, current_run_id,
                  api=None, workflow_path: str = WORKFLOW_PATH,
-                 event: str | None = None, ref: str | None = None) -> dict:
+                 event: str | None = None, ref: str | None = None,
+                 main_inputs=None) -> dict:
     """Return a reuse decision. Never raise; any failure declines reuse."""
     candidate = main_plan.get("candidate") if isinstance(main_plan, dict) else None
     if event is None:
         event = os.environ.get("GITHUB_EVENT_NAME", "")
     if ref is None:
         ref = os.environ.get("GITHUB_REF", "")
+    if main_inputs is None:
+        main_inputs = os.environ.get("MAIN_DISPATCH_INPUTS")
     try:
         _require(event == "push", "reuse is only valid for main push runs")
         _require(ref == "refs/heads/main", "reuse is only valid on refs/heads/main")
+        normalized_main_inputs = _normalize_inputs(main_inputs)
         _require(isinstance(main_plan, dict), "main plan is not an object")
         _require(isinstance(candidate, str) and bool(SHA_RE.fullmatch(candidate)),
                  "main plan candidate SHA is invalid")
@@ -530,7 +572,7 @@ def verify_reuse(main_plan: dict, root: pathlib.Path, repo: str, current_run_id,
                          "candidate run event is not workflow_dispatch/push")
                 decision = _verify_candidate(
                     main_plan, pathlib.Path(root), repo, workflow_id,
-                    api, detail, table, table_sha,
+                    api, detail, table, table_sha, normalized_main_inputs,
                 )
                 decision["candidateRunUrl"] = detail.get("html_url")
                 return decision

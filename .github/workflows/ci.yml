@@ -87,6 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
+          MAIN_DISPATCH_INPUTS: ${{ toJSON(inputs) }}
         run: |
           rm -f "$RUNNER_TEMP/ci-reuse.json" "$RUNNER_TEMP/reuse.out"
           set +e
@@ -524,7 +525,7 @@ jobs:
           compression-level: 0
   fast-smoke:
     needs: [plan, native-root-build]
-    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true'
+    if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -711,6 +712,7 @@ jobs:
         id: metrics
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_INPUTS: ${{ toJSON(inputs) }}
           PLAN_REUSE: ${{ needs.plan.outputs.reuse }}
           REUSE_DECISION_FILE: ${{ runner.temp }}/plan/ci-reuse.json
           PLAN_RUN_BUILD: ${{ needs.plan.outputs.run_build }}
