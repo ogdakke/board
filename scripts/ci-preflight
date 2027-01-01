@@ -375,9 +375,13 @@ def main(argv=None) -> int:
     run_dir = build_dir / "preflight" / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(run_dir, 0o700)
-    # SQLite migration refuses group/other-writable ancestors; the shared out
-    # tree is group-writable, so test scratch lives in a private /tmp dir.
-    scratch_root = pathlib.Path(tempfile.mkdtemp(prefix=f"plasma-preflight-{commit[:12]}-", dir="/tmp"))
+    # SQLite migration and provider trust checks reject group/other-writable
+    # ancestors. The shared out/ and /tmp trees are not private enough, so the
+    # test scratch lives under the owner-only heavy root.
+    scratch_base = args.heavy_root / "preflight-scratch"
+    scratch_base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(scratch_base, 0o700)
+    scratch_root = pathlib.Path(tempfile.mkdtemp(prefix=f"{commit[:12]}-", dir=scratch_base))
     os.chmod(scratch_root, 0o700)
     home_lane = args.heavy_root / "home" / lane
     home_lane.mkdir(parents=True, exist_ok=True)
