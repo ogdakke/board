@@ -65,16 +65,17 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     }
     if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
     if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
-    // Materialize any owner profile named by a plan before task FKs carry it.
-    match who.clone() {
+    let profiles=match who.clone() {
         .Browser(p)=>{
-            for t in tasks {ensure_owned_profile(p,ws,t.assigned.clone())?}
+            let need=false
+            for t in tasks {if own_profile_target(p.actor_id.clone(),t.assigned.clone()) {need=true}}
+            need
         },
-        .Delegated(_)=>{},
+        .Delegated(_)=>false,
     }
     let digest=batch_digest(channel,tasks)?
     let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
-    plasma.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+    plasma.db.sqlite.write_authorized_profiles(ws,locks,true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
         let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
         let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
@@ -98,6 +99,7 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
             let .Some(principal)=ctx.principal else {fail Error.Corrupt}
             let owner=(if principal.kind==plasma.auth.policy.PrincipalKind.Human {principal.user_id.clone()} else {a.on_behalf_of_user_id.clone()}) ?? fail plasma.auth.policy.AuthError.Forbidden
             check_assignment(scope,m,owner.clone(),t.assigned)?
+            if profiles {materialize_owned_profile(scope,principal.actor_id.clone(),t.assigned.clone())?}
             plasma.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
             made.push(id)
         }

@@ -389,16 +389,36 @@ priv fn expire_if_needed(scope:plasma.db.sqlite.Scope,id:str) -> bool needs {sql
     false
 }
 
-// A profile target is an actor row before tasks can carry it as assigned.
-// Materialize an owner's own profile (and its ancestors) through the actual
-// account/profile writer outside the task write; Keyring's profile work also
-// installs target rows for delegated profiles. A failed task write can leave
-// only this harmless attribution row, never a claim or task.
-priv fn ensure_owned_profile(p:plasma.auth.accounts.Principal,ws:str,assigned:Option<str>) needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+// A profile target under the acting root must exist before task FKs can
+// carry it. Shape only, no writes: the caller chooses the global-writer
+// transaction mode from this before entering the task transaction.
+priv fn own_profile_target(root_actor:str,assigned:Option<str>)->bool {
+    let .Some(actor)=assigned else {return false}
+    let .Some(path)=plasma.auth.accounts.profile_path(actor) else {return false}
+    plasma.auth.accounts.principal_id(actor)==root_actor && valid_profile_path(path)
+}
+// Called only inside the already authorized task transaction, after current
+// workspace/channel/task/assignment authorization succeeded. Inserts missing
+// target and ancestor rows with meet_profile (ON CONFLICT DO NOTHING), so an
+// existing actor's metadata/avatar is never overwritten. Rolls back with the
+// task mutation on denial, invalid batch, wrong owner or unique conflict.
+priv fn materialize_owned_profile(scope:plasma.db.sqlite.Scope,root_actor:str,assigned:Option<str>) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    if !own_profile_target(root_actor.clone(),assigned.clone()) {return}
     let .Some(actor)=assigned else {return}
     let .Some(path)=plasma.auth.accounts.profile_path(actor) else {return}
-    if plasma.auth.accounts.principal_id(actor)!=p.actor_id || !valid_profile_path(path) {return}
-    let _=plasma.auth.accounts.act_as(p,ws,path,.None,true)?
+    let ws=plasma.db.sqlite.workspace(scope)
+    let shown=if (try std.text.find(path,"/")).ok() is .Some(at) {let bs:[u8]=path;(try std.text.from_utf8_slice(bs[..at])).ok() ?? fail Error.Corrupt} else {path.clone()}
+    plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+        let .Some(root)=plasma.db.sqlite.global_actor(g,root_actor.clone())? else {fail plasma.db.sqlite.Error.Corrupt}
+        let parts=std.text.split(path.clone(),"/")
+        let prefix=""
+        for part in parts {
+            prefix=if prefix=="" {part.clone()} else {"${prefix}/$part"}
+            let id="${root_actor}+${prefix}"
+            let row=plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:"${root.handle.clone()}/$prefix",display_name:shown.clone(),avatar:.None,active:true}
+            plasma.db.sqlite.meet_profile(g,ws.clone(),row,root_actor.clone())?
+        }
+    })?
 }
 
 pub fn create(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
@@ -407,7 +427,7 @@ pub fn create(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:Creat
 
 pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     if attachments.len()>0u64 && which is .Existing(_) {fail Error.InvalidRequest}
-    ensure_owned_profile(p,ws,assigned.clone())?
+    let profiles=own_profile_target(p.actor_id.clone(),assigned.clone())
     let deps=normalized_needs(needs_ids)?
     let id=match which {.New{channel:_,text:_}=>plasma.auth.trust.new_token()?,.Existing(old)=>old.clone()}
     let thread=plasma.auth.trust.new_token()?
@@ -430,7 +450,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         .Some(k)=>.Some(plasma.events.log.IdempotencyKey {key:k.clone(),digest:plasma.auth.trust.sha256(std.json.encode(fields))?}),
         .None=>.None,
     }
-    plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(p),true,|scope:plasma.db.sqlite.Scope| -> CreateResult {
+    plasma.db.sqlite.write_authorized_profiles(ws,plasma.auth.accounts.auth_locks(p),true,profiles,|scope:plasma.db.sqlite.Scope| -> CreateResult {
         let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
         let a=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         // Own post.create replay namespace, with current task visibility.
@@ -478,6 +498,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         }
         let m=message(scope,id)?
         check_assignment(scope,m,p.user_id,assigned)?
+        if profiles {materialize_owned_profile(scope,p.actor_id.clone(),assigned.clone())?}
         plasma.db.sqlite.insert_task(scope,id,p.user_id,a.actor_id,"waiting",assigned)?
         let _=set_edges(scope,id,deps,a.actor_id)?
         finish_creation(scope,id,a.actor_id,which is .Existing(_))?
@@ -650,16 +671,16 @@ pub fn work(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,epoch:
 }
 
 pub fn manage(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,action:Manage) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
-    match action {
-        .Assign(assigned)=>ensure_owned_profile(p,ws,assigned)?
-        _=>{},
+    let profiles=match action {
+        .Assign(assigned)=>own_profile_target(p.actor_id.clone(),assigned.clone()),
+        _=>false,
     }
-    plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(p),true,|scope:plasma.db.sqlite.Scope| -> TaskView {
+    plasma.db.sqlite.write_authorized_profiles(ws,plasma.auth.accounts.auth_locks(p),true,profiles,|scope:plasma.db.sqlite.Scope| -> TaskView {
         let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
-        manage_current(scope,ctx,id,action)?
+        manage_current(scope,ctx,id,action,profiles)?
     })?
 }
-priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:str,action:Manage) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:str,action:Manage,profiles:bool) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     let m=message(scope,id)?
     let t=task(scope,id)?
     let _=read_access(scope,ctx,m,t)?
@@ -671,6 +692,10 @@ priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthC
         .Assign(assigned)=>{
             if !open(t.state) {fail Error.TaskFinished}
             check_assignment(scope,m,t.owner_user_id.clone(),assigned)?
+            if profiles {
+                let .Some(pr)=ctx.principal else {fail Error.Corrupt}
+                materialize_owned_profile(scope,pr.actor_id.clone(),assigned.clone())?
+            }
             if t.assigned_actor_id!=assigned {
                 if !plasma.db.sqlite.assign_task(scope,id,t.epoch,t.assigned_actor_id,assigned)? {fail Error.Corrupt}
                 emit(scope,.Assigned,id,a.actor_id,true)?
@@ -1049,7 +1074,7 @@ pub fn manage_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,actio
                 let _=read_access(scope,ctx,message(scope,dep.depends_on_id)?,task(scope,dep.depends_on_id)?)?
             }
         }
-        manage_current(scope,ctx,id,action)?
+        manage_current(scope,ctx,id,action,false)?
     })?
 }
 pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
