@@ -41,8 +41,11 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
     os.environ["TMPDIR"] = str(scratch)
-    env = dict(os.environ, WINDOW_DB_DRIVER=args.backend, CHROMIUM_PATH=os.environ.get(
-        "CHROMIUM_PATH", "/home/dw/.local/share/chromium-headless-1243/chrome-headless-shell-linux64/chrome-headless-shell"))
+    env = dict(os.environ, WINDOW_DB_DRIVER=args.backend)
+    if "CHROMIUM_PATH" not in env:
+        local_chromium = pathlib.Path("/home/dw/.local/share/chromium-headless-1243/chrome-headless-shell-linux64/chrome-headless-shell")
+        if local_chromium.is_file():
+            env["CHROMIUM_PATH"] = str(local_chromium)
     node = [str(p) for p in ["node", str(repo / "tests/window/native_human_workflows.mjs"), args.binary, args.scratch]]
 
     def run():

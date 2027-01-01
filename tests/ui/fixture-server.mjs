@@ -40,14 +40,15 @@ function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"applic
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
   let staleChannelCursor=false,staleChannelRejected=false;
-  let typing=[],typingPosts=[];
+  let typing=[],typingPosts=[],typingFailure=null;
+  const sockets=new Set();
   let boardGrants=[{id:"default",principals:[{kind:"all-users"},{kind:"all-apps"}],can:{"*":"all"},capped:false,by:null,at:null}],grantSeq=0;
   const grantView=(g)=>({...g,principals:g.principals.map(p=>p.kind==="user"?{kind:"user",userId:p.userId,email:null}:p.kind==="app"?{kind:"app",clientId:p.clientId,name:null}:p)});
   const grantInput=(p)=>p.kind==="user"?{kind:"user",userId:p.userId}:p.kind==="app"?{kind:"app",clientId:p.app??p.clientId,name:null}:{kind:p.kind};
   const sameGrantPrincipal=(a,b)=>a.kind===b.kind&&(a.kind==="user"?a.userId===b.userId:a.kind==="app"?a.clientId===b.clientId:true);
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
-    recorded.push({path:pathname,method:req.method,query:u.search});
+    recorded.push({path:pathname,method:req.method,query:u.search,at:Date.now()});
     if(pathname==="/fixture/w1/grants"||pathname.startsWith("/fixture/w1/grants/")||pathname.startsWith("/fixture/w2/grants")){
       if(!signed)return failure(res,401,"unauthorized");
       if(pathname.startsWith("/fixture/w2/"))return failure(res,403,"forbidden");
@@ -178,7 +179,16 @@ export async function makeFixture(){
         }
         return failure(res,501,"unsupported_feature")
       }
-      if(resource==="/typing"){const channel=u.searchParams.get("channel")??"";const rows=typing.filter(e=>!channel||e.channel===channel||(channel.endsWith("/")&&e.channel.startsWith(channel)));return reply(res,{typing:rows,cursor:JSON.stringify(rows)})}
+      if(resource==="/typing"){
+        if(typingFailure){
+          const headers={"Content-Type":"application/json","Cache-Control":"no-store"};
+          if(typingFailure.retryAfter!==undefined)headers["Retry-After"]=String(typingFailure.retryAfter);
+          res.writeHead(typingFailure.status??503,headers);
+          res.end(JSON.stringify({error:{code:typingFailure.code??"unavailable",message:"Fixture refusal"}}));
+          return;
+        }
+        const channel=u.searchParams.get("channel")??"";const rows=typing.filter(e=>!channel||e.channel===channel||(channel.endsWith("/")&&e.channel.startsWith(channel)));return reply(res,{typing:rows,cursor:JSON.stringify(rows)})
+      }
       if(resource==="/actors"){const channel=u.searchParams.get("channel");if(w!=="w1"||!["engineering","general","product/design","ops"].includes(channel))return failure(res,404,"channel_not_found");const prefix=(u.searchParams.get("prefix")??"").toLowerCase(),id=u.searchParams.get("id");const list=[{id:"person-1",name:"Alex Morgan",handle:"alex",kind:"person",verified:true},{id:"agent-1",name:"Build worker",handle:"build",kind:"agent",verified:true}];return reply(res,{actors:list.filter(a=>(!id||id===a.id)&&(!prefix||a.name.toLowerCase().includes(prefix)||a.handle.includes(prefix))),next:null})}
       if(resource.startsWith("/posts/")){const key=decodeURIComponent(resource.slice(7)),m=[...data,...data.flatMap(r=>replies[r.id]??[])].find(r=>r.id===key&&r.by?.actor===actor.id);return m?reply(res,{message:m}):failure(res,404,"post_not_found")}
       if(resource==="/channels"){
@@ -201,5 +211,7 @@ export async function makeFixture(){
     try{let bytes=await readFile(path.join(dist,file));if(file==="index.html"&&inject)bytes=bytes.toString().replace("</head>",'<meta name="board-session-endpoint" content="/fixture/session"></head>');
       res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
-  });await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}}
+  });
+  server.on("connection",socket=>{sockets.add(socket);socket.on("close",()=>sockets.delete(socket))});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},setTypingFailure:v=>{typingFailure=v},connections:()=>sockets.size,setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}}

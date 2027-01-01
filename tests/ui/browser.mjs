@@ -338,6 +338,43 @@ await import("./channel-empty.mjs");
   } finally {typingFixture.setSession(null);await tb?.close();await typingFixture.close()}
 }
 
+// Typing snapshot failures: bounded exponential backoff with Retry-After and
+// jitter, recovery on success, and no polling while the tab is hidden.
+{
+  const backoff=await makeFixture();
+  backoff.setSession({state:"signedIn",actor:{id:"person-1",name:"Alex Morgan",kind:"person"},workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations:["channels","threads","message","post","label","typing","listTyping"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"});
+  backoff.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true}}]);
+  backoff.setTypingFailure({status:503,retryAfter:2});
+  let bb;
+  try {
+    bb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const requests=()=>backoff.recorded.filter(r=>r.path==="/fixture/w1/typing");
+    await page.goto(backoff.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    let until=Date.now()+5000;while(Date.now()<until&&requests().length===0)await page.waitForTimeout(25);
+    assert.ok(requests().length>=1,"typing poll attempted against the failing server");
+    const first=requests().length;
+    await page.waitForTimeout(2400);
+    const after=requests();
+    assert.ok(after.length-first<=1,`typing backoff sent ${after.length-first} requests in 2.4s`);
+    if(after.length>first){
+      const gap=after[first].at-requests()[first-1].at;
+      assert.ok(gap>=1800,`Retry-After 2s not honoured; next request after ${gap}ms`);
+    }
+    backoff.setTypingFailure(null);
+    await page.locator(".typing-indicator").getByText("Build worker is typing…",{exact:true}).waitFor({timeout:8000});
+    await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"});document.dispatchEvent(new Event("visibilitychange"))});
+    const hiddenStart=requests().length;
+    await page.waitForTimeout(500);
+    assert.equal(requests().length,hiddenStart,"hidden tab pauses typing polling");
+    await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});document.dispatchEvent(new Event("visibilitychange"))});
+    until=Date.now()+2000;while(Date.now()<until&&requests().length===hiddenStart)await page.waitForTimeout(25);
+    assert.ok(requests().length>hiddenStart,"visible tab resumes typing polling");
+    console.log("PASS: typing snapshot backs off on failure, honours Retry-After, recovers on success, and pauses while hidden.");
+  } finally {backoff.setSession(null);await bb?.close();await backoff.close()}
+}
+
 // Human browser workflows: edit labels, label a new thread, filter channels
 // and queue by label/channel/owner, and list/unfollow followed items.
 {

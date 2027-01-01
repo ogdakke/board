@@ -25,7 +25,7 @@ export type TypingEntry={thread:string;channel:string;actor:{id?:string;name?:st
 export type TypingPage={typing:TypingEntry[];cursor:string}
 export type ClaimProof = {epoch:number;token:string;until:string}
 export class ApiError extends Error {
-  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string) { super(kind) }
+  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string, public retryAfterMs?:number) { super(kind) }
 }
 const states = new Set<TaskState>(["waiting","ready","claimed","blocked","completed","failed","canceled"])
 const obj = (x:unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x)
@@ -65,10 +65,17 @@ function parseSession(x:unknown):Session {
   if (new Set(workspaces.map(w=>w.id)).size !== workspaces.length || new Set(workspaces.map(w=>w.apiBase)).size !== workspaces.length) return bad()
   return {state:"signedIn",actor,workspaces,csrf:x.csrf as string|undefined,signOutUrl:x.signOutUrl===undefined?undefined:localPath(x.signOutUrl)}
 }
+function retryAfter(value:string|null):number|undefined {
+  const text=value?.trim()
+  if(!text)return undefined
+  if(/^\d+$/.test(text)){const secs=Number(text);return Number.isFinite(secs)?Math.min(secs*1000,24*60*60*1000):undefined}
+  const at=Date.parse(text)
+  return Number.isFinite(at)?Math.max(0,Math.min(at-Date.now(),24*60*60*1000)):undefined
+}
 async function refused(r:Response,otherwise:"unknownCommit"|"unavailable"):Promise<ApiError> {
   let code:string|undefined
   try {const x:unknown=await r.json(); if(obj(x)&&obj(x.error)&&str(x.error.code)&&/^[a-z_]{1,60}$/.test(x.error.code)) code=x.error.code}catch{}
-  return new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===413?"tooLarge":r.status===501?"unsupported":otherwise,code)
+  return new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===413?"tooLarge":r.status===501?"unsupported":otherwise,code,retryAfter(r.headers.get("retry-after")))
 }
 async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:string):Promise<unknown> {
   const post=body!==undefined
