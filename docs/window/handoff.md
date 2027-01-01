@@ -82,7 +82,7 @@ CHROMIUM_PATH=... node tests/ui/mutations.mjs
 CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
 ```
 
-On checkpoints `552c1fe` through `c55be44` (main Window branch) and `a639fe5` (isolated SSE-only branch):
+On Window main branch through `a8c0a22` and isolated SSE-only branch through `d28e031`:
 
 - `npm run check` and `npm run build`: pass.
 - All five `tests/ui/*.mjs` suites: pass. The new browser block in
@@ -109,7 +109,8 @@ On checkpoints `552c1fe` through `c55be44` (main Window branch) and `a639fe5` (i
   recovery.
 - Isolated SSE-only browser branch `t3/window-sse-browser-wiring` commits
   `a639fe56bc372e308681006b30afcc1c5b522899` and
-  `d28e0310425f6415b6544fe337bee780fddf224a` (base `b1f8201`) carry only the
+  `d28e0310425f6415b6544fe337bee780fddf224a` (base `b1f8201`; later
+  `d28e031` adds only the browser CI flake test fix) carry only the
   opaque-channelId + failed-handshake recovery in `web/src/lib/live.ts`, the
   opaque-channelId/recovery fixture regressions in `tests/ui/browser.mjs`,
   `tests/window/native_thread_live.mjs` (same-actor two tabs, reconnect), and
