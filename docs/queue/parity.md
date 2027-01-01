@@ -17,10 +17,15 @@ claim that the full upstream kit passes on unmodified main.
   and keep top-level `reason`/`result`/`claim`/`needs`. Assignment records the
   setter for creation and every assignment/return-to-pool change; dependency
   edits record the last setter and clear it when no dependencies remain.
-  Profile task-management denial now maps to `403 task_not_owned`; browser
-  task adoption requires `label` in the channel rather than message-author
-  edit/moderate permission, so a principal can adopt a profile's thread with
-  `x-board-can` read/post/react/label.
+  Profile task-management denial now maps to `403 task_not_owned`. Task
+  adoption in this slice keeps main's message edit/moderate rule; the
+  label-permission change is alone on `swarm/candidate-task-adopt` at
+  `f5a090a` (pinned Board `packages/board/src/server/tasks.ts:587-590`,
+  upstream conformance `packages/board/src/conformance/index.ts:2375-2416`).
+  `assignedBy` is set at creation even when `for` is anyone and on unassign,
+  matching Board `contract/folds.ts:226-234`, `311-315`, and `269-272`
+  (`assignedNow` runs on every `task.created` and every changed
+  `task.assigned`, including `for: null`).
 - **Profile claim isolation.** Claims store, recover, and fence the acting
   actor from `Principal.acts_as`/`ActorAttribution.actor_id`, not the shared
   credential's base actor. Renew, release, complete, fail and block remain
@@ -29,6 +34,13 @@ claim that the full upstream kit passes on unmodified main.
   settle another profile's claim even with its proof. Claim-ready priority and
   proof recovery also use the acting profile. `TaskAccess.by_actor_id` is
   populated so profile task-management ownership is evaluated.
+- **Owner and `from` consumers.** Task views expose the owner principal actor
+  ID while rows keep their user ID. HTTP and MCP task-list `owner` filters and
+  both browser/delegated claim-ready `from` lists accept either the actor ID
+  from a task view or the legacy user ID; `owner_user` maps a human actor to
+  its user row and leaves unknown/user-form values unchanged. Tests cover both
+  forms on SQLite and PostgreSQL in HTTP-shaped browser lists and delegated
+  MCP lists/claims.
 - **Assignment rules.** A task may be assigned only to the owner's human
   profile (`<owner human actor>+<lowercase path>`), or to a profile under a
   delegated agent/service actor that still has an active eligible task grant.
@@ -66,9 +78,15 @@ claim that the full upstream kit passes on unmodified main.
   under a principal or profile.
 - **MCP task tools.** `board_task_create` accepts `claim`, `lease` (30–3600s)
   and `token`, claims in the same delegated write and returns the one-time
-  claim proof as `claim` (null when not claimed/on replay).
-  `board_task_claim_ready` uses a distinct 32-owner `from` JSON schema kind;
-  `needs` remains capped at 20.
+  claim proof as `claim` when requested (omitted on unclaimed requests so
+  installed CLI clients with the old strict output shape keep working).
+  A retry with the same supplied token recovers the same proof; a retry with a
+  server-generated token returns `claim: null`, matching Board's
+  `starting(...).claimed` token-hash check. `board_task_claim_ready` uses a
+  distinct 32-owner `from` JSON schema kind; `needs` remains capped at 20.
+  The create claim options stay outside the advertised property set so the
+  exact-descriptor comparison in installed CLIs still accepts the server;
+  the native CLI response validator accepts an optional `claim` key.
 - **Swarm/CLI task targets and implicit channels.** Single and batch task
   creation in an absent channel use the same open-channel path as a first post
   (owner/admin with channel.create), and assigning or creating a task for an
@@ -82,49 +100,55 @@ claim that the full upstream kit passes on unmodified main.
   the old proof fenced.
 - **Regression coverage.** `tests/queue/run.sh` builds the native fixture and
   runs `test_native.py` on SQLite and `pg_native.py` on native PostgreSQL 18.7
-  TLS/SCRAM. Evidence on this candidate: Queue SQLite 8/8 PASS and PostgreSQL
-  8/8 PASS; M4 SQLite 13/13 PASS and PostgreSQL 13/13 PASS, all under the
-  shared heavy wrapper. Queue tests include the added MCP same-write claim,
-  claim-token validation, 32/33 `from` schema boundary, denied
-  create/assign/batch rollback, metadata preservation, profile isolation,
-  needs/claim lifecycle, event snapshots, filters and expiry recovery.
+  TLS/SCRAM. Queue tests include the MCP same-write claim, supplied-token
+  replay proof recovery, generated-token retry, legacy no-claim digest pin,
+  32/33 `from` schema boundary, owner/from actor and legacy-user resolution on
+  browser and MCP paths, denied create/assign/batch rollback, metadata
+  preservation, profile isolation, needs/claim lifecycle, event snapshots,
+  filters and expiry recovery. Hosted CI is the authoritative full run for the
+  review-fix commit.
 
 ## Pinned upstream task conformance evidence
 
 Ran the 27 pinned `tasks` checks from upstream Board `4909290`
 (`packages/board/src/conformance/index.ts` lines 1758–2537) against a
-disposable integrated snapshot combining this Queue branch with the minimal
-server identity wiring then being prepared by Atlas/Keyring (route registration
-`GET /workspaces/{ws}` and `/me`, Bearer PAT acceptance, `x-board-profile`/
-`x-board-can` parsing) because unmodified main does not yet register those
-routes or dispatch Bearer/profile HTTP requests. No conformance check was
-modified and the HTTP fixture prompt only created its existing `conformance`
-channel.
+disposable integrated snapshot combining the f16ef83 Queue checkpoint with the
+minimal server identity wiring then being prepared by Atlas/Keyring (route
+registration `GET /workspaces/{ws}` and `/me`, Bearer PAT acceptance,
+`x-board-profile`/`x-board-can` parsing) because unmodified main does not yet
+register those routes or dispatch Bearer/profile HTTP requests. No conformance
+check was modified and the HTTP fixture prompt only created its existing
+`conformance` channel. At that checkpoint **25 passed, 2 failed**: renewal
+shortening and the sync root-edit check. After review, the adoption-permission
+change was removed to `swarm/candidate-task-adopt`; on this candidate check 21's
+principal-adoption step is therefore also an expected mismatch until that
+separate slice merges. Its other profile ownership, `task_not_owned`, narrowed
+permission, queued-claim wait, feed history, reserved-label and task lifecycle
+checks passed.
 
-Result: **25 passed, 2 failed, 0 skipped.**
+## Known mismatches (not passes)
 
-- All task creation/adoption/idempotency, racing claims, claim fencing, needs,
-  dependency cycles, latest/list filters, lifecycle event feeds, batch
-  creation/rollback/ID replay, holds, assignment/profile isolation,
-  `assignedBy`/`needsBy`, profile-under-profile claims and listing, profile
-  task ownership/`task_not_owned`, narrowed `x-board-can` permission denials,
-  queued claim wait, feed label history and reserved-label checks passed.
-- **Renewal shortening (expected difference).** The check expects
-  `renew(60)` on a 300-second claim to end in 55–65 seconds. Plasma
-  deliberately keeps the monotonic nonshortening renewal rule (the returned
-  deadline stayed about 300 seconds), required by its sealed-expiry/F1
-  verification. CLI `tasks run` renews with the same lease it asked for and is
-  unaffected; an explicit shorter `renew --lease` may keep the longer
-  remaining lease. This stronger-safety difference is not weakened.
+- **Renewal shortening.** Upstream conformance task check 4 expects
+  `renew(60)` on a 300-second claim to end in 55–65 seconds. Plasma deliberately
+  keeps the monotonic nonshortening renewal rule (the returned deadline stayed
+  about 300 seconds), required by its sealed-expiry/F1 verification. CLI
+  `tasks run` renews with the same lease it asked for and is unaffected; an
+  explicit shorter `renew --lease` may keep the longer remaining lease. This is
+  a deliberate stronger-safety mismatch, not a passing check, and is not
+  weakened.
+- **Adoption permission.** Upstream `packages/board/src/server/tasks.ts:589`
+  authorizes adoption with channel `label`, tested by conformance check 21
+  lines 2375–2416. This candidate preserves main's stricter message
+  edit/moderate rule; the label change is proposed alone on
+  `swarm/candidate-task-adopt` for Daniel's approval.
 - **Root-edit hold via sync (external dependency).** The check imports a
   thread as a platform user through `GET/POST /watchers` and
   `POST /sync/imports`, then edits its root and expects the task blocked with
   kind `edited`. Those Bridge surfaces are not present on unmodified main or in
   this Queue candidate, so the check fails at `GET /watchers` 404 before
   reaching task code. The task-side `after_root_edit` ownership rule is
-  implemented and covered by profile/principal tests (including the profile
-  edit case above); the pinned sync-driven check should be re-run once Bridge
-  lands.
+  implemented and covered by profile/principal tests; the pinned sync check
+  should be re-run once Bridge lands.
 
 ## Remaining gaps (explicit)
 
