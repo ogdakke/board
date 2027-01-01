@@ -9,6 +9,14 @@ pub fn connections_for(max_request_bytes: u64) -> Option<u64> {
     .Some(if count < 16u64 { count } else { 16u64 })
 }
 
+// Streams carry no request body, so they do not consume the body budget above.
+// Their own allowance is fixed and small: every stream is bounded by its route
+// (bodyless GET), header cap and 256 KiB reactor pull queue. Eight headroom
+// slots let the application answer over-limit work with 429/503 + Retry-After
+// instead of the native reactor resetting new connections at its hard cap.
+pub const STREAM_CONNECTIONS: u64 = 16u64;
+pub const CONNECTION_HEADROOM: u64 = 8u64;
+
 pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtime.http.Limits> {
     let count = connections_for(s.max_request_bytes) ?? return .None
     let l = plasma.runtime.http.Limits {
@@ -19,6 +27,8 @@ pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtim
         request_ms: s.request_timeout_seconds * 1000u64,
         stream_idle_ms: s.stream_idle_seconds * 1000u64,
         max_connections: count,
+        max_stream_connections: STREAM_CONNECTIONS,
+        connection_headroom: CONNECTION_HEADROOM,
         max_operations: if count < 8u64 { count } else { 8u64 },
         readiness_max_age_ms: 20_000u64,
     }
@@ -37,4 +47,17 @@ test "aggregate decoded request budget caps 100 MiB file body at five connection
     assert !bad.valid()
     let good = plasma.runtime.http.Limits { max_request_bytes: 104_857_600u64, max_connections: 5u64, max_operations: 5u64 }
     assert good.valid()
+    let with_streams = plasma.runtime.http.Limits {
+        max_request_bytes: 104_857_600u64, max_connections: 5u64,
+        max_stream_connections: 16u64, connection_headroom: 8u64,
+        max_operations: 5u64,
+    }
+    assert with_streams.valid()
+    assert with_streams.max_request_bytes * with_streams.max_connections <= 536_870_912u64
+    assert try {
+        let native = plasma.runtime.http.Limits.native(with_streams)?
+        native.max_conns == 29u64
+    } catch { plasma.runtime.http.LimitError.Invalid => false }
+    let too_many = plasma.runtime.http.Limits { max_connections: 250u64, max_stream_connections: 16u64 }
+    assert !too_many.valid()
 }

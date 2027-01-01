@@ -113,14 +113,12 @@ priv struct Stream {
 priv struct State {streams:Vec<Stream>,closing:bool,cap_total:u64,cap_user:u64}
 
 pub struct Registry {priv inner:std.sync.Shared<std.sync.Mutex<State>>}
-// Caps come from the server connection limit: at most half of it, at most 128 in total,
-// and no user may take more than half of the total.
-pub fn Registry.new(max_connections:u64)->Registry {
-    let half=max_connections/2u64
-    let total=if half>MAX_STREAMS_CAP {MAX_STREAMS_CAP} else if half<1u64 {1u64} else {half}
-    // Give at least two slots to one user when the server has two, so a normal
-    // navigation (old connection closing while the new one opens) and two tabs
-    // do not collide; for larger limits keep the per-user share at half.
+// Caps are the server's dedicated stream connection allowance, independent of
+// request-body reservations: at most 128 in total, and no user may take more
+// than half of the total (capped at 16), with at least two slots for a user
+// when the server admits at least two streams.
+pub fn Registry.new(max_streams:u64)->Registry {
+    let total=if max_streams>MAX_STREAMS_CAP {MAX_STREAMS_CAP} else if max_streams<1u64 {1u64} else {max_streams}
     let share=total/2u64
     if share<2u64 && total>=2u64 {share=2u64}
     let per=if share<MAX_PER_USER {share} else {MAX_PER_USER}

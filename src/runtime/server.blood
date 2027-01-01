@@ -462,7 +462,7 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:plas
     // Half the workers at most, so held polls never keep other requests out.
     let waits=Waits.new(limits.max_operations/2u64)
     defer Waits.release(move waits)
-    let streams=plasma.events.stream.Registry.new(limits.max_connections)
+    let streams=plasma.events.stream.Registry.new(limits.max_stream_connections)
     defer plasma.events.stream.Registry.release(move streams)
     let typing=plasma.typing.Presence.new(limits.max_operations)
     defer plasma.typing.Presence.release(move typing)
