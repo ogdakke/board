@@ -266,7 +266,11 @@ priv layer Worker(config:plasma.api.plasma.Config,db:Db,host:str,web_root:Option
         if req.route_id>=plasma.runtime.web.FIRST && req.route_id<=plasma.runtime.web.LAST {return .Reply(plasma.runtime.web.handle(web_root,req))}
         let ans=try {
             match db {
-                .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
+                // Service-owned local file: startup apply_sqlite checks
+                // integrity/foreign keys and the readiness monitor keeps an
+                // untrusted full-admission check. Avoid re-running the full
+                // admission walk and unique-index certification per request.
+                .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64,trusted:true)} {
                     plasma.db.sqlite.configure()?
                     route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,streams,meta,req)
                 },

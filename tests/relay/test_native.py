@@ -115,6 +115,16 @@ def suite(owner, base, port, connection):
     replay = owner.json_call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"a": "first", "z": "last"}})
     assert replay["message"]["id"] == root["id"] and events() == first_events + 1
     error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "changed", "id": "root-key"})
+    # Concurrent identical keyed posts serialize to one effect and all replay it.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as race_pool:
+        raced = list(race_pool.map(lambda _: owner.call(posts, "POST", {
+            "channel": "alpha", "text": "concurrent keyed root", "id": "concurrent-key"}), range(6)))
+    assert all(st == 201 for st, _, _ in raced), [st for st, _, _ in raced]
+    raced_ids = {json.loads(raw)["message"]["id"] for _, raw, _ in raced}
+    assert len(raced_ids) == 1 and events() == first_events + 2
+    with connection() as (db, mark):
+        assert db.execute(f"SELECT count(*) FROM messages WHERE message_id={mark}", (next(iter(raced_ids)),)).fetchone()[0] == 1
+        assert db.execute(f"SELECT count(*) FROM idempotency WHERE idempotency_key={mark}", ("concurrent-key",)).fetchone()[0] == 1
     reply_raw = owner.call(posts, "POST", {"re": root["id"], "text": "reply", "id": "reply-key", "noSync": True})
     reply = json.loads(reply_raw[1])["message"]; assert reply["noSync"] is True and reply["re"] == root["id"] and reply["replyTo"] is None
     assert owner.json_call(base + "/posts/reply-key")["message"]["id"] == reply["id"]
