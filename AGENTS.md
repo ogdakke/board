@@ -11,10 +11,12 @@ or change production state without explicit authorization.
   targeted tests. Main concurrency lets the running check finish and keeps
   only the newest waiting run; PR/branch work may cancel superseded runs.
 - **Outer path (`outer.yml`, `Plasma outer checks`)** runs hourly on newest
-  main (`17 * * * *`, off `:00` because schedules may delay/drop) and on
-  deliberate dispatch. It keeps the full native/differential/provider/product/
+  main via the tiny `outer-schedule.yml` dispatcher (`17 * * * *`, off `:00`
+  because schedules may delay/drop and the scheduler holds only
+  `actions: write`; the real run is bot-triggered) and on deliberate dispatch.
+  `outer.yml` itself keeps the full native/differential/provider/product/
   comparator matrix and the fail-closed formal gate (visibly red while F12/
-  F13/F14/replay are absent). Hourly outer triage separates the documented
+  F13/F14/replay are absent), and still publishes the `[ci-triage]` issue. Hourly outer triage separates the documented
   known-missing evidence set from regressions: it updates the one open
   known-missing issue in place and opens a separate regression signal when
   another job fails or the missing-slot set changes; root cause and required
