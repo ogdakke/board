@@ -31,18 +31,14 @@ import bench
 
 SQLITE_V11 = ["ALTER TABLE messages ADD COLUMN blind INTEGER NOT NULL DEFAULT 0 CHECK(blind IN (0,1))"]
 PG_V11 = ["ALTER TABLE messages ADD COLUMN blind BOOLEAN NOT NULL DEFAULT FALSE"]
-SQLITE_V13 = ["CREATE TABLE direct_uploads(workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id), upload_id TEXT NOT NULL, owner_actor_id TEXT NOT NULL REFERENCES actors(actor_id), object_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, media_type TEXT NOT NULL, expected_size INTEGER NOT NULL CHECK(expected_size>0), expected_checksum TEXT CHECK(length(expected_checksum)=64), size INTEGER CHECK(size>=0), checksum TEXT CHECK(length(checksum)=64), status TEXT NOT NULL CHECK(status IN ('pending','finished','linked','orphan','deleted')), expires_ms INTEGER NOT NULL, created_ms INTEGER NOT NULL, PRIMARY KEY(workspace_id,upload_id))"]
-PG_V13 = ['CREATE TABLE direct_uploads(workspace_id TEXT COLLATE "C" NOT NULL REFERENCES workspaces(workspace_id), upload_id TEXT COLLATE "C" NOT NULL, owner_actor_id TEXT COLLATE "C" NOT NULL REFERENCES actors(actor_id), object_key TEXT COLLATE "C" NOT NULL UNIQUE, name TEXT COLLATE "C" NOT NULL, media_type TEXT COLLATE "C" NOT NULL, expected_size BIGINT NOT NULL CHECK(expected_size>0), expected_checksum TEXT COLLATE "C" CHECK(length(expected_checksum)=64), size BIGINT CHECK(size>=0), checksum TEXT COLLATE "C" CHECK(length(checksum)=64), status TEXT COLLATE "C" NOT NULL CHECK(status IN (\'pending\',\'finished\',\'linked\',\'orphan\',\'deleted\')), expires_ms BIGINT NOT NULL, created_ms BIGINT NOT NULL, PRIMARY KEY(workspace_id,upload_id))']
 CHECKS = {
     "sqlite": {
         11: ("4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a", "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099"),
         12: ("968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e", "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb"),
-        13: ("9b42a8de368c2afc81923120edac9248a6290c812cd3129d8fc5d42e4a44b5ec", "622e85cf382dc01eb68c1123f73f7f66b3d709726702d45d7183e85a0a02341c"),
     },
     "postgres": {
         11: ("cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92", "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532"),
         12: ("c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661", "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98"),
-        13: ("2e1b5d1e2d43fdd5dc43e855488b251372c29d2557a8375212938c7e5e93489c", "47522cf6d8cd484657f64442896773ee0a536e9c485110ab467f0ef59bb46057"),
     },
 }
 
@@ -92,7 +88,6 @@ def assert_fixture_hashes():
     for driver in ("sqlite", "postgres"):
         assert digest(f"board-migration/{driver}/v1", SQLITE_V11 if driver == "sqlite" else PG_V11) == CHECKS[driver][11][0]
         assert digest(f"board-migration/{driver}/v1", SQLITE_V12 if driver == "sqlite" else PG_V12) == CHECKS[driver][12][0]
-        assert digest(f"board-migration/{driver}/v1", SQLITE_V13 if driver == "sqlite" else PG_V13) == CHECKS[driver][13][0]
 
 
 def literal(value):
@@ -220,11 +215,6 @@ class Fixture:
             statements = SQLITE_V12 if self.kind == "sqlite" else PG_V12
         self.apply_statements(statements, 12, CHECKS[self.kind][12][0])
 
-    def apply_v13(self, statements=None):
-        if statements is None:
-            statements = SQLITE_V13 if self.kind == "sqlite" else PG_V13
-        self.apply_statements(statements, 13, CHECKS[self.kind][13][0])
-
     def blind(self, message_id):
         with self.connection() as con:
             row = con.execute("SELECT blind FROM messages WHERE message_id=" + literal(message_id)).fetchone()
@@ -308,29 +298,11 @@ def positive(kind, fixture, browser=None):
         assert fixture.blind(seed["id"]) is False
         assert fixture.blind(written11["id"]) is False
         assert fixture.blind(written12["id"]) is False
-    # Named additive schema 13: Catalog direct_uploads quarantine.
-    fixture.apply_v13()
-    fixture.assert_migrate("check", 13)
-    fixture.assert_migrate("auto", 13)
-    with fixture.connection() as con:
-        assert con.execute("SELECT count(*) FROM direct_uploads").fetchone()[0] == 0
-    with fixture.serving("auto"):
-        assert browser.json_call(base + "/messages/" + quote(seed["id"], safe=""))["message"]["text"] == "seed-v10"
-        assert browser.json_call(base + "/messages/" + quote(written11["id"], safe=""))["message"]["text"] == "v11-write"
-        assert browser.json_call(base + "/messages/" + quote(written12["id"], safe=""))["message"]["text"] == "v12-write"
-        written13 = browser.json_call(posts, "POST", {
-            "channel": "compat", "text": "v13-write", "id": "compat-v13"})["message"]
-        assert written13["id"]
-        assert fixture.blind(seed["id"]) is False
-        assert fixture.blind(written11["id"]) is False
-        assert fixture.blind(written12["id"]) is False
-        assert fixture.blind(written13["id"]) is False
     with fixture.serving("check"):
         listed = browser.json_call(posts + "?channel=compat")
-        assert {m["id"] for m in listed["messages"]} == {seed["id"], written11["id"], written12["id"], written13["id"]}
+        assert {m["id"] for m in listed["messages"]} == {seed["id"], written11["id"], written12["id"]}
         assert all("blind" not in m for m in listed["messages"])
-    return {"schema10_seed_blind": False, "schema11_write_blind": False, "schema12_write_blind": False, "schema13_write_blind": False}
-
+    return {"schema10_seed_blind": False, "schema11_write_blind": False, "schema12_write_blind": False}
 
 def negatives(kind, new_fixture):
     results = []
@@ -339,13 +311,13 @@ def negatives(kind, new_fixture):
         case.init()
         return case
 
-    # Unknown schema 14 is never treated as a generic newer database.
-    case = fresh("negative-unknown-14")
-    case.apply_v11(); case.apply_v12(); case.apply_v13(); case.insert_history(14, "a" * 64)
-    case.assert_rejected("check", stdout="migration: NEWER_SCHEMA current 14 app 13")
-    case.assert_rejected("auto", stdout="migration: NEWER_SCHEMA current 14 app 13")
+    # Unknown schema 13 is never treated as a generic newer database.
+    case = fresh("negative-unknown-13")
+    case.apply_v11(); case.apply_v12(); case.insert_history(13, "a" * 64)
+    case.assert_rejected("check", stdout="migration: NEWER_SCHEMA current 13 app 12")
+    case.assert_rejected("auto", stdout="migration: NEWER_SCHEMA current 13 app 12")
     case.assert_server_rejected("auto")
-    results.append("unknown14")
+    results.append("unknown13")
 
     # Recorded checksum drift for named schema 11 fails without catalog trust.
     case = fresh("negative-checksum-11")
@@ -373,25 +345,18 @@ def negatives(kind, new_fixture):
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
     results.append("missing_ddl12")
 
-    # Named v13 requires direct_uploads; omitting it changes the catalog.
-    case = fresh("negative-missing-ddl-13")
-    case.apply_v11(); case.apply_v12(); case.insert_history(13, CHECKS[kind][13][0])
-    case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
-    case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
-    results.append("missing_ddl13")
-
-    # Even after exact v11/v12/v13 fixtures, an extra catalog object is rejected.
-    case = fresh("negative-extra-object-13")
-    case.apply_v11(); case.apply_v12(); case.apply_v13()
+    # Even after exact v11/v12 fixtures, an extra catalog object is rejected.
+    case = fresh("negative-extra-object-12")
+    case.apply_v11(); case.apply_v12()
     with case.connection() as con:
         con.execute("CREATE TABLE unexpected_compat_object(id INTEGER PRIMARY KEY)")
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
-    results.append("extra_object13")
+    results.append("extra_object12")
 
     # Version gaps are rejected rather than filled or treated as newer.
     case = fresh("negative-gap-12")
-    case.apply_v11(); case.insert_history(13, CHECKS[kind][13][0])
+    case.apply_v11(); case.insert_history(13, "b" * 64)
     case.assert_rejected("check", stderr="migration: SCHEMA_MISMATCH")
     case.assert_rejected("auto", stderr="migration: SCHEMA_MISMATCH")
     results.append("gap12")

@@ -12,9 +12,9 @@ priv struct ForwardCompat {
     catalog_hash: str,
 }
 // Relay schema 11 adds messages.blind with a constant default; Bridge schema
-// 12 adds sync tables; Catalog schema 13 adds direct_uploads. Each is additive:
-// a schema 10 binary omits the new column on INSERT and SQLite/PostgreSQL
-// fill its default, and old queries keep their explicit column lists.
+// 12 adds sync tables. Both are additive: a schema 10 binary omits the new
+// column on INSERT and SQLite/PostgreSQL fill its default, and old queries
+// keep their explicit column lists. Catalog schema 13 is not yet named.
 priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
     match version {
         11 => .Some(ForwardCompat {
@@ -29,16 +29,10 @@ priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
             checksum: "968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e",
             catalog_hash: "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb",
         }),
-        13 => .Some(ForwardCompat {
-            version: 13,
-            name: "direct_uploads",
-            checksum: "9b42a8de368c2afc81923120edac9248a6290c812cd3129d8fc5d42e4a44b5ec",
-            catalog_hash: "622e85cf382dc01eb68c1123f73f7f66b3d709726702d45d7183e85a0a02341c",
-        }),
         _ => .None,
     }
 }
-priv fn forward_max_sqlite() -> i64 {13}
+priv fn forward_max_sqlite() -> i64 {12}
 priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
     match version {
         11 => .Some(ForwardCompat {
@@ -53,13 +47,7 @@ priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
             checksum: "c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661",
             catalog_hash: "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98",
         }),
-        13 => .Some(ForwardCompat {
-            version: 13,
-            name: "direct_uploads",
-            checksum: "2e1b5d1e2d43fdd5dc43e855488b251372c29d2557a8375212938c7e5e93489c",
-            catalog_hash: "47522cf6d8cd484657f64442896773ee0a536e9c485110ab467f0ef59bb46057",
-        }),
         _ => .None,
     }
 }
-priv fn forward_max_postgres() -> i64 {13}
+priv fn forward_max_postgres() -> i64 {12}
