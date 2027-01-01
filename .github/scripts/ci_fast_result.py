@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Validate fast CI job results and write metrics/summary for the result job."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+
+
+def as_bool(value) -> bool:
+    return str(value).strip().lower() == "true"
+
+
+def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
+             risk_any: bool, has_postgres: bool) -> list[str]:
+    errors: list[str] = []
+    plan_result = needs.get("plan", {}).get("result")
+    if plan_result != "success":
+        errors.append(f"plan={plan_result}")
+    if not run_build:
+        if docs_only:
+            expected = "skipped"
+            for name in ("native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke", "fast-risk", "fast-risk-postgres"):
+                result = needs.get(name, {}).get("result")
+                if result != expected:
+                    errors.append(f"docs-only expected {name}={expected}, got {result}")
+            return errors
+        errors.append("plan did not authorize build")
+        return errors
+    required = ["native-root-build", "native-unit-tests", "fast-smoke"]
+    if main_ref:
+        required += ["fresh-browser-build", "fresh-oci-build"]
+    for name in required:
+        result = needs.get(name, {}).get("result")
+        if result != "success":
+            errors.append(f"{name}={result}")
+    if not main_ref:
+        for name in ("fresh-browser-build", "fresh-oci-build"):
+            result = needs.get(name, {}).get("result")
+            if result != "skipped":
+                errors.append(f"non-main expected {name}=skipped, got {result}")
+    risk_result = needs.get("fast-risk", {}).get("result")
+    if risk_any:
+        if risk_result != "success":
+            errors.append(f"fast-risk required by plan but got {risk_result}")
+    elif risk_result not in ("success", "skipped"):
+        errors.append(f"fast-risk={risk_result}")
+    pg_result = needs.get("fast-risk-postgres", {}).get("result")
+    if has_postgres:
+        if pg_result != "success":
+            errors.append(f"fast-risk-postgres required by plan but got {pg_result}")
+    elif pg_result not in ("success", "skipped"):
+        errors.append(f"fast-risk-postgres={pg_result}")
+    return errors
+
+
+def main() -> int:
+    needs = json.loads(os.environ["NEEDS_JSON"])
+    run_build = as_bool(os.environ.get("PLAN_RUN_BUILD", ""))
+    docs_only = as_bool(os.environ.get("PLAN_DOCS_ONLY", ""))
+    main_ref = as_bool(os.environ.get("MAIN_REF", ""))
+    risk_any = as_bool(os.environ.get("PLAN_RISK_ANY", ""))
+    has_postgres = as_bool(os.environ.get("PLAN_HAS_POSTGRES", ""))
+    errors = validate(needs, run_build, docs_only, main_ref, risk_any, has_postgres)
+    metrics = {
+        "schemaVersion": 1,
+        "workflow": os.environ["GITHUB_WORKFLOW"],
+        "runId": int(os.environ["GITHUB_RUN_ID"]),
+        "runAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "event": os.environ["GITHUB_EVENT_NAME"],
+        "ref": os.environ["GITHUB_REF"],
+        "sha": os.environ["GITHUB_SHA"],
+        "runBuild": run_build,
+        "docsOnly": docs_only,
+        "mainRef": main_ref,
+        "riskAny": risk_any,
+        "hasPostgresSuites": has_postgres,
+        "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
+        "selectedSuites": [s for s in os.environ.get("PLAN_SELECTED_SUITES", "").split(",") if s],
+        "unmappedFallback": as_bool(os.environ.get("PLAN_UNMAPPED_FALLBACK", "")),
+        "binarySha256": os.environ.get("BINARY_SHA") or None,
+        "rootArtifactId": os.environ.get("ROOT_ARTIFACT_ID") or None,
+        "rootArtifactDigest": os.environ.get("ROOT_ARTIFACT_DIGEST") or None,
+        "rootBundleSha256": os.environ.get("ROOT_BUNDLE_SHA") or None,
+        "fallback": as_bool(os.environ.get("PLAN_FALLBACK", "")),
+        "baseline": os.environ.get("PLAN_BASELINE") or None,
+        "changedCount": int(os.environ.get("PLAN_CHANGED") or 0),
+        "highRisk": as_bool(os.environ.get("PLAN_HIGH_RISK", "")),
+        "fullOuterRecommended": as_bool(os.environ.get("PLAN_FULL_OUTER", "")),
+        "nativeInputHash": os.environ.get("PLAN_NATIVE_HASH"),
+        "webInputHash": os.environ.get("PLAN_WEB_HASH"),
+        "cache": {
+            "bloodPackages": os.environ.get("BLOOD_CACHE") or "miss/not-recorded",
+            "playwright": os.environ.get("PLAYWRIGHT_CACHE") or "not-run",
+            "pip": os.environ.get("PIP_CACHE") or "miss/not-recorded",
+        },
+        "jobResults": {k: v.get("result") for k, v in needs.items()},
+        "errors": errors,
+        "result": "pass" if not errors else "blocked",
+    }
+    out = pathlib.Path(os.environ.get("RUNNER_TEMP", ".")) / "ci-fast-metrics.json"
+    out.write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        lines = [
+            "## Fast CI result",
+            f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
+            f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
+            f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, riskAny=`{metrics['riskAny']}`, postgresSuites=`{metrics['hasPostgresSuites']}`)",
+            f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
+            f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
+            f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
+        ]
+        if errors:
+            lines.append(f"- blockers: `{'; '.join(errors)}`")
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    print(json.dumps(metrics, sort_keys=True))
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+        fh.write("failed=" + ("true" if errors else "false") + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

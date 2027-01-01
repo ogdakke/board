@@ -58,11 +58,18 @@ editing the table, not the workflow. Current coverage includes:
 - migration/db (real local SQLite and PostgreSQL provider/restart, migrate CLI);
 - catalog/uploads (Catalog native parity, providers, SQLite/PostgreSQL);
 - core domain (tasks/messages/workspaces/runtime servers; providers plus Queue
-  and Intake native scripts when present);
+  and Intake native scripts when present; task path changes also select
+  `cli-u4`);
 - live web (built UI/Playwright, interactions/typing);
 - CLI U4 (real native CLI, SQLite/PostgreSQL);
 - bridge sync (model and native probe when present);
 - CI workflow and build/provenance checks.
+
+M4 task suite (`tests/m4/run.sh`) remains in the hourly outer matrix via
+`recovered-native.yml` `delegated-tools` lane (measured job wall 381s on
+2027-01-01 12:29:18Z–12:35:39Z including fixture compile and dependencies;
+too heavy for fast risk tests), not duplicated in `.github/ci/suites.json`
+fast commands.
 
 `tests/gauge/test_ci_plan.py` walks every tracked `src/` file/directory and
 fails if any path is unmapped. Any unmapped non-docs path in a diff turns on all

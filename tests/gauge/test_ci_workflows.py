@@ -2,6 +2,7 @@
 """Static safety checks for Gauge-owned fast/outer CI workflows."""
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 import re
 import subprocess
@@ -107,6 +108,70 @@ class WorkflowTests(unittest.TestCase):
             )
             self.assertIn("triage issues disabled", res_no_issue.stdout)
 
+
+
+
+class FastResultAndRunnerTests(unittest.TestCase):
+    def load(self, name):
+        spec = importlib.util.spec_from_file_location(name, ROOT / ".github/scripts" / (name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def base_needs(self):
+        return {
+            "plan": {"result": "success"},
+            "native-root-build": {"result": "success"},
+            "native-unit-tests": {"result": "success"},
+            "fresh-browser-build": {"result": "success"},
+            "fresh-oci-build": {"result": "success"},
+            "fast-smoke": {"result": "success"},
+            "fast-risk": {"result": "skipped"},
+            "fast-risk-postgres": {"result": "skipped"},
+        }
+
+    def test_fast_result_requires_risk_and_postgres_success_when_planned(self):
+        mod = self.load("ci_fast_result")
+        needs = self.base_needs()
+        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
+        errors = mod.validate(needs, True, False, True, True, False)
+        self.assertTrue(any("fast-risk required by plan" in e for e in errors), errors)
+        needs["fast-risk"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, False), [])
+        errors = mod.validate(needs, True, False, True, True, True)
+        self.assertTrue(any("fast-risk-postgres required by plan" in e for e in errors), errors)
+        needs["fast-risk-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, True), [])
+        needs["fast-risk"] = {"result": "skipped"}
+        needs["fast-risk-postgres"] = {"result": "skipped"}
+        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
+
+    def test_non_main_requires_main_artifacts_skipped(self):
+        mod = self.load("ci_fast_result")
+        needs = self.base_needs()
+        needs["fresh-browser-build"] = {"result": "skipped"}
+        needs["fresh-oci-build"] = {"result": "skipped"}
+        self.assertEqual(mod.validate(needs, True, False, False, False, False), [])
+        needs["fresh-oci-build"] = {"result": "success"}
+        self.assertTrue(any("non-main expected fresh-oci-build=skipped" in e for e in mod.validate(needs, True, False, False, False, False)))
+
+    def test_runner_dedupes_mcp_oauth_ignoring_output_path(self):
+        mod = self.load("ci_run_suites")
+        first = ["python", "tests/coordinator/mcp_oauth_root.py", "--out", "a.json", "--backend", "sqlite", "--repo", "x"]
+        second = ["python", "tests/coordinator/mcp_oauth_root.py", "--out", "b.json", "--backend", "sqlite", "--repo", "x"]
+        third = ["python", "tests/coordinator/mcp_oauth_root.py", "--out", "b.json", "--backend", "postgres", "--repo", "x"]
+        self.assertEqual(mod.command_key(first), mod.command_key(second))
+        self.assertNotEqual(mod.command_key(first), mod.command_key(third))
+
+    def test_fast_workflow_uses_result_script_and_pip_cache_precedes_install(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("ci_fast_result.py", ci)
+        pg = ci.split("  fast-risk-postgres:", 1)[1].split("  fast-result:", 1)[0]
+        self.assertLess(pg.index("Restore dependency-addressed Python wheel cache"), pg.index("Prepare disposable PostgreSQL fixture"))
+        self.assertIn("PLAN_RISK_ANY", ci)
+        table = (ROOT / ".github/ci/suites.json").read_text()
+        self.assertIn("tests/m4/", table)
+        self.assertIn("src/tasks/", table)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -500,7 +500,8 @@
         "^tests/queue/",
         "^tests/intake/",
         "^src/runtime/",
-        "^src/api/"
+        "^src/api/",
+        "^tests/m4/"
       ],
       "flags": [
         "domain"
@@ -631,7 +632,10 @@
         "^src/cli/",
         "^src/mcp/tools/",
         "^src/mcp/guide/",
-        "^tests/coordinator/u4_cli\\.py$"
+        "^tests/coordinator/u4_cli\\.py$",
+        "^src/tasks/",
+        "^tests/queue/",
+        "^src/db/sqlite/tasks\\.blood$"
       ],
       "flags": [
         "cli"

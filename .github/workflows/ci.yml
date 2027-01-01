@@ -590,6 +590,12 @@ jobs:
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
+      - name: Restore dependency-addressed Python wheel cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
       - name: Prepare disposable PostgreSQL fixture and behavior-suite Python
         run: |
           umask 077
@@ -602,12 +608,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/service-auth"
           "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
           mkdir -m 700 "$RUNNER_TEMP/service-smoke"
-      - name: Restore dependency-addressed Python wheel cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
-        continue-on-error: true
-        with:
-          path: ~/.cache/pip
-          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
       - name: Run path-selected behavior suites on PostgreSQL
         env:
           BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
@@ -638,6 +638,7 @@ jobs:
           PLAN_NATIVE_HASH: ${{ needs.plan.outputs.native_input_hash }}
           PLAN_WEB_HASH: ${{ needs.plan.outputs.web_input_hash }}
           PLAN_SELECTED_SUITES: ${{ needs.plan.outputs.selected_suites }}
+          PLAN_RISK_ANY: ${{ needs.plan.outputs.risk_any }}
           PLAN_UNMAPPED_FALLBACK: ${{ needs.plan.outputs.unmapped_fallback }}
           PLAN_HAS_POSTGRES: ${{ needs.plan.outputs.has_postgres_suites }}
           ALLOW_ISSUES: ${{ github.ref == 'refs/heads/main' }}
@@ -651,92 +652,7 @@ jobs:
           BLOOD_CACHE: ${{ needs.native-root-build.outputs.cache-blood }}
           PLAYWRIGHT_CACHE: ${{ needs.fresh-browser-build.outputs.cache-playwright }}
           PIP_CACHE: ${{ needs.fast-smoke.outputs.cache-pip }}
-        run: |
-          python3 - <<'PY' 
-          import json, os, sys
-          needs = json.loads(os.environ["NEEDS_JSON"])
-          run_build = os.environ["PLAN_RUN_BUILD"]
-          docs_only = os.environ["PLAN_DOCS_ONLY"]
-          main_ref = os.environ.get("MAIN_REF") == "true"
-          required = ["native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke"] if main_ref else ["native-root-build", "native-unit-tests", "fast-smoke"]
-          plan_result = needs.get("plan", {}).get("result")
-          errors = []
-          if plan_result != "success":
-              errors.append(f"plan={plan_result}")
-          if run_build == "true":
-              for name in required:
-                  result = needs.get(name, {}).get("result")
-                  if result != "success":
-                      errors.append(f"{name}={result}")
-              if not main_ref:
-                  for name in ("fresh-browser-build", "fresh-oci-build"):
-                      result = needs.get(name, {}).get("result")
-                      if result != "skipped":
-                          errors.append(f"non-main expected {name}=skipped, got {result}")
-              for name in ("fast-risk", "fast-risk-postgres"):
-                  risk = needs.get(name, {}).get("result")
-                  if risk not in ("success", "skipped"):
-                      errors.append(f"{name}={risk}")
-          else:
-              errors.append("plan did not authorize build")
-          metrics = {
-              "schemaVersion": 1,
-              "workflow": os.environ["GITHUB_WORKFLOW"],
-              "runId": int(os.environ["GITHUB_RUN_ID"]),
-              "runAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
-              "event": os.environ["GITHUB_EVENT_NAME"],
-              "ref": os.environ["GITHUB_REF"],
-              "sha": os.environ["GITHUB_SHA"],
-              "runBuild": run_build == "true",
-              "docsOnly": docs_only == "true",
-              "mainRef": main_ref,
-              "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
-              "selectedSuites": [s for s in os.environ.get("PLAN_SELECTED_SUITES", "").split(",") if s],
-              "unmappedFallback": os.environ.get("PLAN_UNMAPPED_FALLBACK") == "true",
-              "hasPostgresSuites": os.environ.get("PLAN_HAS_POSTGRES") == "true",
-              "binarySha256": os.environ.get("BINARY_SHA") or None,
-              "rootArtifactId": os.environ.get("ROOT_ARTIFACT_ID") or None,
-              "rootArtifactDigest": os.environ.get("ROOT_ARTIFACT_DIGEST") or None,
-              "rootBundleSha256": os.environ.get("ROOT_BUNDLE_SHA") or None,
-              "fallback": os.environ.get("PLAN_FALLBACK") == "true",
-              "baseline": os.environ.get("PLAN_BASELINE") or None,
-              "changedCount": int(os.environ.get("PLAN_CHANGED") or 0),
-              "highRisk": os.environ.get("PLAN_HIGH_RISK") == "true",
-              "fullOuterRecommended": os.environ.get("PLAN_FULL_OUTER") == "true",
-              "nativeInputHash": os.environ.get("PLAN_NATIVE_HASH"),
-              "webInputHash": os.environ.get("PLAN_WEB_HASH"),
-              "cache": {
-                  "bloodPackages": os.environ.get("BLOOD_CACHE") or "not-run",
-                  "playwright": os.environ.get("PLAYWRIGHT_CACHE") or "not-run",
-                  "pip": os.environ.get("PIP_CACHE") or "not-run",
-              },
-              "jobResults": {k: v.get("result") for k, v in needs.items()},
-              "errors": errors,
-              "result": "pass" if not errors else "blocked",
-          }
-          out = os.environ.get("RUNNER_TEMP", ".") + "/ci-fast-metrics.json"
-          with open(out, "w", encoding="utf-8") as fh:
-              json.dump(metrics, fh, indent=2, sort_keys=True)
-              fh.write("\n")
-          summary = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary:
-              lines = [
-                  "## Fast CI result",
-                  f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
-                  f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
-                  f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, postgresSuites=`{metrics['hasPostgresSuites']}`)",
-                  f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
-                  f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
-                  f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
-              ]
-              if errors:
-                  lines.append(f"- blockers: `{'; '.join(errors)}`")
-              with open(summary, "a", encoding="utf-8") as fh:
-                  fh.write("\n".join(lines) + "\n")
-          print(json.dumps(metrics, sort_keys=True))
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write("failed=" + ("true" if errors else "false") + "\n")
-          PY
+        run: python3 .github/scripts/ci_fast_result.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

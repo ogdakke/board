@@ -23,6 +23,22 @@ def substitute(value, mapping):
     return value
 
 
+def command_key(argv: list[str]) -> tuple[str, ...]:
+    """Normalize argv for dedupe, ignoring --out output paths only."""
+    out: list[str] = []
+    skip = False
+    for value in argv:
+        if skip:
+            skip = False
+            continue
+        if value == "--out":
+            out.append(value)
+            skip = True
+            continue
+        out.append(value)
+    return tuple(out)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", type=pathlib.Path, required=True)
@@ -74,6 +90,7 @@ def main(argv=None) -> int:
     ran = 0
     skipped = 0
     failed = 0
+    seen: dict[tuple[str, ...], str] = {}
     base_env = dict(os.environ)
     base_env.pop("GITHUB_TOKEN", None)
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -99,6 +116,13 @@ def main(argv=None) -> int:
                     skipped += 1
                     continue
             argv = substitute(spec["argv"], mapping)
+            key = command_key([str(v) for v in argv])
+            if key in seen:
+                lines.append(f"- dedupe `{suite_id}` [{args.backend} {index}] identical command already run by `{seen[key]}`")
+                print(f"DEDUPE suite={suite_id} backend={args.backend} matches={seen[key]}")
+                skipped += 1
+                continue
+            seen[key] = suite_id
             env = dict(base_env)
             env.update(substitute(spec.get("env") or {}, mapping))
             label = " ".join(argv)
