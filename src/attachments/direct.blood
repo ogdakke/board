@@ -69,7 +69,7 @@ priv fn stat_key(access:BlobAccess,key:str,deadline:u64,cancelled:()->bool from{
 
 pub fn direct_start(p:Caller,rid:str,ws:str,name:Option<str>,media:Option<str>,size:u64,expected_sha256:Option<str>,access:BlobAccess,limit:u64,origin:str,master:str,deadline:u64,cancelled:()->bool from{cancelled})->DirectUploadTicket needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if size==0u64 {fail Error.InvalidRequest}
-    if size>MAX_FILE {fail Error.TooLarge}
+    if size>MAX_FILE {fail Error.InvalidRequest}
     if limit==0u64 || size>limit {fail Error.TooLarge}
     let name=upload_name(name ?? "")?
     let media=normalize_media(media ?? "")
@@ -154,7 +154,7 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         let ctx=context(scope,p,rid)?
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let .Some(a)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.UploadNotFound}
-        if a.owner_actor_id!=actor_id(p) {fail Error.UploadNotFound}
+        if !same_uploader(a.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
         let .Some(ch)=plasma.db.sqlite.direct_channel(scope)? else {fail Error.UploadNotFound}
         if a.channel_id!=ch.channel_id {fail Error.UploadNotFound}
         a
@@ -177,7 +177,7 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         let ctx=context(scope,p,rid)?
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let .Some(d)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.UploadNotFound}
-        if d.owner_actor_id!=actor_id(p) {fail Error.UploadNotFound}
+        if !same_uploader(d.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
         if d.status=="staged" || d.status=="attached" {return view_of(d)?}
         if d.status!="pending" || d.expires_ms<=plasma.db.sqlite.clock_ms(scope) {fail Error.UploadNotFound}
         let .Some(ch)=plasma.db.sqlite.direct_channel(scope)? else {fail Error.UploadNotFound}
@@ -185,8 +185,9 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         if d.object_key!=row.object_key {fail Error.Corrupt}
         let now=plasma.db.sqlite.clock_ms(scope)
         if now>9223372036854775807i64-DIRECT_LINK_MS {fail Error.Unavailable}
-        if !plasma.db.sqlite.finalize_upload(scope,id,actor_id(p),stored.key,stored.size.to_i64(),stored.sha256.clone())? {fail Error.UnknownCommit}
-        let _=plasma.db.sqlite.extend_direct_upload(scope,id,actor_id(p),now+DIRECT_LINK_MS)?
+        let owner=d.owner_actor_id.clone()
+        if !plasma.db.sqlite.finalize_upload(scope,id,owner.clone(),stored.key,stored.size.to_i64(),stored.sha256.clone())? {fail Error.UnknownCommit}
+        let _=plasma.db.sqlite.extend_direct_upload(scope,id,owner,now+DIRECT_LINK_MS)?
         view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
     })?
 }

@@ -2,8 +2,8 @@ namespace plasma.messages
 
 // Browser-human slice only. A2 must authenticate unsafe requests (including
 // origin + CSRF) before this service; B1 revalidates the principal in D1.
-@derive(Copy, Eq, Show)
-pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound }
+@derive(Eq, Show)
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound, Detailed { status:u16, code:str, message:str } }
 
 pub enum PostTarget {
     Channel(str),
@@ -202,13 +202,14 @@ priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         let row=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
         let quarantine=plasma.db.sqlite.direct_channel(scope)?
         let direct=if quarantine is .Some(q) {row.channel_id==q.channel_id} else {false}
-        if row.owner_actor_id!=b.actor.actor_id || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
-        let t=staged_link_target(channel,row.owner_actor_id,id)
+        if !plasma.attachments.same_uploader(row.owner_actor_id,b.actor.actor_id) || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
+        let owner=row.owner_actor_id.clone()
+        let t=staged_link_target(channel,owner.clone(),id)
         let actor=plasma.workspaces.consume(ctx,"attachment.upload",t)?
         let linked=if direct {
-            plasma.db.sqlite.link_direct_attachment(scope,id,actor.actor_id,message_id,row.channel_id,b.channel_id)?
+            plasma.db.sqlite.link_direct_attachment(scope,id,owner,message_id,row.channel_id,b.channel_id)?
         } else {
-            plasma.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)?
+            plasma.db.sqlite.link_attachment(scope,id,owner,message_id)?
         }
         if actor.actor_id!=b.actor.actor_id || !linked {fail Error.AttachmentNotFound}
     }
@@ -314,7 +315,7 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
                     if latest[0].message_id!=observed {fail Error.NewerMessage}
                 }
             }
-            let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
+            let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared,b.root_id.clone())?
             valid_text_inner(resolved.text,ids.len()>0u64)?
             validate_structured(scope,resolved.text)?
             plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {
@@ -359,7 +360,11 @@ pub fn edit(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,text:s
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let msg=find_message(scope,id)?
         let r=revision_check(msg,revision)?
-        let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?
+        let thread_root:Option<str>=match msg.root_id {
+            .Some(root)=>.Some(root.clone()),
+            .None=>.Some(msg.message_id.clone()),
+        }
+        let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared,thread_root)?
         valid_text(resolved.text)?
         validate_structured(scope,resolved.text)?
             if !plasma.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}

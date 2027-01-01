@@ -613,6 +613,11 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     let own = match op {
         "session.revoke_self" => has_opt(t.owner_actor_id,p.actor_id),
         "inbox.read_self" | "inbox.update_self" => has_opt(t.owner_actor_id,acting(p)),
+        // Board ownUpload: uploads belong to a principal, not one profile of it.
+        "attachment.upload" => match t.owner_actor_id {
+            .Some(owner)=>plasma.auth.profile.principal_of(owner)==p.actor_id,
+            .None=>false,
+        },
         _ => owns(p,t.owner_actor_id),
     }
     // Upstream's exact-owner equality is subsumed here: `own` is the same
