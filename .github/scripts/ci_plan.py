@@ -104,6 +104,19 @@ def is_provably_docs_only(path: str) -> bool:
     return DOCS_MD.fullmatch(path) is not None and not path.startswith("skills/")
 
 
+def active_fixtures(root: pathlib.Path, selected: list[str], table: dict) -> list[dict]:
+    selected_set = set(selected)
+    active = []
+    for fixture in table.get("fixtures", []):
+        if fixture.get("suite") not in selected_set:
+            continue
+        rel = fixture.get("if_file")
+        if not rel or not (root / rel).is_file():
+            continue
+        active.append(fixture)
+    return active
+
+
 def run_git(root: pathlib.Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 
@@ -240,6 +253,8 @@ def build_plan(root: pathlib.Path, candidate: str, baseline: str | None,
         "highRisk": bool(classification["highRisk"] or fallback),
         "fullOuterRecommended": bool(fallback or classification["highRisk"]),
         "hasPostgresSuites": bool(classification["hasPostgresSuites"] or fallback),
+        "fixtures": [f["id"] for f in active_fixtures(root, selected, table)],
+        "hasFixtures": bool(active_fixtures(root, selected, table)),
         "nativeInputHash": digest_inputs(root, native_input_path),
         "webInputHash": digest_inputs(root, web_input_path),
         "rules": "explicit-docs-md-allowlist-v1; cumulative-from-trusted-successful-main-ancestor; suites-table-v1; unmapped-source-all-risks; conservative-fallback",
@@ -263,6 +278,8 @@ def plan_outputs(plan: dict) -> list[str]:
         f"high_risk={truth('highRisk')}",
         f"full_outer_recommended={truth('fullOuterRecommended')}",
         f"has_postgres_suites={truth('hasPostgresSuites')}",
+        f"has_fixtures={truth('hasFixtures')}",
+        f"fixtures={','.join(plan['fixtures'])}",
         f"selected_suites={','.join(plan['selectedSuites'])}",
         f"unmapped_count={len(plan['unmapped'])}",
         f"unmapped_fallback={truth('unmappedFallback')}",
