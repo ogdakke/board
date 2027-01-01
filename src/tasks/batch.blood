@@ -68,7 +68,7 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     let profiles=match who.clone() {
         .Browser(p)=>{
             let need=false
-            for t in tasks {if own_profile_target(p.actor_id.clone(),t.assigned.clone()) {need=true}}
+            for t in tasks {if own_profile_target(p.actor_id,t.assigned) {need=true}}
             need
         },
         .Delegated(_)=>false,

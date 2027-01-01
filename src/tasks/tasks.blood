@@ -410,12 +410,13 @@ priv fn materialize_owned_profile(scope:plasma.db.sqlite.Scope,root_actor:str,as
     let shown=if (try std.text.find(path,"/")).ok() is .Some(at) {let bs:[u8]=path;(try std.text.from_utf8_slice(bs[..at])).ok() ?? fail Error.Corrupt} else {path.clone()}
     plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
         let .Some(root)=plasma.db.sqlite.global_actor(g,root_actor.clone())? else {fail plasma.db.sqlite.Error.Corrupt}
+        let root_handle=root.handle.clone()
         let parts=std.text.split(path.clone(),"/")
         let prefix=""
         for part in parts {
             prefix=if prefix=="" {part.clone()} else {"${prefix}/$part"}
             let id="${root_actor}+${prefix}"
-            let row=plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:"${root.handle.clone()}/$prefix",display_name:shown.clone(),avatar:.None,active:true}
+            let row=plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:"${root_handle}/$prefix",display_name:shown.clone(),avatar:.None,active:true}
             plasma.db.sqlite.meet_profile(g,ws.clone(),row,root_actor.clone())?
         }
     })?
