@@ -471,16 +471,15 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             single_channel(plasma.workspaces.rename_channel(p,rid,ws,from,to)?)?
         },
         LIST_MESSAGES=>{
-            let qs=query(req,["channel","label","limit","after","before"],["text","by","mentions","from","re"])?
+            let qs=query(req,["channel","limit","after"],[])?
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
-            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
-            let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
+            let filters:Vec<str>=[path.clone(),""]
             let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
             let bb=binding(p,ws,"channelMessagesBefore",std.json.encode(filters))?
             let after:Option<str>=if q(qs,"after") is .Some(raw) {
                 if raw_message_id(raw.clone()) {.Some(raw.clone())} else {decode_cursor(c,p,ws,b,.Some(raw.clone()))?}
             } else {.None}
-            let page=plasma.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,after,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,50i64)?)?
+            let page=plasma.messages.list_channel_page(p,rid,ws,path,.None,after,.None,page_limit(qs,50i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()

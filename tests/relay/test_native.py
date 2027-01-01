@@ -205,9 +205,10 @@ def suite(owner, base, port, connection):
     assert [m["id"] for m in forward["messages"]] == bulk[1:4]
     raw_forward = owner.json_call(posts + "?channel=gamma&limit=2&after=" + quote(bulk[1]))
     assert [m["id"] for m in raw_forward["messages"]] == bulk[2:4]
-    back = owner.json_call(posts + "?channel=gamma&limit=8&before=" + quote(default_page["older"]))
-    assert [m["id"] for m in back["messages"]] == bulk[0:5] and back["older"] is None
-    error(posts + "?channel=gamma&after=" + quote(bulk[0]) + "&before=" + quote(default_page["older"]), 400, "invalid_request")
+    # Board ChannelMessagesQuery is strict: label/before/filter extensions are refused.
+    error(posts + "?channel=gamma&label=kind", 400, "invalid_request")
+    error(posts + "?channel=gamma&before=" + quote(default_page["older"]), 400, "invalid_request")
+    error(posts + "?channel=gamma&text=x", 400, "invalid_request")
 
     # Thread replies: empty thread has non-null cursor, default returns >100, last/null summaries.
     t = owner.json_call(posts, "POST", {"channel": "gamma", "text": "thread with replies", "id": "thread-root"})["message"]
@@ -450,51 +451,6 @@ def suite(owner, base, port, connection):
     caught_events_next = owner.json_call(base + "/events?channel=poll-caught&after=" + quote(caught_events_empty["cursor"]))
     assert [e["message"]["id"] for e in caught_events_next["events"] if e["type"] == "message.posted"] == [caught3["id"]]
 
-    # Same for a label filter that currently matches no newer message: the
-    # caught-up cursor must not rewind to the old matching message.
-    owner.json_call(chans, "POST", {"path": "poll-label"})
-    matched = owner.json_call(posts, "POST", {
-        "channel": "poll-label", "text": "label match", "id": "label-match", "labels": {"topic": "match"},
-    })["message"]
-    owner.json_call(posts, "POST", {"channel": "poll-label", "text": "label other", "id": "label-other"})
-    label_query = "?channel=poll-label&label=topic=match"
-    label_page = owner.json_call(posts + label_query)
-    assert [m["id"] for m in label_page["messages"]] == [matched["id"]] and label_page["cursor"]
-    label_empty1 = owner.json_call(posts + label_query + "&after=" + quote(label_page["cursor"]))
-    assert label_empty1["messages"] == [] and label_empty1["cursor"]
-    label_empty2 = owner.json_call(posts + label_query + "&after=" + quote(label_empty1["cursor"]))
-    assert label_empty2["messages"] == [] and label_empty2["cursor"]
-    label_events_empty = owner.json_call(base + "/events?channel=poll-label&label=topic=match&after=" + quote(label_empty2["cursor"]))
-    assert label_events_empty["events"] == []
-    label_new = owner.json_call(posts, "POST", {
-        "channel": "poll-label", "text": "label new", "id": "label-new", "labels": {"topic": "match"},
-    })["message"]
-    label_next = owner.json_call(posts + label_query + "&after=" + quote(label_empty2["cursor"]))
-    assert [m["id"] for m in label_next["messages"]] == [label_new["id"]]
-    label_events_next = owner.json_call(base + "/events?channel=poll-label&label=topic=match&after=" + quote(label_events_empty["cursor"]))
-    assert [e["message"]["id"] for e in label_events_next["events"] if e["type"] == "message.posted"] == [label_new["id"]]
-
-    # An empty backward page answers with the board's current position (as
-    # pinned Board does) rather than the start, so following its cursor does
-    # not replay older messages already on the channel.
-    owner.json_call(chans, "POST", {"path": "before-empty"})
-    before_kept = [
-        owner.json_call(posts, "POST", {
-            "channel": "before-empty", "text": f"before {i}", "id": f"before-{i}", "labels": {"tag": "keep"},
-        })["message"]
-        for i in range(3)
-    ]
-    before_page = owner.json_call(posts + "?channel=before-empty&label=tag=keep&limit=2")
-    assert [m["id"] for m in before_page["messages"]] == [m["id"] for m in before_kept[1:]] and before_page["older"]
-    owner.json_call(posts + "/" + before_kept[0]["id"] + "/labels", "POST", {"unset": ["tag"]})
-    before_empty = owner.json_call(posts + "?channel=before-empty&label=tag=keep&before=" + quote(before_page["older"]))
-    assert before_empty["messages"] == [] and before_empty["older"] is None and before_empty["cursor"]
-    time.sleep(0.01)
-    before_new = owner.json_call(posts, "POST", {
-        "channel": "before-empty", "text": "before new", "id": "before-new", "labels": {"tag": "keep"},
-    })["message"]
-    before_next = owner.json_call(posts + "?channel=before-empty&label=tag=keep&after=" + quote(before_empty["cursor"]))
-    assert [m["id"] for m in before_next["messages"]] == [before_new["id"]]
     print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():
