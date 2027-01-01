@@ -79,8 +79,11 @@ or change production state unless explicitly authorized.
 - **Measure, don't estimate.** Record wall time, cache hit/miss, failures and
   outcome percentiles using the same definitions for baseline and fast path;
   do not quote success-only percentiles without failure counts. Heavy local
-  builds/tests/Docker-equivalent runs use the single shared host flock
-  `/home/dw/plasma-build/locks/swarm-heavy.lock` and record peak RSS plus
+  builds/tests/Docker-equivalent runs use bounded adaptive host slots (shared
+  limit 3; a fourth only when measurements allow, always keeping at least
+  8 GiB free), separate build state per job, no duplicate builds, and one
+  integration/deploy writer at a time. Until the shared slot tool lands, use
+  `/home/dw/plasma-build/locks/swarm-heavy.lock`; record peak RSS plus
   memory/IO PSI before, during and after.
 
 ## Old job coverage mapping
