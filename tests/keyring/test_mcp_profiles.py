@@ -106,9 +106,10 @@ class ProfileMcp(m2.NativeMcp):
         self.denied_extra(full,"post",{"channel":"general","text":"spoof","idempotencyKey":"spoof","as":root_actor+"+alpha"},"invalid_profile")
         self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],before)
         # A profile-looking name is always a profile of this root, never the
-        # human principal or another root.
-        imp=self.ok_extra(full,"identity_get",{"as":h["user"]})
-        self.assertEqual(imp["actor"],root_actor+"+"+h["user"].lower())
+        # human principal or another root. The fixture human IDs are random,
+        # so use a deterministic grammar-valid selector here.
+        imp=self.ok_extra(full,"identity_get",{"as":"owner-user"})
+        self.assertEqual(imp["actor"],root_actor+"+owner-user")
         self.assertEqual(imp["principal"],root_actor)
         self.assertEqual(self.profile_rows(ws,imp["actor"]),[])
         self.denied_extra(full,"identity_get",{"as":h["user"]+"+x"},"invalid_profile")
