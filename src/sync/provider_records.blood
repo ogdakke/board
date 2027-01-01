@@ -54,9 +54,11 @@ pub struct ProviderBatch {
 // Shared provider entry-point shapes. Provider-specific event construction and
 // controlled drop/refusal classification remain inside each provider port.
 // - slack_records: key is the sync connection key.
-// - github_records/linear_records: channel is the configured Board channel key.
+// - github_records/linear_records: channel is the configured Board channel key and
+//   delivery_id is the raw provider delivery header (X-GitHub-Delivery /
+//   linear-delivery) when present; .None uses Board's no-header fallback key.
 // - lookup is the answer to an earlier NeedsLookup; pass .None on the first
 //   call and the matching ProviderLookupResult on the retry.
 //   pub fn slack_records(key:str, body_text:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
-//   pub fn github_records(delivery_name:str, body_text:str, channel:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
-//   pub fn linear_records(delivery_name:str, body_text:str, channel:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
+//   pub fn github_records(delivery_name:str, body_text:str, channel:str, delivery_id:Option<str>, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
+//   pub fn linear_records(delivery_name:str, body_text:str, channel:str, delivery_id:Option<str>, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
