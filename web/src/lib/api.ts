@@ -16,6 +16,7 @@ export type Summary = {message:Message;replies:number;last:Message|null}
 export type Channels = {channels:{path:string;id?:string;name?:string}[];next?:string|null}
 export type Threads = {threads:Summary[];cursor?:string;older?:string|null;scanned?:number}
 export type Thread = {message:Message;replies:Message[];cursor?:string;older?:string|null}
+export type FeedEvent = {cursor:string;type:string;createdAt:string;message:Message}
 export type Tasks = {tasks:Summary[];cursor?:string}
 export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];snoozed?:string|null;at?:string}[];unread:number;older?:string|null}
 export type InboxState = "all"|"unread"|"read"|"snoozed"
@@ -238,6 +239,13 @@ export class BoardApi {
   async createChannel(signal:AbortSignal,path:string){const r=await this.call("createChannel","/channels",signal,{path});if(!obj(r)||!obj(r.channel)||r.channel.path!==path)throw new ApiError("unknownCommit");return path}
   async react(signal:AbortSignal,id:string,emoji:string,remove:boolean){const r=await this.call("react","/messages/"+idPath(id)+"/reactions",signal,{emoji,remove});if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string;labels?:string[]}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({channel:opts.channel,text:opts.text,before:opts.before,label:opts.labels,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async feed(signal:AbortSignal,opts:{all?:boolean;last?:number;after?:string;text?:string;labels?:string[];from?:string}={}):Promise<{events:FeedEvent[];cursor:string}>{
+    if(!this.can("channels"))throw new ApiError("unsupported")
+    const r=await this.call("channels","/events"+query({all:opts.all?"true":undefined,last:opts.last??100,after:opts.after,text:opts.text,label:opts.labels,from:opts.from}),signal)
+    if(!obj(r)||!Array.isArray(r.events)||!nonempty(r.cursor))throw bad()
+    const events:FeedEvent[]=r.events.map(e=>{if(!obj(e)||!nonempty(e.cursor)||!nonempty(e.type)||!nonempty(e.createdAt)||!obj(e.message))throw bad();return {cursor:e.cursor,type:e.type,createdAt:e.createdAt,message:message(e.message)}})
+    return {events,cursor:r.cursor}
+  }
   async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined,older:typeof x.older==="string"?x.older:null}}
   // Replies older than the page already shown; `before` is the cursor the previous page returned.
   async threadBefore(signal:AbortSignal,id:string,before:string):Promise<{replies:Message[];older:string|null}>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100,before}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {replies,older:typeof x.older==="string"?x.older:null}}
@@ -261,6 +269,7 @@ export class BoardApi {
   async writeLabels(signal:AbortSignal,id:string,set:Record<string,string>,unset:string[],expect?:Record<string,string|null>){const body:Record<string,unknown>={set,unset};if(expect&&Object.keys(expect).length)body.if=expect;const r=await this.call("label","/messages/"+idPath(id)+"/labels",signal,body);if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
+  async addInbox(signal:AbortSignal,id:string){const r=await this.call("addInboxItem","/me/inbox",signal,{id});if(!obj(r)||!obj(r.item))throw new ApiError("unknownCommit")}
   markInbox(signal:AbortSignal,id:string,unread=false){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread})}
   snoozeInbox(signal:AbortSignal,id:string,until:string|null){return this.call("snoozeInboxItem","/me/inbox/snooze",signal,{id,until})}
   removeInbox(signal:AbortSignal,id:string){return this.call("removeInboxItem","/me/inbox/remove",signal,{id})}

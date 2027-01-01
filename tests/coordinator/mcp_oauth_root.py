@@ -183,7 +183,7 @@ def main():
     st,raw,hh=raw_request('OPTIONS','/mcp',headers={'Origin':'https://evil.invalid','Access-Control-Request-Method':'POST'})
     observe('untrusted MCP preflight not granted',dict((k.lower(),v) for k,v in hh).get('access-control-allow-origin')!='https://evil.invalid' and owner.encode() not in raw,status=st)
     if a.web_root is not None:
-     for path in ('/','/board','/board/','/board/sign-in','/board/workspaces','/board/channel','/board/thread','/board/tasks','/board/task','/board/inbox','/board/search','/board/settings'):
+     for path in ('/','/board','/board/','/board/sign-in','/board/workspaces','/board/activity','/board/channel','/board/thread','/board/tasks','/board/task','/board/inbox','/board/search','/board/settings'):
       st,raw,h=raw_request('GET',path);headers={k.lower():v for k,v in h}
       observe('public static shell without private identity '+path,st==200 and ws.encode() not in raw and owner.encode() not in raw and 'no-store' in headers.get('cache-control',''),status=st)
      for path in ('/board/board-logo.svg','/board/board-logo.png','/board/brand.css'):
