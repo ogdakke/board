@@ -11,6 +11,7 @@ import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,isSubagent,St
 import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
+import { readDraft,writeDraft } from "../lib/drafts"
 import { navigate } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
@@ -36,9 +37,6 @@ const snippet=(text:string)=>previewText(text).slice(0,200)||"(No text)"
 function titleOf(m:Message){return m.deleted?"Message deleted":(previewText(m.text.split("\n")[0]).slice(0,120)||"Attachment")}
 const actorOf=(m:Message)=>typeof m.by==="string"?m.by:(m.by&&typeof m.by==="object"&&"actor" in m.by)?(m.by as {actor:string}).actor:undefined
 const lastOwn=(messages:Message[],actor:string)=>[...messages].reverse().find(m=>actorOf(m)===actor&&!m.deleted&&m.author?.verified===true)
-const draftKey=(scope:string)=>`board.draft:${scope}`
-function readDraft(scope:string){try{return sessionStorage.getItem(draftKey(scope))??""}catch{return ""}}
-function writeDraft(scope:string,text:string){try{if(text)sessionStorage.setItem(draftKey(scope),text);else sessionStorage.removeItem(draftKey(scope))}catch{}}
 export function MessageTitle({message,ctx}:{message:Message;ctx:Context}){const title=titleOf(message),labels=useMentionLabels(title,ctx.api,message.channel);return <>{renderMentionText(title,labels)}</>}
 /** Toggles the reader's own follow. Repeating either request is harmless, so any failure just reads the state again. */
 function FollowButton({ctx,what,label}:{ctx:Context;what:FollowTarget;label:string}){
@@ -78,7 +76,10 @@ function sendProblem(error:unknown,task:boolean):string{
 }
 export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,scope,onEditLast,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;scope?:string;onEditLast?:()=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
   const place=scope??(task?`task:${channel??""}`:thread?`thread:${thread.message.id}`:`channel:${channel??""}`)
-  const [text,setText]=useState(()=>readDraft(place)),[editing,setEditing]=useState(()=>initialOpen||!!readDraft(place))
+  const draftOwner={actorId:ctx.actorId,workspaceId:ctx.api.workspace.id}
+  const ownerKey=draftOwner.actorId+":"+draftOwner.workspaceId
+  const [text,setText]=useState(()=>readDraft(draftOwner,place)),[editing,setEditing]=useState(()=>initialOpen||!!readDraft(draftOwner,place))
+  const latestText=useRef(text)
   const action=useAction(ctx.onSessionEnd)
   const pending=useRef<Draft|null>(null)
   // Sent, but the answer was lost, so it may be there already.
@@ -88,7 +89,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
   const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
-  useEffect(()=>{setText(readDraft(place));pending.current=null;unsure.current=null;if(!thread&&readDraft(place))setEditing(true)},[place])
+  useEffect(()=>{const draft=readDraft(draftOwner,place);latestText.current=draft;setText(draft);pending.current=null;unsure.current=null;if(!thread&&draft)setEditing(true)},[place,ownerKey])
   const op=task?"createTask":"post"
   const can=ctx.api.canWrite(op)
   useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
@@ -108,8 +109,13 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     setFileNote(files.length+chosen.length>MAX_FILES?`A message can have at most ${MAX_FILES} files.`:"")
     setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
   }
-  function finish(){setText("");writeDraft(place,"");setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);setEditing(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
-  function changeText(value:string){setText(value);writeDraft(place,value);pending.current=null}
+  function finish(sent:Draft){
+    // Text typed while the send was in flight is the next message, never part of the sent one.
+    const keep=latestText.current.trim()!==""&&latestText.current!==sent.text
+    setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);action.clear();onSent()
+    if(!keep){setText("");latestText.current="";writeDraft(draftOwner,place,"");setEditing(false);restore.current=true;onClose?.()}
+  }
+  function changeText(value:string){latestText.current=value;setText(value);writeDraft(draftOwner,place,value);pending.current=null}
   // The same ID every time: a message that did arrive is answered with, not posted twice.
   async function deliver(s:AbortSignal,body:Draft){
     for(let attempt=0;;attempt++){
@@ -141,14 +147,14 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
       if(files.length&&!body.attachments){const ids:string[]=[];for(const f of files)ids.push((await ctx.api.upload(s,channel??thread!.message.channel,f)).id);body.attachments=ids}
       try{return await deliver(s,body)}
       catch(e){if(e instanceof ApiError&&(e.code==="attachment_not_found"||e.kind==="conflict"))pending.current=null;throw e}
-    },finish)
+    },()=>finish(body))
   }
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
   return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit} onPaste={e=>addFiles(incomingFiles(e.clipboardData))} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}} onDrop={e=>{const dropped=[...e.dataTransfer.files];if(dropped.length){e.preventDefault();addFiles(dropped)}}}>
     {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
-    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={changeText} onSubmit={()=>submit()} onEditLast={onEditLast}/>
+    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={false} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={changeText} onSubmit={()=>submit()} onEditLast={onEditLast}/>
     {!task&&ctx.api.canWrite("label")&&<div className="composer-labels-row"><Button type="button" variant="ghost" aria-expanded={labelsOpen} aria-controls="composer-labels" onClick={()=>setLabelsOpen(v=>!v)}>Labels{Object.keys(labels).length?" ("+Object.keys(labels).length+")":""}</Button>{Object.keys(labels).length>0&&!labelsOpen&&<span className="muted text-xs">{Object.entries(labels).map(([k,v])=>v?k+": "+v:k).join(" · ")}</span>}</div>}
     {labelsOpen&&!task&&<div id="composer-labels"><LabelEditor id="composer-label" labels={labels} busy={action.busy} onSave={(set,unset)=>{setLabels(prev=>{const next={...prev};for(const [k,v] of Object.entries(set))next[k]=v;for(const k of unset)delete next[k];return next});pending.current=null;setLabelsOpen(false)}} onCancel={()=>setLabelsOpen(false)}/></div>}
     {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}>{drawable(f)?<ImagePreview source={f} load={()=>Promise.resolve(f)} name={"Preview of "+f.name}/>:<IconFile size={12} aria-hidden="true"/>}<span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={action.busy} onClick={()=>{setFileNote("");setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}

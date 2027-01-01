@@ -2,6 +2,7 @@ import { useEffect,useMemo,useState,useRef,useCallback } from "react"
 import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson,IconPlus,IconCircleClock } from "@pierre/icons/beta"
 import { BoardApi,ApiError,getSession,signOut,signsInHere,type Session,type Workspace,type Channels } from "./lib/api"
 import { clearGrantReturn,consumeGrantReturn,href,navigate,useRoute,type Route } from "./lib/routes"
+import { clearDrafts,syncDraftActor } from "./lib/drafts"
 import { useAction,useView } from "./lib/hooks"
 import { useLiveListener,useLiveStream } from "./lib/live"
 import { useTheme,type Theme } from "./lib/theme"
@@ -141,12 +142,18 @@ export function App(){
   const session=useView("session",getSession)
   const [revision,setRevision]=useState(0)
   function reset(){setRevision(v=>v+1);session.reload()}
+  function endSession(){clearDrafts();reset()}
   const signed=session.view.kind==="value"&&session.view.data.state==="signedIn"?session.view.data:null
   const workspace=signed?.workspaces.find(w=>w.id===route.workspace)
   useEffect(()=>{
     if(!signed)return
     if(route.page==="sign-in")navigate({page:"workspaces"},true)
   },[signed,route.page])
+  useEffect(()=>{
+    if(session.view.kind!=="value")return
+    if(session.view.data.state==="signedOut")clearDrafts()
+    else syncDraftActor(session.view.data.actor.id)
+  },[session.view])
   if(session.view.kind==="loading")return <main className="gate"><section className="gate-card" role="status"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><h1>Loading Plasma…</h1><p>Checking your session.</p></section></main>
   if(session.view.kind==="error"){
     const missing=session.view.error instanceof ApiError&&session.view.error.kind==="unsupported"
@@ -154,7 +161,7 @@ export function App(){
   }
   if(session.view.data.state==="signedOut")return <main className="gate">{signsInHere(session.view.data)?<SignInHere session={session.view.data} onSignedIn={reset}/>:<SignIn session={session.view.data} route={route}/>}</main>
   if(!signed)return null
-  if(route.page==="workspaces"||!route.workspace||route.page==="sign-in")return <AccountShell key={"account:"+revision} session={signed} theme={theme} onSessionEnd={reset}/>
+  if(route.page==="workspaces"||!route.workspace||route.page==="sign-in")return <AccountShell key={"account:"+revision} session={signed} theme={theme} onSessionEnd={endSession}/>
   if(!workspace)return <main className="gate"><section className="gate-card"><Empty title="Workspace unavailable" description="Not found or no longer available."/><RouteLink className={buttonVariants({})} data-slot="button" to={{page:"workspaces"}}><IconArrowLeft aria-hidden="true"/> Workspaces</RouteLink></section></main>
-  return <WorkspaceShell key={revision+"|"+signed.actor.id+"|"+workspace.id} session={signed} workspace={workspace} route={route} theme={theme} onSessionEnd={reset}/>
+  return <WorkspaceShell key={revision+"|"+signed.actor.id+"|"+workspace.id} session={signed} workspace={workspace} route={route} theme={theme} onSessionEnd={endSession}/>
 }
