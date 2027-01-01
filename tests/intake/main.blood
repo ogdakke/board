@@ -1,0 +1,81 @@
+namespace plasma
+@derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
+priv struct Input {
+    pg:Option<PgInput>,
+    config:plasma.auth.google.Config,
+    cursor_key:str,
+    action:str,
+    method:Option<str>,
+    target:Option<str>,
+    headers:Option<str>,
+    body:Option<str>,
+}
+@derive(std.Json)
+priv struct Output {status:u16,headers:str,body:str}
+priv layer Probe(c:plasma.api.plasma.Config):http.App needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {plasma.api.admin.routes(mut b)?;plasma.api.plasma.routes(mut b)?}
+    fn handle(mut req:http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {return res}
+        if plasma.api.plasma.waits(req.route_id) {
+            match plasma.api.plasma.poll(c,req,.None,false) {
+                .Answer(res)=>res,
+                .Hold{ws:_,position:_,seconds:_}=>http.Response.status(503u16),
+            }
+        } else if plasma.api.plasma.owns(req.route_id) {plasma.api.plasma.handle(c,req)} else {plasma.api.admin.handle(c.admin,req)}
+    }
+}
+priv fn schema() needs {sql.Db} fails {sql.Error} {
+    let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
+        for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.sqlite.grant_lifetime_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
+        0
+    })?
+}
+priv fn empty()->Output {Output{status:200u16,headers:"",body:""}}
+priv fn dispatch(input:Input,args:Vec<str>,conf:plasma.api.admin.Config)->Output needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error} {
+    match input.action {
+        "seed"=>{
+            let proof=plasma.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
+            Output {status:200u16,headers:"",body:proof.token}
+        },
+        _=>{
+            provide {Probe(plasma.api.plasma.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()})} {
+                let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
+                let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
+                let body=match r.body {.Text(s)=>s.clone(),_=>""}
+                Output {status:r.status,headers:r.headers.clone(),body}
+            }
+        },
+    }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.db.migrate.Error,plasma.auth.accounts.Error} {
+    provide {std.sys.Host,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.db.postgres.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let conf=plasma.api.admin.Config {providers:[input.config.clone()],google:input.config.clone(),installation:plasma.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","createTasks"]}
+        let out:Output=match input.pg {
+            .Some(pg)=>{
+                let c=plasma.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {plasma.db.postgres.Open(c)} {
+                    let (guard,_)=plasma.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
+                    plasma.db.migrate.verify_postgres_guard(guard)?
+                    if input.action=="init" {empty()} else {dispatch(input,args,conf)?}
+                }
+            },
+            .None=>{
+                provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                    plasma.db.sqlite.configure()?
+                    if input.action=="init" {schema()?;empty()} else {dispatch(input,args,conf)?}
+                }
+            },
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}

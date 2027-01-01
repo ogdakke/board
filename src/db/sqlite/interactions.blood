@@ -97,14 +97,35 @@ priv fn viewer_channels(scope:Scope,who:Viewer,required:i64=1i64) -> sql.Query n
 // when something new brings it back. No reader is shown one.
 pub fn inbox_removed(item:InboxItem) -> bool {item.reasons_json=="[]"}
 
-// state is all, unread, read or snoozed. Only snoozed shows a live snooze.
-// An ended snooze puts its item back at the time it ended.
-pub fn inbox_rows(scope:Scope,who:Viewer,actor:str,state:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
+// Upstream inbox filters are independent flags: snoozed=true selects only
+// items whose snooze is still live (false selects only awake ones), unread/read
+// intersect with it, and every label names a label on the thread's root.
+// `before` is the exclusive (at,item) page position.
+pub fn inbox_rows_filtered(scope:Scope,who:Viewer,actor:str,unread:bool,read:bool,snoozed:bool,wants:Vec<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
-    if state!="all" && state!="unread" && state!="read" && state!="snoozed" {fail Error.InvalidInput}
+    if unread && read {return []}
     let ws=scope.workspace_id
     let now=scope.now_ms
-    select<InboxItem>(scope,sql"SELECT q.actor_id,q.item_id,q.root_id,q.reply_id,q.reasons_json,q.unread_from,q.unread_count,q.unread_task,q.snoozed_until_ms,q.at_ms,q.version FROM (SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.version,CASE WHEN i.snoozed_until_ms<=$now AND i.snoozed_until_ms>i.at_ms THEN i.snoozed_until_ms ELSE i.at_ms END AS at_ms FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id CROSS JOIN (SELECT CAST($state AS TEXT) AS st) f WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(scope,who)?}) AND ((f.st='snoozed' AND i.snoozed_until_ms>$now) OR (f.st<>'snoozed' AND (i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now))) AND (f.st='all' OR f.st='snoozed' OR (f.st='unread' AND (i.unread_count>0 OR i.unread_task IS NOT NULL)) OR (f.st='read' AND i.unread_count=0 AND i.unread_task IS NULL)) AND ${labeled(scope,sql"i.root_id",want)}) q WHERE q.at_ms<${before.ms} OR (q.at_ms=${before.ms} AND q.item_id<${before.id}) ORDER BY q.at_ms DESC,q.item_id DESC LIMIT $limit")?
+    let live=if snoozed {sql"i.snoozed_until_ms>$now"} else {sql"(i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now)"}
+    let unread_rule=if unread {sql"(i.unread_count>0 OR i.unread_task IS NOT NULL)"} else {sql"1=1"}
+    let read_rule=if read {sql"(i.unread_count=0 AND i.unread_task IS NULL)"} else {sql"1=1"}
+    let labels=sql"1=1"
+    let wi=0u64
+    while wi<wants.len() {
+        let want:Option<LabelMatch>=.Some(wants[wi].clone())
+        labels=sql"$labels AND ${labeled(scope,sql"i.root_id",want)}"
+        wi+=1u64
+    }
+    select<InboxItem>(scope,sql"SELECT q.actor_id,q.item_id,q.root_id,q.reply_id,q.reasons_json,q.unread_from,q.unread_count,q.unread_task,q.snoozed_until_ms,q.at_ms,q.version FROM (SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.version,CASE WHEN i.snoozed_until_ms<=$now AND i.snoozed_until_ms>i.at_ms THEN i.snoozed_until_ms ELSE i.at_ms END AS at_ms FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(scope,who)?}) AND $live AND $unread_rule AND $read_rule AND $labels) q WHERE q.at_ms<${before.ms} OR (q.at_ms=${before.ms} AND q.item_id<${before.id}) ORDER BY q.at_ms DESC,q.item_id DESC LIMIT $limit")?
+}
+
+// Legacy single-state entry point retained for existing repository callers.
+// state is all, unread, read or snoozed.
+pub fn inbox_rows(scope:Scope,who:Viewer,actor:str,state:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
+    if state!="all" && state!="unread" && state!="read" && state!="snoozed" {fail Error.InvalidInput}
+    let wants:Vec<LabelMatch>=[]
+    if want is .Some(w) {wants.push(w.clone())}
+    inbox_rows_filtered(scope,who,actor,state=="unread",state=="read",state=="snoozed",wants,before,limit)?
 }
 
 pub fn inbox_unread(scope:Scope,who:Viewer,actor:str) -> i64 needs {sql.Db} fails {sql.Error} {
@@ -157,37 +178,103 @@ pub fn follow(scope:Scope,actor:str,target_type:str,target_id:str) -> Option<Fol
     one<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded,how FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?
 }
 
+// Channel/subtree follow in the path-keyed form, replacing a legacy
+// channel_id-keyed row in the same transaction when the actor touches it.
+// A live legacy follow is already followed: converting it must not report a
+// change. Inserting a new follow reports true.
+pub fn set_channel_follow(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if target_type!="channel" && target_type!="subtree" {fail Error.InvalidInput}
+    if channel_path(scope,path)? is .None {fail sql.Error.NotFound}
+    let ws=scope.workspace_id
+    let current=follow(scope,actor,target_type,path)?
+    let old:Option<Follow>=if legacy!="" && legacy!=path {follow(scope,actor,target_type,legacy)?} else {.None}
+    if current is .Some(_) {
+        // Keep the canonical path row and remove any duplicate legacy row.
+        if legacy!="" && legacy!=path {
+            let _=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?
+        }
+        return set_follow(scope,actor,target_type,path,false,"asked")?
+    }
+    if old is .Some(legacy_row) {
+        let _=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?
+        let _=execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES($ws,$actor,$target_type,$path,${legacy_row.followed_ms},${db_bool(false)},${legacy_row.how})")?
+        return legacy_row.excluded
+    }
+    set_follow(scope,actor,target_type,path,false,"asked")?
+}
+
+// Remove both the canonical path row and a legacy channel_id-keyed row in the
+// same transaction. True when either row existed.
+pub fn remove_channel_follow(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let removed=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$path")?
+    let also=if legacy!="" && legacy!=path {execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?} else {0i64}
+    removed+also>0i64
+}
+
+// The follow a status check should show: prefer a live canonical path row,
+// fall back to a live legacy channel_id row.
+pub fn follow_status(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> Option<Follow> needs { sql.Db } fails { sql.Error } {
+    let canonical=follow(scope,actor,target_type,path)?
+    if canonical is .Some(row) {
+        if !row.excluded {return .Some(row)}
+        if legacy!="" && legacy!=path {
+            let old=follow(scope,actor,target_type,legacy)?
+            if old is .Some(legacy_row) {
+                if !legacy_row.excluded {return .Some(legacy_row)}
+            }
+        }
+        return .Some(row)
+    }
+    if legacy!="" && legacy!=path {return follow(scope,actor,target_type,legacy)?}
+    .None
+}
+
+// Channel and subtree follows are by path (the name they follow), not by
+// mutable channel_id. A thread follow names its thread_id. A new own post
+// always overwrites an existing thread follow (how='posted', order/time move);
+// asked and mentioned keep an already-live follow as it was, but revive a
+// thread the reader had left.
 pub fn set_follow(scope:Scope,actor:str,target_type:str,target_id:str,excluded:bool,how:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
-    // Use fixed scoped targets, never arbitrary cross-workspace references.
     if target_type=="channel" || target_type=="subtree" {
-        if channel(scope,target_id)? is .None { fail sql.Error.NotFound }
+        if channel_path(scope,target_id)? is .None { fail sql.Error.NotFound }
     } else if target_type=="thread" {
         let ws=scope.workspace_id
         if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=$target_id AND root_id IS NULL")?!=1 { fail sql.Error.NotFound }
     } else { fail Error.InvalidInput }
     let ws=scope.workspace_id
     let now=scope.now_ms
-    execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded,$how) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms,how=excluded.how WHERE follows.excluded<>excluded.excluded OR (follows.how='posted' AND excluded.how='posted')")?==1
+    execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES($ws,$actor,$target_type,$target_id,$now,$excluded,$how) ON CONFLICT(workspace_id,actor_id,target_type,target_id) DO UPDATE SET excluded=excluded.excluded,followed_ms=excluded.followed_ms,how=excluded.how WHERE follows.excluded<>excluded.excluded OR excluded.how='posted'")?==1
 }
 
 // Who one new message reaches by a follow, and which follow it was. A reader
 // who left the thread is out, whatever channel they follow covers it. Driven
 // from the workspace's people and granted agents, so each lookup is a key read.
+// Channel/subtree follows match the channel path, with legacy channel_id rows
+// still honoured for upgrades in place.
 @derive(sql.Row)
 pub struct Follower {pub actor_id:str,pub by_thread:i64,pub by_channel:i64}
-pub fn followers(scope:Scope,channel_id:str,path:str,thread_id:str,after:str,limit:i64) -> Vec<Follower> needs {sql.Db} fails {sql.Error,Error} {
+pub fn followers(scope:Scope,channel_id:str,path:str,thread_id:str,after:str,limit:i64) -> Vec<Follower> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Follower>(scope,sql"SELECT q.actor_id,q.by_thread,q.by_channel FROM (SELECT p.actor_id,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(false)}) AS BIGINT) AS by_thread,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='channel' AND f.target_id=$channel_id AND f.excluded=${db_bool(false)})+(SELECT count(*) FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=f.target_id CROSS JOIN (SELECT CAST($path AS TEXT) AS path) here WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='subtree' AND f.excluded=${db_bool(false)} AND (here.path=c.path OR substr(here.path,1,length(c.path)+1)=c.path||'/')) AS BIGINT) AS by_channel,(SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(true)}) AS gone FROM (SELECT a.actor_id FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} UNION SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL UNION SELECT f.actor_id FROM follows f WHERE f.workspace_id=$ws AND f.actor_id LIKE '%+%') p WHERE p.actor_id>$after) q WHERE q.gone=0 AND (q.by_thread>0 OR q.by_channel>0) ORDER BY q.actor_id LIMIT $limit")?
+    select<Follower>(scope,sql"SELECT q.actor_id,q.by_thread,q.by_channel FROM (SELECT p.actor_id,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(false)}) AS BIGINT) AS by_thread,CAST((SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.excluded=${db_bool(false)} AND ((f.target_type='channel' AND (f.target_id=$path OR EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id=$ws AND c.channel_id=f.target_id AND c.path=$path))) OR (f.target_type='subtree' AND (f.target_id=$path OR substr($path,1,length(f.target_id)+1)=f.target_id||'/' OR EXISTS (SELECT 1 FROM channels c WHERE c.workspace_id=$ws AND c.channel_id=f.target_id AND ($path=c.path OR substr($path,1,length(c.path)+1)=c.path||'/')))))) AS BIGINT) AS by_channel,(SELECT count(*) FROM follows f WHERE f.workspace_id=$ws AND f.actor_id=p.actor_id AND f.target_type='thread' AND f.target_id=$thread_id AND f.excluded=${db_bool(true)}) AS gone FROM (SELECT a.actor_id FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} UNION SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL UNION SELECT f.actor_id FROM follows f WHERE f.workspace_id=$ws AND f.actor_id LIKE '%+%') p WHERE p.actor_id>$after) q WHERE q.gone=0 AND (q.by_thread>0 OR q.by_channel>0) ORDER BY q.actor_id LIMIT $limit")?
 }
 
-// An actor's own follows, last followed first. A thread they left is not one.
+// An actor's own channel follows, by the name they follow (upstream lists
+// every readable channel first, sorted by that name, on the first page only).
 @derive(sql.Row)
 pub struct FollowRow {pub key:str,pub kind:str,pub path:str,pub root_id:str,pub followed_ms:i64,pub how:str}
-pub fn follow_page(scope:Scope,who:Viewer,actor:str,before:TimelineKey,limit:i64) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
+pub fn follow_channels(scope:Scope,who:Viewer,actor:str) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    select<FollowRow>(scope,sql"SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,'' AS root_id,f.followed_ms,f.how FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND (c.path=f.target_id OR c.channel_id=f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND f.target_type IN ('channel','subtree') AND c.channel_id IN (${viewer_channels(scope,who)?}) ORDER BY CASE WHEN f.target_type='subtree' THEN c.path||'/' ELSE c.path END,CASE WHEN f.target_id=c.path THEN 0 ELSE 1 END,f.target_type,f.target_id")?
+}
+
+// An actor's followed threads, last followed first. A thread they left is not
+// one; a deleted root or channel they can't read now is passed over.
+pub fn follow_threads(scope:Scope,who:Viewer,actor:str,before:TimelineKey,limit:i64) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<FollowRow>(scope,sql"SELECT q.key,q.kind,q.path,q.root_id,q.followed_ms,q.how FROM (SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,COALESCE(m.message_id,'') AS root_id,f.followed_ms,f.how FROM follows f LEFT JOIN messages m ON m.workspace_id=f.workspace_id AND f.target_type='thread' AND m.thread_id=f.target_id AND m.root_id IS NULL JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=COALESCE(m.channel_id,f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND (m.message_id IS NULL OR m.deleted=${db_bool(false)}) AND c.channel_id IN (${viewer_channels(scope,who)?})) q WHERE q.followed_ms<${before.ms} OR (q.followed_ms=${before.ms} AND q.key<${before.id}) ORDER BY q.followed_ms DESC,q.key DESC LIMIT $limit")?
+    select<FollowRow>(scope,sql"SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,m.message_id AS root_id,f.followed_ms,f.how FROM follows f JOIN messages m ON m.workspace_id=f.workspace_id AND f.target_type='thread' AND m.thread_id=f.target_id AND m.root_id IS NULL JOIN channels c ON c.workspace_id=f.workspace_id AND c.channel_id=m.channel_id WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND f.target_type='thread' AND m.deleted=${db_bool(false)} AND c.channel_id IN (${viewer_channels(scope,who)?}) AND (f.followed_ms<${before.ms} OR (f.followed_ms=${before.ms} AND (f.target_type||':'||f.target_id)<${before.id})) ORDER BY f.followed_ms DESC,(f.target_type||':'||f.target_id) DESC LIMIT $limit")?
 }
 
 pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -198,7 +285,7 @@ pub fn remove_follow(scope:Scope,actor:str,target_type:str,target_id:str) -> boo
 // B2 scoped projection: keyset over the immutable relation key. Caller
 // authorizes the exact message in the same Scope before reading. Never
 // silently truncate reactions on a client-facing message view.
-pub fn reactions_page(scope:Scope,id:str,after_emoji:str,after_actor:str,limit:i64) -> Vec<Reaction> needs {sql.Db} fails {sql.Error,Error} {
+pub fn reactions_page(scope:Scope,id:str,after_emoji:str,after_actor:str,limit:i64) -> Vec<Reaction> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
     select<Reaction>(scope,sql"SELECT emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id=$id AND (emoji>$after_emoji OR (emoji=$after_emoji AND actor_id>$after_actor)) ORDER BY emoji,actor_id LIMIT $limit")?
