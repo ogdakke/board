@@ -89,6 +89,17 @@ priv fn avatar_url(s:str) -> bool {
     let rest=if std.text.starts_with(s,"https://") {8u64} else if std.text.starts_with(s,"http://localhost/") || std.text.starts_with(s,"http://localhost:") {7u64} else {return false}
     bs.len>rest && bs[rest]!=47u8
 }
+// Cookie routes on this slice keep their existing credential/profile handling
+// and apply only the caller's x-board-can narrowing.
+priv fn claim_can(req:http.Request,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal fails {Error} {
+    let who=p.clone()
+    match header(req,"x-board-can") {
+        .Invalid=>fail Error.InvalidScope,
+        .Missing=>{},
+        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail Error.InvalidScope)},
+    }
+    who
+}
 priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     let who=match header(req,"x-board-profile") {
         .Invalid=>fail Error.InvalidProfile,
