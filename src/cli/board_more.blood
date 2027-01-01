@@ -136,9 +136,10 @@ priv fn blive_note_line(value: std.json.Value, max_units: u64)->str {
     let s=std.text.trim(raw)
     let line=s.clone()
     if (try std.text.find(s,"\n")).ok() is .Some(at) {
-        line=std.text.trim_end(blive_bsub(s,0u64,at))
+        let bs:[u8]=s
+        let end=if at>0u64 && bs[at-1u64]==13u8 { at-1u64 } else { at }
+        line=blive_bsub(s,0u64,end)
     }
-    line=std.text.trim_end(line)
     if blive_utf16_units(line)>max_units { return blive_shorten(line,max_units) }
     line
 }
@@ -511,6 +512,8 @@ priv fn blive_timeout_display(raw: Option<str>)->str {
         .None=>"30m",
     }
 }
+priv const blive_safe_ms:i64=9_007_199_254_740_991i64
+
 priv fn bduration_ms(raw: str)->i64 fails {BFailure} {
     let bad=bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
     let s=std.text.trim(raw)
@@ -552,8 +555,14 @@ priv fn bduration_ms(raw: str)->i64 fails {BFailure} {
     if dot is .Some(_) && !prev_digit { fail bad }
     let int_end=if dot is .Some(d) {d} else {end}
     if int_end==0u64 { fail bad }
-    let whole=(try std.text.parse_i64(blive_bsub(s,0u64,int_end))).ok() ?? fail bad
-    let mut_total=whole*unit_ms
+    let whole=0i64
+    let i2=0u64
+    while i2<int_end {
+        let d=(bs[i2]-48u8).to_i64()
+        if whole > (blive_safe_ms-d)/10i64 { whole=blive_safe_ms } else { whole=whole*10i64+d }
+        i2+=1u64
+    }
+    let mut_total=if whole > blive_safe_ms/unit_ms { blive_safe_ms } else { whole*unit_ms }
     if dot is .Some(d) {
         let frac=0i64
         let pow=1i64
@@ -566,9 +575,9 @@ priv fn bduration_ms(raw: str)->i64 fails {BFailure} {
             j+=1u64
             digits_seen+=1u64
         }
-        mut_total=mut_total+(frac*unit_ms)/pow
+        let part=(frac*unit_ms)/pow
+        if part > blive_safe_ms - mut_total { mut_total=blive_safe_ms } else { mut_total=mut_total+part }
     }
-    if mut_total<0i64 { fail bad }
     mut_total
 }
 
@@ -656,6 +665,34 @@ priv fn blive_is_message_ref(s: str)->bool {
     }
     false
 }
+priv fn bwait_or_signal(watcher: view std.sys.SignalWatcher, backoff_ms: i64)->bool needs {std.sys.Poll,std.sys.Signals,Native} {
+    if backoff_ms<=0i64 { return false }
+    let result=try {
+        let poll=std.sys.Poll.open()?
+        defer {std.sys.Poll.close(mut poll)??()}
+        match std.sys.Signals.poll_fd(watcher) {
+            .Some(bfd)=>{
+                std.sys.Poll.register(mut poll, bfd.raw_fd(), std.sys.Token{raw:1u64}, std.sys.Interest.of(.Readable))?
+                let events: Vec<std.sys.PollEvent>=Vec.new()
+                let ready=std.sys.Poll.wait(mut poll, mut events, .Some(backoff_ms.to_u64()*1_000_000u64))?
+                let hit=false
+                if ready>0u64 {
+                    for ev in events { if ev.token.raw==1u64 { hit=true } }
+                }
+                hit
+            },
+            .None=>{
+                Native.pause(backoff_ms.to_u64())
+                false
+            },
+        }
+    } catch { std.sys.IoError { kind:_, path:_ }=>{
+        Native.pause(backoff_ms.to_u64())
+        false
+    } }
+    result
+}
+
 fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let ctx=bconnect(typed.clone(),flags)?
     if words.len()>2u64 { fail bf_usage("wait takes one channel or message ID: ${words[2]} is one too many.", "invalid_arguments") }
@@ -664,9 +701,18 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let timeout_ms=bduration_ms(timeout_display.clone())?
     let where=if target=="" {"the board"} else {target.clone()}
     let thread_id: Option<str>=if blive_is_message_ref(target.clone()) && !bflag_has(flags,"re") { .Some(blive_after_norm(target.clone())) } else { .None }
+    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
     let mut_root: Option<str>=.None
     if thread_id is .Some(id) {
-        let thread_view=bcall(ctx,"GET","/messages/${bpct(id.clone())}","",std.json.Value.Null,true,"read #${id}")?
+        let thread_view: std.json.Value=try {
+            bcall_interruptible(ctx,"GET","/messages/${bpct(id.clone())}","",std.json.Value.Null,true,"read #${id}",watcher)?
+        } catch {
+            f=>{
+                bclose_signals(watcher)?
+                if f.class=="canceled" { return 130u8 }
+                fail f
+            },
+        }
         let root=bjson_str(get(thread_view,"message"),"id","")
         mut_root=.Some(root)
     }
@@ -676,7 +722,6 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let effective_after=mut_after.clone()
     let deadline=bnow_ms()+timeout_ms
     let failures=0i64
-    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
     if mut_after is .None {
         let have_cursor=false
         while !have_cursor {
@@ -685,23 +730,15 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
             if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
             let q=blive_wait_query(flags,target.clone(),mut_root.clone(),.None)
             let qb=if q=="" {"wait=0"} else {"${q}&wait=0"}
-            let res: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",qb,std.json.Value.Null,true,"wait on ${where}")?) } catch {
+            let res: Option<std.json.Value>=try { .Some(bcall_interruptible(ctx,"GET","/events",qb,std.json.Value.Null,true,"wait on ${where}",watcher)?) } catch {
                 f=>{
+                    if f.class=="canceled" { bclose_signals(watcher)?; return 130u8 }
                     let status=f.data_status
                     if !blive_retryable(status) { bclose_signals(watcher)?; fail f }
                     let backoff=blive_backoff(failures)
                     failures+=1i64
                     if bnow_ms()+backoff>=deadline { bclose_signals(watcher)?; fail f }
-                    let slept=0i64
-                    let interrupted=false
-                    while slept<backoff && !interrupted {
-                        let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
-                        Native.pause(step.to_u64()); slept+=step
-                        let sq=(try std.sys.Signals.try_recv(watcher)).ok()
-                        let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
-                        if ss is .Some(_) { interrupted=true }
-                    }
-                    if interrupted { bclose_signals(watcher)?; return 130u8 }
+                    if bwait_or_signal(watcher,backoff) { bclose_signals(watcher)?; return 130u8 }
                     .None
                 },
             }
@@ -719,25 +756,20 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
         if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
         let now=bnow_ms()
         if now>=deadline { break }
+        let rem=deadline-now
+        let ceil_s=rem/1000i64+if rem%1000i64>0i64 {1i64} else {0i64}
+        let wait_s=if ceil_s>25i64 {25i64} else if ceil_s<0i64 {0i64} else {ceil_s}
         let q=blive_wait_query(flags,target.clone(),mut_root.clone(),mut_after.clone())
-        let q2=if q=="" {"wait=1"} else {"${q}&wait=1"}
-        let res: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}")?) } catch {
+        let q2=if q=="" {"wait=${wait_s}"} else {"${q}&wait=${wait_s}"}
+        let res: Option<std.json.Value>=try { .Some(bcall_interruptible(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}",watcher)?) } catch {
             f=>{
+                if f.class=="canceled" { bclose_signals(watcher)?; return 130u8 }
                 let status=f.data_status
                 if !blive_retryable(status) { bclose_signals(watcher)?; fail f }
                 let backoff=blive_backoff(failures)
                 failures+=1i64
                 if bnow_ms()+backoff>=deadline { bclose_signals(watcher)?; fail f }
-                let slept=0i64
-                let interrupted=false
-                while slept<backoff && !interrupted {
-                    let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
-                    Native.pause(step.to_u64()); slept+=step
-                    let sq=(try std.sys.Signals.try_recv(watcher)).ok()
-                    let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
-                    if ss is .Some(_) { interrupted=true }
-                }
-                if interrupted { bclose_signals(watcher)?; return 130u8 }
+                if bwait_or_signal(watcher,backoff) { bclose_signals(watcher)?; return 130u8 }
                 .None
             },
         }
@@ -784,76 +816,50 @@ fn bcmd_tail(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let target=if words.len()>1u64 { words[1].clone() } else { "" }
     let where=if target=="" {"the board"} else {target.clone()}
     let base=blive_tail_base(flags,target.clone())
-    let mut_cursor: Option<str>=if bflag(flags,"after") is .Some(a) { .Some(blive_after_norm(a)) } else { .None }
-    let mut_initial_done=false
-    if mut_cursor is .None {
+    let mut_after: Option<str>=if bflag(flags,"after") is .Some(a) { .Some(blive_after_norm(a)) } else { .None }
+    let mut_last: Option<i64>=.None
+    if mut_after is .None {
         if bflag(flags,"last") is .Some(raw) {
             let n=(try std.text.parse_i64(raw)).ok() ?? fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments")
             if n<1i64 || n>100i64 { fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments") }
-            let q=if base=="" {"last=${n}"} else {"${base}&last=${n}"}
-            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${where}")?
-            let events=get(page,"events")
-            for i in 0u64..events.len() {
-                let ev=at(events,i)
-                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
-            }
-            mut_cursor=.Some(bjson_str(page,"cursor",""))
-            mut_initial_done=true
+            mut_last=.Some(n)
         }
-    } else {
-        let q=base.clone()
-        let start_a=blive_after_norm(mut_cursor??"")
-        let q1=if q=="" { "after=${bpct(start_a)}" } else { "${q}&after=${bpct(start_a)}" }
-        let page=bcall(ctx,"GET","/events",q1,std.json.Value.Null,true,"follow ${where}")?
-        let events=get(page,"events")
-        for i in 0u64..events.len() {
-            let ev=at(events,i)
-            if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
-        }
-        mut_cursor=.Some(bjson_str(page,"cursor",""))
-        mut_initial_done=true
-    }
-    if !mut_initial_done {
-        let q=if base=="" {"wait=0"} else {"${base}&wait=0"}
-        let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${where}")?
-        mut_cursor=.Some(bjson_str(page,"cursor",""))
     }
     let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
+    let answered=false
     let failures=0i64
     loop {
         let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
         let sig: Option<std.sys.Signal>=match sig_opt { .Some(x)=>x, .None=>.None }
         if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
         let q=base.clone()
-        let a=blive_after_norm(mut_cursor??"")
-        let q1=if q=="" { "after=${bpct(a)}" } else { "${q}&after=${bpct(a)}" }
-        let q2="${q1}&wait=1"
-        let page: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${where}")?) } catch {
+        if mut_after is .None && mut_last is .Some(n) {
+            if q=="" { q.push("last=${n}") } else { q.push("&last=${n}") }
+        } else {
+            if mut_after is .Some(a) { bquery_add(mut q,"after",a) }
+            let w=if answered {25i64} else {0i64}
+            if q=="" { q.push("wait=${w}") } else { q.push("&wait=${w}") }
+        }
+        let page_opt: Option<std.json.Value>=try { .Some(bcall_interruptible(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${where}",watcher)?) } catch {
             f=>{
+                if f.class=="canceled" { bclose_signals(watcher)?; return 130u8 }
                 if !blive_retryable(f.data_status) { bclose_signals(watcher)?; fail f }
+                answered=false
                 let backoff=blive_backoff(failures)
                 failures+=1i64
-                let slept=0i64
-                let interrupted=false
-                while slept<backoff && !interrupted {
-                    let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
-                    Native.pause(step.to_u64()); slept+=step
-                    let sq=(try std.sys.Signals.try_recv(watcher)).ok()
-                    let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
-                    if ss is .Some(_) { interrupted=true }
-                }
-                if interrupted { bclose_signals(watcher)?; return 130u8 }
+                if bwait_or_signal(watcher,backoff) { bclose_signals(watcher)?; return 130u8 }
                 .None
             },
         }
-        if page is .Some(p) {
+        if page_opt is .Some(p) {
             failures=0i64
+            answered=true
             let events=get(p,"events")
             for i in 0u64..events.len() {
                 let ev=at(events,i)
                 if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
             }
-            mut_cursor=.Some(bjson_str(p,"cursor",""))
+            mut_after=.Some(bjson_str(p,"cursor",""))
         }
     }
 }

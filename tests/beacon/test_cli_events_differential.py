@@ -124,9 +124,10 @@ class LineProc:
 
 
 class Proxy:
-    """Minimal loopback HTTP proxy that rewrites Host to the Board server and can drop connections."""
-    def __init__(self, target_port):
+    """Minimal loopback HTTP proxy that rewrites Host to the Board server, can drop or refuse connections, and counts requests."""
+    def __init__(self, target_port, up=True):
         self.target_port = target_port
+        self.up = up
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
@@ -135,6 +136,10 @@ class Proxy:
         self.active = []
         self.lock = threading.Lock()
         self.conns = 0
+        self.attempts = 0
+        self.requests = 0
+        self.lines = []
+        self.times = []
         self.running = True
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -144,11 +149,22 @@ class Proxy:
                 client, _ = self.sock.accept()
             except OSError:
                 break
+            with self.lock:
+                self.attempts += 1
+                is_up = self.up
+            if not is_up:
+                try: client.close()
+                except Exception: pass
+                continue
             threading.Thread(target=self._handle, args=(client,), daemon=True).start()
 
     def _handle(self, client):
         upstream = None
         try:
+            with self.lock:
+                is_up = self.up
+            if not is_up:
+                return
             client.settimeout(10)
             data = b""
             while b"\r\n\r\n" not in data and len(data) < 131072:
@@ -160,6 +176,10 @@ class Proxy:
                 return
             head, rest = data.split(b"\r\n\r\n", 1)
             lines = head.split(b"\r\n")
+            with self.lock:
+                self.requests += 1
+                self.times.append(time.monotonic())
+                self.lines.append(lines[0].decode("latin1", "replace"))
             kept = [lines[0]]
             for line in lines[1:]:
                 low = line.lower()
@@ -353,6 +373,14 @@ class Harness:
             assert r.returncode == expect, f"{name} {side} rc={r.returncode} expect={expect} out={r.stdout[:200]!r} err={r.stderr[:400]!r}"
         return self.compare(name, results, json_docs=json_docs)
 
+    def api_get(self, path):
+        import urllib.request
+        req = urllib.request.Request(self.url.rstrip("/") + path,
+                                     headers={"Authorization": "Bearer " + self.token,
+                                              "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read())
+
     def ref_json(self, *args):
         r = self.run_raw("ref", *args, "--json")
         assert r.returncode == 0, (args, r.returncode, r.stdout, r.stderr)
@@ -393,6 +421,10 @@ class Harness:
         assert r.returncode == 0, ("delete", r.returncode, r.stdout, r.stderr)
         task = self.ref_json("tasks", "create", "events", "task one", "--idempotency-key", "task-one")
         self.task_id = task.get("task", task).get("id")
+        claim = self.run_raw("ref", "tasks", "claim", str(self.task_id), "--json")
+        assert claim.returncode == 0, ("task claim", claim.returncode, claim.stdout, claim.stderr)
+        done = self.run_raw("ref", "tasks", "complete", str(self.task_id), "fixed it   \nmore detail", "--json")
+        assert done.returncode == 0, ("task complete", done.returncode, done.stdout, done.stderr)
 
     def normalized_ref(self, res):
         return {"rc": res["rc"], "stdout": self.norm("ref", res["stdout"]), "stderr": self.norm("ref", res["stderr"])}
@@ -454,6 +486,20 @@ def main():
             res = {side: h.tail_last_lines(side, args, idle=1.5) for side in ("ref", "plasma")}
             h.compare(name, res, json_docs=("--json" in args))
             assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, (name, res)
+
+        # explicit noteLine case: task.completed first line keeps its trailing spaces
+        res = {side: h.tail_last_lines(side, ["tail", "events", "--last", "20"], idle=1.5) for side in ("ref", "plasma")}
+        h.compare("tail-last-note-line-human", res)
+        assert "fixed it   " in res["plasma"]["stdout"], res["plasma"]["stdout"]
+        assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-last-note-line-human", res)
+
+        # wait duration edge cases: 1.5h and huge overflow return the existing thread reply; .5s is invalid; 0/0s time out immediately
+        h.probe("wait-duration-fraction-hour", ["wait", str(h.root), "--timeout", "1.5h"], expect=0)
+        h.probe("wait-duration-overflow", ["wait", str(h.root), "--timeout", "99999999999999999d"], expect=0)
+        h.probe("wait-duration-bare-overflow", ["wait", str(h.root), "--timeout", "99999999999999999"], expect=0)
+        h.probe("wait-duration-leading-dot", ["wait", str(h.root), "--timeout", ".5s"], expect=2)
+        h.probe("wait-duration-zero-bare", ["wait", "--re", str(h.root), "--after", str(h.root_reply), "--timeout", "0"], expect=1)
+        h.probe("wait-duration-zero-seconds", ["wait", "--re", str(h.root), "--after", str(h.root_reply), "--timeout", "0s"], expect=1)
 
         # tail live follow: start both, read initial, post once, read live, Ctrl-C
         live_procs = {}
@@ -534,6 +580,86 @@ def main():
             h.compare("tail-reconnect", res)
             assert proxy.conns >= before + 2, ("clients did not reconnect through proxy", before, proxy.conns)
             assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-reconnect", res)
+        finally:
+            proxy.close()
+
+        # tail first-request retry: server unavailable at start, then up.
+        sp = _urlsplit(h.url)
+        def penv_for(proxy):
+            env = h.env()
+            env["BOARD_URL"] = f"http://127.0.0.1:{proxy.port}{sp.path}"
+            return env
+
+        # no flag
+        proxy = Proxy(sp.port, up=False)
+        try:
+            env = penv_for(proxy)
+            procs = {side: h.tail_start(side, ["tail", "dev"], env=env) for side in ("ref", "plasma")}
+            time.sleep(1.5)
+            assert proxy.attempts >= 4, ("tail no-flag did not retry while down", proxy.attempts)
+            proxy.up = True
+            deadline = time.monotonic() + 10
+            while proxy.requests < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert proxy.requests >= 2, ("tail no-flag did not recover", proxy.requests, proxy.attempts)
+            h.ref_post("dev", "after server up no flag")
+            res = {}
+            for side, lp in procs.items():
+                line = lp.line(15)
+                assert line is not None, ("tail no-flag line missing", side)
+                r = lp.interrupt()
+                r["stdout"] = line
+                res[side] = r
+            h.compare("tail-retry-initial-no-flag", res)
+            assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-retry-initial-no-flag", res)
+        finally:
+            proxy.close()
+
+        # --last
+        proxy = Proxy(sp.port, up=False)
+        try:
+            env = penv_for(proxy)
+            procs = {side: h.tail_start(side, ["tail", "dev", "--last", "1"], env=env) for side in ("ref", "plasma")}
+            time.sleep(1.5)
+            assert proxy.attempts >= 4, ("tail --last did not retry while down", proxy.attempts)
+            proxy.up = True
+            res = {}
+            for side, lp in procs.items():
+                line = lp.line(15)
+                assert line is not None, ("tail --last line missing", side)
+                r = lp.interrupt()
+                r["stdout"] = line
+                res[side] = r
+            h.compare("tail-retry-initial-last", res)
+            assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-retry-initial-last", res)
+        finally:
+            proxy.close()
+
+        # --after (cursor from the Board API, so initial page has several events to print)
+        evs = h.api_get("/events?channel=dev&last=5&all=true").get("events", [])
+        assert len(evs) >= 3, ("not enough dev events for --after", len(evs))
+        after_cursor = evs[0]["cursor"]
+        proxy = Proxy(sp.port, up=False)
+        try:
+            env = penv_for(proxy)
+            procs = {side: h.tail_start(side, ["tail", "dev", "--after", str(after_cursor)], env=env) for side in ("ref", "plasma")}
+            time.sleep(1.5)
+            assert proxy.attempts >= 4, ("tail --after did not retry while down", proxy.attempts)
+            proxy.up = True
+            res = {}
+            for side, lp in procs.items():
+                lines = []
+                while True:
+                    line = lp.line(15 if not lines else 1.5)
+                    if line is None:
+                        break
+                    lines.append(line)
+                assert lines, ("tail --after printed nothing", side)
+                r = lp.interrupt()
+                r["stdout"] = "\n".join(lines)
+                res[side] = r
+            h.compare("tail-retry-initial-after", res)
+            assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-retry-initial-after", res)
         finally:
             proxy.close()
 

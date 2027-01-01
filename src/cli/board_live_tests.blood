@@ -34,10 +34,15 @@ test "duration parsing matches Board duration" {
     assert bduration_ms("300ms")? == 300i64
     assert bduration_ms("1")? == 1i64
     assert bduration_ms("1.5s")? == 1500i64
+    assert bduration_ms("1.5h")? == 5400000i64
+    assert bduration_ms("0")? == 0i64
+    assert bduration_ms("0s")? == 0i64
     assert bduration_ms("2m")? == 120000i64
     assert bduration_ms("1h")? == 3600000i64
     assert bduration_ms("1d")? == 86400000i64
     assert bduration_ms(" 0.5m ")? == 30000i64
+    assert bduration_ms("99999999999999999d")? == blive_safe_ms
+    assert bduration_ms("999999999999999999999999999999999999999999999999d")? == blive_safe_ms
     assert (try { bduration_ms("soon")?; false } catch { _=>true })
     assert (try { bduration_ms("1.")?; false } catch { _=>true })
     assert (try { bduration_ms(".5s")?; false } catch { _=>true })
@@ -47,6 +52,12 @@ test "duration parsing matches Board duration" {
     assert blive_timeout_display(.None) == "30m"
     assert blive_timeout_display(.Some("10")) == "10s"
     assert blive_timeout_display(.Some("300ms")) == "300ms"
+}
+test "task note line keeps first-line trailing spaces like Board noteLine" {
+    assert blive_note_line(blt_parse("\"fixed it   \\nmore detail\""),60u64) == "fixed it   "
+    assert blive_note_line(blt_parse("\"  fixed it   \\r\\nmore\""),60u64) == "fixed it   "
+    assert blive_note_line(blt_parse("\"fixed it   \""),60u64) == "fixed it"
+    assert blive_note_line(blt_parse("\"fixed it\""),6u64) == "fixed…"
 }
 test "wait next rerun keeps typed arguments and inserts before --" {
     assert brerun_after(["wait", "812", "--as", "bot", "--timeout", "10"], "900") == "plasma wait 812 --as bot --timeout 10 --after 900"
