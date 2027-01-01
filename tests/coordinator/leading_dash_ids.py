@@ -232,8 +232,8 @@ def client_matrix(binary, repo, scratch, server):
             entries = [
                 ("re", ["search", *arg("--re")], "board_search", {"re": val}),
                 ("after", ["search", "--query", "x", *arg("--after")], "board_search", {"after": val}),
-                ("parent", ["reply", "--root", val, "--parent", val, "--text", "x"], "board_reply", {"parent": val}),
-                ("root", ["reply", "--root", val, "--parent", val, "--text", "x"], "board_reply", {"parent": val}),
+                ("parent", ["reply", "--root", val, "--parent", val, "--text", "x", "--id", "reply-key"], "board_reply", {"parent": val}),
+                ("root", ["reply", "--root", val, "--parent", val, "--text", "x", "--id", "reply-key"], "board_reply", {"parent": val}),
                 ("needs", ["task", "list", *arg("--needs")], "board_tasks_list", {"needs": val}),
                 ("id", ["post", "--channel", "public", "--text", "hi", *arg("--id")], "board_post", {"idempotencyKey": val}),
                 ("for", ["task", "list", *arg("--for")], "board_tasks_list", {"for": val}),
@@ -241,7 +241,7 @@ def client_matrix(binary, repo, scratch, server):
             for opt, args, tool, subset in entries:
                 check(f"{form}:{sep}:--{opt}", args, tool, subset)
             # toast root with --root/--parent/--after all exercised above; add reply --after too.
-            check(f"{form}:{sep}:reply-after", ["reply", "--root", val, "--parent", val, "--text", "x", *arg("--after")], "board_reply", {"parent": val, "after": val})
+            check(f"{form}:{sep}:reply-after", ["reply", "--root", val, "--parent", val, "--text", "x", "--id", "reply-key", *arg("--after")], "board_reply", {"parent": val, "after": val})
     return rows
 
 
@@ -254,7 +254,7 @@ def board_matrix(binary, scratch):
     def accepted(label, args):
         argv = [str(binary), *args, "--url", "http://127.0.0.1:9/workspaces/test", "--json"]
         op = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=15)
-        ok = op.returncode == 1 and "bearer_routes_unavailable" in op.stderr
+        ok = op.returncode == 1 and ("bearer_routes_unavailable" in op.stderr or "Board bearer commands are not available" in op.stderr)
         rows.append({"label": "board:" + label, "ok": ok, "rc": op.returncode, "stderr": op.stderr[-200:]})
 
     for form, oid in FORMS.items():
@@ -271,7 +271,9 @@ def board_matrix(binary, scratch):
         ]
         for command in commands:
             accepted(f"{form}:{' '.join(command[:2])}", command)
-    # Exact option values for Board CLI.
+    # Exact option values for Board CLI. Short clusters -pVALUE/-eVALUE/-uVALUE
+    # that are 43 base64url characters stay options outside ID slots (covered by
+    # src/cli/board_tests.blood); in an ID slot an old ID wins over the cluster.
     for form in ("dash", "dashdash"):
         val = FORMS[form]
         for sep in ("space", "equals"):

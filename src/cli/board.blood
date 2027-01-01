@@ -227,6 +227,27 @@ priv fn bid_shape(s: str)->bool {
     }
     true
 }
+// Only a command's own ID argument position treats an old token-shaped
+// argument as positional before option syntax. Elsewhere short clusters such
+// as -pVALUE, -eVALUE and -uVALUE remain options. In the ID slot itself an old
+// ID that begins with those letters wins over the short cluster; callers can
+// write the option before the ID or use -- to avoid that ambiguity.
+priv fn bid_slot(cmd: str, sub: str, pos: u64)->bool {
+    if pos==1u64 {
+        return cmd=="read" || cmd=="reply" || cmd=="edit" || cmd=="delete" || cmd=="react" || cmd=="label" || cmd=="wait" || cmd=="download"
+    }
+    if cmd=="inbox" && pos==2u64 {
+        return sub=="add" || sub=="remove" || sub=="mark" || sub=="snooze" || sub=="unsnooze" || sub=="follow" || sub=="unfollow"
+    }
+    if cmd=="tasks" {
+        if sub=="needs" && pos>=2u64 {return true}
+        if pos==2u64 {
+            return sub=="create" || sub=="claim" || sub=="run" || sub=="renew" || sub=="release" || sub=="complete" || sub=="fail" || sub=="block" || sub=="unblock" || sub=="reopen" || sub=="assign" || sub=="cancel"
+        }
+    }
+    if cmd=="grants" && pos==2u64 && sub=="update" {return true}
+    false
+}
 priv fn bwith_mentions(args: Vec<str>)->Vec<str> {
     let out: Vec<str> = Vec.new()
     let i=0u64
@@ -261,7 +282,6 @@ priv fn bprobe_words(meta: std.json.Value, args: Vec<str>)->Vec<str> {
         let a=args[i].clone()
         if dash { words.push(a); i+=1u64; continue }
         if a=="--" { dash=true; i+=1u64; continue }
-        if bid_shape(a) { words.push(a); i+=1u64; continue }
         if std.text.starts_with(a, "--") {
             let raw=std.text.strip_prefix(a,"--") ?? ""
             if (try std.text.find(raw,"=")).ok().is_some() { i+=1u64; continue }
@@ -305,40 +325,86 @@ priv fn vec_of(s: str)->Vec<str> {
     if s!="" { out.push(s.clone()) }
     out
 }
-priv fn bexpand_shorts(meta: std.json.Value, argv: Vec<str>)->Vec<str> fails {BFailure} {
+priv fn bparse_context(meta: std.json.Value, argv: Vec<str>)->(str,str) {
+    let probed=bprobe_words(meta, argv)
+    let cmd=if probed.len()>0u64 { bcommand_canon(meta,probed[0].clone()) } else { "" }
+    let sub=""
+    if cmd!="" && probed.len()>1u64 {
+        if bcommand(meta,cmd.clone()) is .Some(c) {
+            if !bjson_bool(c,"argumentsBeforeSubcommand",false) {
+                let sc=bsub_canon(c,probed[1].clone())
+                if bsubcommand(c,sc.clone()) is .Some(_) { sub=sc }
+            }
+        }
+    }
+    (cmd,sub)
+}
+priv fn bexpand_shorts(meta: std.json.Value, argv: Vec<str>, cmd_name: str, sub_name: str)->Vec<str> fails {BFailure} {
     let out: Vec<str>=Vec.new()
     let after_dash=false
-    for raw in argv {
-        if after_dash { out.push(raw.clone()); continue }
-        if raw=="--" { after_dash=true; out.push(raw.clone()); continue }
-        if bid_shape(raw.clone()) { out.push(raw.clone()); continue }
-        if raw.len()>2u64 && std.text.starts_with(raw,"-") && !std.text.starts_with(raw,"--") {
-            let bs:[u8]=raw
-            let i=1u64
-            let expanded_group=false
-            while i<bs.len {
-                let letter=std.text.from_utf8_slice(bs[i..i+1u64]) ?? fail bf_usage("Unknown option ${raw} for plasma.", "unknown_option")
-                let def=bshort_def(meta,letter)
-                if def is .None {
-                    fail bf_usage("Unknown option -${letter} for plasma.", "unknown_option")
-                }
-                let o=def??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
-                out.push("--${o.name}")
-                expanded_group=true
-                if o.kind=="string" {
-                    if i+1u64<bs.len {
-                        let mut_val=std.text.from_utf8_slice(bs[i+1u64..]) ?? ""
-                        if mut_val.len()>0u64 && std.text.starts_with(mut_val,"=") { mut_val=std.text.strip_prefix(mut_val,"=")??mut_val }
-                        out.push(mut_val)
-                    }
-                    i=bs.len
-                } else {
-                    i+=1u64
+    let positional=0u64
+    let i=0u64
+    while i<argv.len() {
+        let raw=argv[i].clone()
+        if after_dash { out.push(raw.clone()); i+=1u64; continue }
+        if raw=="--" { after_dash=true; out.push(raw.clone()); i+=1u64; continue }
+        if raw=="" || raw=="-" || !std.text.starts_with(raw.clone(),"-") {
+            positional+=1u64; out.push(raw); i+=1u64; continue
+        }
+        if std.text.starts_with(raw.clone(),"--") {
+            out.push(raw.clone())
+            let raw_name=std.text.strip_prefix(raw.clone(),"--")??""
+            if (try std.text.find(raw_name.clone(),"=")).ok().is_none() {
+                match bopt_def(meta,raw_name) {
+                    .Some(d)=>{
+                        if d.kind=="string" && !d.optional_value && i+1u64<argv.len() {
+                            out.push(argv[i+1u64].clone()); i+=2u64; continue
+                        }
+                        if d.kind=="string" && d.optional_value && i+1u64<argv.len() && bmention_value(.Some(argv[i+1u64].clone())) {
+                            out.push(argv[i+1u64].clone()); i+=2u64; continue
+                        }
+                    },
+                    .None=>{},
                 }
             }
-            if expanded_group { continue }
+            i+=1u64; continue
         }
-        out.push(raw.clone())
+        if bid_shape(raw.clone()) && bid_slot(cmd_name,sub_name,positional) {
+            positional+=1u64; out.push(raw); i+=1u64; continue
+        }
+        let bs:[u8]=raw
+        let j=1u64
+        let expanded_group=false
+        let needs_value=false
+        while j<bs.len {
+            let letter=std.text.from_utf8_slice(bs[j..j+1u64]) ?? fail bf_usage("Unknown option ${raw} for plasma.", "unknown_option")
+            let def=bshort_def(meta,letter)
+            if def is .None {
+                fail bf_usage("Unknown option -${letter} for plasma.", "unknown_option")
+            }
+            let o=def??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
+            out.push("--${o.name}")
+            expanded_group=true
+            if o.kind=="string" {
+                if j+1u64<bs.len {
+                    let mut_val=std.text.from_utf8_slice(bs[j+1u64..]) ?? ""
+                    if mut_val.len()>0u64 && std.text.starts_with(mut_val.clone(),"=") { mut_val=std.text.strip_prefix(mut_val.clone(),"=")??mut_val }
+                    out.push(mut_val)
+                } else {
+                    needs_value=true
+                }
+                j=bs.len
+            } else {
+                j+=1u64
+            }
+        }
+        if expanded_group {
+            if needs_value && i+1u64<argv.len() {
+                out.push(argv[i+1u64].clone()); i+=2u64; continue
+            }
+            i+=1u64; continue
+        }
+        positional+=1u64; out.push(raw); i+=1u64
     }
     out
 }
@@ -421,7 +487,8 @@ priv fn busage_with_help(words: Vec<str>, message: str, reason: str)->BFailure {
     f
 }
 priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {BFailure} {
-    let expanded=bexpand_shorts(meta,argv.clone())?
+    let initial=bparse_context(meta,argv.clone())
+    let expanded=bexpand_shorts(meta,argv.clone(),initial.0.clone(),initial.1.clone())?
     let args=bwith_mentions(expanded)
     let probed=bprobe_words(meta,args)
     let cmd_name=if probed.len()>0u64 { bcommand_canon(meta,probed[0].clone()) } else { "" }
@@ -454,7 +521,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         total+=a.len()
         if total>1_048_576u64 || args.len()>4096u64 { fail bf_usage("The command line is too long.", "invalid_arguments") }
         if !stop && a=="--" { stop=true; pos+=1u64; continue }
-        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" || bid_shape(a.clone()) { positional.push(a); pos+=1u64; continue }
+        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" || (bid_shape(a.clone()) && bid_slot(cmd_name,sub,positional.len())) { positional.push(a); pos+=1u64; continue }
         let name=""; let inline: Option<str>=.None
         if std.text.starts_with(a,"--") {
             let raw=std.text.strip_prefix(a,"--") ?? ""
