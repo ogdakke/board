@@ -65,6 +65,9 @@ case "$BACKEND" in
     all|postgres)
         if test -n "${D2_PG_NATIVE:-}"; then
             "$PYTHON" "$ROOT/tests/intake/pg_native.py" "$BIN" "$HELPER" "$PYTHON"
+            if test -f "$ROOT/tests/h1/pg_native.py"; then
+                "$PYTHON" "$ROOT/tests/h1/pg_native.py" "$BIN" "$HELPER" "$PYTHON"
+            fi
         elif test "$BACKEND" = postgres; then
             echo "D2_PG_NATIVE required for LANE_BACKEND=postgres" >&2; exit 2
         fi ;;
