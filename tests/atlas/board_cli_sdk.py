@@ -148,7 +148,7 @@ def main():
 
             full = issue("atlas-full")
             token = full["token"]
-            read = issue("atlas-read")
+            read = issue("atlas-read", "read")
             report["tokens"] = {"fullPrefix": token[:4], "readPrefix": read["token"][:4]}
 
             def expect_error(name, status, parsed, want_status, want_code):
