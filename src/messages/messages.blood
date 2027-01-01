@@ -190,6 +190,12 @@ pub fn attach_new_task_root(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.
     let b=PostBinding{channel_id:m.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:m.thread_id.clone(),actor:actor.clone()}
     attach_all(scope,p,rid,b,message_id,ids)?
 }
+priv fn staged_link_target(channel:plasma.auth.policy.Target,owner:str,id:str)->plasma.auth.policy.Target {
+    let t=channel.clone()
+    t.object_id=.Some(id.clone())
+    t.owner_actor_id=.Some(owner.clone())
+    t
+}
 // Only the uploader may link, once, in the upload's own channel.
 priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,channel:plasma.auth.policy.Target,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     for id in ids {
@@ -197,8 +203,7 @@ priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         let quarantine=plasma.db.sqlite.direct_channel(scope)?
         let direct=if quarantine is .Some(q) {row.channel_id==q.channel_id} else {false}
         if row.owner_actor_id!=b.actor.actor_id || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
-        let t=channel.clone()
-        t.owner_actor_id=.Some(row.owner_actor_id.clone())
+        let t=staged_link_target(channel,row.owner_actor_id,id)
         let actor=plasma.workspaces.consume(ctx,"attachment.upload",t)?
         let linked=if direct {
             plasma.db.sqlite.link_direct_attachment(scope,id,actor.actor_id,message_id,row.channel_id,b.channel_id)?

@@ -195,7 +195,8 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
         let sx=(try v.get("size")).ok() ?? fail plasma.attachments.Error.InvalidRequest
         if sx.is_null() {fail plasma.attachments.Error.InvalidRequest}
         let .Some(n)=sx.as_i64() else {fail plasma.attachments.Error.InvalidRequest}
-        if n<=0i64 || n>104857600i64 {fail plasma.attachments.Error.InvalidRequest}
+        if n<=0i64 {fail plasma.attachments.Error.InvalidRequest}
+        if n.to_u64()>plasma.attachments.MAX_FILE {fail plasma.attachments.Error.TooLarge}
         let sha:Option<str>=match optional_text(v,"sha256",1024)? {
             .Some(raw)=>Option.Some(sha_b64_hex(raw)?),
             .None=>Option.None,

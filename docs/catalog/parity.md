@@ -103,9 +103,10 @@ safe inline disposition, normalized names and empty-file refusal.
   (`DIRECT_UPLOAD_TTL_MS`, `DIRECT_LINK_MS`).
   Board status/body parity: start answers 200
   `{id,url,headers,expiresAt}` (`server/blob.ts:151-171`,
-  `api/routes.ts:875-876`), with schema-invalid body 400 `invalid_request`
-  (`api/routes.ts:868-873`) and upload-start permission denial 403
-  `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
+  `api/routes.ts:875-876`), with malformed/non-positive body 400
+  `invalid_request` (`api/routes.ts:868-873`), a well-formed size above the
+  maximum 413 `too_large` (`server/blob.ts:157`), and upload-start permission
+  denial 403 `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
   `server/errors.ts:35-36`). Finish answers 201 `{attachment:{id,name,type,size}}`
   (`server/serve.ts:96,1250`, `server/blob.ts:190-195`), missing/foreign/expired
   ticket 404 `upload_not_found` (`server/blob.ts:183`), no bytes yet 409
@@ -114,6 +115,15 @@ safe inline disposition, normalized names and empty-file refusal.
   `{attachment}` body (`server/blob.ts:190-196`; `test/attachments.test.ts:246-250`).
   Unlike upstream `local()` (which answers `no_direct_uploads`), both Plasma
   storage drivers sign and verify direct uploads.
+  Known limits: the effective direct maximum is
+  `min(MAX_FILE, upload.max_bytes)`; `MAX_FILE` is 100 MiB like pinned Board's
+  `DIRECT_UPLOAD_BYTES_MAX`, so an operator-configured lower `upload.max_bytes`
+  makes our maximum smaller than Board's constant. There is no background
+  attachment sweeper: expired pending/staged direct uploads are orphaned and
+  their stored object bytes are removed only when the next direct upload starts
+  in that workspace (the existing `orphan_uploads`/`orphan_expired_upload`
+  helpers are not wired to a worker). Until then they cannot finish or link,
+  but stored bytes remain in quarantine.
 - Literal/filter/search pagination behavior (same-message filters, root label
   fallback, filter-bound older cursor, forward activity-after cursor) remains
   the B5 design and is exercised by the new black-box test.

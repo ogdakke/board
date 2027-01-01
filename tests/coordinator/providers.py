@@ -154,31 +154,56 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         st,raw=put(ticket,data,headers_extra=hdr)
         assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
 
-    # Hidden restricted channel is absent from every browser-facing surface.
-    def assert_hidden(actor,label):
+    # Hidden restricted channels are absent from every browser-facing surface,
+    # including for the workspace owner and wildcard-grant callers.
+    def assert_hidden(actor,label,can_list_grants=False):
         listed=actor.json_call(base+"/channels?limit=500")
         paths=[c["path"] for c in listed["channels"]]
-        assert HIDDEN not in paths,(label,paths)
+        assert HIDDEN not in paths and restricted_path not in paths,(label,paths)
         assert LEGACY in paths,(label,paths)
-        st,raw,_=call(actor,base+"/messages?channel="+HIDDEN,"GET")
-        assert st in (200,404),(label,st,raw[:300])
-        if st==200:assert json.loads(raw)["messages"]==[],(label,raw[:300])
-        st,raw,_=call(actor,base+"/messages","POST",{"channel":HIDDEN,"text":"must not land"})
-        assert st in (400,403,404) and error_code(raw) in {"channel_not_found","invalid_request","forbidden"},(label,st,raw)
-        st,raw,_=call(actor,base+"/threads?limit=500","GET")
-        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        for path in (HIDDEN,restricted_path):
+            tree=actor.json_call(base+"/channels?prefix="+path)
+            assert tree["channels"]==[],(label,path,tree)
+            st,raw,_=call(actor,base+"/messages?channel="+path,"GET")
+            assert st==200 and json.loads(raw)["messages"]==[],(label,path,st,raw[:300])
+            st,raw,_=call(actor,base+"/messages","POST",{"channel":path,"text":"must not land"})
+            assert st in (400,403,404) and error_code(raw) in {"channel_not_found","invalid_request","forbidden"},(label,path,st,raw)
+            st,raw,_=call(actor,base+"/threads?channel="+path+"&limit=500","GET")
+            assert st==200 and json.loads(raw)["threads"]==[],(label,path,st,raw[:300])
+            st,raw,_=call(actor,base+"/actors?channel="+path,"GET")
+            assert st==404 and error_code(raw)=="channel_not_found",(label,path,st,raw[:300])
+            explained=actor.json_call(base+"/grants/explain?channel="+path)
+            assert explained.get("pattern") is None and explained.get("can")==[] and explained.get("grants")==[],(label,path,explained)
+        st,raw,_=call(actor,base+"/threads?limit=500&text=direct","GET")
+        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
         st,raw,_=call(actor,base+"/events?last=100&all=true","GET")
-        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
         st,raw,_=call(actor,base+"/actors?channel=integration","GET")
-        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
-        st,raw,_=call(actor,base+"/actors?channel="+HIDDEN,"GET")
-        assert st in (400,404) and b'"handle"' not in raw,(label,st,raw[:300])
+        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
         st,raw,_=call(actor,base+"/grants","GET")
-        assert (st in (200,403)) and HIDDEN.encode() not in raw,(label,st,raw[:300])
-        st,raw,_=call(actor,base+"/grants/explain?channel="+HIDDEN,"GET")
-        assert st in (400,403,404) or (st==200 and HIDDEN.encode() not in raw),(label,st,raw[:300])
-    assert_hidden(owner,"owner")
+        if can_list_grants:
+            assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
+        else:
+            assert st==403,(label,st,raw[:300])
+
+    def assert_channel_locked(actor,label):
+        for old in (HIDDEN,restricted_path):
+            st,raw,_=call(actor,base+"/channels/rename","POST",{"from":old,"to":"escaped-"+old})
+            assert st==404 and error_code(raw)=="channel_not_found",(label,old,st,raw)
+        st,raw,_=call(actor,base+"/channels/rename","POST",{"from":"integration","to":HIDDEN})
+        assert st==400 and error_code(raw)=="invalid_request",(label,st,raw)
+        st,raw,_=call(actor,base+"/channels","POST",{"path":HIDDEN})
+        assert st==400 and error_code(raw)=="invalid_request",(label,st,raw)
+        for suffix in ("/channels/"+HIDDEN+"/access","/channels/"+restricted_path+"/visibility"):
+            st,raw,_=call(actor,base+suffix,"POST",{"visibility":"workspace","actorId":"x"})
+            assert st in (400,404,405),(label,suffix,st,raw[:300])
+        assert db_query(root,env,pg,"SELECT path,visibility FROM channels WHERE workspace_id=? AND channel_id=?",(ws,hidden_id))==[(HIDDEN,"restricted")]
+        assert db_query(root,env,pg,"SELECT path,visibility FROM channels WHERE workspace_id=? AND channel_id=?",(ws,"fixture-restricted-channel"))==[(restricted_path,"restricted")]
+        assert db_query(root,env,pg,"SELECT count(*) FROM channel_access WHERE workspace_id=? AND channel_id IN (?,?)",(ws,hidden_id,"fixture-restricted-channel"))[0][0]==0
+
+    assert_hidden(owner,"owner",can_list_grants=True)
     assert_hidden(member,"member")
+    assert_channel_locked(owner,"owner")
     assert HIDDEN not in json.dumps(owner.json_call("/api/grants/manage/"+ws))
     assert HIDDEN not in json.dumps(owner.json_call("/api/session"))
     legacy_posted=owner.json_call(base+"/messages","POST",{"channel":LEGACY,"text":"legacy channel remains ordinary","id":"provider-legacy-user-channel"})
@@ -252,8 +277,30 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     st,raw,_=member.call(base+"/attachments/"+ticket["id"])
     assert st==200 and raw==data,(st,raw[:100])
     assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,ticket["id"]))[0][0]=="attached"
-    assert_hidden(owner,"owner-post-link")
+    # A direct upload attached in one channel cannot be linked again by its
+    # owner into another channel or by another member into the same one.
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":LEGACY,"text":"direct relink elsewhere","attachments":[ticket["id"]]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    st,raw,_=call(member,base+"/messages","POST",{"channel":"integration","text":"direct relink by other","attachments":[ticket["id"]]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    assert_hidden(owner,"owner-post-link",can_list_grants=True)
     assert_hidden(member,"member-post-link")
+
+    # Existing one-request uploads keep exact-owner and same-channel binding
+    # when link_staged supplies object_id plus owner_actor_id to policy.
+    old_headers={**browser.headers(True),"Content-Type":"application/octet-stream",
+                 "X-Board-Channel":"integration","X-Board-Filename":"old-path.bin"}
+    st,raw,_=bench.request(port,base+"/attachments","POST",b"old upload bytes",old_headers,30)
+    assert st==201,(st,raw[:300])
+    old_id=json.loads(raw)["attachment"]["id"]
+    st,raw,_=call(member,base+"/messages","POST",{"channel":"integration","text":"old foreign link","attachments":[old_id]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":LEGACY,"text":"old wrong channel","attachments":[old_id]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    old_posted=owner.json_call(base+"/messages","POST",{"channel":"integration","text":"old path linked","id":"provider-old-upload-link","attachments":[old_id]})
+    assert old_posted["message"]["attachments"][0]["id"]==old_id,old_posted
+    st,raw,_=call(member,base+"/messages","POST",{"channel":"integration","text":"old repeated link","attachments":[old_id]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
 
     # A read-only Board grant cannot start a direct upload (Board requires
     # post or sync anywhere), and creates neither metadata nor objects.
@@ -289,8 +336,17 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     assert not result.get("isError"),result
     mcp_channels=result.get("structuredContent",{}).get("channels")
     assert isinstance(mcp_channels,list) and any(c["path"]=="integration" for c in mcp_channels),result
-    assert all(c["path"]!=HIDDEN for c in mcp_channels),mcp_channels
+    assert all(c["path"] not in (HIDDEN,restricted_path) for c in mcp_channels),mcp_channels
     assert HIDDEN not in json.dumps(owner.json_call("/api/grants/manage/"+ws))
+    assert_hidden(owner,"owner-with-grants",can_list_grants=True)
+
+    # Promote the non-owner caller to admin so its seeded `*` all board grant
+    # can also list/explain grants; restricted visibility/access stays locked.
+    member_user=db_query(root,env,pg,"SELECT user_id FROM memberships WHERE workspace_id=? AND role='member'",(ws,))[0][0]
+    db_query(root,env,pg,"UPDATE memberships SET role='admin' WHERE workspace_id=? AND user_id=?",(ws,member_user))
+    member.csrf=member.json_call("/api/session")["csrf"]
+    assert_hidden(member,"admin-*grant",can_list_grants=True)
+    assert_channel_locked(member,"admin-*grant")
 
     # Size mismatch and checksum mismatch are rejected and stay quarantined.
     expected_digest=base64.b64encode(hashlib.sha256(b"good").digest()).decode()
@@ -339,14 +395,16 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         else:
             raise AssertionError("abandoned S3 object remained")
 
-    # Limits: rejected before creating metadata.
+    # Limits: well-formed over-limit size is 413 too_large; malformed,
+    # non-positive and bad checksum start bodies are 400 invalid_request.
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"too.bin","type":"application/octet-stream","size":100*1024*1024+1})
-    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
-    st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"zero.bin","type":"application/octet-stream","size":0})
-    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
+    assert st==413 and error_code(raw)=="too_large",(st,raw)
+    for bad in ({"size":0},{"size":-1},{"size":"100"},{"size":1.5},{"name":"missing.bin","type":"application/octet-stream"}):
+        st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream",**bad})
+        assert st==400 and error_code(raw)=="invalid_request",(bad,st,raw)
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream","size":1,"sha256":"not-base64"})
     assert st==400 and error_code(raw)=="invalid_request",(st,raw)
-    return {"linked":made,"member":member,"hidden_path":HIDDEN,"legacy_path":LEGACY}
+    return {"linked":made,"member":member,"hidden_path":HIDDEN,"restricted_path":restricted_path,"legacy_path":LEGACY}
 
 def main():
     parser=argparse.ArgumentParser()
@@ -446,12 +504,13 @@ def main():
                                 actor.csrf=actor.json_call("/api/session")["csrf"]
                                 listed=actor.json_call(base+"/channels?limit=500")
                                 paths=[c["path"] for c in listed["channels"]]
-                                assert direct["hidden_path"] not in paths,(label,paths)
+                                assert direct["hidden_path"] not in paths and direct["restricted_path"] not in paths,(label,paths)
                                 assert direct["legacy_path"] in paths,(label,paths)
-                                st,raw,_=bench.request(port,base+"/messages","POST",
-                                    json.dumps({"channel":direct["hidden_path"],"text":"old binary must not post"}).encode(),
-                                    actor.headers(True),30)
-                                assert st==404 and json.loads(raw)["error"]["code"]=="channel_not_found",(label,st,raw[:300])
+                                for hidden_path in (direct["hidden_path"],direct["restricted_path"]):
+                                    st,raw,_=bench.request(port,base+"/messages","POST",
+                                        json.dumps({"channel":hidden_path,"text":"old binary must not post"}).encode(),
+                                        actor.headers(True),30)
+                                    assert st==404 and json.loads(raw)["error"]["code"]=="channel_not_found",(label,hidden_path,st,raw[:300])
                         assert proc.returncode==0
                     with bench.process([a.binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
                         thread=browser.json_call(base+"/messages/"+root_id)
