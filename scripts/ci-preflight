@@ -350,6 +350,7 @@ def main(argv=None) -> int:
     parser.add_argument("--admitted", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    os.umask(0o022)
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     lane = args.lane or derive_lane(branch)
     admitted = maybe_reexec_heavy(args, lane, args.admitted)
@@ -626,6 +627,11 @@ def main(argv=None) -> int:
                 "builtAt": now_iso(),
             }, mode=0o600)
             runner.add_result("web-build", "pass", reused=False, builtFromCommit=commit)
+        for path in [web_dist, *web_dist.rglob("*")]:
+            try:
+                os.chmod(path, path.stat().st_mode & ~0o022)
+            except OSError:
+                pass
 
     fixtures = list(plan.get("fixtures") or [])
     fixtures_root = build_dir / "preflight" / "fixtures" / commit
