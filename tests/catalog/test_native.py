@@ -283,7 +283,6 @@ def check_profile_search(browser,base,root,pg,ws):
     assert mids(mentions=handle+'/')=={pm['id']},mids(mentions=handle+'/')
     assert mids(mentions=handle+'/catalog/child')==set()
 
-if __name__=='__main__': main()
 
 def check_legacy_mentions(browser,base,root,pg,ws):
     session=browser.json_call('/api/session'); owner=session['actor']['id']
@@ -364,3 +363,5 @@ def check_legacy_transfer(browser,port,base,root,pg,ws,env):
     st,body,_=put(ticket(legacy_id2,old_name,old_media,len(data2),hashlib.sha256(data2).hexdigest()),data2)
     assert st==200,(st,body[:300]); pending=json.loads(body)
     assert pending=={'id':legacy_id2,'name':old_name,'type':old_media,'size':len(data2)},pending
+
+if __name__=='__main__': main()
