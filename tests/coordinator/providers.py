@@ -124,6 +124,14 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     pending=db_query(root,env,pg,"SELECT channel_id,status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,ticket["id"]))
     assert pending==[(hidden_id,"pending")],pending
 
+    # Visible channels on both sides of the quarantine path, including siblings
+    # under its prefix, make limit=1 pagination prove the hidden row is filtered
+    # before LIMIT and never consumes a page or a next cursor.
+    marker_paths=("pa-before-quarantine","plasma-direct-uploads-v0","plasma-direct-uploads-v2","pz-after-quarantine")
+    for path in marker_paths:
+        made=owner.json_call(base+"/channels","POST",{"path":path})
+        assert made["channel"]["path"]==path and made["channel"]["visibility"]=="workspace",made
+
     # A plain restricted channel with no access row is the ordinary hidden
     # case. Reserved, hidden and missing paths must answer the same to a
     # caller without read access on read paths (channel_read_auth uses syntax
@@ -161,34 +169,113 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     # Hidden restricted channels are absent from every browser-facing surface,
     # including for the workspace owner and wildcard-grant callers.
     def assert_hidden(actor,label,can_list_grants=False):
+        forbidden_names=(HIDDEN.encode(),hidden_id.encode(),restricted_path.encode())
+        def no_hidden(raw):
+            return all(name not in raw for name in forbidden_names)
         listed=actor.json_call(base+"/channels?limit=500")
         paths=[c["path"] for c in listed["channels"]]
         assert HIDDEN not in paths and restricted_path not in paths,(label,paths)
-        assert LEGACY in paths,(label,paths)
-        for path in (HIDDEN,restricted_path):
-            tree=actor.json_call(base+"/channels?prefix="+path)
+        assert LEGACY in paths and all(p in paths for p in marker_paths),(label,paths)
+        for ch in listed["channels"]:
+            # No stats/count projection exists to leak a restricted row; the
+            # browser channel object carries only these four fields.
+            assert set(ch)=={"id","path","visibility","createdAt"},(label,ch)
+        # limit=1 through every page: hidden rows are filtered before LIMIT,
+        # next cursor never names one, and all visible rows still arrive.
+        seen=[];after=None;pages=0
+        while True:
+            qs={"limit":"1"}
+            if after is not None:qs["after"]=after
+            st,raw,_=call(actor,base+"/channels?"+urlencode(qs),"GET")
+            assert st==200 and no_hidden(raw),(label,"channels-page",st,raw[:300])
+            page=json.loads(raw)
+            assert len(page["channels"])==1,(label,page)
+            seen.extend(c["path"] for c in page["channels"])
+            after=page.get("next");pages+=1
+            assert pages<100,(label,"channel pages")
+            if after is None:break
+        assert seen==paths,(label,seen,paths)
+        assert all(p not in seen for p in (HIDDEN,restricted_path)),(label,seen)
+        for prefix,expected in ((LEGACY,{LEGACY}),
+                                ("plasma-direct-uploads-v0",{"plasma-direct-uploads-v0"}),
+                                ("plasma-direct-uploads-v2",{"plasma-direct-uploads-v2"}),
+                                ("plasma-direct-uploads-v",set())):
+            tree=actor.json_call(base+"/channels?"+urlencode({"prefix":prefix,"limit":"500"}))
+            got={c["path"] for c in tree["channels"]}
+            assert got==expected,(label,prefix,got)
+            assert no_hidden(json.dumps(tree).encode()),(label,prefix,tree)
+        for prefix in (HIDDEN,HIDDEN+"/"):
+            tree=actor.json_call(base+"/channels?"+urlencode({"prefix":prefix,"limit":"500"}))
+            assert tree["channels"]==[] and no_hidden(json.dumps(tree).encode()),(label,prefix,tree)
+        message_shapes={};actor_bodies={};event_bodies={};post_bodies={};search_bodies={}
+        for path in (HIDDEN,restricted_path,missing_path):
+            tree=actor.json_call(base+"/channels?"+urlencode({"prefix":path}))
             assert tree["channels"]==[],(label,path,tree)
-            st,raw,_=call(actor,base+"/messages?channel="+path,"GET")
-            assert st==200 and json.loads(raw)["messages"]==[],(label,path,st,raw[:300])
-            st,raw,_=call(actor,base+"/messages","POST",{"channel":path,"text":"must not land"})
-            assert st in (400,403,404) and error_code(raw) in {"channel_not_found","invalid_request","forbidden"},(label,path,st,raw)
-            st,raw,_=call(actor,base+"/threads?channel="+path+"&limit=500","GET")
-            assert st==200 and json.loads(raw)["threads"]==[],(label,path,st,raw[:300])
-            st,raw,_=call(actor,base+"/actors?channel="+path,"GET")
+            st,raw,_=call(actor,base+"/messages?"+urlencode({"channel":path}),"GET")
+            assert st==200 and no_hidden(raw),(label,path,st,raw[:300])
+            body=json.loads(raw)
+            assert body["messages"]==[] and body["older"] is None,(label,path,body)
+            message_shapes[path]=(body["messages"],body["older"])
+            if path!=missing_path:
+                st,raw,_=call(actor,base+"/messages","POST",{"channel":path,"text":"must not land"})
+                assert st in (400,403,404) and error_code(raw) in {"channel_not_found","invalid_request","forbidden"},(label,path,st,raw)
+                assert no_hidden(raw),(label,"post",path,raw)
+                post_bodies[path]=raw
+            st,raw,_=call(actor,base+"/threads?"+urlencode({"channel":path,"limit":"500"}),"GET")
+            assert st==200 and json.loads(raw)["threads"]==[] and no_hidden(raw),(label,path,st,raw[:300])
+            for query in ({"channel":path,"limit":"500","text":"direct"},
+                          {"channel":path+"/","limit":"500","text":"direct"}):
+                st,raw,_=call(actor,base+"/threads?"+urlencode(query),"GET")
+                assert no_hidden(raw),(label,query,raw[:300])
+                if query["channel"].endswith("/"):
+                    assert st==200 and json.loads(raw)["threads"]==[],(label,query,st,raw[:300])
+                else:
+                    assert st==404 and error_code(raw)=="channel_not_found",(label,query,st,raw[:300])
+                    search_bodies[path]=raw
+            st,raw,_=call(actor,base+"/actors?"+urlencode({"channel":path}),"GET")
             assert st==404 and error_code(raw)=="channel_not_found",(label,path,st,raw[:300])
-            explained=actor.json_call(base+"/grants/explain?channel="+path)
-            assert explained.get("pattern") is None and explained.get("can")==[] and explained.get("grants")==[],(label,path,explained)
-        st,raw,_=call(actor,base+"/threads?limit=500&text=direct","GET")
-        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
-        st,raw,_=call(actor,base+"/events?last=100&all=true","GET")
-        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
-        st,raw,_=call(actor,base+"/actors?channel=integration","GET")
-        assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
+            assert no_hidden(raw),(label,"actors",path,raw)
+            actor_bodies[path]=raw
+            explained=actor.json_call(base+"/grants/explain?"+urlencode({"channel":path}))
+            assert explained.get("channel")==path,(label,path,explained)
+            visible_explained={k:v for k,v in explained.items() if k!="channel"}
+            if path!=missing_path:
+                assert explained.get("pattern") is None and explained.get("can")==[] and explained.get("grants")==[],(label,path,explained)
+            assert no_hidden(json.dumps(visible_explained).encode()),(label,"explain",path,visible_explained)
+            st,raw,_=call(actor,base+"/events?"+urlencode({"channel":path,"last":"100","all":"true"}),"GET")
+            assert st==200 and no_hidden(raw),(label,"events",path,st,raw[:300])
+            body=json.loads(raw)
+            assert body["events"]==[],(label,"events",path,body)
+            event_bodies[path]=body["events"]
+        assert message_shapes[HIDDEN]==message_shapes[restricted_path]==message_shapes[missing_path],(label,message_shapes)
+        assert actor_bodies[HIDDEN]==actor_bodies[restricted_path]==actor_bodies[missing_path],(label,actor_bodies)
+        assert event_bodies[HIDDEN]==event_bodies[restricted_path]==event_bodies[missing_path],(label,event_bodies)
+        assert post_bodies[HIDDEN]==post_bodies[restricted_path],(label,post_bodies)
+        assert search_bodies[HIDDEN]==search_bodies[restricted_path]==search_bodies[missing_path],(label,search_bodies)
+        st,raw,_=call(actor,base+"/threads?"+urlencode({"limit":"500","text":"direct"}),"GET")
+        assert st==200 and no_hidden(raw),(label,st,raw[:300])
+        global_threads=json.loads(raw)["threads"]
+        assert all(t["message"]["channel"] not in (HIDDEN,restricted_path) for t in global_threads),(label,global_threads)
+        st,raw,_=call(actor,base+"/events?"+urlencode({"last":"100","all":"true"}),"GET")
+        assert st==200 and no_hidden(raw),(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/actors?"+urlencode({"channel":"integration"}),"GET")
+        assert st==200 and no_hidden(raw),(label,st,raw[:300])
+        for route in ("/me","/me/inbox","/me/inbox/events","/me/inbox/follows",
+                      "/typing","/tasks?state=all","/api/session"):
+            target=route if route.startswith("/api/") else base+route
+            st,raw,_=call(actor,target,"GET")
+            assert st==200 and no_hidden(raw),(label,"listing",route,st,raw[:300])
+        for path in (HIDDEN,missing_path):
+            st,raw,_=call(actor,base+"/typing?"+urlencode({"channel":path}),"GET")
+            assert st==200,(label,"typing",path,st,raw[:300])
+            assert json.loads(raw)["typing"]==[] and no_hidden(raw),(label,"typing",path,raw[:300])
+        st,raw,_=call(actor,"/api/grants/manage/"+ws,"GET")
+        assert st in (200,403,404) and no_hidden(raw),(label,"manage",st,raw[:300])
         st,raw,_=call(actor,base+"/grants","GET")
         if can_list_grants:
-            assert st==200 and HIDDEN.encode() not in raw and restricted_path.encode() not in raw,(label,st,raw[:300])
+            assert st==200 and no_hidden(raw),(label,st,raw[:300])
         else:
-            assert st==403,(label,st,raw[:300])
+            assert st==403 and no_hidden(raw),(label,st,raw[:300])
 
     def assert_channel_locked(actor,label):
         for old in (HIDDEN,restricted_path):
@@ -289,6 +376,20 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
     assert_hidden(owner,"owner-post-link",can_list_grants=True)
     assert_hidden(member,"member-post-link")
+    # The visible linked post remains in global search and the feed. The
+    # quarantine row is not a message and adds no event anywhere.
+    for actor,label in ((owner,"owner"),(member,"member")):
+        st,raw,_=call(actor,base+"/threads?"+urlencode({"limit":"500","text":"direct"}),"GET")
+        assert st==200,(label,st,raw[:300])
+        found=json.loads(raw)["threads"]
+        assert any(t["message"]["text"]=="direct upload post" and any(a["id"]==ticket["id"] for a in t["message"]["attachments"]) for t in found),(label,found)
+        assert all(t["message"]["channel"] not in (HIDDEN,restricted_path) for t in found),(label,found)
+        assert HIDDEN.encode() not in raw and hidden_id.encode() not in raw and restricted_path.encode() not in raw,(label,raw[:300])
+        for query,token in (({"last":"100","all":"true"},b"direct upload post"),
+                            ({"channel":LEGACY,"last":"100","all":"true"},b"legacy channel remains ordinary")):
+            st,raw,_=call(actor,base+"/events?"+urlencode(query),"GET")
+            assert st==200 and token in raw,(label,query,st,raw[:300])
+            assert HIDDEN.encode() not in raw and hidden_id.encode() not in raw and restricted_path.encode() not in raw,(label,query,raw[:300])
 
     # Existing one-request uploads keep exact-owner and same-channel binding
     # when link_staged supplies object_id plus owner_actor_id to policy.
@@ -452,29 +553,105 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     st,raw,_=finish(owner,narrow_finish["id"],headers={"X-Board-Can":"*=read"})
     assert st==201,(st,raw[:300])
 
-    # MCP channel list uses the same restricted ACL and never returns it.
+    # MCP read tools use the same restricted ACL and never return or name the
+    # hidden channel. Enroll owner and admin with a global read rule so the
+    # widest delegated grant is covered, plus every read scope used below.
     redirect="http://127.0.0.1:38080/callback"
-    client=bench.dcr_register(owner,"Direct upload hidden check",redirect,["board:read"])
-    _,verifier,code=bench.dcr_enroll(owner,client,redirect,["board:read"],channels="x:1")
-    fields={"grant_type":"authorization_code","client_id":client,"redirect_uri":redirect,
-            "resource":owner.origin+"/mcp","code":code,"code_verifier":verifier}
-    st,raw,_=bench.request(port,"/oauth/token","POST",urlencode(fields).encode(),
-                           {"Content-Type":"application/x-www-form-urlencoded"},30)
-    assert st==200,(st,raw[:300])
-    token=json.loads(raw)["access_token"]
-    mcp_body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
-        "name":"board_channels_list","arguments":{"limit":50}}}
-    mcp_headers={"Authorization":"Bearer "+token,"Content-Type":"application/json",
-                 "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28",
-                 "Mcp-Method":"tools/call","Mcp-Name":"board_channels_list"}
-    st,raw,_=bench.request(port,"/mcp","POST",json.dumps(mcp_body).encode(),mcp_headers,30)
-    assert st==200,(st,raw[:300])
-    result=json.loads(raw).get("result",{})
-    assert not result.get("isError"),result
-    mcp_channels=result.get("structuredContent",{}).get("channels")
-    assert isinstance(mcp_channels,list) and any(c["path"]=="integration" for c in mcp_channels),result
-    assert all(c["path"] not in (HIDDEN,restricted_path) for c in mcp_channels),mcp_channels
+    read_scopes=["board:read","actor:read","events:read","inbox:read"]
+    def mint_token(actor,name):
+        client=bench.dcr_register(actor,name,redirect,read_scopes)
+        _,verifier,code=bench.dcr_enroll(actor,client,redirect,read_scopes,channels="x:1")
+        fields={"grant_type":"authorization_code","client_id":client,"redirect_uri":redirect,
+                "resource":actor.origin+"/mcp","code":code,"code_verifier":verifier}
+        st,raw,_=bench.request(port,"/oauth/token","POST",urlencode(fields).encode(),
+                               {"Content-Type":"application/x-www-form-urlencoded"},30)
+        assert st==200,(name,st,raw[:300])
+        return json.loads(raw)["access_token"]
+    def mcp_request(token,name,args=None):
+        mcp_body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+            "name":name,"arguments":args or {}}}
+        mcp_headers={"Authorization":"Bearer "+token,"Content-Type":"application/json",
+                     "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28",
+                     "Mcp-Method":"tools/call","Mcp-Name":name}
+        st,raw,_=bench.request(port,"/mcp","POST",json.dumps(mcp_body).encode(),mcp_headers,30)
+        return st,raw
+    def mcp_rpc(token,name,args=None):
+        st,raw=mcp_request(token,name,args)
+        assert st==200,(name,args,st,raw[:300])
+        data=json.loads(raw)
+        assert "result" in data,(name,args,data)
+        return data["result"],raw
+    def mcp_ok(token,name,args=None):
+        result,raw=mcp_rpc(token,name,args)
+        assert not result.get("isError"),(name,args,result)
+        return result["structuredContent"],raw
+    def mcp_error(token,name,args=None):
+        result,raw=mcp_rpc(token,name,args)
+        assert result.get("isError") is True,(name,args,result)
+        return result["content"][0]["text"],result,raw
+    def mcp_invalid(token,name,args=None):
+        st,raw=mcp_request(token,name,args)
+        assert st==400,(name,args,st,raw[:300])
+        body=json.loads(raw)
+        assert body.get("error",{}).get("code")==-32602,(name,args,body)
+        assert HIDDEN.encode() not in raw and hidden_id.encode() not in raw and restricted_path.encode() not in raw,(name,args,raw[:300])
+    def assert_mcp_hidden(token,label):
+        forbidden=(HIDDEN.encode(),hidden_id.encode(),restricted_path.encode())
+        def no_hidden(raw):return all(name not in raw for name in forbidden)
+        seen=[];cursor=None;pages=0
+        while True:
+            args={"limit":1}
+            if cursor is not None:args["cursor"]=cursor
+            data,raw=mcp_ok(token,"board_channels_list",args)
+            assert no_hidden(raw),(label,"channels",raw[:300])
+            assert len(data["channels"])==1,(label,data)
+            for ch in data["channels"]:
+                assert ch["path"] not in (HIDDEN,restricted_path),(label,ch)
+                assert all(k not in ch for k in ("messages","threads","lastIndex")),(label,ch)
+            seen.extend(ch["path"] for ch in data["channels"])
+            cursor=data.get("nextCursor");pages+=1
+            assert pages<100,(label,"mcp channel pages")
+            if cursor is None:break
+        assert "integration" in seen and LEGACY in seen and all(p in seen for p in marker_paths),(label,seen)
+        assert len(seen)==len(set(seen)) and all(p not in seen for p in (HIDDEN,restricted_path)),(label,seen)
+        data,raw=mcp_ok(token,"board_channel_messages",{"channel":"integration","limit":50})
+        assert no_hidden(raw) and any(m["text"]=="direct upload post" and any(a["id"]==ticket["id"] for a in m["attachments"]) for m in data["messages"]),(label,data)
+        # MCP Path/Tree schemas reject the reserved quarantine path before any
+        # workspace lookup (same invalid_request for everyone); ordinary
+        # restricted/missing paths reach the tool and answer identically.
+        mcp_invalid(token,"board_channel_messages",{"channel":HIDDEN})
+        for path in (restricted_path,missing_path):
+            code,result,raw=mcp_error(token,"board_channel_messages",{"channel":path})
+            assert code=="not_found" and no_hidden(raw),(label,"messages",path,code,raw[:300])
+        data,raw=mcp_ok(token,"board_search",{"query":"direct","limit":50})
+        assert no_hidden(raw) and any(m["text"]=="direct upload post" and any(a["id"]==ticket["id"] for a in m["attachments"]) for m in data["messages"]),(label,data)
+        mcp_invalid(token,"board_search",{"query":"direct","channel":HIDDEN})
+        mcp_invalid(token,"board_search",{"query":"direct","channel":HIDDEN+"/"})
+        for path in (restricted_path,missing_path):
+            code,result,raw=mcp_error(token,"board_search",{"query":"direct","channel":path})
+            assert code=="not_found" and no_hidden(raw),(label,"search",path,code,raw[:300])
+            data,raw=mcp_ok(token,"board_search",{"query":"direct","channel":path+"/"})
+            assert data["messages"]==[] and no_hidden(raw),(label,"search-subtree",path,data,raw[:300])
+        data,raw=mcp_ok(token,"board_actors_list",{"channel":"integration","limit":50})
+        assert no_hidden(raw),(label,"actors",raw[:300])
+        mcp_invalid(token,"board_actors_list",{"channel":HIDDEN})
+        for path in (restricted_path,missing_path):
+            code,result,raw=mcp_error(token,"board_actors_list",{"channel":path})
+            assert code=="not_found" and no_hidden(raw),(label,"actors-hidden",path,code,raw[:300])
+        data,raw=mcp_ok(token,"board_events_replay",{"start":"checkpoint","limit":50})
+        assert data["events"]==[] and no_hidden(raw),(label,"events",data,raw[:300])
+        mcp_invalid(token,"board_typing_list",{"channel":HIDDEN})
+        for name,args in (("board_typing_list",{}),("board_typing_list",{"channel":missing_path}),
+                          ("board_follows_list",{"limit":50}),
+                          ("board_inbox_list",{"state":"all","limit":50}),
+                          ("board_identity_get",{}),("board_workspace_get",{})):
+            data,raw=mcp_ok(token,name,args)
+            assert no_hidden(raw),(label,name,args,raw[:300])
+            if name=="board_typing_list":assert data["typing"]==[],(label,args,data)
+        return seen
+    owner_token=mint_token(owner,"Direct upload hidden check")
+    assert_mcp_hidden(owner_token,"owner-mcp")
     assert HIDDEN not in json.dumps(owner.json_call("/api/grants/manage/"+ws))
     assert_hidden(owner,"owner-with-grants",can_list_grants=True)
 
@@ -485,6 +662,8 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     member.csrf=member.json_call("/api/session")["csrf"]
     assert_hidden(member,"admin-*grant",can_list_grants=True)
     assert_channel_locked(member,"admin-*grant")
+    admin_token=mint_token(member,"Direct upload hidden check admin")
+    assert_mcp_hidden(admin_token,"admin-mcp")
 
     # Every staged read rechecks the live workspace principal. Cover an
     # ordinary staged upload in a visible channel and a direct staged upload in
