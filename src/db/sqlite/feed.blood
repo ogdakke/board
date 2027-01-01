@@ -20,6 +20,22 @@ pub fn unsynced(scope:Scope,message_id:str) -> bool needs {sql.Db} fails {sql.Er
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM unsynced_messages WHERE workspace_id=$ws AND message_id=$message_id")?==1i64
 }
 
+@derive(sql.Row)
+pub struct UnsyncedId {pub message_id:str}
+pub fn unsynced_for_messages(scope:Scope,ids:Vec<str>) -> Vec<UnsyncedId> needs {sql.Db} fails {sql.Error} {
+    let out:Vec<UnsyncedId>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<UnsyncedId>(scope,sql"SELECT message_id FROM unsynced_messages WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} ORDER BY message_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn insert_event_state(scope:Scope,seq:i64,state:str) needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
     require_one(execute(scope,sql"INSERT INTO event_states(workspace_id,seq,state_json) VALUES($ws,$seq,$state)")?)?

@@ -24,6 +24,40 @@ pub fn reactions(scope:Scope,id:str,limit:i64) -> Vec<Reaction> needs { sql.Db }
     select<Reaction>(scope,sql"SELECT emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id=$id ORDER BY emoji,actor_id LIMIT $limit")?
 }
 
+@derive(sql.Row)
+pub struct MessageLabel {pub message_id:str,pub key:str,pub value:str}
+// Per-message key order and 500 cap preserved with one windowed query.
+pub fn labels_for_messages(scope:Scope,ids:Vec<str>) -> Vec<MessageLabel> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<MessageLabel>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<MessageLabel>(scope,sql"SELECT message_id,key,value FROM (SELECT message_id,key,value,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY key) AS rn FROM labels WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)}) l WHERE rn<=500 ORDER BY message_id,key")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+@derive(sql.Row)
+pub struct MessageReaction {pub message_id:str,pub emoji:str,pub actor_id:str}
+// Canonical reaction order, bounded just past the full 1 MiB projection budget
+// so an oversized projection still fails deterministically in message order.
+pub fn reactions_for_messages(scope:Scope,ids:Vec<str>) -> Vec<MessageReaction> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<MessageReaction>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<MessageReaction>(scope,sql"SELECT message_id,emoji,actor_id FROM (SELECT message_id,emoji,actor_id,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY emoji,actor_id) AS rn FROM reactions WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)}) r WHERE rn<=16385 ORDER BY message_id,emoji,actor_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn add_mention(scope:Scope,id:str,actor:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     execute(scope,sql"INSERT INTO mentions(workspace_id,message_id,actor_id) VALUES($ws,$id,$actor) ON CONFLICT DO NOTHING")? == 1

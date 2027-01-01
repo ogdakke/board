@@ -543,6 +543,73 @@ def suite(owner, base, port, connection):
     })["message"]
     before_next = owner.json_call(posts + "?channel=before-empty&label=tag=keep&after=" + quote(before_empty["cursor"]))
     assert [m["id"] for m in before_next["messages"]] == [before_new["id"]]
+
+    # Read-batch projection: thread/channel/threads/search share the same wire
+    # view for deleted, blind/noSync, profile, labels, reactions, attachments,
+    # narrowed and hidden rows, with no per-reply statement growth.
+    owner.json_call(chans, "POST", {"path": "read-batch"})
+    owner.json_call(chans, "POST", {"path": "read-batch-hidden"})
+    rb_root = owner.json_call(posts, "POST", {
+        "channel": "read-batch", "text": "read batch root", "id": "rb-read-root",
+        "labels": {"z": "last", "a": "first"},
+    })["message"]
+    rb_r1 = owner.json_call(posts, "POST", {
+        "re": rb_root["id"], "text": "batch reply one", "id": "rb-read-r1", "noSync": True,
+    })["message"]
+    rb_r2 = owner.json_call(posts, "POST", {
+        "re": rb_root["id"], "text": "batch reply two to delete", "id": "rb-read-r2",
+    })["message"]
+    rb_prof_h = owner.headers(True)
+    rb_prof_h["x-board-profile"] = "batch-reader"
+    pst, praw, _ = bench.request(port, posts, "POST", json.dumps({
+        "re": rb_root["id"], "text": "profile reply", "id": "rb-read-prof",
+    }).encode(), rb_prof_h, 30)
+    assert pst == 201, (pst, praw[:200])
+    rb_prof_id = json.loads(praw)["message"]["id"]
+    owner.json_call(posts + "/" + rb_r2["id"] + "/delete", "POST", {"revision": rb_r2["revision"]})
+    owner.json_call(posts + "/" + rb_root["id"] + "/reactions", "POST", {"emoji": "+1"})
+    owner.json_call(posts + "/" + rb_root["id"] + "/reactions", "POST", {"emoji": "eyes"})
+    owner.json_call(posts + "/" + rb_r1["id"] + "/labels", "POST", {"set": {"kind": "tracked"}})
+    with connection() as (db, mark):
+        rb_ch = db.execute(f"SELECT channel_id FROM channels WHERE workspace_id={mark} AND path={mark}", (ws, "read-batch")).fetchone()[0]
+        rb_uid = owner.json_call("/api/session")["actor"]["id"]
+        rb_sum = "b" * 64
+        db.execute(f"INSERT INTO attachments(workspace_id,attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms) VALUES({mark},{mark},{mark},{mark},{mark},{mark},{mark},{mark},{mark},{mark},{mark},{mark},'attached',{mark},{mark})", (
+            ws, "rb-read-att", rb_uid, rb_ch, rb_root["id"], "rb-read/key", "note.txt", "text/plain", 7, rb_sum, 7, rb_sum, 9999999999999, 1,
+        ))
+    owner.json_call(posts, "POST", {"channel": "read-batch-hidden", "text": "hidden body", "id": "rb-hidden"})
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, "read-batch-hidden"))
+    rb_list = owner.json_call(posts + "?channel=read-batch&limit=50")["messages"]
+    rb_thread_a = owner.json_call(posts + "/" + rb_root["id"] + "?limit=50")
+    rb_thread_b = owner.json_call(posts + "/" + rb_root["id"] + "?limit=50")
+    assert rb_thread_a["message"] == rb_thread_b["message"] and rb_thread_a["replies"] == rb_thread_b["replies"]
+    rb_by_id = {m["id"]: m for m in rb_list}
+    for m in rb_thread_a["replies"]:
+        assert rb_by_id[m["id"]] == m, (m["id"], rb_by_id.get(m["id"]), m)
+    r0 = rb_by_id[rb_root["id"]]
+    assert r0["labels"] == {"a": "first", "z": "last"}, r0
+    assert r0["reactions"] == {"eyes": [rb_uid], "thumbs_up": [rb_uid]}, r0
+    assert r0["attachments"] == [{"id": "rb-read-att", "name": "note.txt", "type": "text/plain", "size": 7}], r0
+    assert rb_by_id[rb_r1["id"]]["noSync"] is True and rb_by_id[rb_r1["id"]]["labels"] == {"kind": "tracked"}
+    r2 = rb_by_id[rb_r2["id"]]
+    assert r2["deleted"] is True and r2["text"] == "" and r2["labels"] == {} and r2["reactions"] == {} and r2["attachments"] == []
+    pr = rb_by_id[rb_prof_id]
+    assert pr["by"]["profile"] == "batch-reader" and pr["author"]["kind"] == "agent", pr
+    rb_threads = owner.json_call(base + "/threads?channel=read-batch&limit=50")["threads"]
+    row = next(x for x in rb_threads if x["message"]["id"] == rb_root["id"])
+    assert row["message"] == r0 and row["replies"] == 2 and row["last"]["id"] == rb_prof_id, row
+    found = owner.json_call(base + "/threads?channel=read-batch&text=root&limit=50")["threads"]
+    assert [x["message"]["id"] for x in found] == [rb_root["id"]]
+    # Narrowed caller reads only its exact channel; hidden and missing channels
+    # answer the same empty page; denied thread read stays 404.
+    narrow = {"x-board-can": "read-batch=read"}
+    nh, nraw, _ = bench.request(port, posts + "?channel=read-batch-hidden&limit=10", "GET", None, {**owner.headers(), **narrow}, 30)[:3]
+    mh, mraw, _ = bench.request(port, posts + "?channel=never-here-narrow&limit=10", "GET", None, {**owner.headers(), **narrow}, 30)[:3]
+    assert nh == 200 and mh == 200 and json.loads(nraw)["messages"] == [] and json.loads(mraw)["messages"] == []
+    assert json.loads(nraw)["older"] is None and json.loads(mraw)["older"] is None
+    th, traw, _ = bench.request(port, posts + "/" + rb_root["id"] + "?limit=10", "GET", None, {**owner.headers(), "x-board-can": "alpha=read"}, 30)[:3]
+    assert th == 404 and json.loads(traw)["error"]["code"] in {"message_not_found", "not_found"}, (th, traw[:200])
     print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():

@@ -108,10 +108,33 @@ pub fn workspace_target(scope:plasma.db.sqlite.Scope) -> plasma.auth.policy.Targ
     let ws=plasma.db.sqlite.workspace(scope)
     let exists=plasma.db.sqlite.workspace_record(scope)? is .Some(_)
     plasma.auth.policy.Target{
-        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws),channel_id:.None,channel:.None,object_id:.None,
+        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws.clone()),channel_id:.None,channel:.None,object_id:.None,
         exists:exists,visible:exists,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,
         session_credential_id:.None,delegation_request:.None,current_grant:.None,
     }
+}
+
+// Page reads resolve the workspace row once and hold every row to that
+// snapshot. The target is otherwise identical to workspace_target.
+pub fn workspace_target_known(ws:str, exists:bool) -> plasma.auth.policy.Target {
+    plasma.auth.policy.Target{
+        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws.clone()),channel_id:.None,channel:.None,object_id:.None,
+        exists:exists,visible:exists,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,
+        session_credential_id:.None,delegation_request:.None,current_grant:.None,
+    }
+}
+// A channel row read in this same transaction, with its restricted access
+// already resolved for the principal. No second channel or workspace query.
+pub fn channel_target_known(ws:str, exists:bool, ctx:plasma.auth.policy.AuthContext, row:plasma.db.sqlite.Channel, allowed:bool) -> plasma.auth.policy.Target fails {Error} {
+    let t=workspace_target_known(ws.clone(),exists)
+    let .Some(p)=ctx.principal else { fail Error.AuthUnavailable }
+    let .Some(uid)=p.user_id else { fail Error.AuthUnavailable }
+    t.channel_id=.Some(row.channel_id.clone())
+    t.channel=.Some(plasma.auth.policy.Channel{
+        workspace_id:ws.clone(),id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),
+        explicit_users:if allowed {[uid.clone()]} else {[]},explicit_services:[],
+    })
+    t
 }
 
 pub fn channel_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,row:plasma.db.sqlite.Channel) -> plasma.auth.policy.Target needs {sql.Db} fails {sql.Error,Error} {

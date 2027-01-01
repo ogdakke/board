@@ -104,6 +104,38 @@ pub fn channel(scope: Scope,id: str) -> Option<Channel> needs { sql.Db } fails {
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id=$id")?
 }
 
+pub fn workspace_exists(scope:Scope) -> bool needs { sql.Db } fails { sql.Error } {
+    workspace_record(scope)? is .Some(_)
+}
+pub fn channels_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Channel> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Channel>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(chunk)} ORDER BY channel_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+@derive(sql.Row)
+pub struct AccessChannel {pub channel_id:str}
+pub fn channel_access_ids(scope:Scope,channel_ids:Vec<str>,actor_id:str) -> Vec<AccessChannel> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<AccessChannel>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<channel_ids.len() {
+        let end=if start+1020u64<channel_ids.len() {start+1020u64} else {channel_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(channel_ids[i].clone())}
+        for row in select<AccessChannel>(scope,sql"SELECT channel_id FROM channel_access WHERE workspace_id=$ws AND actor_id=$actor_id AND channel_id IN ${sql.list(chunk)} ORDER BY channel_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn channel_path(scope: Scope,path: str) -> Option<Channel> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path=$path")?
@@ -228,6 +260,45 @@ pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool nee
 pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
+}
+
+pub fn messages_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Message>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} ORDER BY message_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+// Authors, profile roots and task owner humans for one page in one query.
+pub fn page_actors(scope:Scope,actor_ids:Vec<str>,user_ids:Vec<str>) -> Vec<Actor> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Actor>=[]
+    let start=0u64
+    while start<actor_ids.len() {
+        let end=if start+1022u64<actor_ids.len() {start+1022u64} else {actor_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(actor_ids[i].clone())}
+        for row in select<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE actor_id IN ${sql.list(chunk)} ORDER BY actor_id")?.view_of() {if !page_actor_present(out,row.actor_id) {out.push(row.clone())}}
+        start=end
+    }
+    start=0u64
+    while start<user_ids.len() {
+        let end=if start+1022u64<user_ids.len() {start+1022u64} else {user_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(user_ids[i].clone())}
+        for row in select<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE kind='human' AND user_id IN ${sql.list(chunk)} ORDER BY actor_id")?.view_of() {if !page_actor_present(out,row.actor_id) {out.push(row.clone())}}
+        start=end
+    }
+    out
+}
+priv fn page_actor_present(rows:Vec<Actor>,id:str) -> bool {
+    for row in rows.view_of() {if row.actor_id==id {return true}}
+    false
 }
 
 // The trusted service must already authorize exact channel. All pagination is
