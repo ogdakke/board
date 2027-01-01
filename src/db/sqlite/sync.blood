@@ -336,6 +336,21 @@ pub fn global_sync_credential(g:GlobalScope,digest:str) -> Option<Credential> ne
     global_one<Credential>(g,sql"SELECT credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id FROM credentials WHERE digest_or_issuer_ref=$digest")?
 }
 
+@derive(sql.Row)
+pub struct SyncCredentialRow {
+    pub credential_id:str, pub actor_id:str, pub kind:str, pub audience:str,
+    pub scopes_json:str, pub expires_ms:i64, pub revoked_ms:Option<i64>,
+    pub workspace_id:Option<str>, pub grant_id:Option<str>, pub digest:str,
+}
+
+pub fn global_sync_credential_by_id(g:GlobalScope,id:str) -> Option<SyncCredentialRow> needs {sql.Db} fails {sql.Error} {
+    global_one<SyncCredentialRow>(g,sql"SELECT credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id,digest_or_issuer_ref AS digest FROM credentials WHERE credential_id=$id")?
+}
+
+pub fn global_sync_actor_by_user(g:GlobalScope,user_id:str) -> Option<Actor> needs {sql.Db} fails {sql.Error} {
+    global_one<Actor>(g,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE user_id=$user_id AND kind='human'")?
+}
+
 pub fn sync_external_message_in_channel(scope:Scope,key_prefix:str,message:str) -> Option<SyncExternalThreadRow> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     let row=one<SyncExternalMessageRow2>(scope,sql"SELECT m.external_thread,m.message_id,t.board_thread,t.owner_principal FROM sync_external_messages m JOIN sync_external_threads t ON t.workspace_id=m.workspace_id AND t.external_thread=m.external_thread WHERE m.workspace_id=$ws AND m.external_message=$message AND substr(m.external_thread,1,length($key_prefix))=$key_prefix ORDER BY m.external_thread LIMIT 1")?
@@ -358,4 +373,13 @@ pub fn sync_mark_inbox_acked(scope:Scope,owner:str,key:str,event_id:str,now:i64)
 pub fn sync_managed_registrations(scope:Scope) -> Vec<SyncRegistrationRow> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     select<SyncRegistrationRow>(scope,sql"SELECT principal_id,url,watch_json,sync_json,hash FROM sync_registrations WHERE workspace_id=$ws AND principal_id='__managed__'")?
+}
+
+pub fn sync_inbox_finish(scope:Scope,owner:str,key:str,event_id:str,now:i64,error:Option<str>) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    if error is .Some(_) {
+        let _=execute(scope,sql"UPDATE sync_inbox_events SET failed=${db_bool(true)},available_ms=$now,lease_token=NULL,lease_until_ms=NULL WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND acked_ms IS NULL")?
+    } else {
+        let _=execute(scope,sql"UPDATE sync_inbox_events SET acked_ms=$now,lease_token=NULL,lease_until_ms=NULL WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND acked_ms IS NULL")?
+    }
 }

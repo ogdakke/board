@@ -6,6 +6,7 @@ pub enum Error {
     BadOrigin, NotTarget, DuplicateId, BadAuthor, BadPerson, BadInbox, MessageDeleted,
     RevisionConflict, LabelConflict, NotSyncedHere, NoManagedSync, Unsupported, Corrupt,
     TooMany, StaleLease, NoItem, EmojiInvalid, InvalidAfter, NewerMessage, ThreadNotFound,
+    ChannelNotFound, ChannelShared, SyncLimit, ProviderUnavailable,
 }
 
 pub struct PlatformAuthor {
@@ -371,5 +372,9 @@ pub fn error_code(e:Error) -> str {
         .InvalidAfter=>"invalid_after",
         .NewerMessage=>"newer_message",
         .ThreadNotFound=>"thread_not_found",
+        .ChannelNotFound=>"channel_not_found",
+        .ChannelShared=>"channel_shared",
+        .SyncLimit=>"sync_limit",
+        .ProviderUnavailable=>"provider_unavailable",
     }
 }

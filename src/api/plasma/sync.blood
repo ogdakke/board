@@ -496,6 +496,10 @@ pub fn handle_sync(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws
         plasma.sync.Error.InvalidAfter=>err(400u16,"invalid_after"),
         plasma.sync.Error.NoManagedSync=>err(501u16,"no_managed_sync"),
         plasma.sync.Error.Unsupported=>err(501u16,"unsupported_feature"),
+        plasma.sync.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        plasma.sync.Error.ChannelShared=>err(409u16,"channel_shared"),
+        plasma.sync.Error.SyncLimit=>err(409u16,"sync_limit"),
+        plasma.sync.Error.ProviderUnavailable=>err(502u16,"provider_unavailable"),
         plasma.sync.Error.Corrupt=>err(500u16,"internal"),
         _=>?,
     }

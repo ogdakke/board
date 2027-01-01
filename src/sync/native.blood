@@ -53,7 +53,7 @@ pub fn config_json() -> Option<str> needs { Native } {
         return .None
     }
     let data=copy_frame(frame,n)
-    .Some((try std.text.from_utf8_slice(data.view_of()))??"")
+    .Some((try std.text.from_utf8_slice(data.view_of())).ok()??"")
 }
 
 pub fn http_request(method:str,url:str,headers:str,body:str,timeout_ms:u64=30000u64) -> HttpResult needs { Native } {

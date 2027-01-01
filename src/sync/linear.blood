@@ -1,0 +1,346 @@
+namespace plasma.sync
+
+// Linear signed webhook intake and GraphQL client. Issues become threads with
+// their comments as replies; board roots in mirrored team channels open issues.
+
+pub fn linear_signature_valid(cfg:LinearConfig,req:http.Request)->bool needs {Native} {
+    let sig=header_value(req,"linear-signature") ?? return false
+    if sig.len!=64u64 {return false}
+    hmac_ok(cfg.webhook_secret,body_text(req),sig.clone())
+}
+
+pub fn linear_find_team(cfg:LinearConfig,team:str)->Option<ChannelPair> {
+    let want=std.text.lower(team)
+    for pair in cfg.teams {
+        let ext=pair.external.clone()
+        if std.text.starts_with(ext,"#") {continue}
+        if std.text.lower(ext)==want {return .Some(pair.clone())}
+    }
+    .None
+}
+
+pub fn linear_author(user:std.json.Value)->PlatformAuthor {
+    let id=str_from(user.clone(),"id")
+    let name=str_from(user.clone(),"name")
+    let display=str_from(user.clone(),"displayName")
+    let url=str_from(user.clone(),"url")
+    let handle=if (try std.text.find(url.clone(),"/profiles/")).ok() is .Some(at) {
+        let bs:[u8]=url
+        (try std.text.from_utf8_slice(bs[at+10u64..])).ok()??""
+    } else if display!="" {display.clone()} else if name!="" {name.clone()} else {"unknown".clone()}
+    let shown=if name!="" {name.clone()} else if display!="" {display.clone()} else {handle.clone()}
+    let avatar0=str_from(user.clone(),"avatarUrl")
+    let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
+    let ty=str_from(user.clone(),"type")
+    let is_bot=ty!="" && ty!="user"
+    let uid=if id!="" {id.clone()} else if handle!="" {handle.clone()} else {"unknown".clone()}
+    PlatformAuthor{id:"linear:user:${uid}",handle:handle.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
+}
+
+pub fn linear_team_from_identifier(identifier:str)->str {
+    let bs:[u8]=identifier
+    for i in 0u64..bs.len {
+        if bs[i]==45u8 {
+            return (try std.text.from_utf8_slice(bs[..i])).ok()??"".clone()
+        }
+    }
+    "".clone()
+}
+
+pub fn linear_team_of_url(u:str)->str {
+    let needle="/issue/"
+    if (try std.text.find(u.clone(),needle)).ok() is .Some(at) {
+        let bs:[u8]=u
+        let rest=(try std.text.from_utf8_slice(bs[at+needle.len..])).ok()??""
+        return linear_team_from_identifier(rest.clone())
+    }
+    "".clone()
+}
+
+pub fn handle_linear_webhook(ws:str,audience:str,cfg:LinearConfig,req:http.Request)->http.Response needs {Native,sql.Db,plasma.auth.trust.Native} {
+    let result:http.Response=try {linear_webhook_inner(ws,audience,cfg,req)?} catch {_=>resp_json(500u16,json_error("internal"))}
+    result
+}
+
+priv fn linear_kind_json(kind:str,channel:str,thread:str,subthread:Option<str>,message:str,text:str,author_id:str)->str fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("kind",kind);w.field_str("channel",channel);w.field_str("thread",thread)
+    if subthread is .Some(s) {w.field_str("subthread",s)} else {w.field_null("subthread")}
+    w.field_str("message",message);w.field_str("text",text)
+    w.key("author");w.begin_object();w.field_str("id",author_id);w.end_object();w.end_object();w.finish()
+}
+
+priv fn linear_webhook_inner(ws:str,audience:str,cfg:LinearConfig,req:http.Request)->http.Response needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    if !linear_signature_valid(cfg.clone(),req) {return resp_json(401u16,json_error("invalid_signature"))}
+    let raw=body_text(req)
+    let v=try {std.json.Value.parse(raw.clone())?} catch {_=>return resp_json(400u16,json_error("invalid_request"))}
+    let ty=str_from(v.clone(),"type")
+    let action=str_from(v.clone(),"action")
+    let data=cfield(v.clone(),"data") ?? return resp_json(200u16,"{\"ok\":true}")
+    let raw_json=std.json.encode(v.clone())
+    let ev_id=hash_id("lin-",raw_json.clone())
+    if ty=="Issue" {
+        let id=str_from(data.clone(),"id")
+        let identifier=str_from(data.clone(),"identifier")
+        if id=="" || identifier=="" {return resp_json(200u16,"{\"ok\":true}")}
+        if action!="create" && action!="update" {return resp_json(200u16,"{\"ok\":true}")}
+        let team0=if cfield(data.clone(),"team") is .Some(t) {str_from(t,"key")} else {linear_team_from_identifier(identifier.clone())}
+        let team=if team0!="" {team0} else {linear_team_from_identifier(identifier.clone())}
+        if team=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let .Some(pair)=linear_find_team(cfg.clone(),team.clone()) else {return resp_json(200u16,"{\"ok\":true}")}
+        let author_x=cfield(v.clone(),"actor") ?? cfield(v.clone(),"updatedBy") ?? std.json.Value.Null
+        let author=linear_author(author_x.clone())
+        let state_name=str_from(cfield(data.clone(),"state") ?? std.json.Value.Null,"type")
+        let state=if state_name!="" {state_name.clone()} else {let nm=str_from(cfield(data.clone(),"state") ?? std.json.Value.Null,"name");let lo=std.text.lower(nm.clone());if lo=="" {"unstarted".clone()} else {lo}}
+        let labels:Vec<plasma.messages.LabelView>=[]
+        labels=push_label(labels.clone(),"issue".clone(),identifier.clone())
+        labels=push_label(labels.clone(),"state".clone(),state)
+        let priority=int_from(data.clone(),"priority",0i64)
+        let priority_label=str_from(data.clone(),"priorityLabel")
+        let unset:Vec<str>=[]
+        if priority==0i64 || priority_label=="No priority" {unset.push("priority".clone())} else {
+            let pl=if priority_label!="" {priority_label.clone()} else {"p${priority}".clone()}
+            labels=push_label(labels.clone(),"priority".clone(),slug_label(pl))
+        }
+        let project=cfield(data.clone(),"project")
+        if project is .Some(p) {
+            let pname=str_from(p,"name")
+            if pname!="" {labels=push_label(labels.clone(),"project".clone(),slug_label(pname))}
+            else {unset.push("project".clone())}
+        } else if cfield(data.clone(),"projectId").is_none() {unset.push("project".clone())}
+        let tags=if cfield(data.clone(),"labels") is .Some(lx) {
+            if lx is .List{items} {let out:Vec<std.json.Value>=[];for it in items.view_of() {out.push(it.clone())};out} else {Vec.new<std.json.Value>()}
+        } else {Vec.new<std.json.Value>()}
+        for l in tags {
+            let lname=str_from(l,"name")
+            if lname!="" {labels=push_label(labels.clone(),"tag.${slug_label(lname)}".clone(),lname.clone())}
+        }
+        let assignee=cfield(data.clone(),"assignee")
+        if assignee is .Some(a) {
+            let ah=linear_author(a).handle
+            if ah!="" {labels=push_label(labels.clone(),"assignee.${slug_label(ah)}".clone(),ah.clone())}
+        }
+        let archived=if cfield(data.clone(),"archivedAt").is_some() {not_null(cfield(data.clone(),"archivedAt"))} else {false}
+        let actor_ty=str_from(author_x,"type")
+        let is_app=actor_ty!="" && actor_ty!="user"
+        let updated=cfield(v.clone(),"updatedFrom") ?? std.json.Value.Null
+        let retitled=action=="update" && (cfield(updated.clone(),"title").is_some() || cfield(updated.clone(),"description").is_some() || cfield(updated.clone(),"name").is_some())
+        let mut_create=action=="create"
+        if action=="update" && !is_app && !retitled && !archived {
+            // A person's update opens an old issue's thread so older issues show when touched.
+            mut_create=true
+        }
+        if action=="update" && archived {mut_create=false}
+        let channel_ext="${cfg.key}:${team}"
+        let thread_ext="${cfg.key}:${team}:${id}"
+        let route:Option<str>=.Some(pair.board)
+        let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:route,
+            title:"${identifier}: ${str_from(data.clone(),"title")}".clone(),url:str_from(data.clone(),"url"),body:.Some(str_from(data.clone(),"description")),
+            create_root:mut_create,retitled:retitled,reply:.None,labels:labels,unset:unset,
+            owns:["tag.".clone(),"assignee.".clone()],author:author.clone()}
+        let _=apply_provider_lifecycle(ws,audience,"linear".clone(),ev_id.clone(),raw_json.clone(),lc)?
+        let _=cfg.key.clone()
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if ty=="Comment" {
+        let cid=str_from(data.clone(),"id")
+        let issue_data=cfield(data.clone(),"issue") ?? std.json.Value.Null
+        let issue_id=str_from(data.clone(),"issueId")
+        let issue_id=if issue_id!="" {issue_id.clone()} else {str_from(issue_data.clone(),"id")}
+        if cid=="" || issue_id=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let identifier=str_from(issue_data.clone(),"identifier")
+        if identifier=="" {
+            let url=str_from(v.clone(),"url")
+            let team0=linear_team_of_url(url.clone())
+            if team0!="" {identifier="${team0}-0".clone()}
+        }
+        let team0=if identifier!="" {linear_team_from_identifier(identifier.clone())} else {""}
+        let team=if team0!="" {team0} else {linear_team_of_url(str_from(v.clone(),"url"))}
+        if team=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let .Some(pair)=linear_find_team(cfg.clone(),team.clone()) else {return resp_json(200u16,"{\"ok\":true}")}
+        let channel_ext="${cfg.key}:${team}"
+        let thread_ext="${cfg.key}:${team}:${issue_id}"
+        let user_x=cfield(data.clone(),"user") ?? cfield(v.clone(),"actor") ?? std.json.Value.Null
+        let author=linear_author(user_x)
+        let parent=str_from(data.clone(),"parentId")
+        let rootc=if parent!="" {parent.clone()} else {cid.clone()}
+        let subthread="${thread_ext}:c:${rootc}"
+        let text0=std.text.trim(str_from(data.clone(),"body")).clone()
+        if action=="create" {
+            if text0=="" {return resp_json(200u16,"{\"ok\":true}")}
+            let existing=find_board_thread(ws,thread_ext.clone())?
+            let root_opt:Option<str>=.None
+            match existing {
+                .Some((_,root))=>root_opt=.Some(root),
+                .None=>{
+                    let title_ident=if identifier!="" {identifier.clone()} else {"".clone()}
+                    let title="${title_ident}: ${str_from(issue_data.clone(),"title")}"
+                    let labels:Vec<plasma.messages.LabelView>=[]
+                    if title_ident!="" {labels=push_label(labels.clone(),"issue".clone(),title_ident)}
+                    let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:.Some(pair.board),
+                        title:title,url:str_from(issue_data.clone(),"url"),body:.None,create_root:true,retitled:false,reply:.None,
+                        labels:labels,unset:Vec.new<str>(),owns:Vec.new<str>(),author:author.clone()}
+                    let _=apply_provider_lifecycle(ws,audience,"linear".clone(),hash_id("linr-",ev_id.clone()),raw_json.clone(),lc)?
+                    match find_board_thread(ws,thread_ext.clone())? {.Some((_,root))=>root_opt=.Some(root),.None=>root_opt=.None}
+                },
+            }
+            let .Some(root_id)=root_opt else {return resp_json(200u16,"{\"ok\":true}")}
+            let input=base_message_input("post",author.clone(),cfg.key.clone())
+            input.re=.Some(root_id)
+            input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.Some(subthread.clone()),message:.Some(cid.clone()),context:.None})
+            input.text=text0.clone()
+            input.client_id=.Some(hash_id("lin-", "${ev_id}:comment"))
+            let ej=try {linear_kind_json("message",channel_ext.clone(),thread_ext.clone(),.Some(subthread.clone()),cid.clone(),text0.clone(),author.id.clone())?} catch {_=>"{}".clone()}
+            let _=ingest_imports(ws,audience,cfg.key.clone(),"linear",ev_id.clone(),channel_ext,thread_ext,.Some(subthread),ej,raw_json,[input])?
+            return resp_json(200u16,"{\"ok\":true}")
+        }
+        if action=="update" || action=="remove" {
+            let board_id=match find_board_message(ws,thread_ext.clone(),cid.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+            if action=="update" && text0=="" {return resp_json(200u16,"{\"ok\":true}")}
+            let op=if action=="update" {"edit".clone()} else {"delete".clone()}
+            let input=base_message_input(op.clone(),author.clone(),cfg.key.clone())
+            input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.None,message:.Some(cid.clone()),context:.None})
+            input.message=.Some(board_id)
+            if action=="update" {input.text=text0.clone()}
+            let ej=try {linear_kind_json(if action=="update" {"edited".clone()} else {"deleted".clone()},channel_ext.clone(),thread_ext.clone(),.None,cid.clone(),text0.clone(),author.id.clone())?} catch {_=>"{}".clone()}
+            let _=ingest_imports(ws,audience,cfg.key.clone(),"linear",ev_id.clone(),channel_ext,thread_ext,.None,ej,raw_json,[input])?
+        }
+    }
+    resp_json(200u16,"{\"ok\":true}")
+}
+
+priv fn not_null(o:Option<std.json.Value>)->bool {
+    match o {.Some(x)=>!x.is_null(),.None=>false}
+}
+
+// GraphQL request helper for Linear outbound and source read.
+pub struct LinearGraphQL {
+    pub ok:bool,
+    pub error:str,
+    pub data:Option<std.json.Value>,
+}
+
+pub fn linear_auth_header(api_key:str)->str {
+    if std.text.starts_with(api_key,"Bearer ") {return api_key.clone()}
+    api_key.clone()
+}
+
+pub fn linear_graphql(cfg:LinearConfig, query:str, variables:std.json.Value) -> LinearGraphQL needs {Native} {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("query",query.clone());w.key("variables");w.value(variables);w.end_object()
+    let body=w.finish()
+    let headers="Authorization: ${linear_auth_header(cfg.api_key)}\r\nContent-Type: application/json\r\nAccept: application/json\r\n"
+    let r=http_request("POST",cfg.api_base.clone(),headers,body,30000u64)
+    if !r.ok {return LinearGraphQL{ok:false,error:"transport_error".clone(),data:.None}}
+    let parsed:Option<std.json.Value>=try {.Some(std.json.Value.parse(r.body.clone())?)} catch {_=>.None}
+    let .Some(v)=parsed else {return LinearGraphQL{ok:false,error:"invalid_json".clone(),data:.None}}
+    if cfield(v.clone(),"errors") is .Some(errors) {
+        let msg=if errors is .List{items} && items.len()>0u64 {
+            let first=items.get(0u64)
+            str_from(first.clone(),"message")
+        } else {"graphql_error".clone()}
+        return LinearGraphQL{ok:false,error:if msg=="" {"graphql_error".clone()} else {msg},data:.None}
+    }
+    let data=cfield(v,"data")
+    LinearGraphQL{ok:true,error:"".clone(),data:data}
+}
+
+priv fn graphql_vars(pairs:Vec<(str,std.json.Value)>)->std.json.Value {
+    let obj=std.json.object()
+    for (k,v) in pairs {obj.push(k,v.clone())}
+    obj.finish()
+}
+
+pub fn linear_create_issue(cfg:LinearConfig, team_key:str, title:str, description:str)->Option<(str,str)> needs {Native} {
+    let q="mutation IssueCreate($$input: IssueCreateInput!) { issueCreate(input: $$input) { success issue { id identifier url } } }"
+    // Resolve team id from team key first.
+    let tq="query Teams($$key: String!) { teams(filter: { key: { eq: $$key } }) { nodes { id key } } }"
+    let tv=graphql_vars([("key".clone(),std.json.Value.Str{value:team_key.clone()})])
+    let tr=linear_graphql(cfg.clone(),tq,tv)
+    if !tr.ok {return .None}
+    let .Some(tdata)=tr.data else {return .None}
+    let .Some(teams)=cfield(tdata,"teams") else {return .None}
+    let .Some(nodes)=cfield(teams,"nodes") else {return .None}
+    let .List{items}=nodes else {return .None}
+    if items.len()==0u64 {return .None}
+    let team_id=str_from(items.get(0u64),"id")
+    if team_id=="" {return .None}
+    let inp=std.json.object()
+    inp.push("teamId",std.json.Value.Str{value:team_id.clone()})
+    inp.push("title",std.json.Value.Str{value:title.clone()})
+    inp.push("description",std.json.Value.Str{value:description.clone()})
+    let vars=graphql_vars([("input".clone(),inp.finish())])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return .None}
+    let d=r.data??return .None
+    let ic=cfield(d,"issueCreate") ?? return .None
+    if !bool_from(ic.clone(),"success",false) {return .None}
+    let issue=cfield(ic,"issue") ?? return .None
+    let id=str_from(issue.clone(),"id")
+    if id=="" {return .None}
+    .Some((id,str_from(issue,"identifier")))
+}
+
+pub fn linear_create_comment(cfg:LinearConfig, issue_id:str, body:str, parent_id:Option<str>)->Option<str> needs {Native} {
+    let q="mutation CommentCreate($$input: CommentCreateInput!) { commentCreate(input: $$input) { success comment { id } } }"
+    let inp=std.json.object()
+    inp.push("issueId",std.json.Value.Str{value:issue_id.clone()})
+    inp.push("body",std.json.Value.Str{value:body.clone()})
+    if parent_id is .Some(p) {inp.push("parentId",std.json.Value.Str{value:p.clone()})}
+    let vars=graphql_vars([("input".clone(),inp.finish())])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return .None}
+    let d=r.data??return .None
+    let cc=cfield(d,"commentCreate") ?? return .None
+    if !bool_from(cc.clone(),"success",false) {return .None}
+    let comment=cfield(cc,"comment") ?? return .None
+    let id=str_from(comment,"id")
+    if id=="" {.None} else {.Some(id)}
+}
+
+pub fn linear_update_issue(cfg:LinearConfig, issue_id:str, description:str)->bool needs {Native} {
+    let q="mutation IssueUpdate($$id: String!, $$input: IssueUpdateInput!) { issueUpdate(id: $$id, input: $$input) { success issue { id } } }"
+    let inp=std.json.object()
+    inp.push("description",std.json.Value.Str{value:description.clone()})
+    let vars=graphql_vars([("id".clone(),std.json.Value.Str{value:issue_id.clone()}),("input".clone(),inp.finish())])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return false}
+    let d=r.data??return false
+    let iu=cfield(d,"issueUpdate") ?? return false
+    bool_from(iu,"success",false)
+}
+
+pub fn linear_update_comment(cfg:LinearConfig, comment_id:str, body:str)->bool needs {Native} {
+    let q="mutation CommentUpdate($$id: String!, $$input: CommentUpdateInput!) { commentUpdate(id: $$id, input: $$input) { success } }"
+    let inp=std.json.object()
+    inp.push("body",std.json.Value.Str{value:body.clone()})
+    let vars=graphql_vars([("id".clone(),std.json.Value.Str{value:comment_id.clone()}),("input".clone(),inp.finish())])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return false}
+    let d=r.data??return false
+    let cu=cfield(d,"commentUpdate") ?? return false
+    bool_from(cu,"success",false)
+}
+
+pub fn linear_delete_comment(cfg:LinearConfig, comment_id:str)->bool needs {Native} {
+    let q="mutation CommentDelete($$id: String!) { commentDelete(id: $$id) { success } }"
+    let vars=graphql_vars([("id".clone(),std.json.Value.Str{value:comment_id.clone()})])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return false}
+    let d=r.data??return false
+    let cd=cfield(d,"commentDelete") ?? return false
+    bool_from(cd,"success",false)
+}
+
+pub fn linear_react(cfg:LinearConfig, comment_id:str, emoji:str)->bool needs {Native} {
+    let q="mutation ReactionCreate($$input: ReactionCreateInput!) { reactionCreate(input: $$input) { success } }"
+    let inp=std.json.object()
+    inp.push("commentId",std.json.Value.Str{value:comment_id.clone()})
+    inp.push("emoji",std.json.Value.Str{value:emoji.clone()})
+    let vars=graphql_vars([("input".clone(),inp.finish())])
+    let r=linear_graphql(cfg,q,vars)
+    if !r.ok || r.data is .None {return false}
+    let d=r.data??return false
+    let rc=cfield(d,"reactionCreate") ?? return false
+    bool_from(rc,"success",false)
+}

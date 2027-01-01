@@ -1,0 +1,417 @@
+namespace plasma.sync
+
+// Signed Slack Events API, slash commands, interactivity and thread mapping.
+// Webhook signatures are verified before any body field is trusted.
+
+priv fn parse_ts_int(s:str)->Option<i64> {
+    if s.len==0u64 || s.len>12u64 {return .None}
+    let bs:[u8]=s
+    let n=0i64
+    for b in bs {
+        let d=b.to_u32()
+        if d<48u32 || d>57u32 {return .None}
+        n=n*10i64+(d-48u32).to_i64()
+    }
+    .Some(n)
+}
+
+pub fn slack_signature_valid(cfg:SlackConfig,req:http.Request) -> bool needs {Native} {
+    let ts=header_value(req,"x-slack-request-timestamp") ?? return false
+    let sig=header_value(req,"x-slack-signature") ?? return false
+    let sec=parse_ts_int(ts.clone()) ?? return false
+    let now=now_ms()/1000i64
+    let diff=if now>=sec {now-sec} else {sec-now}
+    if diff>300i64 {return false}
+    if !std.text.starts_with(sig,"v0=") {return false}
+    let hex=(try std.text.strip_prefix(sig,"v0=")).ok() ?? return false
+    if hex.len!=64u64 {return false}
+    let base="v0:${ts}:${body_text(req)}"
+    hmac_ok(cfg.signing_secret,base,hex)
+}
+
+pub fn slack_form_raw(raw:str) -> Vec<(str,str)> {
+    let out:Vec<(str,str)>=[]
+    if raw.len==0u64 || raw.len>1048576u64 {return out}
+    for part in std.text.split(raw,"&") {
+        if part=="" {continue}
+        let at=(try std.text.find(part,"=")).ok()
+        if at is .Some(pos) {
+            let bs:[u8]=part
+            let k=(try std.text.from_utf8_slice(bs[..pos])).ok()??""
+            let v=(try std.text.from_utf8_slice(bs[pos+1u64..])).ok()??""
+            out.push((url_decode(k),url_decode(v)))
+        } else {
+            out.push((url_decode(part.clone()),"".clone()))
+        }
+    }
+    out
+}
+
+priv fn form_field(fields:Vec<(str,str)>,key:str)->Option<str> {
+    for (k,v) in fields {if k==key {return .Some(v.clone())}}
+    .None
+}
+
+priv fn json_boolish(v:std.json.Value,k:str)->bool {
+    match cfield(v,k) {.Some(x)=>x.as_bool()??false,.None=>false}
+}
+
+priv fn slack_kind_event(kind:str,channel:str,thread:str,subthread:Option<str>,message:str,text:str,author_id:str,is_root:bool)->str fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind",kind)
+    w.field_str("channel",channel)
+    w.field_str("thread",thread)
+    if subthread is .Some(s) {w.field_str("subthread",s)} else {w.field_null("subthread")}
+    w.field_str("message",message)
+    w.field_str("text",text)
+    w.field_bool("isRoot",is_root)
+    w.key("author");w.begin_object();w.field_str("id",author_id);w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn slack_system_author(cfg:SlackConfig)->PlatformAuthor {
+    PlatformAuthor{id:"${cfg.key}:system".clone(),handle:"slack".clone(),name:"Slack".clone(),avatar:.None,is_bot:true,person:.None}
+}
+
+priv fn slack_author_from_event(cfg:SlackConfig, event:std.json.Value) -> PlatformAuthor needs {Native} {
+    let user=str_from(event.clone(),"user")
+    if user!="" {
+        let known=slack_user_author(cfg.clone(),user.clone())
+        return PlatformAuthor{id:known.id,handle:known.handle,name:known.name,avatar:known.avatar,is_bot:known.is_bot,person:.None}
+    }
+    let bot=str_from(event.clone(),"bot_id")
+    if bot!="" {
+        let username=str_from(event.clone(),"username")
+        let name=if username!="" {username.clone()} else {bot.clone()}
+        return PlatformAuthor{id:"${cfg.key}:user:${bot}",handle:name.clone(),name:name,avatar:.None,is_bot:true,person:.None}
+    }
+    let username=str_from(event,"username")
+    if username!="" {
+        return PlatformAuthor{id:"${cfg.key}:user:${username}",handle:username.clone(),name:username.clone(),avatar:.None,is_bot:true,person:.None}
+    }
+    slack_system_author(cfg)
+}
+
+priv fn slack_mentions_author(cfg:SlackConfig,mentioned:Vec<PlatformAuthor>)->Vec<PlatformAuthor> needs {Native} {
+    let out:Vec<PlatformAuthor>=[]
+    let n=0u64
+    for m in mentioned {
+        if n>=50u64 {break}
+        n+=1u64
+        if std.text.starts_with(m.id,"${cfg.key}:user:") {
+            let uid=(try std.text.strip_prefix(m.id,"${cfg.key}:user:")).ok()??""
+            if uid!="" {
+                let known=slack_user_author(cfg.clone(),uid.clone())
+                out.push(PlatformAuthor{id:m.id.clone(),handle:known.handle,name:known.name,avatar:known.avatar,is_bot:known.is_bot,person:.None})
+                continue
+            }
+        }
+        out.push(m.clone())
+    }
+    out
+}
+
+priv fn empty_input(op:str,author:PlatformAuthor,cfg:SlackConfig)->ImportInput {
+    ImportInput{op:op.clone(),author:author.clone(),from_key:.Some(cfg.key.clone()),origin:.None,
+        source_key:.None,source_channel:.None,source_thread:.None,channel:.None,re:.None,text:"".clone(),
+        labels:Vec.new<plasma.messages.LabelView>(),no_sync:false,attachments:Vec.new<str>(),links_present:false,
+        links:Vec.new<LinkInput>(),mentioned:Vec.new<PlatformAuthor>(),client_id:.None,after:.None,message:.None,
+        revision:.None,emoji:.None,remove:false,set_labels:Vec.new<plasma.messages.LabelView>(),
+        unset_labels:Vec.new<str>(),expect_labels:Vec.new<plasma.messages.LabelExpect>()}
+}
+
+priv fn slack_channel_board_path(ws:str,cfg:SlackConfig,channel_id:str)->Option<(str,bool)> needs {sql.Db,Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    // Config channel mappings first (by ID, then lazily by #name).
+    let by_id:Option<str>=.None
+    let by_name:Option<str>=.None
+    for ch in cfg.channels {
+        if ch.external==channel_id {by_id=.Some(ch.board.clone());break}
+        if std.text.starts_with(ch.external,"#") {by_name=.Some(ch.external.clone())}
+    }
+    if by_id is .Some(p) {return .Some((p.clone(),false))}
+    if by_name is .Some(_) {
+        let info=try {slack_channel_info(cfg.clone(),channel_id.clone())?} catch {_=>fail Error.ChannelNotFound}
+        for ch in cfg.channels {
+            if ch.external=="#${info.name}" {return .Some((ch.board.clone(),false))}
+        }
+    }
+    for r in managed_load_ws(ws)? {
+        if r.slack is .Some(s) {
+            if s.channel==channel_id && r.state=="active" {return .Some((r.channel.clone(),true))}
+        }
+    }
+    .None
+}
+
+priv fn matching_managed_channel(ws:str,channel_id:str)->bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    for r in managed_load_ws(ws)? {
+        if r.slack is .Some(s) {if s.channel==channel_id && r.state!="paused" {return true}}
+    }
+    false
+}
+
+priv fn slack_pause(ws:str,audience:str,channel_id:str,reason:str)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let rid=trust_new_token() ?? return false
+    let it=internal_principal(ws,audience,rid) ?? return false
+    let changed:bool=try {managed_pause_channel(ws,it,channel_id.clone(),reason.clone())?} catch {_=>false}
+    changed
+}
+
+priv fn trust_new_token()->Option<str> needs {plasma.auth.trust.Native} {
+    let t:Option<str>=try {.Some(plasma.auth.trust.new_token()?)} catch {_=>.None}
+    t
+}
+
+pub fn handle_slack_webhook(ws:str,audience:str,cfg:SlackConfig,req:http.Request) -> http.Response needs {Native,sql.Db,plasma.auth.trust.Native} {
+    let result:http.Response=try {slack_webhook_inner(ws,audience,cfg,req)?} catch {_=>resp_json(500u16,json_error("internal"))}
+    result
+}
+
+priv fn slack_webhook_inner(ws:str,audience:str,cfg:SlackConfig,req:http.Request) -> http.Response needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    if !slack_signature_valid(cfg.clone(),req) {return resp_json(401u16,json_error("invalid_signature"))}
+    let raw=body_text(req)
+    let ct=header_value(req,"content-type") ?? ""
+    if std.text.starts_with(ct,"application/x-www-form-urlencoded") {
+        return slack_form_handler(ws,audience,cfg.clone(),raw)?
+    }
+    let v=try {std.json.Value.parse(raw.clone())?} catch {_=>return resp_json(400u16,json_error("invalid_request"))}
+    let ty=str_from(v.clone(),"type")
+    if ty=="url_verification" {
+        let challenge=str_from(v,"challenge")
+        return resp_text(200u16,"text/plain",challenge)
+    }
+    if ty!="event_callback" {return resp_json(200u16,"{\"ok\":true}")}
+    let .Some(ev)=cfield(v.clone(),"event") else {return resp_json(200u16,"{\"ok\":true}")}
+    let et=str_from(ev.clone(),"type")
+    let subtype=str_from(ev.clone(),"subtype")
+    let team_id=str_from(v.clone(),"team_id")
+    let raw_json=std.json.encode(v.clone())
+    let dedupe=hash_id("slack-",raw_json.clone())
+    if et=="channel_shared" || et=="channel_archive" || et=="channel_left" || et=="group_close" {
+        let ch=str_from(ev.clone(),"channel")
+        if ch!="" {
+            let reason=if et=="channel_shared" {"the Slack channel is shared with another organization".clone()} else {"the Slack app can no longer reach the channel".clone()}
+            let _=slack_pause(ws,audience,ch.clone(),reason)
+            let _=slack_notify_paused(cfg.clone(),ch,reason)
+        }
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if et=="reaction_added" || et=="reaction_removed" {
+        let channel=str_from(ev.clone(),"channel")
+        let item=cfield(ev.clone(),"item") ?? std.json.Value.Null
+        let item_channel=if str_from(item.clone(),"channel")!="" {str_from(item.clone(),"channel")} else {channel.clone()}
+        let ts=str_from(item.clone(),"ts")
+        if item_channel=="" || ts=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let thread_ext=if str_from(item.clone(),"thread_ts")!="" {
+            "${cfg.key}:${item_channel}:${str_from(item.clone(),"thread_ts")}"
+        } else {
+            match find_thread_for_message(ws,cfg.key.clone(),item_channel.clone(),ts.clone())? {
+                .Some(t)=>t,
+                .None=>"${cfg.key}:${item_channel}:${ts}",
+            }
+        }
+        let board_id=match find_board_message(ws,thread_ext.clone(),ts.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+        let author=slack_author_from_event(cfg.clone(),ev.clone())
+        let act=empty_input("react",author,cfg.clone())
+        act.origin=.Some(OriginInput{channel:.Some("${cfg.key}:${item_channel}"),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
+        act.message=.Some(board_id.clone())
+        act.emoji=.Some(str_from(ev.clone(),"reaction"))
+        act.remove=et=="reaction_removed"
+        let event_json=try {slack_kind_event("reaction","${cfg.key}:${item_channel}",thread_ext.clone(),.None,ts.clone(),"",act.author.id.clone(),false)?} catch {_=>"{}".clone()}
+        let _:bool=try {ingest_imports(ws,audience,cfg.key.clone(),"slack",dedupe,"${cfg.key}:${item_channel}",thread_ext,.None,event_json,raw_json,[act])?} catch {_=>false}
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if et!="message" {return resp_json(200u16,"{\"ok\":true}")}
+    if subtype=="message_changed" {
+        let inner=cfield(ev.clone(),"message") ?? return resp_json(200u16,"{\"ok\":true}")
+        let channel=str_from(ev.clone(),"channel")
+        let ts=str_from(inner.clone(),"ts")
+        if channel=="" || ts=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let prev=cfield(ev.clone(),"previous_message") ?? std.json.Value.Null
+        let thread_ts=if str_from(inner.clone(),"thread_ts")!="" {str_from(inner.clone(),"thread_ts")} else if str_from(prev.clone(),"thread_ts")!="" {str_from(prev.clone(),"thread_ts")} else if str_from(prev.clone(),"ts")!="" {str_from(prev.clone(),"ts")} else {ts.clone()}
+        let thread_ext="${cfg.key}:${channel}:${thread_ts}"
+        let board_id=match find_board_message(ws,thread_ext.clone(),ts.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+        let raw_text=str_from(inner.clone(),"text")
+        let converted=slack_to_board(cfg.key.clone(),raw_text.clone())
+        if converted.text=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let author=slack_author_from_event(cfg.clone(),inner.clone())
+        let act=empty_input("edit",author.clone(),cfg.clone())
+        act.origin=.Some(OriginInput{channel:.Some("${cfg.key}:${channel}"),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
+        act.text=converted.text.clone()
+        act.mentioned=slack_mentions_author(cfg.clone(),converted.mentioned)
+        let event_json=try {slack_kind_event("edited","${cfg.key}:${channel}",thread_ext.clone(),.None,ts.clone(),converted.text.clone(),author.id.clone(),false)?} catch {_=>"{}".clone()}
+        let _:bool=try {ingest_imports(ws,audience,cfg.key.clone(),"slack",dedupe,"${cfg.key}:${channel}",thread_ext,.None,event_json,raw_json,[act])?} catch {_=>false}
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if subtype=="message_deleted" {
+        let channel=str_from(ev.clone(),"channel")
+        let prev=cfield(ev.clone(),"previous_message") ?? std.json.Value.Null
+        let ts=if str_from(ev.clone(),"deleted_ts")!="" {str_from(ev.clone(),"deleted_ts")} else if str_from(prev.clone(),"ts")!="" {str_from(prev.clone(),"ts")} else {str_from(ev.clone(),"ts")}
+        if channel=="" || ts=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let thread_ts=if str_from(prev.clone(),"thread_ts")!="" {str_from(prev.clone(),"thread_ts")} else {ts.clone()}
+        let thread_ext="${cfg.key}:${channel}:${thread_ts}"
+        let board_id=match find_board_message(ws,thread_ext.clone(),ts.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+        let author=slack_system_author(cfg.clone())
+        let act=empty_input("delete",author.clone(),cfg.clone())
+        act.origin=.Some(OriginInput{channel:.Some("${cfg.key}:${channel}"),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
+        act.message=.Some(board_id)
+        let event_json=try {slack_kind_event("deleted","${cfg.key}:${channel}",thread_ext.clone(),.None,ts.clone(),"",author.id.clone(),false)?} catch {_=>"{}".clone()}
+        let _:bool=try {ingest_imports(ws,audience,cfg.key.clone(),"slack",dedupe,"${cfg.key}:${channel}",thread_ext,.None,event_json,raw_json,[act])?} catch {_=>false}
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if subtype!="" && subtype!="file_share" && subtype!="thread_broadcast" && subtype!="bot_message" {
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    let channel=str_from(ev.clone(),"channel")
+    let ts=str_from(ev.clone(),"ts")
+    if channel=="" || ts=="" {return resp_json(200u16,"{\"ok\":true}")}
+    let thread_ts=if str_from(ev.clone(),"thread_ts")!="" {str_from(ev.clone(),"thread_ts")} else {ts.clone()}
+    let is_root=thread_ts==ts
+    let channel_ext="${cfg.key}:${channel}"
+    let thread_ext="${channel_ext}:${thread_ts}"
+    let route=match slack_channel_board_path(ws,cfg.clone(),channel.clone())? {.Some(r)=>r,.None=>(null_route())}
+    let has_route=route.0!=""
+    if is_root && !has_route {
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if !is_root {
+        if !has_route {
+            // Threads already synced keep syncing even if their channel is no longer mapped.
+            let existing=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {
+                let .Some(owner)=plasma.db.sqlite.sync_external_thread(scope,thread_ext.clone())? else {return false}
+                true
+            })?
+            if !existing {return resp_json(200u16,"{\"ok\":true}")}
+        }
+    }
+    let raw_text=str_from(ev.clone(),"text")
+    let files:Vec<std.json.Value>=if cfield(ev.clone(),"files") is .Some(fsx) {
+        if fsx is .List{items} {let out:Vec<std.json.Value>=[];for it in items.view_of() {out.push(it.clone())};out} else {Vec.new<std.json.Value>()}
+    } else {Vec.new<std.json.Value>()}
+    if std.text.trim(raw_text.clone())=="" && files.len()>0u64 {raw_text=slack_files_note(files)}
+    let converted=slack_to_board(cfg.key.clone(),raw_text.clone())
+    let text=converted.text
+    if std.text.trim(text.clone())=="" {text="(attachment)".clone()}
+    let author=slack_author_from_event(cfg.clone(),ev.clone())
+    let mentioned=slack_mentions_author(cfg.clone(),converted.mentioned)
+    let input=empty_input("post",author.clone(),cfg.clone())
+    input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.None,message:.Some(ts.clone()),context:.None})
+    input.text=text.clone()
+    input.mentioned=mentioned.clone()
+    input.client_id=.Some(dedupe.clone())
+    if is_root {
+        input.channel=.Some(route.0.clone())
+    } else {
+        let root_board=match find_board_message(ws,thread_ext.clone(),thread_ts.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+        input.re=.Some(root_board)
+    }
+    let event_json=try {slack_kind_event("message",channel_ext.clone(),thread_ext.clone(),.None,ts.clone(),text.clone(),author.id.clone(),is_root)?} catch {_=>"{}".clone()}
+    let ok:bool=try {ingest_imports(ws,audience,cfg.key.clone(),"slack",dedupe,channel_ext,thread_ext,.None,event_json,raw_json,[input])?} catch {_=>false}
+    resp_json(if ok {200u16} else {500u16},"{\"ok\":true}")
+}
+
+priv fn null_route()->(str,bool) {("".clone(),false)}
+
+priv fn slack_notify_paused(cfg:SlackConfig,channel_id:str,reason:str) -> bool needs {Native} {
+    let text="This channel's board mirror is paused: ${reason}."
+    let r=slack_post_message(cfg,channel_id.clone(),text,.None,.None,.None)
+    r.ok
+}
+
+priv fn slack_form_handler(ws:str,audience:str,cfg:SlackConfig,raw:str) -> http.Response needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let fields=slack_form_raw(raw)
+    let rid=trust_new_token() ?? return resp_json(503u16,json_error("unavailable"))
+    let it=internal_principal(ws,audience,rid) ?? return resp_json(503u16,json_error("unavailable"))
+    if form_field(fields.clone(),"payload") is .Some(payload) {
+        let pv=try {std.json.Value.parse(payload.clone())?} catch {_=>return resp_json(200u16,"{\"response_type\":\"ephemeral\",\"text\":\"Invalid interactive payload.\"}")}
+        let actions=if cfield(pv.clone(),"actions") is .Some(ax) {
+            if ax is .List{items} {let out:Vec<std.json.Value>=[];for it in items.view_of() {out.push(it.clone())};out} else {Vec.new<std.json.Value>()}
+        } else {Vec.new<std.json.Value>()}
+        let user=cfield(pv.clone(),"user") ?? std.json.Value.Null
+        let user_id=str_from(user,"id")
+        let channel=cfield(pv.clone(),"channel") ?? std.json.Value.Null
+        let channel_id=str_from(channel,"id")
+        for action in actions {
+            let aid=str_from(action.clone(),"action_id")
+            let value=str_from(action.clone(),"value")
+            if aid=="accept_sync" {
+                if value=="" || channel_id=="" || user_id=="" {return resp_text_form("Something is missing from that confirmation.")}
+                let res:Option<ManagedSyncRecord>=try {.Some(managed_activate(ws,it.clone(),value.clone(),channel_id.clone(),user_id.clone())?)} catch {_=>.None}
+                match res {
+                    .Some(rec)=>{
+                        let msg=":white_check_mark: Board mirror ${rec.id} for <#${channel_id}> is active. Someone in this channel can stop it with ${cfg.slash_command} board sync stop ${rec.id}."
+                        let _=slack_post_message(cfg.clone(),channel_id.clone(),msg.clone(),.None,.None,.None)
+                        return resp_json(200u16,"{\"replace_original\":true,\"text\":\"Mirror accepted.\"}")
+                    },
+                    .None=>return resp_text_form("That mirror couldn't be accepted: only a member of its Slack channel can accept it, and its board must still allow it."),
+                }
+            }
+        }
+        return resp_text_form("Unknown action.")
+    }
+    let command=form_field(fields.clone(),"command") ?? ""
+    let text=form_field(fields.clone(),"text") ?? ""
+    let channel_id=form_field(fields.clone(),"channel_id") ?? ""
+    let user_id=form_field(fields.clone(),"user_id") ?? ""
+    let allowed_cmd=command==cfg.slash_command || command=="/vercel" || command=="/plasma"
+    if !allowed_cmd {return resp_text_form("Unsupported command.")}
+    let parts:Vec<str>=[]
+    for p in std.text.split(std.text.trim(text.clone())," ") {if p!="" {parts.push(p.clone())}}
+    if parts.len()<4u64 || parts[0u64]!="board" || parts[1u64]!="sync" {
+        return resp_text_form("Use: /vercel board sync accept <id> or /vercel board sync stop <id>.")
+    }
+    let action=parts[2u64].clone()
+    let id=parts[3u64].clone()
+    if action=="accept" {
+        if parts.len()>4u64 && parts[4u64]=="confirm" {
+            let res:Option<ManagedSyncRecord>=try {.Some(managed_activate(ws,it.clone(),id.clone(),channel_id.clone(),user_id.clone())?)} catch {_=>.None}
+            match res {
+                .Some(rec)=>{
+                    let msg=":white_check_mark: Board mirror ${rec.id} for <#${channel_id}> is active. Someone in this channel can stop it with ${cfg.slash_command} board sync stop ${rec.id}."
+                    let _=slack_post_message(cfg.clone(),channel_id.clone(),msg.clone(),.None,.None,.None)
+                    return resp_text_form("Mirror ${rec.id} accepted.")
+                },
+                .None=>return resp_text_form("That mirror couldn't be accepted: only a member of its Slack channel can accept it, and its board must still allow it."),
+            }
+        }
+        let preview:(std.json.Value,ManagedSyncRecord)=try {managed_check_accept_preview(ws,it.clone(),id.clone(),channel_id.clone(),user_id.clone())?} catch {_=>return resp_text_form("That mirror couldn't be accepted here: the command must be run by a member of its Slack channel.")}
+        let (view,rec)=preview
+        let board_channel=rec.channel.clone()
+        let app=if rec.slack is .Some(s) {s.app.clone()} else {cfg.app.clone()}
+        let asked=rec.by.clone()
+        let text="Mirror board channel #${board_channel} with this Slack channel through ${app}? Asked by ${asked}. Accepting starts mirroring from now on; earlier messages are not backfilled."
+        let w=std.json.Writer.new()
+        w.begin_object()
+        w.field_str("response_type","ephemeral")
+        w.field_str("text",text.clone())
+        w.key("blocks");w.begin_array()
+        w.begin_object();w.field_str("type","section");w.key("text");w.begin_object();w.field_str("type","mrkdwn");w.field_str("text",text.clone());w.end_object();w.end_object()
+        w.begin_object();w.field_str("type","actions");w.key("elements");w.begin_array()
+        w.begin_object();w.field_str("type","button");w.field_str("action_id","accept_sync");w.field_str("value",id.clone())
+        w.key("text");w.begin_object();w.field_str("type","plain_text");w.field_str("text","Accept");w.end_object()
+        w.end_object()
+        w.end_array();w.end_object()
+        w.end_array();w.end_object()
+        return resp_json(200u16,w.finish())
+    }
+    if action=="stop" {
+        let res:Option<ManagedSyncRecord>=try {.Some(managed_stop(ws,it.clone(),id.clone(),channel_id.clone(),user_id.clone())?)} catch {_=>.None}
+        match res {
+            .Some(rec)=>{
+                let reason=rec.reason??"someone in its Slack channel stopped it"
+                let _=slack_post_message(cfg.clone(),channel_id.clone(),"Board mirror ${rec.id} is paused: ${reason}.".clone(),.None,.None,.None)
+                return resp_text_form("Mirror ${rec.id} stopped.")
+            },
+            .None=>return resp_text_form("That mirror couldn't be stopped here: only a member of its Slack channel can stop it."),
+        }
+    }
+    resp_text_form("Unknown sync action.")
+}
+
+priv fn resp_text_form(text:str)->http.Response {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("response_type","ephemeral");w.field_str("text",text);w.end_object()
+    resp_json(200u16,w.finish())
+}

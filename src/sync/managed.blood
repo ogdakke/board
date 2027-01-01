@@ -1,0 +1,341 @@
+namespace plasma.sync
+
+// Self-hosted managed syncs: Slack channel mirrors created without a separate
+// deployment, pending until a member of that Slack channel accepts them, then
+// active until stopped, shared/lost access pauses them, or they are removed.
+
+pub struct HttpOutcome { pub status:u16, pub body:str }
+
+@derive(std.Json)
+pub struct ManagedSlack {
+    pub app:str,
+    pub workspace:str,
+    pub channel:str,
+    pub name:Option<str>,
+}
+
+@derive(std.Json)
+pub struct ManagedSyncRecord {
+    pub id:str,
+    pub channel:str,
+    pub source:str,
+    pub slack:Option<ManagedSlack>,
+    pub state:str,
+    pub reason:Option<str>,
+    pub by:str,
+    pub created_at:str,
+}
+
+pub const MANAGED_PRINCIPAL:str="__managed__"
+pub const MAX_BOARD_SYNCS:u64=100u64
+pub const MAX_WORKSPACE_MIRRORS:u64=50u64
+
+priv fn keys_allowed(v:std.json.Value,allowed:Vec<str>) fails {Error} {
+    let .Object{keys,values:_}=v else {fail Error.InvalidRequest}
+    let seen:Vec<str>=[]
+    for k in keys.view_of() {
+        let ok=false
+        for a in allowed {if a==k {ok=true;break}}
+        if !ok {fail Error.InvalidRequest}
+        for s in seen {if s==k {fail Error.InvalidRequest}}
+        seen.push(k.clone())
+    }
+}
+
+priv fn json_str(v:std.json.Value,k:str,required:bool)->str fails {Error} {
+    match cfield(v,k) {
+        .Some(x)=>match x.as_str() {.Some(s)=>if s=="" && required {fail Error.InvalidRequest} else {s.clone()},.None=>if required {fail Error.InvalidRequest} else {""}},
+        .None=>if required {fail Error.InvalidRequest} else {""},
+    }
+}
+
+pub fn managed_decode(raw:str) -> Vec<ManagedSyncRecord> {
+    let out:Vec<ManagedSyncRecord>=try {std.json.decode<Vec<ManagedSyncRecord>>(raw)?} catch {_=>Vec.new<ManagedSyncRecord>()}
+    out
+}
+
+pub fn managed_load(scope:plasma.db.sqlite.Scope) -> Vec<ManagedSyncRecord> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    match plasma.db.sqlite.sync_registration(scope,MANAGED_PRINCIPAL.clone())? {
+        .Some(r)=>managed_decode(r.sync_json.clone()),
+        .None=>Vec.new<ManagedSyncRecord>(),
+    }
+}
+
+pub fn managed_load_ws(ws:str) -> Vec<ManagedSyncRecord> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<ManagedSyncRecord> {
+        managed_load(scope)?
+    })?
+}
+
+priv fn save_managed_in(scope:plasma.db.sqlite.Scope,recs:Vec<ManagedSyncRecord>) needs {sql.Db} fails {sql.Error,Error,plasma.db.sqlite.Error} {
+    let json=std.json.encode(recs.clone())
+    plasma.db.sqlite.save_sync_registration(scope,MANAGED_PRINCIPAL.clone(),.None,"{}".clone(),json,"".clone(),Vec.new<plasma.db.sqlite.SyncEntryRow>())?
+}
+
+pub fn managed_save(ws:str,p:plasma.auth.accounts.Principal,recs:Vec<ManagedSyncRecord>) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let _=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> () {
+        save_managed_in(scope,recs.clone())?
+    })?
+}
+
+pub fn managed_find(recs:Vec<ManagedSyncRecord>,id:str) -> Option<ManagedSyncRecord> {
+    for r in recs {if r.id==id {return .Some(r.clone())}}
+    .None
+}
+
+pub fn managed_view_json(r:ManagedSyncRecord) -> str fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id",r.id)
+    w.field_str("channel",r.channel)
+    w.field_str("source",r.source)
+    if r.slack is .Some(s) {
+        w.key("slack");w.begin_object()
+        w.field_str("app",s.app)
+        w.field_str("workspace",s.workspace)
+        w.field_str("channel",s.channel)
+        if s.name is .Some(n) {if n!="" {w.field_str("name",n)}}
+        w.end_object()
+    }
+    w.field_str("state",r.state)
+    if r.reason is .Some(reason) {if reason!="" {w.field_str("reason",reason)}}
+    w.field_str("by",r.by)
+    w.field_str("createdAt",r.created_at)
+    w.end_object()
+    w.finish()
+}
+
+pub fn managed_reason_pending(slash:str,id:str) -> str {
+    "someone in its Slack channel has to accept it with ${slash} board sync accept ${id}"
+}
+
+pub fn managed_new_id() -> str needs {plasma.auth.trust.Native} fails {Error} {
+    let token=try {plasma.auth.trust.new_token()?} catch {_=>fail Error.ProviderUnavailable}
+    let hash=try {plasma.auth.trust.sha256(token)?} catch {_=>fail Error.ProviderUnavailable}
+    let bs:[u8]=hash
+    let part=(try std.text.from_utf8_slice(bs[..12u64])).ok()??""
+    "syn_${part}"
+}
+
+pub fn managed_create(p:plasma.auth.accounts.Principal,ws:str,rid:str,v:std.json.Value) -> HttpOutcome needs {sql.Db,plasma.auth.trust.Native,Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    keys_allowed(v.clone(),["channel","source","slack","connect"])?
+    let channel=json_str(v.clone(),"channel",true)?
+    if !plasma.workspaces.valid_path(channel.clone()) {fail Error.InvalidRequest}
+    let source=json_str(v.clone(),"source",true)?
+    if source=="connect" {fail Error.Unsupported}
+    if source!="slack" {fail Error.InvalidRequest}
+    let slack_x=cfield(v.clone(),"slack") ?? fail Error.InvalidRequest
+    if !slack_x.is_object() {fail Error.InvalidRequest}
+    keys_allowed(slack_x.clone(),["app","channel","workspace"])?
+    let app=json_str(slack_x.clone(),"app",true)?
+    if !valid_slack_app(app.clone()) {fail Error.InvalidRequest}
+    let slack_target=json_str(slack_x.clone(),"channel",true)?
+    if slack_target.len==0u64 || slack_target.len>100u64 {fail Error.InvalidRequest}
+    let input_workspace=json_str(slack_x,"workspace",false)?
+    if input_workspace.len>100u64 {fail Error.InvalidRequest}
+    let cfg=load_config(ws).slack ?? fail Error.NoManagedSync
+    let info=slack_resolve_channel(cfg.clone(),slack_target.clone(),true)?
+    if info.is_ext_shared {fail Error.ChannelShared}
+    if info.is_archived {fail Error.ChannelNotFound}
+    let workspace=if input_workspace!="" {input_workspace.clone()} else if cfg.workspace!="" {cfg.workspace.clone()} else {
+        let found=slack_auth_test_workspace(cfg.clone())
+        if found!="" {found} else {"default".clone()}
+    }
+    let created_at=iso_now()
+    let outcome:HttpOutcome=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> HttpOutcome {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        if plasma.db.sqlite.channel_path(scope,channel.clone())? is .None {fail Error.ChannelNotFound}
+        if !sync_at(ctx,ws,channel.clone()) {fail Error.Forbidden}
+        let recs=managed_load(scope)?
+        if recs.len()>=MAX_BOARD_SYNCS {fail Error.SyncLimit}
+        let mirrors=0u64
+        for r in recs {
+            if r.source=="slack" && r.slack is .Some(s) {
+                if s.workspace==workspace {mirrors+=1u64}
+            }
+        }
+        if mirrors>=MAX_WORKSPACE_MIRRORS {fail Error.SyncLimit}
+        let kept:Vec<ManagedSyncRecord>=[]
+        for r in recs {
+            let same_slack=false
+            if r.slack is .Some(s) {
+                if s.channel==info.id {same_slack=true}
+            }
+            if same_slack {
+                if r.state=="active" || r.state=="pending" {fail Error.AlreadySynced}
+                // A paused mirror gives way to one asked for again.
+                continue
+            }
+            kept.push(r.clone())
+        }
+        let id=managed_new_id()?
+        let record=ManagedSyncRecord{
+            id:id.clone(),channel:channel.clone(),source:"slack".clone(),
+            slack:.Some(ManagedSlack{app:app.clone(),workspace:workspace.clone(),channel:info.id.clone(),name:if info.name!="" {.Some(info.name.clone())} else {.None}}),
+            state:"pending".clone(),reason:.Some(managed_reason_pending(cfg.slash_command.clone(),id.clone())),
+            by:p.actor_id.clone(),created_at:created_at.clone(),
+        }
+        kept.push(record.clone())
+        save_managed_in(scope,kept)?
+        let view=managed_view_json(record)?
+        HttpOutcome{status:200u16,body:"{\"sync\":${view}}"}
+    })?
+    outcome
+}
+
+pub fn managed_list(p:plasma.auth.accounts.Principal,ws:str,rid:str,channel:Option<str>) -> HttpOutcome needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let outcome:HttpOutcome=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> HttpOutcome {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let recs=managed_load(scope)?
+        let channel_exists=if channel is .Some(ch) {
+            if !plasma.workspaces.valid_path(ch) {fail Error.InvalidRequest}
+            plasma.db.sqlite.channel_path(scope,ch.clone())? is .Some(_)
+        } else {true}
+        if !channel_exists {return HttpOutcome{status:200u16,body:"{\"syncs\":[]}".clone()}}
+        if channel is .Some(ch) {
+            if !sync_at(ctx,ws,ch.clone()) {fail Error.Forbidden}
+        }
+        let parts:Vec<str>=[]
+        for r in recs {
+            if channel is .Some(ch) {if r.channel!=ch {continue}}
+            if !sync_at(ctx,ws,r.channel.clone()) {continue}
+            parts.push(managed_view_json(r)?)
+        }
+        HttpOutcome{status:200u16,body:"{\"syncs\":[${std.text.join(parts,",")}]}"}
+    })?
+    outcome
+}
+
+pub fn managed_remove(p:plasma.auth.accounts.Principal,ws:str,rid:str,id:str) -> HttpOutcome needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if id=="" || id.len>128u64 {fail Error.InvalidRequest}
+    let outcome:HttpOutcome=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> HttpOutcome {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let recs=managed_load(scope)?
+        let kept:Vec<ManagedSyncRecord>=[]
+        let removed:Option<ManagedSyncRecord>=.None
+        for r in recs {
+            if r.id==id {
+                if !sync_at(ctx,ws,r.channel.clone()) {fail Error.Forbidden}
+                removed=.Some(r.clone())
+            } else {kept.push(r.clone())}
+        }
+        let .Some(old)=removed else {fail Error.NotFound}
+        save_managed_in(scope,kept)?
+        let view=managed_view_json(old)?
+        HttpOutcome{status:200u16,body:"{\"sync\":${view}}"}
+    })?
+    outcome
+}
+
+// Pause active/pending mirrors for a Slack channel after lost/shared access or
+// a channel stop. Returns true when any record changed.
+pub fn managed_pause_channel(ws:str,it:Internal,slack_channel:str,reason:str) -> bool needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError} {
+    let changed=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> (bool,Vec<ManagedSyncRecord>) {
+        let recs=managed_load(scope)?
+        let changed=false
+        let out:Vec<ManagedSyncRecord>=[]
+        for r0 in recs {
+            let r=r0.clone()
+            if r.slack is .Some(s) {
+                if s.channel==slack_channel && r.state!="paused" {
+                    r.state="paused".clone()
+                    r.reason=.Some(reason.clone())
+                    changed=true
+                }
+            }
+            out.push(r)
+        }
+        (changed,out)
+    })?
+    let (did,recs)=changed
+    if did {let _=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(it.principal),|scope:plasma.db.sqlite.Scope| -> () {
+        save_managed_in(scope,recs.clone())?
+    })?}
+    did
+}
+
+pub fn managed_activate(ws:str,it:Internal,id:str,channel_id:str,user_id:str) -> ManagedSyncRecord needs {sql.Db,Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let cfg=load_config(ws).slack ?? fail Error.NoManagedSync
+    let rec=managed_find(managed_load_ws(ws)?,id.clone()) ?? fail Error.NotFound
+    let .Some(slack)=rec.slack.clone() else {fail Error.InvalidRequest}
+    if slack.channel!=channel_id {fail Error.Forbidden}
+    let member=slack_members_contains(cfg,slack.channel.clone(),user_id.clone())?
+    if !member {fail Error.Forbidden}
+    if rec.state=="active" {return rec}
+    if rec.state=="pending" {
+        let active_count=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> u64 {
+            let recs=managed_load(scope)?
+            let n=0u64
+            for r in recs {if r.source=="slack" && r.state=="active" {if r.slack is .Some(s2) {if s2.workspace==slack.workspace {n+=1u64}}}}
+            n
+        })?
+        if active_count>=MAX_WORKSPACE_MIRRORS {fail Error.SyncLimit}
+    }
+    let updated:ManagedSyncRecord=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(it.principal),|scope:plasma.db.sqlite.Scope| -> ManagedSyncRecord {
+        let recs=managed_load(scope)?
+        let out:Vec<ManagedSyncRecord>=[]
+        let found:Option<ManagedSyncRecord>=.None
+        for r0 in recs {
+            let r=r0.clone()
+            if r.id==id {
+                r.state="active".clone()
+                r.reason=.None
+                found=.Some(r.clone())
+            }
+            out.push(r)
+        }
+        let .Some(saved)=found else {fail Error.NotFound}
+        save_managed_in(scope,out)?
+        saved
+    })?
+    updated
+}
+
+pub fn managed_stop(ws:str,it:Internal,id:str,channel_id:str,user_id:str) -> ManagedSyncRecord needs {sql.Db,Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let cfg=load_config(ws).slack ?? fail Error.NoManagedSync
+    let rec=managed_find(managed_load_ws(ws)?,id.clone()) ?? fail Error.NotFound
+    let .Some(slack)=rec.slack.clone() else {fail Error.InvalidRequest}
+    if slack.channel!=channel_id {fail Error.Forbidden}
+    let member=slack_members_contains(cfg,slack.channel.clone(),user_id.clone())?
+    if !member {fail Error.Forbidden}
+    let reason="someone in its Slack channel stopped it".clone()
+    let updated:ManagedSyncRecord=plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(it.principal),|scope:plasma.db.sqlite.Scope| -> ManagedSyncRecord {
+        let recs=managed_load(scope)?
+        let out:Vec<ManagedSyncRecord>=[]
+        let found:Option<ManagedSyncRecord>=.None
+        for r0 in recs {
+            let r=r0.clone()
+            if r.id==id {
+                r.state="paused".clone()
+                r.reason=.Some(reason.clone())
+                found=.Some(r.clone())
+            }
+            out.push(r)
+        }
+        let .Some(saved)=found else {fail Error.NotFound}
+        save_managed_in(scope,out)?
+        saved
+    })?
+    updated
+}
+
+pub fn managed_check_accept_preview(ws:str,it:Internal,id:str,channel_id:str,user_id:str) -> (std.json.Value,ManagedSyncRecord) needs {sql.Db,Native} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let cfg=load_config(ws).slack ?? fail Error.NoManagedSync
+    let rec=managed_find(managed_load_ws(ws)?,id.clone()) ?? fail Error.NotFound
+    let .Some(slack)=rec.slack.clone() else {fail Error.InvalidRequest}
+    if slack.channel!=channel_id {fail Error.Forbidden}
+    let member=slack_members_contains(cfg,slack.channel.clone(),user_id.clone())?
+    if !member {fail Error.Forbidden}
+    let json=managed_view_json(rec.clone())?
+    let v=try {std.json.Value.parse(json)?} catch {_=>fail Error.ProviderUnavailable}
+    (v,rec)
+}
+
+// Resolve a managed Slack mirror active on a board channel path for outbound.
+pub fn managed_active_for_board(ws:str,board_path:str) -> Vec<ManagedSyncRecord> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let out:Vec<ManagedSyncRecord>=[]
+    for r in managed_load_ws(ws)? {
+        if r.source=="slack" && r.channel==board_path && r.state=="active" {out.push(r.clone())}
+    }
+    out
+}
