@@ -24,7 +24,7 @@ export function BoardGrantPanel({session,workspace,onSessionEnd}:{session:Extrac
   const create=useAction(onSessionEnd)
   function after(){setCreating(false);setEditing(null);grants.reload()}
   const createBody=(input:GrantInput)=>create.run(s=>createBoardGrant(session,workspace,{principals:input.principals,can:input.can},s),after)
-  if(grants.view.kind==="error")return <p className="muted">{grants.view.error instanceof ApiError&&grants.view.error.kind==="denied"?"Only workspace owners and admins can manage workspace grants.":"Workspace grant settings are unavailable."} {grants.view.kind==="error"&&!(grants.view.error instanceof ApiError&&grants.view.error.kind==="denied")&&<ErrorNote error={grants.view.error} retry={grants.reload}/>}</p>
+  if(grants.view.kind==="error"){const denied=grants.view.error instanceof ApiError&&grants.view.error.kind==="denied";return <div className="muted">{denied?"Only workspace owners and admins can manage workspace grants.":"Workspace grant settings are unavailable."}{!denied&&<ErrorNote error={grants.view.error} retry={grants.reload}/>}</div>}
   if(grants.view.kind!=="value")return <p>Loading workspace grants…</p>
   const rows=grants.view.data
   return <div className="grant-panel board-grant-panel">
