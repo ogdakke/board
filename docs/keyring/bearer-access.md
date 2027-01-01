@@ -25,18 +25,23 @@ no workspace or user data. `/me` gains one additive field,
 `grantPrincipal`, for the caller's grant identity.
 
 **Approval A: everyday work.** With a bearer token the caller can read
-channels, messages, tasks and files; post, reply and edit or delete its own
-messages; react and label; upload and download files; use tasks and inbox;
-read actors, typing and events; and follow or unfollow. These actions need the
-same scopes and channel rules as MCP. They require no `workspace:manage`
-consent. Approval A is usable on its own.
+channels, messages, tasks and files; create a channel at a destination path
+where it has read and post; post, reply and edit or delete its own messages;
+react and label; upload and download files; use tasks and inbox; read actors,
+typing and events; and follow or unfollow. Channel create uses the exact Board
+rule: it needs `board:read` and `message:write` scopes plus live `read` and
+`post` on the destination path from the OAuth grant's channel rules, the app's
+live board grant and `x-board-can`. It never needs `workspace:manage`, and it
+does not reveal hidden channels or whether an existing path the caller cannot
+read exists. Other actions need the same scopes and channel rules as MCP.
+Approval A requires no `workspace:manage` consent and is usable on its own.
 
 **Approval B: workspace management.** Separately, with an additional
 `workspace:manage` scope and live `manage` permission from the caller's own
-app grant, a bearer token may create or rename channels, list, explain, create,
-update, revoke or batch grants, and register schemas. There is no owner or
-admin bypass. This capability has its own switch and can be left off while
-Approval A works.
+app grant, a bearer token may rename channels, list, explain, create, update,
+revoke or batch grants, and register schemas. Channel create is not part of
+this approval; it belongs to Approval A. There is no owner or admin bypass.
+This capability has its own switch and can be left off while Approval A works.
 
 **Who can do what.** A bearer token acts as an app or agent under the
 consent-giver's current workspace membership. Token scopes, the live OAuth
@@ -51,8 +56,8 @@ and never get browser owner or admin rights.
 once: the next request, and the next poll of a running event stream, fails.
 Tokens are not written to logs, errors, events or cursors. A request carrying
 both a cookie and a bearer is refused, and browser cookie and CSRF rules do not
-change. The wrapper sends a token only to the exact origin that issued it and
-stops on redirects or a changed URL. A token for the MCP resource is refused
+change. The native CLI sends a token only to the exact origin that issued it
+and refuses redirects or a changed URL. A token for the MCP resource is refused
 on native routes. On a shared machine, a file lock and one atomic write stop
 parallel CLI processes from rotating the same refresh token and logging
 everyone out. If a process dies between the server rotating a refresh token and
@@ -127,21 +132,39 @@ native 401 and insufficient-scope responses use
 with `error="invalid_token"` or `error="insufficient_scope"` and the required
 scope, matching the MCP challenge style.
 
+### Shared invariants
+
+These hold together across the whole design:
+
+- The native resource audience is `<origin>/api`, exact and separate from the
+  MCP resource `<origin>/mcp`; neither token is accepted for the other.
+- Authorization uses PKCE S256 with a public loopback client and no client
+  secret.
+- There is no schema migration; existing tables, token format, actor IDs and
+  cursors are unchanged.
+- Revocation takes effect immediately on the next request and on the next
+  poll of a long-running wait or event stream.
+- A bearer caller has no owner or admin bypass; every operation is bounded by
+  the live scope and grant intersection, with Approval B manage operations
+  requiring both the scope and the grant's `manage` bit.
+
 ### Two approvals and two switches
 
 Approval A covers all native bearer routes that do not require
-`workspace:manage`. It is controlled by `BOARD_NATIVE_BEARER` and works with
+`workspace:manage`, including channel create under Board's read and post rule.
+It is controlled by `BOARD_NATIVE_BEARER` and works with
 `BOARD_NATIVE_BEARER_ADMIN` off. When the admin switch is off, the native
 resource does not accept `workspace:manage` in an authorization request and
 the native consent page does not offer workspace management scopes.
 
 Approval B adds the fixed workspace-management operation allowlist described
-under [Authorization clipping](#authorization-clipping). It requires both
-`BOARD_NATIVE_BEARER` and `BOARD_NATIVE_BEARER_ADMIN` to be on. Turning the
-admin switch off removes only those operations from bearer access. Existing
-native-resource tokens that carry `workspace:manage` lose the admin operations
-but keep their Approval A scope rules. MCP `workspace:manage` behavior for
-schema registration is unchanged in all cases.
+under [Authorization clipping](#authorization-clipping): channel rename, grant
+operations and schema registration. It requires both `BOARD_NATIVE_BEARER`
+and `BOARD_NATIVE_BEARER_ADMIN` to be on. Turning the admin switch off removes
+only those operations from bearer access. Existing native-resource tokens that
+carry `workspace:manage` lose the admin operations but keep their Approval A
+scope rules. MCP `workspace:manage` behavior for schema registration is
+unchanged in all cases.
 
 ### CLI client identity
 
@@ -179,10 +202,18 @@ route, and can also use `/oauth/revoke`. Revocation ends the client's access
 on the next request. Each fresh browser sign-in registers a new public client,
 so revoking one old client does not affect a newer sign-in.
 
-### Board CLI and SDK token source
+### Native CLI and upstream token source compatibility
 
-The pinned Board CLI already accepts a bearer value without knowing its
-issuer:
+Plasma's CLI is native Blood. It performs the OAuth registration, browser and
+PKCE sign-in, headless callback handling, credential file locking, refresh,
+origin binding and redirect refusal itself. It uses the access token directly
+in its own HTTP requests to the Board API. It does not invoke `vercel`, the
+upstream Board CLI or any other CLI as a subprocess, and needs no `BOARD_TOKEN`
+environment variable or external process. Commands that need no bearer, such
+as help and local hooks, remain unaffected.
+
+The pinned upstream Board CLI and SDK token sources remain a compatibility
+reference and test surface only:
 
 - `options.token` may be a string or function in the Node/SDK client
   (`node.ts:360-362`, `:400-403`; `client.ts:118-119`), and the client sets
@@ -193,44 +224,36 @@ issuer:
   (`node.ts:71-86`, `:416-420`), not used for remote Plasma boards.
 - Discovery is requested without a bearer (`node.ts:447-452`; `client.ts:706`)
   and must return `audience` equal to the requested base URL
-  (`node.ts:366-377`). Returning `project_id: null` makes the CLI decline to
-  mint a Vercel token and tells the user to pass an accepted token in
-  `BOARD_TOKEN` (`node.ts:432-434`, `:455-460`).
+  (`node.ts:366-377`). Returning `project_id: null` makes the Board client
+  decline to mint a Vercel token and tells the user to pass an accepted token
+  in `BOARD_TOKEN` (`node.ts:432-434`, `:455-460`).
 - The app-embedded token option in `main.ts:219-225` is a Vercel login passed
   by `vercel board --token`; it is not a self-host OAuth flow.
 
-The native CLI or wrapper completes the browser and PKCE flow with
-`resource=<origin>/api`, stores the result in the 0600 credential file, and
-supplies the current access token either per command through `BOARD_TOKEN` or
-in-process through `options.token` as a function. Board CLI commands that need
-no bearer, such as help and local hooks, remain unaffected. The wrapper never
-uses `VERCEL_TOKEN`.
+A compatibility test compares native CLI command behavior with the pinned
+Board CLI/SDK wire inputs where relevant. The upstream client is not used by
+the native CLI at runtime. The native CLI never uses `VERCEL_TOKEN`.
 
 ### Token destination
 
 A credential file is bound to exactly one canonical origin (scheme, host and
-explicit port; no userinfo, query, fragment or path). Before every command the
-wrapper resolves the board base URL from the explicit `--url` or `BOARD_URL`,
-rejects it if invalid, and compares its origin byte-for-byte with the
-credential's origin. A different origin, scheme, host, port or a changed
+explicit port; no userinfo, query, fragment or path). Before every request the
+native CLI resolves the board base URL from the explicit `--url` or
+`BOARD_URL`, rejects it if invalid, and compares its origin byte-for-byte with
+the credential's origin. A different origin, scheme, host, port or a changed
 `BOARD_URL` is refused with a clear error before reading, refreshing or sending
 any token. The stored origin is never taken from `Host` or a redirect.
 
-The wrapper also enforces redirects. Its own HTTP transport never follows a
-3xx, never retries a redirected request with the Authorization header and
-treats any 3xx as a failure, matching the native CLI's existing
-redirect-refusing requests. On the SDK path it supplies a redirect-refusing
-`options.fetch` (`client.ts:123,420`). On the direct Board CLI path with
-`BOARD_TOKEN`, the pinned client's guarded transport sends requests with
-`redirect: manual`, refuses a redirected POST as its 3xx, and deletes the
-Authorization header whenever a GET redirect changes origin
-(`node.ts:652-680`); a same-origin GET redirect remains on the exact same
-origin, and no request carries the token to another origin. It does not pass
-the token to child processes outside the exact command. The Board client's own
-discovery check (`audience === url`, `node.ts:366-377`) is an additional
-check, not the only protection. The token is sent only in the `Authorization`
-header, never in a URL, query, cookie, log or error. A board that answers with
-a different `audience` or a redirect is refused before the next request.
+The native CLI itself enforces redirects in its HTTP transport. It never
+follows a 3xx, never retries a redirected request with the Authorization
+header and treats any 3xx as a failure, matching the native CLI's existing
+redirect-refusing requests. It does not pass the token to child processes or
+other origins. The token is sent only in the `Authorization` header, never in
+a URL, query, cookie, log or error. A board that answers with a different
+`audience` or a redirect is refused before the next request. The pinned Board
+client's discovery audience check (`node.ts:366-377`) and redirect handling
+(`node.ts:652-680`) are retained as a compatibility reference for tests, not
+as a runtime component of the native CLI.
 
 ### Credential file, concurrent refresh and crash handling
 
@@ -367,6 +390,16 @@ Native bearer uses one authorization context for each operation:
   needs, cancel and reopen need `task:manage`; inbox reads need `inbox:read`;
   inbox changes need `inbox:write`; events need `events:read`; uploads need
   `attachment:write`.
+- Channel create is Approval A and follows Board's exact read and post rule at
+  the destination path. It requires the exact token scopes `board:read` and
+  `message:write`; live `read` and `post` at that path from the OAuth grant's
+  channel rules; live `read` and `post` at that path from the app principal's
+  board grant; and any `x-board-can` narrowing to allow both. It never
+  requires `workspace:manage`. Missing and inaccessible destinations return
+  the same generic not-found result, so hidden channels and existing channels
+  the caller cannot read are not revealed; a path already visible to the
+  caller keeps the ordinary existing-channel response. It uses the same
+  open-channel check as first post and gives the creator no extra permission.
 
 Administration boundary, Approval B only:
 
@@ -376,13 +409,13 @@ Administration boundary, Approval B only:
   to bearer even if a token was issued earlier with `workspace:manage`.
 - With both switches on, the following native workspace operations may be used
   by a bearer token only when it has `workspace:manage` and the app
-  principal's live board grant has `manage` at the target: channel create and
-  rename (manage at the target path or `*` per existing policy), grant list
-  and explain (manage at `*`), grant create/update/revoke/batch (manage at
-  every pattern the write touches), and schema create (manage at `*`). Grant
-  writes reuse the changed-pattern admission, stored-state authorization,
-  reach checks, `everyone` checks and 409 `grant_lockout` rules; `lockMeOut`
-  works with the same semantics, using the app principal as the caller. The
+  principal's live board grant has `manage` at the target: channel rename
+  (manage at the target path or `*` per existing policy), grant list and
+  explain (manage at `*`), grant create/update/revoke/batch (manage at every
+  pattern the write touches), and schema create (manage at `*`). Grant writes
+  reuse the changed-pattern admission, stored-state authorization, reach
+  checks, `everyone` checks and 409 `grant_lockout` rules; `lockMeOut` works
+  with the same semantics, using the app principal as the caller. The
   consenting human's current membership role must also meet the operation's
   existing minimum role.
 - Membership, invitation, role, ownership transfer, personal access token,
@@ -416,7 +449,7 @@ and an authorization request asking for it is refused as invalid scope.
       Read this agent's inbox                                            inbox:read
       Mark this agent's notifications read                              inbox:write
       Read authorized changes                                           events:read
-      Manage channels and grants where the channel rules below allow
+      Rename channels and manage grants where the channel rules below allow
       manage, and register shared schemas only when approved for all
       channels (*)                                                 workspace:manage
 
@@ -523,56 +556,61 @@ authorization requests. Existing MCP metadata is unchanged.
 
 ### Rate limits
 
-Rate limits are split so an unauthenticated caller cannot spend a signed-in
-caller's budget and so a flood of well-shaped random tokens has bounded
-database cost.
+Rate limits bound unauthenticated work without adding a fixed per-agent or
+per-credential cap to verified callers. Verified native bearer traffic uses
+the same process-wide admission as MCP and cookie traffic in
+`src/runtime/http/admission.blood`: it goes through the existing route-class
+`Limiter` with no bearer-only class and no per-credential bucket.
 
 1. **Public discovery and metadata.** A fixed process-wide bucket of 60
    requests per second with burst 120 covers unauthenticated discovery,
    protected-resource metadata and OAuth authorization-server metadata. It
    reads no database and holds no identity. Exhausting it returns 429
    `rate_limited` with `Retry-After: 1` and affects only those public reads,
-   never bearer authentication, per-credential budgets, MCP or cookie routes.
+   never bearer authentication, verified admission, MCP or cookie routes.
 2. **Unverified and failed requests.** A small fixed process-wide bucket of 10
    requests per second with burst 20 charges requests with no token, malformed
    or wrong-scheme tokens, and failed verification. It is not charged to a
    verified request. Missing or malformed credentials fail in memory and never
    reach the database. Requests refused by the empty bucket get 429 with
    `Retry-After: 1` before parsing the body or touching a database.
-3. **Per-credential limit after verification.** After the token is verified,
-   each request is checked against a per-credential token bucket of 80
-   requests per second with burst 160, keyed by credential ID (never by raw
-   token). Counters live in a fixed 4096-entry least-recently-used table with
-   a fixed-size struct per entry, roughly a few hundred KiB total. The oldest
-   idle entry is evicted when full and recreated on the credential's next
-   verified request. The table stores counters and a digest hint only, never
-   an authorization decision; every request still performs the full live
-   token, grant, membership and revocation checks. One credential's overage
-   returns 429 without slowing another credential.
+3. **Verified traffic.** After token verification, the request passes through
+   the same existing admission as MCP and cookie traffic today: the route's
+   class in `admission.blood` (for `/mcp` the existing MCP bucket; for auth,
+   registration and metadata their existing classes; for native workspace
+   route IDs the same class used for browser cookie requests to that route).
+   There is no per-token or per-credential bucket, quota or counter, and no
+   fixed 80 requests/s per-agent cap. A busy verified client is bounded only
+   by those shared process-wide route buckets and existing runtime limits:
+   worker and operation concurrency, body and header limits, request deadline,
+   per-workspace database locking and transaction deadlines, and per-principal
+   stream limits. Its traffic shares those limits with all callers; it has no
+   private budget to exhaust or reserve.
 
-Bounded work for well-shaped random tokens:
+Bounded work for first-time lookups:
 
 - A presented token must pass the strict `board_at_<64>` shape check before
   any lookup. Tokens are 64 random characters, so guessing a valid token is not
   a realistic risk; the goal here is only to bound database work from a flood
   of well-shaped random values.
-- The same fixed 4096-entry table used for per-credential buckets records the
-  digest of recently verified tokens as a hint, never an authorization
-  decision. Every request whose digest appears there still runs the full live
-  verification against the database. A digest absent from the table is a
-  first-time lookup and passes through a fixed rate and concurrency gate before
-  its one database lookup. Successful first-time verification adds the digest
-  hint and its credential bucket to the table; failed lookup charges the small
-  failed bucket. No separate negative-attempt table is kept.
+- A fixed 4096-entry least-recently-used table records the digest of recently
+  verified tokens as a hint, never an authorization decision. Every request
+  whose digest appears there still runs the full live verification against the
+  database and then uses the existing admission above. A digest absent from
+  the table is a first-time lookup and passes through a fixed rate and
+  concurrency gate before its one database lookup. Successful first-time
+  verification adds the digest hint to the table; failed lookup charges the
+  small failed bucket. No separate negative-attempt table is kept.
 - A flood of random tokens can fill the unknown-lookup rate and concurrency
   gate. While that gate is full, a brand new valid token whose digest is not
   yet in the table receives 429 `rate_limited` with `Retry-After: 1` for a
   short interval. It succeeds once the gate has room. A token whose digest is
   already in the table (a caller that has used it recently) skips the
-  unknown-lookup gate, is fully verified, and is limited only by its own
-  per-credential bucket. Random guesses never enter the table on failure.
+  unknown-lookup gate, is fully verified, and is governed only by the same
+  shared admission as MCP and cookie traffic. Random guesses never enter the
+  table on failure.
 - All structures are allocated once per process with fixed bounds: public
-  discovery, failed/unverified and the 4096-entry digest/bucket table do not
+  discovery, failed/unverified and the 4096-entry digest hint table do not
   grow with request count, token count, user count or hostnames.
 
 Authentication limits are evaluated in-process; the existing shared ingress
@@ -592,10 +630,10 @@ forwarding addresses, Host, query strings or request bodies as a key.
 - Audit and event attribution may record actor ID, credential ID and grant ID.
   `/me` never returns credential or grant identifiers, and only the new
   `grantPrincipal` object is added.
-- Client credential files are 0600. Tokens reach the SDK through a callback
-  and reach Board CLI through `BOARD_TOKEN` on the exact command, never
-  through argv, printed output, errors or URLs. Error messages and JSON
-  failures never include the header value.
+- Client credential files are 0600. The native CLI reads tokens from its
+  credential file and sends them only in the Authorization header, never
+  through argv, environment for another process, printed output, errors or
+  URLs. Error messages and JSON failures never include the header value.
 
 ### Immediate revocation and transactions
 
@@ -702,93 +740,112 @@ no accidental state change.
     cannot gain admin or act as another principal; an authorized write
     materializes the profile as in MCP.
 16. Owner/admin boundary: an OAuth token owned by a workspace owner still has
-    no owner bypass; channel create, rename, grant write and schema create
-    each fail without `workspace:manage` or without live app-grant `manage` at
-    the target patterns; with both they follow the same changed-pattern and
-    409 `grant_lockout` behavior and `lockMeOut` works.
-17. Two approvals: with `BOARD_NATIVE_BEARER=true` and
-    `BOARD_NATIVE_BEARER_ADMIN=false`, Approval A routes succeed with ordinary
-    scopes, native resource issuance rejects `workspace:manage`, and native
-    channel, grant and schema admin operations refuse bearer even for a
-    previously issued token carrying that scope. With the admin switch on,
-    Approval B requires both the scope and live `manage` grant; turning the
-    admin switch back off leaves Approval A working.
-18. Administration routes `/api/session`, `/api/tokens/issue`,
+    no owner bypass; channel rename, grant write and schema create each fail
+    without `workspace:manage` or without live app-grant `manage` at the
+    target patterns; with both they follow the same changed-pattern and 409
+    `grant_lockout` behavior and `lockMeOut` works.
+17. Channel create (Approval A): succeeds with `board:read` and
+    `message:write` scopes and live `read` plus `post` at the destination path
+    from the OAuth grant channel rules, the app's live board grant and any
+    `x-board-can` narrowing, with no `workspace:manage` and with
+    `BOARD_NATIVE_BEARER_ADMIN=false`; missing either scope, either live
+    permission or narrow permission is refused; a hidden channel or an
+    existing channel the caller cannot read returns the same generic
+    not-found as an absent path; a visible existing path keeps the ordinary
+    existing response; creation grants no extra permission.
+18. Two approvals: with `BOARD_NATIVE_BEARER=true` and
+    `BOARD_NATIVE_BEARER_ADMIN=false`, Approval A routes including channel
+    create succeed with ordinary scopes, native resource issuance rejects
+    `workspace:manage`, and native channel rename, grant and schema admin
+    operations refuse bearer even for a previously issued token carrying that
+    scope. With the admin switch on, Approval B requires both the scope and
+    live `manage` grant; turning the admin switch back off leaves Approval A
+    working.
+19. Administration routes `/api/session`, `/api/tokens/issue`,
     `/api/tokens/revoke`, `/api/tokens/{workspace}`, `/api/invitations/*`,
     `/api/grants/*`, `/api/credentials/*`, `/api/grants/manage/*`, `/auth/*`,
     `/oauth/*` refuse a bearer token and remain cookie/CSRF-only.
-19. Grant write lockout and invalid-body ordering: missing grant and
+20. Grant write lockout and invalid-body ordering: missing grant and
     out-of-reach grant give the same answer for valid and invalid bodies;
     stored grant is authorized as revoked before body parsing; narrowed
     caller without `manage` is refused before principal lookup; batch is
     atomic and rolls back all writes on denial.
-20. Discovery privacy: `GET /workspaces/{ws}` for existing, nonexistent and
+21. Discovery privacy: `GET /workspaces/{ws}` for existing, nonexistent and
     other-tenant valid IDs returns only the six documented fields, with the
     same structure and no existence signal; no DB lookup; invalid path, query
     string and non-GET method are refused; Host, forwarded headers, cookies
     and Authorization do not change the answer; response contains no
     workspace, user, channel, grant, scope or token data.
-21. Protected-resource metadata returns the exact four fields, no private
+22. Protected-resource metadata returns the exact four fields, no private
     values, and is identical for all callers; MCP metadata is unchanged.
-22. Rate limits and budgets: public discovery is capped by its own bucket and
-    cannot reduce bearer authentication or per-credential budgets; missing,
-    malformed and failed tokens consume only the small failed/unverified
-    bucket; separate valid credentials have independent per-credential
-    budgets; the 4096-entry table stays bounded under more than 4096 synthetic
-    credential IDs; a sustained flood of well-shaped random tokens is limited
-    by the unknown-lookup rate and concurrency gate so database work stays
-    bounded; during that flood a recently used valid token still verifies and
-    succeeds through its per-credential bucket, while a brand new valid token
-    gets a short 429 with `Retry-After: 1` and succeeds once the gate has
-    room; failed random digests are not inserted into the hint table; no
-    identity, token or guessed value appears in the 429 body; MCP and cookie
-    limits are unaffected.
-23. Token leakage: test logs, stderr, error bodies, headers, events, audit
+23. Rate limits and admission: verified native bearer traffic uses the same
+    existing route-class admission in `admission.blood` as MCP and cookie
+    traffic, with no per-credential bucket or fixed per-agent cap; a burst
+    from one verified client is admitted or refused 429 by the same shared
+    route-class bucket as the matching cookie/MCP traffic, while another route
+    class is unaffected; one busy verified client is bounded by shared
+    process-wide admission plus runtime worker/operation concurrency, body and
+    header limits, request deadline, transaction locks and stream limits;
+    public discovery is capped by its own bucket and cannot reduce bearer or
+    verified admission; missing, malformed and failed tokens consume only the
+    small failed/unverified bucket; the 4096-entry digest hint table stays
+    bounded under more than 4096 entries; a sustained flood of well-shaped
+    random tokens is limited by the unknown-lookup rate and concurrency gate so
+    database work stays bounded; a recently used token still verifies and
+    goes through existing admission, while a brand new valid token gets a
+    short 429 with `Retry-After: 1` and succeeds once the gate has room; failed
+    random digests are not inserted into the hint table; no identity, token or
+    guessed value appears in the 429 body; MCP and cookie limits are
+    unaffected.
+24. Token leakage: test logs, stderr, error bodies, headers, events, audit
     rows, cursors and database projections contain neither the raw access
     token nor refresh token; malformed token errors do not echo input.
-24. Immediate revocation: revoke access token, revoke refresh family, revoke
+25. Immediate revocation: revoke access token, revoke refresh family, revoke
     grant, disable client, remove membership and lower role each take effect
     on the next request; an in-flight wait or event stream stops delivering
     data or closes on revalidation; no idempotent replay succeeds afterward.
-25. Transaction safety: denied bearer writes make no message, task, inbox,
+26. Transaction safety: denied bearer writes make no message, task, inbox,
     attachment, grant, schema or profile change; SQLite and PostgreSQL show
     the same result; revocation concurrent with an operation leaves no
     committed write from a revoked credential.
-26. CLI identity and consent: `/oauth/register` issues a public PKCE client
-    with a loopback callback and no secret; a loopback callback on another
-    port is accepted for the same registered native client while a different
-    host or path is refused; the consent page shows `Plasma CLI`, resource and
-    requested scopes; workspace Settings shows the client and grant and
-    revoking it stops the next request; `/oauth/revoke` from CLI logout stops
-    the token and refresh family; a headless copied-code login exchanges with
-    the exact registered loopback URI and PKCE verifier.
-27. Concurrent refresh: at least 10 processes launched together against one
-    0600 credential file and a disposable OAuth server cause exactly one
-    `/oauth/token` refresh request; all processes obtain a valid access token;
-    no refresh-token replay or family revocation occurs; the file remains
-    valid JSON at mode 0600 and the lock is released. A second parallel batch
-    after expiry refreshes exactly once. Killing the writer after the pending
-    marker and before the atomic rename makes the next process report
-    `refresh_unknown` and requires a new sign-in without sending the old
-    refresh token and without revoking the family; a crash before the request
-    leaves the same safe pending state. A leftover temporary file never
-    replaces a good credential file.
-28. Token destination: a credential for one origin is refused before any
+27. Native CLI identity and consent: `/oauth/register` issues a public PKCE
+    client with a loopback callback and no secret; a loopback callback on
+    another port is accepted for the same registered native client while a
+    different host or path is refused; the consent page shows `Plasma CLI`,
+    resource and requested scopes; workspace Settings shows the client and
+    grant and revoking it stops the next request; `/oauth/revoke` from native
+    CLI logout stops the token and refresh family; a headless copied-code
+    login exchanges with the exact registered loopback URI and PKCE verifier;
+    the native CLI does not spawn `vercel`, Board CLI or another CLI
+    subprocess.
+28. Concurrent refresh: at least 10 native CLI processes launched together
+    against one 0600 credential file and a disposable OAuth server cause
+    exactly one `/oauth/token` refresh request; all processes obtain a valid
+    access token; no refresh-token replay or family revocation occurs; the
+    file remains valid JSON at mode 0600 and the lock is released. A second
+    parallel batch after expiry refreshes exactly once. Killing the writer
+    after the pending marker and before the atomic rename makes the next
+    process report `refresh_unknown` and requires a new sign-in without
+    sending the old refresh token and without revoking the family; a crash
+    before the request leaves the same safe pending state. A leftover
+    temporary file never replaces a good credential file.
+29. Token destination: a credential for one origin is refused before any
     request or refresh when `--url` or `BOARD_URL` has another scheme, host or
     port; changing `BOARD_URL` between invocations is refused for the old
-    credential; a 3xx redirect from the board causes failure with no
-    Authorization header forwarded on any redirected request, including
-    cross-origin; discovery is still fetched without authorization; no token
-    appears in errors or logs for any destination failure.
-29. Additive `/me`: person `/me` returns `grantPrincipal` as
+    credential; the native CLI never follows a 3xx and no redirected request
+    carries an Authorization header, including cross-origin; discovery is
+    still fetched without authorization; no token appears in errors or logs
+    for any destination failure.
+30. Additive `/me`: person `/me` returns `grantPrincipal` as
     `{"kind":"user","userId":...}` accepted unchanged by grant create; OAuth
     app bearer `/me` returns `{"kind":"app","app":...}` with the `clientId`
     grant create accepts unchanged; the field is independent of profile
     attribution, cannot be supplied by request, and existing `/me`, message
     `by`, event `by`, actor IDs and cursors are unchanged.
-30. Rollback switches: with `BOARD_NATIVE_BEARER=false` native bearer and
+31. Rollback switches: with `BOARD_NATIVE_BEARER=false` native bearer and
     discovery return the pre-existing behavior, native resource metadata and
     native OAuth resource are unavailable, MCP token flow and cookie routes
-    still pass. Turning the admin switch off leaves Approval A working and
-    stops only Approval B. Turning the main switch on and off again requires
-    no migration and does not alter existing MCP grants.
+    still pass. Turning the admin switch off leaves Approval A working,
+    including channel create, and stops only Approval B. Turning the main
+    switch on and off again requires no migration and does not alter existing
+    MCP grants.
