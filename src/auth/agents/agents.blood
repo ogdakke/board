@@ -397,25 +397,12 @@ pub fn auth_locks(v:VerifiedAccess) -> plasma.db.sqlite.AuthLocks {
 // rows in the same transaction, so they need the global+workspace lock order.
 // Unprofiled writes retain the existing authorized write path unchanged.
 pub fn write_delegated<T>(v:VerifiedAccess,ws:str,has_tokens:bool,body:|plasma.db.sqlite.Scope|->T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,E} {
-    if v.profile_name is .Some(name) {
-        // Reuse the ordinary authorized writer when the profile rows already
-        // match, avoiding a global writer lock on repeated profile writes.
-        let stored=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> bool {
-            let got=plasma.db.sqlite.read_profile_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?
-            got.stored
-        })?
-        if !stored {
-            return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
-        }
-        // Race: precheck saw stored, then another client changed the same
-        // profile before this transaction. Headless revalidate signals that
-        // with sql.Error.Usage; retry once under the global writer so our
-        // own display/avatar refresh still applies atomically.
-        let result=try {plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?} catch {
-            sql.Error.Usage=>plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?,
-            _=>?,
-        }
-        return result
+    if v.profile_name is .Some(_) {
+        // A selected profile can refresh its global attribution row with
+        // this write. Serialize that with the global writer lock so a
+        // concurrent same-profile avatar change cannot invalidate the lock
+        // mode after the row precheck; the write applies its own avatar.
+        return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
     }
     plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?
 }
