@@ -294,7 +294,11 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
     let event_id=plasma.auth.trust.new_token()?
     let prepared=plasma.interactions.prepare_mentions(text)?
     let b=bind_post(scope,p,request_id,target,thread_id)?
-    match plasma.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
+    let keyed:Option<plasma.events.log.IdempotencyKey>=match idem {
+        .Some(k)=>.Some(plasma.events.log.IdempotencyKey{key:k.key.clone(),digest:k.digest.clone(),place:.Some(plasma.events.log.IdemPlace{channel_id:b.channel_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone()})}),
+        .None=>.None,
+    }
+    match plasma.events.log.begin_message(scope,.Created,id,keyed,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
             let a=authorize_message(scope,p,request_id,m,"message.read")?
@@ -623,7 +627,8 @@ pub fn read_thread(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str
 // `before`. `after` and `before` are mutually exclusive. `page.older` says
 // whether replies precede the oldest one returned.
 pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,after:Option<str>,before:Option<ThreadCursor>,limit:i64) -> ThreadPage needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>500 {fail Error.InvalidRequest}
+    // limit 0 means no requested limit: Board ThreadQuery returns every reply.
+    if limit<0 || limit>500 {fail Error.InvalidRequest}
     if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> ThreadPage {
         let m=find_message(scope,id)?
@@ -631,8 +636,8 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
         let root=root_of(scope,m)?
         let _=authorize_message(scope,p,request_id,root,"thread.read")?
         let rows=if after is .Some(a) {
-            let .Some(cursor)=plasma.db.sqlite.message(scope,a)? else {fail Error.InvalidAfter}
-            if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+            let .Some(cursor)=plasma.db.sqlite.message(scope,a)? else {fail Error.MessageNotFound}
+            if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidRequest}
             plasma.db.sqlite.list_thread_replies(scope,root.message_id,plasma.db.sqlite.TimelineKey{ms:cursor.created_ms,id:cursor.message_id.clone()},limit)?
         } else if before is .Some(k) {
             if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}

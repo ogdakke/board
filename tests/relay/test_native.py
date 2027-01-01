@@ -6,7 +6,7 @@ fixture only. No production writes or credentials. Covers channels, message
 writes/idempotency, tombstones, reactions, labels, pagination, typing and wire
 projection gaps found against vercel/board 4909290067f3c647939959e795be4f6fce93d401.
 """
-import argparse, concurrent.futures, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,6 +114,43 @@ def suite(owner, base, port, connection, pg):
     status, raw, _ = owner.call(chans, "POST", {"path": "auto-made"})
     assert status == 200 and json.loads(raw)["created"] is False and auto["channel"] == "auto-made"
     error(chans, 400, "invalid_request", "POST", {"path": "Not A Channel"})
+
+    # Board channels.test.ts:47-62: a write-only caller gets the same 403 for
+    # a channel that exists and one that does not, and posting still starts one.
+    def narrowed_call(path, method="POST", body=None, can=None):
+        headers = owner.headers(method != "GET")
+        if can is not None:
+            headers["x-board-can"] = can
+        return bench.request(port, path, method, json.dumps(body).encode() if body is not None else None, headers, 30)[:2]
+    owner.json_call(chans, "POST", {"path": "feedback/acme"})
+    there = narrowed_call(chans, "POST", {"path": "feedback/acme"}, "feedback/=post")
+    absent = narrowed_call(chans, "POST", {"path": "feedback/nobody"}, "feedback/=post")
+    assert there[0] == 403 and absent[0] == 403, (there, absent)
+    assert there[1] == absent[1], (there[1], absent[1])
+    assert json.loads(there[1])["error"]["code"] == "forbidden"
+    assert owner.json_call(chans + "?prefix=feedback/")["channels"][0]["path"] == "feedback/acme"
+    made_reply = owner.json_call(posts, "POST", {"channel": "feedback/nobody", "text": "write-only post still starts one"})
+    assert made_reply["message"]["channel"] == "feedback/nobody"
+    assert [c["path"] for c in owner.json_call(chans + "?prefix=feedback/")["channels"]] == ["feedback/acme", "feedback/nobody"]
+    # Board channels.test.ts:134-149: rename checks manage at both paths before
+    # looking either up, including when the source does not exist.
+    owner.json_call(chans, "POST", {"path": "ada/notes"})
+    owner.json_call(chans, "POST", {"path": "ops"})
+    widget = "ada/=manage;ops/=read,post"
+    for body in (
+        {"from": "ada/notes", "to": "ops/notes"},
+        {"from": "ops", "to": "ada/ops"},
+        {"from": "ops/nothing", "to": "ada/nothing"},
+    ):
+        got = narrowed_call(chans + "/rename", "POST", body, widget)
+        assert got[0] == 403 and json.loads(got[1])["error"]["code"] == "forbidden", (body, got[1][:200])
+    assert narrowed_call(chans + "/rename", "POST", {"from": "ada/notes", "to": "ada/plans"}, widget)[0] == 200
+    # Board writes.ts:929-934: both manage checks run before from==to returns 400.
+    same = narrowed_call(chans + "/rename", "POST", {"from": "ada/notes", "to": "ada/notes"}, widget)
+    assert same[0] == 400 and json.loads(same[1])["error"]["code"] == "invalid_request", same
+    same_denied = narrowed_call(chans + "/rename", "POST", {"from": "ops", "to": "ops"}, widget)
+    assert same_denied[0] == 403 and json.loads(same_denied[1])["error"]["code"] == "forbidden", same_denied
+    assert sorted(c["path"] for c in owner.json_call(chans)["channels"]) == sorted(["alpha", "beta-renamed", "gamma", "fresh", "auto-made", "feedback/acme", "feedback/nobody", "ada/plans", "ops"])
 
     # Board writes.ts:894-897: an ordinary member with read+post may create a
     # channel and a first post still creates one; rename remains manage-only.
@@ -296,10 +333,58 @@ def suite(owner, base, port, connection, pg):
     # Same labels in another JSON key order are the same idempotent request.
     replay = owner.json_call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"a": "first", "z": "last"}})
     assert replay["message"]["id"] == root["id"] and events() == first_events + 1
-    error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "changed", "id": "root-key"})
+    # Same author and place replays the landed post regardless of changed text.
+    replay_changed = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed", "id": "root-key"})["message"]
+    assert replay_changed["id"] == root["id"] and replay_changed["text"] == root["text"] and events() == first_events + 1
     reply_raw = owner.call(posts, "POST", {"re": root["id"], "text": "reply", "id": "reply-key", "noSync": True})
     reply = json.loads(reply_raw[1])["message"]; assert reply["noSync"] is True and reply["re"] == root["id"] and reply["replyTo"] is None
     assert owner.json_call(base + "/posts/reply-key")["message"]["id"] == reply["id"]
+    # Board post-id.test.ts:18-39: another author cannot reuse the id, and the
+    # same author in another place gets 409 duplicate_id.
+    error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "theirs", "id": "root-key"}, browser=member)
+    profile_headers = owner.headers(True)
+    profile_headers["x-board-profile"] = "Replay"
+    pst, praw, _ = bench.request(port, posts, "POST", json.dumps({"channel": "alpha", "text": "profile copy", "id": "root-key"}).encode(), profile_headers, 30)
+    assert pst == 409 and json.loads(praw)["error"]["code"] == "duplicate_id", (pst, praw[:200])
+    error(posts, 409, "duplicate_id", "POST", {"re": root["id"], "text": "other place", "id": "root-key"})
+    # Same place after edit and delete replays the current landed message.
+    edit_post = owner.json_call(posts, "POST", {"channel": "alpha", "text": "before edit", "id": "replay-edit"})["message"]
+    edited = owner.json_call(posts + "/" + edit_post["id"] + "/edit", "POST", {"text": "after edit", "revision": edit_post["revision"]})["message"]
+    retry_edit = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed text", "id": "replay-edit"})["message"]
+    assert retry_edit["id"] == edit_post["id"] and retry_edit["text"] == "after edit"
+    deleted = owner.json_call(posts + "/" + edit_post["id"] + "/delete", "POST", {"revision": edited["revision"]})["message"]
+    retry_deleted = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed text", "id": "replay-edit"})["message"]
+    assert retry_deleted["id"] == edit_post["id"] and retry_deleted["deleted"] is True
+    # A row written before this change (old canonical digest) still replays.
+    old_row = owner.json_call(posts, "POST", {"channel": "alpha", "text": "old digest row", "id": "old-digest-key"})["message"]
+    old_digest = hashlib.sha256(json.dumps(["post.create", "channel", "alpha", "old digest row"], separators=(",", ":")).encode()).hexdigest()
+    with connection() as (db, mark):
+        stored = db.execute(f"SELECT request_digest FROM idempotency WHERE workspace_id={mark} AND actor_id={mark} AND operation={mark} AND idempotency_key={mark}", (ws, owner_id, "post.create", "old-digest-key")).fetchone()[0]
+    assert stored == old_digest, (stored, old_digest)
+    old_replay = owner.json_call(posts, "POST", {"channel": "alpha", "text": "old digest changed", "id": "old-digest-key"})["message"]
+    assert old_replay["id"] == old_row["id"] and old_replay["text"] == "old digest row"
+    # A caller who lost read gets no content from a replay.
+    owner.json_call(chans, "POST", {"path": "lost-read"})
+    owner.json_call(posts, "POST", {"channel": "lost-read", "text": "secret old body", "id": "lost-read-key"})["message"]
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, "lost-read"))
+    lst, lraw, _ = owner.call(posts, "POST", {"channel": "lost-read", "text": "secret retry", "id": "lost-read-key"})
+    assert lst == 404 and json.loads(lraw)["error"]["code"] in {"channel_not_found", "message_not_found"}, (lst, lraw[:200])
+    assert b"secret old body" not in lraw and b"secret retry" not in lraw
+    # Board a2.ts:772-774 and tasks.test.ts:222-224: a plain non-task post
+    # replayed through task create is duplicate_id.
+    plain_task = owner.json_call(posts, "POST", {"channel": "alpha", "text": "plain not task", "id": "plain-task-key"})["message"]
+    error(base + "/tasks", 409, "duplicate_id", "POST", {"channel": "alpha", "text": "make task", "id": "plain-task-key"})
+    # Board reply-after.test.ts:48-55: replay happens before after is checked,
+    # so a stale, other-thread or unknown after still returns the landed reply.
+    anchor = owner.json_call(posts, "POST", {"channel": "alpha", "text": "replay anchor", "id": "replay-anchor"})["message"]
+    other_anchor = owner.json_call(posts, "POST", {"channel": "alpha", "text": "other anchor", "id": "replay-other"})["message"]
+    landed_reply = owner.json_call(posts, "POST", {"re": anchor["id"], "text": "on it", "after": anchor["id"], "id": "step-1"})["message"]
+    owner.json_call(posts, "POST", {"re": anchor["id"], "text": "me too"})
+    for after in (anchor["id"], other_anchor["id"], "not-a-message"):
+        replayed = owner.json_call(posts, "POST", {"re": anchor["id"], "text": "changed retry", "after": after, "id": "step-1"})["message"]
+        assert replayed["id"] == landed_reply["id"] and replayed["text"] == "on it"
+    error(posts, 400, "invalid_after", "POST", {"re": anchor["id"], "text": "new", "after": "not-a-message", "id": "step-2"})
     error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "noSync": "yes"})
     # Board-reserved client IDs: UUIDv8, sync: and another principal's key:.
     error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "id": "00000000-0000-8000-8000-000000000000"})
@@ -349,9 +434,13 @@ def suite(owner, base, port, connection, pg):
     assert [m["id"] for m in forward["messages"]] == bulk[1:4]
     raw_forward = owner.json_call(posts + "?channel=gamma&limit=2&after=" + quote(bulk[1]))
     assert [m["id"] for m in raw_forward["messages"]] == bulk[2:4]
+    # Documented Plasma additive before/label extensions stay; other unknown
+    # parameters remain invalid_request.
     back = owner.json_call(posts + "?channel=gamma&limit=8&before=" + quote(default_page["older"]))
     assert [m["id"] for m in back["messages"]] == bulk[0:5] and back["older"] is None
     error(posts + "?channel=gamma&after=" + quote(bulk[0]) + "&before=" + quote(default_page["older"]), 400, "invalid_request")
+    error(posts + "?channel=gamma&text=x", 400, "invalid_request")
+    error(posts + "?channel=gamma&unknown=x", 400, "invalid_request")
 
     # Thread replies: empty thread has non-null cursor, default returns >100, last/null summaries.
     t = owner.json_call(posts, "POST", {"channel": "gamma", "text": "thread with replies", "id": "thread-root"})["message"]
@@ -369,9 +458,15 @@ def suite(owner, base, port, connection, pg):
     newest = owner.json_call(posts + "/" + t["id"] + "?limit=2")
     assert newest["message"]["id"] == t["id"] and [r["id"] for r in newest["replies"]] == [reps[101]["id"], reps[102]["id"]]
     assert newest["older"]
-    older_replies = owner.json_call(posts + "/" + t["id"] + "?before=" + quote(newest["older"]) + "&limit=2")
-    assert [r["id"] for r in older_replies["replies"]] == [reps[99]["id"], reps[100]["id"]]
+    # Web client behavior: GET /messages/:id?limit=100 then ?limit=100&before=older.
+    web_newest = owner.json_call(posts + "/" + t["id"] + "?limit=100")
+    assert [r["id"] for r in web_newest["replies"]] == [r["id"] for r in reps[3:]] and web_newest["older"]
+    web_older = owner.json_call(posts + "/" + t["id"] + "?limit=100&before=" + quote(web_newest["older"]))
+    assert [r["id"] for r in web_older["replies"]] == [r["id"] for r in reps[:3]] and web_older["older"] is None
     error(posts + "/" + t["id"] + "?after=" + quote(reps[0]["id"]) + "&before=" + quote(newest["older"]), 400, "invalid_request")
+    # Wrong-thread after is invalid_request; an unknown after message is message_not_found.
+    error(posts + "/" + t["id"] + "?after=" + quote(root["id"]), 400, "invalid_request")
+    error(posts + "/" + t["id"] + "?after=not-a-message", 404, "message_not_found")
 
     # Reply after-fence counts tombstones: a deleted newest reply is still the anchor;
     # replying after an older message once a newer (even deleted) one exists conflicts.
@@ -516,6 +611,31 @@ def suite(owner, base, port, connection, pg):
     assert all(x["message"]["id"] != lab_target["id"] for x in filtered)
     deleted_read = owner.json_call(posts + "/" + lab_target["id"])["message"]
     assert deleted_read["labels"] == {}
+    # Board routes.ts:53-59 / inherited-names.test.ts:56-85: filters accept
+    # constructor and any value alternative syntax without write limits, while
+    # writes still refuse inherited names.
+    error(lab, 400, "invalid_request", "POST", {"set": {"constructor": "x"}})
+    owner.json_call(chans, "POST", {"path": "label-filter"})
+    lf_msg = owner.json_call(posts, "POST", {"channel": "label-filter", "text": "old constructor label", "id": "lf-msg"})["message"]
+    long_val = "x" * 300
+    many_val = "|".join(f"v{i}" for i in range(20))
+    with connection() as (db, mark):
+        for key, value in (("constructor", "open"), ("long", long_val), ("ctl", "a\tb"), ("empty", "")):
+            db.execute(f"INSERT INTO labels(workspace_id,message_id,key,value) VALUES({mark},{mark},{mark},{mark})", (ws, lf_msg["id"], key, value))
+    def lf_ids(label):
+        return [m["message"]["id"] for m in owner.json_call(base + "/threads?channel=label-filter&label=" + quote(label, safe=""))["threads"]]
+    assert [m["id"] for m in owner.json_call(posts + "?channel=label-filter&label=constructor")["messages"]] == [lf_msg["id"]]
+    assert lf_ids("constructor") == [lf_msg["id"]]
+    assert lf_ids("constructor=open") == [lf_msg["id"]]
+    assert lf_ids("constructor=closed|open") == [lf_msg["id"]]
+    assert lf_ids("long=" + long_val) == [lf_msg["id"]]
+    assert lf_ids("ctl=a\tb") == [lf_msg["id"]]
+    assert lf_ids("empty=") == [lf_msg["id"]]
+    alt_msg = owner.json_call(posts, "POST", {"channel": "label-filter", "text": "alt value", "id": "lf-alt", "labels": {"alt": "v19"}})["message"]
+    assert lf_ids("alt=" + many_val) == [alt_msg["id"]]
+    error(posts + "?channel=label-filter&label=Bad", 400, "invalid_request")
+    error(posts + "?channel=label-filter&label=__proto__", 400, "invalid_request")
+    assert lf_ids("constructor=open|") == [lf_msg["id"]]
 
     # Typing: nested target root, renewal keeps start order, post/delete does not revive, no durable event.
     tint = posts + "/" + t["id"] + "/typing"

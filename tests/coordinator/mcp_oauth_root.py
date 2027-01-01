@@ -334,7 +334,8 @@ def main():
     args={'channel':'integration','text':'actual native MCP synthetic post','idempotencyKey':'f0-mcp-post'}
     r=tool(full,'post',args);data=r.get('structuredContent',{});mid=data.get('message_id');observe('MCP delegated message post',r.get('isError') is False and bool(mid) and data.get('replayed') is False)
     r=tool(full,'post',args);observe('MCP keyed retry no new effect',r.get('isError') is False and r.get('structuredContent')=={'message_id':mid,'replayed':True})
-    r=tool(full,'post',dict(args,text='conflicting text'));observe('MCP same-key conflicting post denied',r.get('isError') is True and r.get('content',[{}])[0].get('text')=='duplicate_id',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
+    r=tool(full,'post',dict(args,text='changed text same place'));observe('MCP same-key same-place replay ignores changed text',r.get('isError') is False and r.get('structuredContent')=={'message_id':mid,'replayed':True})
+    r=tool(full,'reply',{'parent':mid,'text':'different place','idempotencyKey':'f0-mcp-post'});observe('MCP same-key other-place conflict denied',r.get('isError') is True and r.get('content',[{}])[0].get('text')=='duplicate_id',domainError=safe_domain(r.get('content',[{}])[0].get('text')))
     cred=fetch("SELECT credential_id FROM credentials WHERE kind='board-access' AND digest_or_issuer_ref=?",(hashlib.sha256(b'board-mcp:access\0'+full.encode()).hexdigest(),))[0][0]
     rows=fetch('SELECT message_id,actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?',(mid,))
     events=fetch("SELECT count(*) FROM events WHERE kind='message.created'")

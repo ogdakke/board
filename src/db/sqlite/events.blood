@@ -87,6 +87,15 @@ pub fn idempotency(scope:Scope,actor:str,operation:str,key:str) -> Option<Idempo
     one<Idempotency>(scope,sql"SELECT request_digest,result_ref FROM idempotency WHERE workspace_id=$ws AND actor_id=$actor AND operation=$operation AND idempotency_key=$key")?
 }
 
+// Join the workspace actor set to the idempotency primary key in one
+// statement. An `actor_id <> $actor` predicate cannot use the primary key
+// after its workspace prefix and would scan every workspace idempotency row.
+pub fn idempotency_other(scope:Scope,actor:str,operation:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let found=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM (SELECT a.actor_id AS actor_id FROM actors a JOIN memberships m ON m.user_id=a.user_id WHERE m.workspace_id=$ws UNION SELECT d.actor_id AS actor_id FROM delegations d WHERE d.workspace_id=$ws UNION SELECT d.service_actor_id AS actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.service_actor_id IS NOT NULL UNION SELECT wp.actor_id AS actor_id FROM workspace_profiles wp WHERE wp.workspace_id=$ws UNION SELECT si.actor_id AS actor_id FROM service_identities si WHERE si.workspace_id=$ws) x JOIN idempotency i ON i.workspace_id=$ws AND i.actor_id=x.actor_id AND i.operation=$operation AND i.idempotency_key=$key WHERE x.actor_id<>$actor")?
+    found>0i64
+}
+
 pub fn insert_idempotency(scope:Scope,actor:str,operation:str,key:str,value:Idempotency) needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(value.request_digest) { fail Error.InvalidInput }
     let ws=scope.workspace_id

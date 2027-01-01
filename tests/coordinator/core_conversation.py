@@ -30,7 +30,7 @@ def suite(browser,base,root,pg):
     rid=main['id'];assert post(channel='alpha',text='root',id='root-once',labels={'state':'ready','group':'probe'})['id']==rid
     assert browser.json_call(base+'/posts/root-once')['message']['id']==rid
     error_route(base+'/posts/never',404,'post_not_found')
-    error_route(messages,409,'duplicate_id','POST',{'channel':'alpha','id':'root-once','text':'different'})
+    changed=post(channel='alpha',text='different',id='root-once');assert changed['id']==rid and changed['text']=='root'
     first=reply(rid,text='first',after=rid,id='reply-once',labels={'kind':'tracked'})
     nested=reply(first['id'],text='nested',after=first['id'],id='nested-once')
     assert nested['re']==rid and nested['replyTo']==first['id']
@@ -43,8 +43,9 @@ def suite(browser,base,root,pg):
     foreign=post(channel='other',text='foreign thread');hidden=post(channel='hidden',text='hidden synthetic content')
     execute(root,pg,"UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='hidden'",(ws,))
     missing=secrets.token_urlsafe(32)
-    wrong=[error_route(messages+'/'+rid+'?'+urlencode({'after':a}),400,'invalid_after') for a in (foreign['id'],hidden['id'],missing)]
-    assert wrong[0]==wrong[1]==wrong[2]
+    wrong=[error_route(messages+'/'+rid+'?'+urlencode({'after':a}),400,'invalid_request') for a in (foreign['id'],hidden['id'])]
+    assert wrong[0]==wrong[1]
+    error_route(messages+'/'+rid+'?'+urlencode({'after':missing}),404,'message_not_found')
     error_route(messages+'/'+foreign['id']+'?'+urlencode({'after':old_page['cursor']}),400,'invalid_cursor')
     gone=update(nested['id'],'delete',{'revision':nested['revision']});assert gone['deleted'] and gone['text']==''
     error_route(messages,409,'newer_message','POST',{'re':rid,'after':first['id'],'text':'stale'})
