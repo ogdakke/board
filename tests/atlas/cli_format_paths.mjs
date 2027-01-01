@@ -165,10 +165,16 @@ for (const one of taskWrites) {
     ? { ...baseBoard, thread: async () => ({ message: taskMessage('failed'), replies: [], schedules: [] }) }
     : baseBoard
   const r = await runVb(one.argv, board, { claims: () => claims })
-  const input = {
-    task: one.path === 'tasks unblock' ? taskMessage('ready') : one.path === 'tasks reopen' ? taskMessage('ready') : taskMessage(one.outcome === 'released' ? 'ready' : one.outcome === 'completed' ? 'completed' : one.outcome === 'failed' ? 'failed' : one.outcome === 'blocked' ? 'blocked' : one.outcome === 'canceled' ? 'canceled' : 'ready'),
-    outcome: one.outcome,
-  }
+  const inputTask = one.path === 'tasks complete'
+    ? taskMessage('completed', { result: 'ok' })
+    : one.path === 'tasks fail'
+      ? taskMessage('failed', { reason: 'why' })
+      : one.path === 'tasks block'
+        ? taskMessage('blocked', { blocked: { kind: 'needs_input', reason: 'why' } })
+        : one.path === 'tasks cancel'
+          ? taskMessage('canceled', { reason: 'why' })
+          : taskMessage('ready')
+  const input = { task: inputTask, outcome: one.outcome }
   addHuman('write-' + one.path.replace(' ', '-'), one.path, 'taskOutcome', { id: '812', outcome: one.outcome }, stripNl(r.stdout))
   if (one.json) {
     const rj = await runVb([...one.argv, '--json'], board, { claims: () => claims })

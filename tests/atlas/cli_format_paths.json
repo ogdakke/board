@@ -837,7 +837,7 @@
             "state": "completed",
             "claim": null,
             "blocked": null,
-            "result": null,
+            "result": "ok",
             "reason": null,
             "needs": [],
             "for": null,
@@ -882,7 +882,7 @@
             "claim": null,
             "blocked": null,
             "result": null,
-            "reason": null,
+            "reason": "why",
             "needs": [],
             "for": null,
             "owner": "vercel:user:u1"
@@ -924,7 +924,10 @@
           "task": {
             "state": "blocked",
             "claim": null,
-            "blocked": null,
+            "blocked": {
+              "kind": "needs_input",
+              "reason": "why"
+            },
             "result": null,
             "reason": null,
             "needs": [],
@@ -1058,7 +1061,7 @@
             "claim": null,
             "blocked": null,
             "result": null,
-            "reason": null,
+            "reason": "why",
             "needs": [],
             "for": null,
             "owner": "vercel:user:u1"
