@@ -32,7 +32,7 @@ priv fn delegated_allow(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.Auth
     plasma.workspaces.consume(ctx,op,delegated_target(scope,ctx,m)?)?
 }
 priv fn delegated_channel(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,path:str,op:str) -> plasma.workspaces.AuthorizedChannel needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
-    if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    if !plasma.workspaces.valid_syntax(path) {fail Error.InvalidRequest}
     let .Some(ch)=plasma.db.sqlite.channel_path(scope,path)? else {fail Error.MessageNotFound}
     let a=plasma.workspaces.consume(ctx,op,plasma.auth.agents.channel_target(scope,ctx,ch.channel_id)?)?
     plasma.workspaces.AuthorizedChannel{channel:ch,actor:a}

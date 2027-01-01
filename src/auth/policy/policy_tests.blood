@@ -53,7 +53,7 @@ test "caller narrowing does not refuse when no narrowing was requested" {
 
 test "every policy operation has an explicit narrowing need" {
     let ops=operations()
-    assert ops.len()==61u64
+    assert ops.len()==62u64
     for op in ops {
         if !needs_explicit(op) { assert false }
     }
@@ -76,4 +76,23 @@ test "caller narrowing typing requires read and post" {
     assert narrowed(empty_context(.Some(po)),channel_target("general"),"typing.write") is .Some(.NotFound)
     let .Some(ne)=parse_can("other=read",|_:str|->bool {true}) else { assert false }
     assert narrowed(empty_context(.Some(ne)),channel_target("general"),"typing.write") is .Some(.NotFound)
+}
+
+test "upload start anywhere follows Board post or sync rule" {
+    let read_only=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ,level:3i64}]}
+    assert !board_anywhere(read_only,CAN_POST)
+    assert !board_anywhere(read_only,CAN_SYNC)
+    let poster=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"general",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]}
+    assert board_anywhere(poster,CAN_POST)
+    let syncer=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"general/",anchor_id:.None,permissions:CAN_READ | CAN_SYNC,level:3i64}]}
+    assert board_anywhere(syncer,CAN_SYNC)
+}
+
+test "narrowed upload start allows post or sync somewhere, not read alone" {
+    let .Some(read)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(read)),channel_target("general"),"attachment.upload_anywhere") is .Some(.Forbidden)
+    let .Some(post)=parse_can("general=post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(post)),channel_target("general"),"attachment.upload_anywhere") is .None
+    let .Some(sync)=parse_can("general=sync",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(sync)),channel_target("general"),"attachment.upload_anywhere") is .None
 }
