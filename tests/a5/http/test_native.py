@@ -365,6 +365,70 @@ class HttpOAuth(unittest.TestCase):
         revoke=path+"/"+one["id"]+"/revoke"
         self.assertEqual(self.json_response(self.request(revoke,method="POST",origin=ORIGIN,extra=f"X-Board-CSRF: {self.csrf}\r\n")),{"revoked":True})
         self.assertEqual(self.json_response(self.post_json(revoke,{})),{"revoked":False})
+    def test_board_grant_narrowed_changed_pattern_refusals(self):
+        path="/workspaces/"+self.ws+"/grants"
+        general_can="x-board-can: general/=manage\r\n"
+        def post(p,body,extra=""):
+            return self.request(p,method="POST",origin=ORIGIN,ctype="application/json",body=json.dumps(body),extra=f"X-Board-CSRF: {self.csrf}\r\n"+extra)
+        def create(can):
+            r=post(path,{"principals":[{"kind":"all-users"}],"can":can})
+            self.assertEqual(r["status"],200,r["body"][:200])
+            return self.json_response(r,200)["grant"]
+        def listed():
+            return self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        grant=create({"general/":"all"})
+        before=listed()
+        # Widening a managed subtree to * is refused.
+        r=post(path+"/"+grant["id"]+"/update",{"can":{"*":"all"}},general_can)
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(listed(),before)
+        # Moving a grant from the managed pattern to an unmanaged one is refused.
+        r=post(path+"/"+grant["id"]+"/update",{"can":{"hidden/":"all"}},general_can)
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(listed(),before)
+        # Revoking a grant that also names an unmanaged channel is refused.
+        mixed=create({"general/":"all","hidden/":"all"})
+        before=listed()
+        r=post(path+"/"+mixed["id"]+"/revoke",{},general_can)
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(listed(),before)
+        # A batch with one allowed and one refused entry applies nothing.
+        r=post(path+"/batch",{"grants":[
+            {"principals":[{"kind":"all-users"}],"can":{"general/":"all"}},
+            {"principals":[{"kind":"all-users"}],"can":{"hidden/":"all"}},
+        ]},general_can)
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(listed(),before)
+        # A profile caller faces the same changed-pattern refusal.
+        profile="x-board-profile: GrantBot\r\n"+general_can
+        r=post(path+"/"+grant["id"]+"/update",{"can":{"*":"all"}},profile)
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(listed(),before)
+        # The managed pattern itself is allowed.
+        r=post(path+"/"+grant["id"]+"/update",{"can":{"general/":["read"]}},general_can)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.assertEqual(self.json_response(r,200)["grant"]["can"],{"general/":["read"]})
+
+    def test_board_grant_narrowed_stored_own_refusal(self):
+        path="/workspaces/"+self.ws+"/grants"
+        uid,owner_session=self.as_grant_admin("admin")
+        admin_session=(self.cookies.copy(),self.csrf)
+        self.cookies,self.csrf=owner_session
+        def post(p,body,extra=""):
+            return self.request(p,method="POST",origin=ORIGIN,ctype="application/json",body=json.dumps(body),extra=f"X-Board-CSRF: {self.csrf}\r\n"+extra)
+        grants=self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        for g in grants:
+            if g["can"]=={"*":"all"} and any(p["kind"]=="all-users" for p in g["principals"]):
+                self.assertEqual(post(path+"/"+g["id"]+"/revoke",{})["status"],200)
+        named=self.json_response(post(path,{"principals":[{"kind":"user","userId":uid}],"can":{"general/":"all"}}),200)["grant"]
+        before=self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        self.cookies,self.csrf=admin_session
+        # Narrowing *=manage still cannot exceed the admin's own stored reach.
+        r=post(path+"/"+named["id"]+"/update",{"can":{"*":"all"}},"x-board-can: *=manage\r\n")
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.cookies,self.csrf=owner_session
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN),200)["grants"],before)
+
     def test_grant_batch_lock_and_keep_both_orders_and_update_lockout(self):
         path="/workspaces/"+self.ws+"/grants";uid,owner=self.as_grant_admin()
         user=lambda uid:{"kind":"user","userId":uid}

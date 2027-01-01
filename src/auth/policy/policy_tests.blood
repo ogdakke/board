@@ -53,7 +53,7 @@ test "caller narrowing does not refuse when no narrowing was requested" {
 
 test "every policy operation has an explicit narrowing need" {
     let ops=operations()
-    assert ops.len()==65u64
+    assert ops.len()==68u64
     for op in ops {
         if !needs_explicit(op) { assert false }
     }
@@ -81,6 +81,48 @@ test "caller narrowing typing requires read and post" {
     assert narrowed(empty_context(.Some(po)),channel_target("general"),"typing.write") is .Some(.NotFound)
     let .Some(ne)=parse_can("other=read",|_:str|->bool {true}) else { assert false }
     assert narrowed(empty_context(.Some(ne)),channel_target("general"),"typing.write") is .Some(.NotFound)
+}
+
+priv fn grant_target(changed:Vec<str>,revoked:Vec<str>,spots:Vec<str>)->Target {
+    let t=workspace_target()
+    t.grant_write=.Some(GrantWrite{changed:changed.clone(),revoked:revoked.clone(),spots:spots.clone()})
+    t
+}
+
+priv fn owner_context(move can:Option<Can>)->AuthContext {
+    let ctx=empty_context(can)
+    ctx.membership=.Some(Membership{id:"m",user_id:"u",workspace_id:"w",role:"owner",active:true})
+    ctx.user=.Some(User{id:"u",active:true})
+    ctx
+}
+
+test "grant writes require grant target metadata even without narrowing" {
+    assert narrowed(empty_context(.None),workspace_target(),"grant.board_update") is .Some(.Forbidden)
+    let .Some(c)=parse_can("general/=manage",|_:str|->bool {true}) else { assert false }
+    assert narrowed(owner_context(.Some(c)),workspace_target(),"grant.board_revoke") is .Some(.Forbidden)
+}
+
+test "grant writes narrow to changed patterns and more specific rules" {
+    let .Some(subtree)=parse_can("general/=manage",|_:str|->bool {true}) else { assert false }
+    let ctx=owner_context(.Some(subtree))
+    assert narrowed(ctx,grant_target(["general/"],["general/"],[]),"grant.board_update") is .None
+    assert narrowed(ctx,grant_target(["*"],[],[]),"grant.board_update") is .Some(.Forbidden)
+    assert narrowed(ctx,grant_target(["general/"],["hidden/"],[]),"grant.board_revoke") is .Some(.Forbidden)
+    assert narrowed(ctx,grant_target(["general/","hidden/"],[],[]),"grant.board_create") is .Some(.Forbidden)
+    let .Some(exact)=parse_can("general=manage",|_:str|->bool {true}) else { assert false }
+    assert narrowed(owner_context(.Some(exact)),grant_target(["general/"],["general/"],[]),"grant.board_update") is .Some(.Forbidden)
+    let .Some(override)=parse_can("general/=manage;general/sub=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(owner_context(.Some(override)),grant_target(["general/"],["general/"],[]),"grant.board_update") is .Some(.Forbidden)
+}
+
+test "grant writes check stored own access under changed patterns" {
+    let .Some(c)=parse_can("*=manage",|_:str|->bool {true}) else { assert false }
+    let ctx=owner_context(.Some(c))
+    ctx.membership=.Some(Membership{id:"m",user_id:"u",workspace_id:"w",role:"admin",active:true})
+    let lines:Vec<CanLine>=[CanLine{pattern:"general/",anchor_id:.None,permissions:CAN_ALL,level:2i64}]
+    ctx.board_access=BoardAccess{workspace_id:"w",admitted:true,lines}
+    assert narrowed(ctx,grant_target(["general/"],["general/"],[]),"grant.board_update") is .None
+    assert narrowed(ctx,grant_target(["*"],[],[]),"grant.board_update") is .Some(.Forbidden)
 }
 
 test "upload start anywhere follows Board post or sync rule" {

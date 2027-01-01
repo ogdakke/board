@@ -125,6 +125,15 @@ pub struct DelegationRequest {
     pub channels: Vec<Channel>,
     pub expires_at: Option<i64>,
 }
+// Patterns computed inside the authoritative grant-write transaction from the
+// stored grant and the validated proposal. `spots` are the stored/grant rule
+// patterns that checkGrantChange tests under each changed/revoked pattern.
+pub struct GrantWrite {
+    pub changed: Vec<str>,
+    pub revoked: Vec<str>,
+    pub spots: Vec<str>,
+}
+
 pub struct Target {
     // Requested workspace and channel are matched against resolved DB row scope.
     pub workspace_id: Option<str>,
@@ -145,6 +154,7 @@ pub struct Target {
     pub session_credential_id: Option<str>,
     pub delegation_request: Option<DelegationRequest>,
     pub current_grant: Option<Grant>,
+    pub grant_write: Option<GrantWrite> = .None,
 }
 
 pub struct ActorAttribution {
@@ -372,7 +382,7 @@ struct Rule { scope: str, min_role: u8, delegates: bool }
 priv struct OpRule { op: str, scope: str, min_role: u8, delegates: bool }
 // The single operation table: policy rules, narrowing coverage and the
 // exhaustiveness test all read these rows.
-priv const OP_RULES:[OpRule;65]=[
+priv const OP_RULES:[OpRule;68]=[
     OpRule{op:"actor.discover",scope:"actor:read",min_role:1u8,delegates:true},
     OpRule{op:"actor.list",scope:"board:read",min_role:1u8,delegates:false},
     OpRule{op:"attachment.delete_self",scope:"attachment:write",min_role:2u8,delegates:true},
@@ -389,6 +399,9 @@ priv const OP_RULES:[OpRule;65]=[
     OpRule{op:"events.list",scope:"events:read",min_role:1u8,delegates:true},
     OpRule{op:"events.replay",scope:"events:read",min_role:1u8,delegates:true},
     OpRule{op:"events.stream",scope:"events:read",min_role:1u8,delegates:true},
+    OpRule{op:"grant.board_create",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"grant.board_revoke",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"grant.board_update",scope:"workspace:manage",min_role:3u8,delegates:false},
     OpRule{op:"grant.create",scope:"delegation:manage",min_role:2u8,delegates:false},
     OpRule{op:"grant.list",scope:"workspace:manage",min_role:3u8,delegates:false},
     OpRule{op:"grant.revoke",scope:"delegation:manage",min_role:2u8,delegates:false},
