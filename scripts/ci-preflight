@@ -560,7 +560,6 @@ def main(argv=None) -> int:
             "builtAt": now_iso(),
         }
         write_json_atomic(build_meta_path, meta, mode=0o600)
-        runner.add_result("build", "pass", reused=False, binarySha256=meta["binarySha256"])
     binary_sha = sha256_file(binary)
     record["build"] = {
         "binarySha256": binary_sha,
