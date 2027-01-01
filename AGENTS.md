@@ -48,6 +48,21 @@ or change production state without explicit authorization.
   checks. Partial failed-job reruns are a provenance failure, not a flake:
   use a coherent full rerun. Deploy only a verified exact revision, rollback
   ready, never an unreviewed migration; Sol is sole production writer.
+- **Candidate runs go through local preflight and the bot dispatcher.** Never
+  start a hosted candidate `ci.yml` run directly (no `gh workflow run ci.yml`
+  on a candidate branch). Run `scripts/ci-preflight` on a clean commit; it
+  runs through the shared heavy admission wrapper, reuses existing
+  exact-commit build output, runs type/lint/build, native unit tests and every
+  selected suite on each applicable backend, and writes the commit/tree result
+  record. Then run `scripts/ci-dispatch --branch swarm/candidate-...`: it
+  refuses dirty trees, missing/red/stale records, branch-head mismatches and a
+  branch that already has a run for the same SHA; it cancels older unfinished
+  runs, dispatches `candidate-ci.yml` on `main`, waits, and returns non-zero
+  with the failed job, step, first error line and run URL. The worker who
+  started the run owns the fix. `candidate-ci.yml` validates the branch regex
+  and head SHA, then dispatches `ci.yml` with the built-in `GITHUB_TOKEN`, so
+  the real run is bot-triggered, visibly red on failure, and does not mail a
+  human account. Main push-triggered CI stays unchanged.
 - **Failures and flakes.** Fix confirmed flakes at root; quarantine only with
   owner, expiry and visible status. Fast failure issues are published only for
   main; outer workflows publish assigned `[ci-triage]` issues. On unsafe

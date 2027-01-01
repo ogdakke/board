@@ -158,6 +158,42 @@ fails if any path is unmapped. Any unmapped non-docs path in a diff turns on all
 suites and all risk flags. For auth, migration/db, tasks, messages, events and
 data-safety changes both SQLite and PostgreSQL jobs run in parallel.
 
+## Candidate runs: preflight and mail-safe dispatch
+
+Candidate hosted runs start only through the two local helpers; do not run
+`gh workflow run ci.yml` directly on a candidate branch.
+
+1. `scripts/ci-preflight` runs through the shared heavy admission wrapper,
+   requires a clean tree, and evaluates `ci_plan.py` for the exact `HEAD`. It
+   runs the pinned toolchain/typecheck/lint/build in the heavy build image,
+   then native unit tests and every selected suite on each applicable backend
+   (SQLite and, when selected, PostgreSQL with a local PG fixture). The build
+   binary, web `dist`, and fixtures are reused for the same commit/tree/input
+   hashes; no duplicate build is made. It writes a small record with commit,
+   tree, plan, build digest, per-stage results and suite totals under
+   `$HEAVY_ROOT/out/<lane>/preflight/records/<commit>.json` (default lane is
+   derived from `swarm/candidate-<name>`). A failed stage records a red record
+   and exits non-zero; fix the failure before dispatching.
+2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
+   a missing/red/stale-structure record (including a record not produced via
+   heavy admission), a remote branch head that differs from local `HEAD`, or a
+   branch that already has any `ci.yml` run for the same SHA. It cancels the
+   branch's older unfinished `ci.yml` runs, then calls `candidate-ci.yml` on
+   `main` and waits for the new `ci.yml` run. On success it prints the green run
+   URL. On failure it exits non-zero and prints the failed job, failed step,
+   first error line and run URL; the worker who started the run owns the fix.
+3. `.github/workflows/candidate-ci.yml` is a tiny `workflow_dispatch` workflow
+   on `main` with only `actions: write` and `contents: read`. It validates the
+   input branch against `^swarm/candidate-[a-z0-9-]+$` and full SHA, checks the
+   branch head equals that SHA, and dispatches `ci.yml` on that ref with the
+   built-in `GITHUB_TOKEN`. Inputs are passed through environment variables,
+   never interpolated into shell. The resulting `ci.yml` run is triggered by
+   `github-actions[bot]`, remains visibly red on failure, and GitHub's workflow
+   run notifications follow the triggering actor rather than a human account.
+
+This path only adds dispatch plumbing; main's push-triggered `ci.yml` and
+automatic deploy inputs/behavior are unchanged.
+
 ## Outer matrix and old job coverage
 
 Old `ci.yml` jobs that leave the push/PR fast path remain in `outer.yml`

@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -478,6 +479,142 @@ class OuterTriageTests(unittest.TestCase):
                 env=env, text=True, capture_output=True, check=True,
             )
             self.assertIn("outer classification=regression", res.stdout)
+
+class CandidateCiMailSliceTests(unittest.TestCase):
+    def text(self, name):
+        return (ROOT / ".github/workflows" / name).read_text()
+
+    def load_script(self, name, path):
+        import importlib.machinery
+        loader = importlib.machinery.SourceFileLoader(name, str(path))
+        spec = importlib.util.spec_from_file_location(name, path, loader=loader)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_candidate_dispatch_workflow_is_tiny_and_guarded(self):
+        workflow = self.text("candidate-ci.yml")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("  push:", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+        self.assertIn("actions: write", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("issues: write", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertIn("CANDIDATE_BRANCH: ${{ inputs.branch }}", workflow)
+        self.assertIn("CANDIDATE_SHA: ${{ inputs.sha }}", workflow)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", workflow)
+        self.assertIn("run: python3 .github/scripts/candidate_dispatch.py", workflow)
+        run_lines = [line.split("run:", 1)[1] for line in workflow.splitlines() if "run:" in line]
+        self.assertTrue(run_lines)
+        for line in run_lines:
+            self.assertNotIn("${{", line, "workflow inputs must not be interpolated into shell")
+            self.assertNotIn("inputs.", line)
+        self.assertTrue((ROOT / ".github/scripts/candidate_dispatch.py").is_file())
+        self.assertTrue((ROOT / "scripts/ci-preflight").is_file())
+        self.assertTrue((ROOT / "scripts/ci-dispatch").is_file())
+        self.assertTrue(os.access(ROOT / "scripts/ci-preflight", os.X_OK))
+        self.assertTrue(os.access(ROOT / "scripts/ci-dispatch", os.X_OK))
+
+    def test_candidate_dispatch_validates_branch_sha_and_branch_head(self):
+        mod = self.load_script("candidate_dispatch", ROOT / ".github/scripts/candidate_dispatch.py")
+        class FakeApi:
+            def __init__(self, head):
+                self.head = head
+                self.calls = []
+            def request(self, method, path, payload=None, expected=(200,)):
+                self.calls.append((method, path, payload, expected))
+                if method == "GET":
+                    return {"object": {"sha": self.head}}
+                return None
+        sha = "a" * 40
+        mod.validate_inputs("swarm/candidate-ci-mail", sha)
+        for bad_branch in ("main", "swarm/candidate-", "swarm/candidate-Bad", "swarm/candidate-a/b", "swarm/candidate-a b"):
+            with self.assertRaises(mod.DispatchError):
+                mod.validate_inputs(bad_branch, sha)
+        for bad_sha in ("a" * 39, "A" * 40, "g" * 40, ""):
+            with self.assertRaises(mod.DispatchError):
+                mod.validate_inputs("swarm/candidate-ci-mail", bad_sha)
+        api = FakeApi(sha)
+        mod.dispatch_candidate(api, "ogdakke/plasma", "swarm/candidate-ci-mail", sha)
+        self.assertEqual([call[0] for call in api.calls], ["GET", "POST"])
+        post = api.calls[1]
+        self.assertTrue(post[1].endswith("/actions/workflows/ci.yml/dispatches"))
+        self.assertEqual(post[2], {"ref": "swarm/candidate-ci-mail", "inputs": {"formal_release_gate": "false"}})
+        self.assertEqual(post[3], (204,))
+        mismatch = FakeApi("b" * 40)
+        with self.assertRaises(mod.DispatchError):
+            mod.dispatch_candidate(mismatch, "ogdakke/plasma", "swarm/candidate-ci-mail", sha)
+        self.assertEqual([call[0] for call in mismatch.calls], ["GET"])
+
+    def test_preflight_and_dispatch_helpers_validate_help_and_records(self):
+        for helper in ("scripts/ci-preflight", "scripts/ci-dispatch"):
+            res = subprocess.run(
+                [sys.executable, str(ROOT / helper), "--help"],
+                cwd=ROOT, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, helper + ": " + res.stderr)
+            self.assertIn("usage:", res.stdout.lower())
+        mod = self.load_script("ci_dispatch_tool", ROOT / "scripts/ci-dispatch")
+        commit, tree = "c" * 40, "d" * 40
+        good = {
+            "schemaVersion": 1, "commit": commit, "tree": tree, "status": "green",
+            "results": [{"stage": "build", "status": "pass"}],
+            "heavy": {"admitted": True},
+        }
+        self.assertIsNone(mod.validate_record(good, commit, tree))
+        red = dict(good, status="red", results=[{"stage": "build", "status": "fail"}])
+        self.assertIn("not green", mod.validate_record(red, commit, tree))
+        self.assertIn("tree", mod.validate_record(good, commit, "e" * 40))
+        self.assertIn("heavy", mod.validate_record(dict(good, heavy={"admitted": False}), commit, tree))
+        self.assertIn("no results", mod.validate_record(dict(good, results=[]), commit, tree))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            records = root / "out" / "candidate-demo" / "preflight" / "records"
+            records.mkdir(parents=True)
+            (records / f"{commit}.json").write_text(json.dumps(good))
+            path, loaded = mod.find_record(root, "swarm/candidate-demo", None, commit, tree, None)
+            self.assertEqual(path.name, f"{commit}.json")
+            self.assertEqual(loaded["commit"], commit)
+            (records / f"{commit}.json").write_text(json.dumps(red))
+            with self.assertRaises(mod.DispatchError) as raised:
+                mod.find_record(root, "swarm/candidate-demo", None, commit, tree, None)
+            self.assertIn("not green", str(raised.exception))
+            missing = root / "missing-records"
+            isolated = root / "isolated"
+            (isolated / "scripts").mkdir(parents=True)
+            shutil.copy2(ROOT / "scripts/ci-dispatch", isolated / "scripts/ci-dispatch")
+            subprocess.run(["git", "-C", str(isolated), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(isolated), "config", "user.email", "test@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(isolated), "config", "user.name", "Test"], check=True)
+            (isolated / "file.txt").write_text("x\n")
+            subprocess.run(["git", "-C", str(isolated), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(isolated), "commit", "-qm", "base"], check=True)
+            res = subprocess.run(
+                [sys.executable, str(isolated / "scripts/ci-dispatch"),
+                 "--branch", "swarm/candidate-demo", "--repo", "ogdakke/plasma",
+                 "--record-dir", str(missing)],
+                cwd=isolated, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("no preflight record", res.stderr)
+            (isolated / "dirty.txt").write_text("dirty\n")
+            res = subprocess.run(
+                [sys.executable, str(isolated / "scripts/ci-dispatch"),
+                 "--branch", "swarm/candidate-demo", "--repo", "ogdakke/plasma",
+                 "--record-dir", str(missing)],
+                cwd=isolated, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("dirty tree", res.stderr)
+        preflight = self.load_script("ci_preflight_tool", ROOT / "scripts/ci-preflight")
+        self.assertEqual(preflight.derive_lane("swarm/candidate-ci-mail"), "candidate-ci-mail")
+        self.assertEqual(preflight.first_error_line(["noise", "2027-01-01T00:00:00Z AssertionError: bad"]),
+                         "AssertionError: bad")
+        self.assertEqual(preflight.first_error_line(["noise", "##[error]Process completed with exit code 1."]),
+                         "##[error]Process completed with exit code 1.")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

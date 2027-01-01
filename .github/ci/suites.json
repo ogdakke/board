@@ -17,7 +17,8 @@
       "shard": "live-web",
       "paths": [
         "^\\.github/",
-        "^tests/gauge/"
+        "^tests/gauge/",
+        "^scripts/"
       ],
       "flags": [],
       "highRisk": false,
