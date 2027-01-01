@@ -2,8 +2,10 @@
 """Tests for targeted/resumable local ci-preflight caching and host tools."""
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -709,6 +711,169 @@ class SuiteCacheTests(unittest.TestCase):
         self.assertIn("not a selected suite", preflight.validate_from_suite([], self.by_id, "a"))
         bad = {"a": {"id": "a", "shard": "live-web", "paths": [], "sqlite": [], "postgres": []}}
         self.assertIn("not a selected suite", preflight.validate_from_suite(["a"], bad, "a"))
+
+
+class LaneOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_obj = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self.tmp_obj.name)
+        self.heavy_root = self.tmp / "heavy"
+        self.worktree_a = self.tmp / "worktree-a"
+        self.worktree_b = self.tmp / "worktree-b"
+        self.worktree_a.mkdir()
+        self.worktree_b.mkdir()
+
+    def tearDown(self):
+        self.tmp_obj.cleanup()
+
+    def test_wrong_branch_worktree_or_build_dir_lane_is_refused(self):
+        build_a = self.heavy_root / "out" / "candidate-lane-a"
+        lane_a = "candidate-lane-a"
+        branch_a = "swarm/candidate-lane-a"
+        self.assertIsNone(preflight.lane_owner_error(
+            build_a, lane_a, branch_a, self.worktree_a, self.heavy_root))
+        self.assertIn("does not match branch/worktree lane", preflight.lane_owner_error(
+            build_a, "candidate-lane-b", branch_a, self.worktree_a, self.heavy_root))
+        self.assertIn("belongs to lane 'candidate-lane-a'", preflight.lane_owner_error(
+            build_a, "candidate-lane-b", "swarm/candidate-lane-b",
+            self.worktree_a, self.heavy_root))
+
+        fd, error = preflight.acquire_lane_lock(
+            build_a, lane_a, branch_a, self.worktree_a, self.heavy_root)
+        self.assertIsNone(error)
+        self.assertIsNotNone(fd)
+        try:
+            owner = json.loads(preflight.lane_owner_path(build_a).read_text())
+            self.assertEqual(owner["lane"], lane_a)
+            self.assertEqual(owner["branch"], branch_a)
+            self.assertEqual(owner["worktree"], str(self.worktree_a.resolve()))
+            self.assertIn("is owned by", preflight.lane_owner_error(
+                build_a, lane_a, branch_a, self.worktree_b, self.heavy_root))
+        finally:
+            os.close(fd)
+
+        # Non-candidate branches derive their lane from the worktree directory.
+        worktree_name = self.tmp / "proof-work"
+        worktree_name.mkdir()
+        self.assertEqual(preflight.derive_lane("work/proof", worktree_name), "proof-work")
+
+    def test_locked_build_dir_is_refused_by_a_second_preflight(self):
+        build = self.heavy_root / "out" / "candidate-lane-lock"
+        lane = "candidate-lane-lock"
+        branch = "swarm/candidate-lane-lock"
+        fd, error = preflight.acquire_lane_lock(
+            build, lane, branch, self.worktree_a, self.heavy_root)
+        self.assertIsNone(error)
+        self.assertTrue((build / "preflight" / "lane.lock").is_file())
+        self.assertTrue((build / "preflight" / "lane.json").is_file())
+        child = (
+            "import importlib.machinery, importlib.util, pathlib, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('pf', sys.argv[1])\n"
+            "spec = importlib.util.spec_from_loader('pf', loader)\n"
+            "mod = importlib.util.module_from_spec(spec); loader.exec_module(mod)\n"
+            "fd, err = mod.acquire_lane_lock(pathlib.Path(sys.argv[2]), sys.argv[3], "
+            "sys.argv[4], pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6]))\n"
+            "print(err or 'acquired')\n"
+            "raise SystemExit(0 if err else 2)\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", child, str(SCRIPTS / "ci-preflight"),
+             str(build), lane, branch, str(self.worktree_a), str(self.heavy_root)],
+            capture_output=True, text=True,
+        )
+        try:
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("locked by another ci-preflight run", res.stdout)
+        finally:
+            os.close(fd)
+
+    def test_missing_recorded_worktree_same_lane_branch_is_taken_over(self):
+        build = self.heavy_root / "out" / "candidate-lane-takeover"
+        lane = "candidate-lane-takeover"
+        branch = "swarm/candidate-lane-takeover"
+        old_worktree = self.tmp / "gone-worktree"
+        old_worktree.mkdir()
+        fd, error = preflight.acquire_lane_lock(
+            build, lane, branch, old_worktree, self.heavy_root)
+        self.assertIsNone(error)
+        os.close(fd)
+        old_worktree.rmdir()
+        self.assertIsNone(preflight.lane_owner_error(
+            build, lane, branch, self.worktree_a, self.heavy_root))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            new_fd, new_error = preflight.acquire_lane_lock(
+                build, lane, branch, self.worktree_a, self.heavy_root)
+        try:
+            self.assertIsNone(new_error)
+            self.assertIsNotNone(new_fd)
+            self.assertIn("taking over", out.getvalue())
+            self.assertIn("missing worktree", out.getvalue())
+            owner = json.loads(preflight.lane_owner_path(build).read_text())
+            self.assertEqual(owner["worktree"], str(self.worktree_a.resolve()))
+            self.assertEqual(owner["lane"], lane)
+            self.assertEqual(owner["branch"], branch)
+        finally:
+            if new_fd is not None:
+                os.close(new_fd)
+
+        # A missing worktree does not excuse a branch mismatch.
+        owner = json.loads(preflight.lane_owner_path(build).read_text())
+        owner["worktree"] = str(old_worktree)
+        owner["branch"] = "swarm/candidate-other"
+        preflight.lane_owner_path(build).write_text(json.dumps(owner))
+        self.assertIn("is owned by", preflight.lane_owner_error(
+            build, lane, branch, self.worktree_a, self.heavy_root))
+
+    def test_stale_lock_file_does_not_block_same_lane_resume_after_crash(self):
+        build = self.heavy_root / "out" / "candidate-lane-resume"
+        lane = "candidate-lane-resume"
+        branch = "swarm/candidate-lane-resume"
+        fd, error = preflight.acquire_lane_lock(
+            build, lane, branch, self.worktree_a, self.heavy_root)
+        self.assertIsNone(error)
+        # Simulate a crashed process: kernel drops the flock, files stay behind.
+        os.close(fd)
+        lock_path = build / "preflight" / "lane.lock"
+        owner_path = build / "preflight" / "lane.json"
+        self.assertTrue(lock_path.is_file() and owner_path.is_file())
+        self.assertIsNone(preflight.validate_from_suite(["a", "b"], {
+            "b": {"id": "b", "sqlite": [["true"]], "postgres": []},
+        }, "b"))
+        resume_fd, resume_error = preflight.acquire_lane_lock(
+            build, lane, branch, self.worktree_a, self.heavy_root)
+        self.assertIsNone(resume_error)
+        self.assertIsNotNone(resume_fd)
+        try:
+            self.assertEqual(json.loads(owner_path.read_text())["lane"], lane)
+        finally:
+            os.close(resume_fd)
+
+    def test_main_refuses_mismatched_lane_before_writing_build_dir(self):
+        build = self.heavy_root / "out" / "candidate-other"
+        original_git = preflight.git
+        preflight.git = lambda *args: (
+            "swarm/candidate-actual"
+            if args[:2] == ("rev-parse", "--abbrev-ref")
+            else original_git(*args)
+        )
+        err = io.StringIO()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                rc = preflight.main([
+                    "--heavy-root", str(self.heavy_root),
+                    "--build-dir", str(build),
+                    "--no-heavy",
+                ])
+        finally:
+            preflight.git = original_git
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "belongs to lane 'candidate-other', not 'candidate-actual'",
+            err.getvalue(),
+        )
+        self.assertFalse(build.exists())
 
 
 if __name__ == "__main__":
