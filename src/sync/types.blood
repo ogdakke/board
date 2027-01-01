@@ -162,40 +162,6 @@ pub fn int_from(v:std.json.Value,k:str,fallback:i64) -> i64 {
     match cfield(v,k) {.Some(x)=>x.as_i64()??fallback,.None=>fallback}
 }
 
-pub fn body_text(req:http.Request) -> str {
-    std.text.from_utf8_slice(req.body_bytes())??""
-}
-
-// Read one HTTP header from the request head without touching routing or
-// authorization. Duplicate or malformed header lines are rejected as missing.
-pub fn header_value(req:http.Request,name:str) -> Option<str> {
-    let bytes:[u8]=req.rx.view_of()
-    let at=req.head.headers.off.to_u64()
-    let end=at+req.head.headers.len.to_u64()
-    if end>bytes.len() {return .None}
-    let result:Option<str>=.None
-    while at<end {
-        let e=at
-        while e<end && bytes[e]!=13u8 {e+=1u64}
-        if e+1u64>=end || bytes[e+1u64]!=10u8 {return .None}
-        let colon=at
-        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
-        if colon==e {return .None}
-        let key=(try std.text.from_utf8_slice(bytes[at..colon])).ok() ?? return .None
-        if key.eq_ignore_ascii_case(name) {
-            if result.is_some() {return .None}
-            let begin=colon+1u64
-            let last=e
-            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
-            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
-            let value=(try std.text.from_utf8_slice(bytes[begin..last])).ok() ?? return .None
-            result=.Some(value.clone())
-        }
-        at=e+2u64
-    }
-    result
-}
-
 priv fn hexval(b:u8) -> i32 {
     let n=b.to_u32()
     if n>=48u32&&n<=57u32 {return (n-48u32).to_i32()}

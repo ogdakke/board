@@ -1,15 +1,10 @@
 namespace plasma.sync
 
-// Pure schema-free native primitives: constant-time webhook HMAC verification
-// and wall-clock milliseconds for Slack timestamp freshness. No network,
-// environment, sleep, filesystem or database access is exposed here.
+// Pure schema-free native primitive: constant-time webhook HMAC verification.
+// No network, environment, clock, sleep, filesystem or database access is
+// exposed here.
 shareable extern service Native {
     fn hmac_verify(key:[u8],msg:[u8],sig:[u8])->i32 = "plasma_sync_hmac_verify"
-    fn now_ms()->u64 = "plasma_sync_now_ms"
-}
-
-pub fn now_ms() -> i64 needs { Native } {
-    Native.now_ms().to_i64()
 }
 
 pub fn hmac_ok(key:str,msg:str,hex_sig:str) -> bool needs { Native } {

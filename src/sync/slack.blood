@@ -31,10 +31,6 @@ pub fn slack_signature_check(cfg:SlackConfig,ts_raw:Option<str>,sig_raw:Option<s
     hmac_ok(cfg.signing_secret,base,hex)
 }
 
-pub fn slack_signature_valid(cfg:SlackConfig,req:http.Request) -> bool needs {Native} {
-    slack_signature_check(cfg.clone(),header_value(req,"x-slack-request-timestamp"),header_value(req,"x-slack-signature"),body_text(req),now_ms()/1000i64)
-}
-
 pub fn slack_form_raw(raw:str) -> Vec<(str,str)> {
     let out:Vec<(str,str)>=[]
     if raw.len==0u64 || raw.len>1048576u64 {return out}

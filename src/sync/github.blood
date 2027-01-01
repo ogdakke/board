@@ -12,10 +12,6 @@ pub fn github_signature_check(cfg:GitHubConfig,sig_raw:Option<str>,body:str) -> 
     hmac_ok(cfg.webhook_secret,body,hex)
 }
 
-pub fn github_signature_valid(cfg:GitHubConfig,req:http.Request) -> bool needs {Native} {
-    github_signature_check(cfg,header_value(req,"x-hub-signature-256"),body_text(req))
-}
-
 pub fn github_find_repo(cfg:GitHubConfig,repo:str) -> Option<GitHubRepoConfig> {
     for r in cfg.repos {if r.repo==repo {return .Some(r.clone())}}
     .None

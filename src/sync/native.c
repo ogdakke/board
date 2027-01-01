@@ -3,10 +3,9 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <stdint.h>
-#include <time.h>
 
 /* Schema-free webhook primitives. All buffers are borrowed read-only from the
- * caller for the duration of the call; neither function allocates or returns
+ * caller for the duration of the call; the function allocates or returns no
  * memory, and no network or environment access is available. */
 
 /* Constant-time HMAC-SHA256 check against exactly 64 hex characters
@@ -42,12 +41,4 @@ int32_t plasma_sync_hmac_verify(const unsigned char *key_ptr, uint64_t key_len,
     OPENSSL_cleanse(raw, sizeof raw);
     OPENSSL_cleanse(expected, sizeof expected);
     return same;
-}
-
-/* Wall-clock milliseconds since the Unix epoch, used only to enforce the
- * Slack 300-second signature timestamp window. No memory is touched. */
-uint64_t plasma_sync_now_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }

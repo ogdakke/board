@@ -11,10 +11,6 @@ pub fn linear_signature_check(cfg:LinearConfig,sig_raw:Option<str>,body:str) -> 
     hmac_ok(cfg.webhook_secret,body,sig)
 }
 
-pub fn linear_signature_valid(cfg:LinearConfig,req:http.Request) -> bool needs {Native} {
-    linear_signature_check(cfg,header_value(req,"linear-signature"),body_text(req))
-}
-
 pub fn linear_find_team(cfg:LinearConfig,team:str) -> Option<ChannelPair> {
     let want=std.text.lower(team)
     for pair in cfg.teams {
