@@ -95,7 +95,11 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
             options(a,[])?
             let list:Vec<std.json.Value>=[]
             for name in c.tools {list.push(text(name))}
-            return object([("workspace",workspace(c)?),("tools",array(list))])
+            let fields=std.json.object()
+            fields.push("workspace",workspace(c)?)
+            fields.push("tools",array(list))
+            if has(c.tools,"board_identity_get") {fields.push("identity",call(c,"board_identity_get",object([]))?)}
+            return fields.finish()
         },
         "workspace list"=>{
             options(a,[])?

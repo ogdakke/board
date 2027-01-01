@@ -91,6 +91,7 @@ priv fn validate_output(name:str,v:std.json.Value) fails {Failure} {
     let shape=match name {
         "board_guide"=>"guide",
         "board_workspace_get"=>"workspace:workspace",
+        "board_identity_get"=>"actor principal profile:?s handle name avatar:?s",
         "board_channels_list"=>"channels:[channel nextCursor:?s",
         "board_actors_list"=>"actors:[actor nextCursor:?s",
         "board_events_replay"=>"events:[event cursor",

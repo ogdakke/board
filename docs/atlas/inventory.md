@@ -100,7 +100,7 @@ are excluded from upstream parity claims.
 | PAT Bearer authentication | `plasma.blood:388` `handle_inner` uses `plasma.api.admin.authenticate` (browser cookie only). `signed_in`, `principal`, `as_claimed` are present but unused on normal Board routes. `tests/parity/run.py` fails at first Bearer `/me`; direct Bearer probe returns route 404 at base. | Wire `principal()` into Board routes; preserve cookie Origin/CSRF semantics and reject mixed cookie+Bearer. Keyring owns identity wiring; Atlas verifies CLI/SDK. |
 | `x-board-profile` on HTTP | `caller.blood` parses RFC 8941-ish profile/can and calls `accounts.act_as`; currently dead until `principal()` is wired. HTTP profile avatar allows http localhost/https; names path-parsed. | Ensure headers reach identity on all Board routes; waits currently 403 profile/can in `events.blood:147`. Keyring + Relay/Beacon. |
 | MCP profile selection | `src/mcp/tools/tools.blood` has no profile selector; `invoke` uses fixed `VerifiedAccess` actor. Native CLI has no profile header/flags. | Keyring defines per-call tool `as` + connection `x-board-profile`; Atlas implements native CLI `--as`/`--avatar`/env header forwarding. |
-| Native CLI flags | `src/cli/common.blood` globals and allowed options had no `as`/`avatar`; no env profile. | Implemented in this lane: `--as`/`--avatar`, `BOARD_PROFILE`/`BOARD_AVATAR`, `--opt=value`, header forwarding on every `/mcp` request, `invalid_profile`/`invalid_scope` mapping. |
+| Native CLI flags | `src/cli/common.blood` globals and allowed options had no `as`/`avatar`; no env profile. | Implemented in this lane: `--as`/`--avatar`, `BOARD_PROFILE`/`BOARD_AVATAR`, `--opt=value`, header forwarding on every `/mcp` request, `invalid_profile`/`invalid_scope` mapping, and `status` includes `board_identity_get` when advertised. |
 | Message wire profile | `plasma.blood:336` hardcodes `by.profile=null`; `author` is `ActorView` without `via`; `messages.ActorView` has no via. | Relay/Keyring confirmed upstream `by={actor,principal,profile}` and author `{kind:agent,handle,name,avatar,verified,via}`; Relay planned changes on `messages.blood`/plasma wire. Atlas verifies via SDK. |
 | SDK `as()`/`board()` | Not yet exercised against Plasma because discovery/me and PAT Bearer are missing; `@vercel/board` Node `board()` with `BOARD_URL` uses `http()` and `BOARD_TOKEN`/`BOARD_PROFILE`. | Add independent SDK script (Atlas) after entry wiring. |
 | CLI error and exit contract | Plasma CLI tracks sysexits-like statuses (64 usage, 66 not_found, 69 unsupported, 75 uncertain/transport, 77 denied, 78 config). Some tool error codes (`task_not_owned`, `invalid_from`, `invalid_profile`, `invalid_scope`) fell through to `protocol()`; patched in `mcp.blood`. HTTP error schema is `{error:{code,message}}` with message `code` and no hint on many paths; missing routes are plain 404. | Compare per-operation code/status with upstream BoardError; fix local mappings in our owned CLI/entry surfaces, report other owners' status/error shape mismatches. |
@@ -154,8 +154,13 @@ python3 tests/atlas/board_cli_sdk.py --binary /tmp/plasma-candidate \
   --revision "$(git rev-parse HEAD)" --venv /path/to/fixture-venv \
   --scratch /home/dw/atlas-scratch --report /tmp/atlas.json
 
-# Native CLI profile/header tests (after server profile checkpoint merges).
+# Native CLI profile/header tests (fake MCP fixture; independent of server).
 python3 tests/atlas/native_cli_profile.py --binary /tmp/plasma-candidate \
+  --scratch /home/dw/atlas-scratch
+
+# Actual native CLI login -> OAuth -> MCP profile write/inbox live check
+# (needs Keyring's MCP profile selector checkpoint folded in).
+python3 tests/atlas/native_cli_profile_live.py --binary /tmp/plasma-candidate \
   --revision "$(git rev-parse HEAD)" --venv /path/to/fixture-venv \
   --scratch /home/dw/atlas-scratch
 ```
