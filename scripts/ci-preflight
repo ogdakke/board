@@ -415,6 +415,7 @@ def check_required_tools(args, build_dir: pathlib.Path, which=None, run_cmd=None
             )
         else:
             info["blood"] = blood
+            info["bloodVersion"] = clean_line(out)
     node = which("node")
     if not node:
         errors.append("missing required host tool 'node' on PATH (needed by browser suites)")
@@ -485,8 +486,118 @@ def git_tracked_blobs(root: pathlib.Path = ROOT) -> list[tuple[str, str]]:
     return rows
 
 
+PROVABLY_DOCS_PATHS = frozenset({
+    "README.md", "parity.md", "swarm.md", "verification.md",
+    "AGENTS.md", "CONTRIBUTING.md",
+})
+DOCS_MD_RE = re.compile(r"^docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md$")
+
+
+def is_provably_docs_path(path: str) -> bool:
+    return path in PROVABLY_DOCS_PATHS or DOCS_MD_RE.fullmatch(path) is not None
+
+
+def path_fingerprint(path) -> str:
+    path = pathlib.Path(path)
+    h = hashlib.sha256()
+
+    def add(rel: str, item: pathlib.Path):
+        try:
+            st = item.lstat()
+        except OSError:
+            return
+        h.update(rel.encode("utf-8", "surrogateescape"))
+        h.update(b"\0")
+        h.update(str(st.st_mode).encode())
+        h.update(b"\0")
+        h.update(str(st.st_size).encode())
+        h.update(b"\0")
+        h.update(str(st.st_mtime_ns).encode())
+        h.update(b"\0")
+        if item.is_symlink():
+            try:
+                h.update(os.readlink(item).encode("utf-8", "surrogateescape"))
+            except OSError:
+                pass
+        h.update(b"\n")
+
+    try:
+        if path.is_symlink() or path.is_file():
+            add(".", path)
+        elif path.is_dir():
+            for root, dirs, files in os.walk(path):
+                dirs.sort()
+                files.sort()
+                base = pathlib.Path(root)
+                try:
+                    rel_root = base.relative_to(path).as_posix()
+                except ValueError:
+                    rel_root = "."
+                add("D:" + rel_root, base)
+                for name in files:
+                    item = base / name
+                    add(item.relative_to(path).as_posix(), item)
+    except OSError:
+        pass
+    return h.hexdigest()
+
+
+def venv_fingerprint(venv, run_cmd=None) -> str:
+    venv = pathlib.Path(venv)
+    run_cmd = run_cmd or probe_command
+    h = hashlib.sha256()
+    h.update(str(venv.resolve()).encode("utf-8", "surrogateescape"))
+    h.update(b"\0")
+    h.update(path_fingerprint(venv).encode())
+    python = venv / "bin" / "python"
+    probe = (
+        "import json,sys,importlib.metadata as m;"
+        "print(json.dumps({'python':sys.version,"
+        "'packages':sorted(f\"{d.metadata['Name']}=={d.version}\" for d in m.distributions() "
+        "if d.metadata.get('Name'))},sort_keys=True))"
+    )
+    rc, out, _ = run_cmd([python, "-c", probe])
+    h.update(b"\0")
+    h.update(f"{rc}:{clean_line(out)}".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def preflight_environment_fingerprint(tool_info: dict, pg_native, chromium) -> str:
+    pg_path = pathlib.Path(pg_native) if pg_native else None
+    chromium_path = pathlib.Path(chromium) if chromium else None
+    blood = pathlib.Path(tool_info["blood"]) if tool_info.get("blood") else None
+    node = pathlib.Path(tool_info["node"]) if tool_info.get("node") else None
+    payload = {
+        "schemaVersion": 1,
+        "toolchainImageId": tool_info.get("toolchainImageId"),
+        "venv": venv_fingerprint(tool_info["venv"]) if tool_info.get("venv") else "none",
+        "blood": {
+            "path": str(blood.resolve()) if blood else None,
+            "version": tool_info.get("bloodVersion"),
+            "fingerprint": path_fingerprint(blood) if blood else None,
+        },
+        "node": {
+            "path": str(node.resolve()) if node else None,
+            "version": tool_info.get("nodeVersion"),
+            "fingerprint": path_fingerprint(node) if node else None,
+        },
+        "pgNative": {
+            "path": str(pg_path.resolve()) if pg_path else None,
+            "fingerprint": path_fingerprint(pg_path) if pg_path else None,
+        },
+        "chromium": {
+            "path": str(chromium_path.resolve()) if chromium_path else None,
+            "fingerprint": path_fingerprint(chromium_path) if chromium_path else None,
+        },
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def suite_input_hash(suite_id: str, suite: dict, build_key: str,
-                     tracked_blobs: list[tuple[str, str]], binary_sha256: str) -> str:
+                     tracked_blobs: list[tuple[str, str]], binary_sha256: str,
+                     environment_fingerprint: str = "") -> str:
     patterns = []
     for pattern in suite.get("paths") or []:
         try:
@@ -503,11 +614,31 @@ def suite_input_hash(suite_id: str, suite: dict, build_key: str,
         "suiteDefinition": suite,
         "nativeBuildKey": build_key,
         "binarySha256": binary_sha256,
+        "environmentFingerprint": environment_fingerprint,
         "files": matched,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+def unmatched_changed_file_forces_all(changed_files: list[str] | None,
+                                      by_id: dict) -> bool:
+    patterns = []
+    for suite in by_id.values():
+        if not isinstance(suite, dict):
+            continue
+        for pattern in suite.get("paths") or []:
+            try:
+                patterns.append(re.compile(pattern))
+            except re.error:
+                continue
+    for path in changed_files or []:
+        if is_provably_docs_path(path):
+            continue
+        if not any(rx.search(path) for rx in patterns):
+            return True
+    return False
 
 
 def suite_cache_path(build_dir: pathlib.Path, backend: str, suite_id: str) -> pathlib.Path:
@@ -537,13 +668,15 @@ def clear_suite_cache(path: pathlib.Path) -> None:
 
 def suite_cache_matches(entry: dict | None, *, backend: str, suite_id: str,
                         binary_sha256: str, build_key: str, input_hash: str,
-                        strict_commit: str | None = None) -> bool:
+                        strict_commit: str | None = None,
+                        environment_fingerprint: str = "") -> bool:
     if not isinstance(entry, dict):
         return False
     if (entry.get("schemaVersion") != 1 or entry.get("status") != "pass"
             or entry.get("backend") != backend or entry.get("suite") != suite_id
             or entry.get("binarySha256") != binary_sha256
             or entry.get("nativeBuildKey") != build_key
+            or entry.get("environmentFingerprint") != environment_fingerprint
             or entry.get("suiteInputHash") != input_hash):
         return False
     if strict_commit is not None and entry.get("commit") != strict_commit:
@@ -555,8 +688,12 @@ def suites_to_run(selected: list[str], by_id: dict, backend: str,
                   build_dir: pathlib.Path, *, commit: str, tree: str,
                   binary_sha256: str, build_key: str,
                   tracked_blobs: list[tuple[str, str]],
-                  from_suite: str | None = None, force_all: bool = False):
+                  from_suite: str | None = None, force_all: bool = False,
+                  environment_fingerprint: str = "",
+                  changed_files: list[str] | None = None):
     """Partition selected suites into cached passes and suites to execute."""
+    if unmatched_changed_file_forces_all(changed_files, by_id):
+        force_all = True
     targets = [
         suite_id for suite_id in selected
         if isinstance(by_id.get(suite_id), dict) and by_id[suite_id].get(backend)
@@ -566,7 +703,10 @@ def suites_to_run(selected: list[str], by_id: dict, backend: str,
     reused: list[str] = []
     for suite_id in targets:
         suite = by_id[suite_id]
-        digest = suite_input_hash(suite_id, suite, build_key, tracked_blobs, binary_sha256)
+        digest = suite_input_hash(
+            suite_id, suite, build_key, tracked_blobs, binary_sha256,
+            environment_fingerprint,
+        )
         input_hashes[suite_id] = digest
         cache_path = suite_cache_path(build_dir, backend, suite_id)
         cached = False
@@ -577,6 +717,7 @@ def suites_to_run(selected: list[str], by_id: dict, backend: str,
                 binary_sha256=binary_sha256, build_key=build_key,
                 input_hash=digest,
                 strict_commit=commit if from_suite else None,
+                environment_fingerprint=environment_fingerprint,
             )
         if cached:
             reused.append(suite_id)
@@ -609,7 +750,8 @@ def validate_from_suite(selected: list[str], by_id: dict, name: str | None) -> s
 
 def update_suite_cache(build_dir: pathlib.Path, backend: str, target_suites: list[str],
                        input_hashes: dict[str, str], output: str, *, commit: str,
-                       tree: str, binary_sha256: str, build_key: str) -> dict:
+                       tree: str, binary_sha256: str, build_key: str,
+                       environment_fingerprint: str = "") -> dict:
     passed, failed, _seen = parse_suite_results(output)
     updated = {"passed": [], "failed": [], "unrecorded": []}
     for suite_id in target_suites:
@@ -631,6 +773,7 @@ def update_suite_cache(build_dir: pathlib.Path, backend: str, target_suites: lis
             "tree": tree,
             "binarySha256": binary_sha256,
             "nativeBuildKey": build_key,
+            "environmentFingerprint": environment_fingerprint,
             "suiteInputHash": input_hashes.get(suite_id),
             "passedAt": now_iso(),
         })
@@ -991,11 +1134,14 @@ def main(argv=None) -> int:
 
     venv = tool_info["venv"]
     tracked_blobs = git_tracked_blobs(ROOT)
+    environment_fingerprint = preflight_environment_fingerprint(tool_info, pg_native, chromium)
+    record["environmentFingerprint"] = environment_fingerprint
     force_all_suites = bool(
         plan.get("fallback")
         or plan.get("unmappedFallback")
         or plan.get("unmapped")
         or product_source_changed(plan)
+        or unmatched_changed_file_forces_all(plan.get("changedFiles") or [], by_id)
     )
     backends = ["sqlite"]
     if has_postgres:
@@ -1023,6 +1169,8 @@ def main(argv=None) -> int:
             commit=commit, tree=tree, binary_sha256=binary_sha,
             build_key=build_key, tracked_blobs=tracked_blobs,
             from_suite=args.from_suite, force_all=force_all_suites,
+            environment_fingerprint=environment_fingerprint,
+            changed_files=plan.get("changedFiles") or [],
         )
         if not targets:
             runner.add_result(
@@ -1066,6 +1214,7 @@ def main(argv=None) -> int:
         cache_update = update_suite_cache(
             build_dir, backend, to_run, input_hashes, output,
             commit=commit, tree=tree, binary_sha256=binary_sha, build_key=build_key,
+            environment_fingerprint=environment_fingerprint,
         )
         if runner.results:
             runner.results[-1]["summary"] = parse_suite_summary(output)

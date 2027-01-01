@@ -97,6 +97,7 @@ class ToolCheckTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(info["toolchainImageId"], "sha256:image-id")
         self.assertEqual(info["venv"], self.venv.resolve())
+        self.assertEqual(info["bloodVersion"], "blood 0.0.28 (#deadbeef, store vintage #x)")
         self.assertTrue(any("image inspect" in " ".join(call) for call in calls))
         self.assertTrue(any("blood" in call[0] for call in calls))
         self.assertTrue(any("node" in call[0] for call in calls))
@@ -273,24 +274,30 @@ class SuiteCacheTests(unittest.TestCase):
         self.tmp_obj.cleanup()
 
     def partition(self, selected=None, blobs=None, commit=None, from_suite=None,
-                  force_all=False, key=None, binary=None):
+                  force_all=False, key=None, binary=None,
+                  environment_fingerprint="", changed_files=None):
         return preflight.suites_to_run(
             selected or ["a", "b"], self.by_id, "sqlite", self.root,
             commit=commit or self.commit, tree=self.tree,
             binary_sha256=binary or self.binary, build_key=key or self.key,
             tracked_blobs=self.blobs if blobs is None else blobs,
             from_suite=from_suite, force_all=force_all,
+            environment_fingerprint=environment_fingerprint,
+            changed_files=changed_files,
         )
 
     def cache_passes(self, selected, output_lines=None, blobs=None, key=None, binary=None,
-                     commit=None):
-        to_run, _, hashes = self.partition(selected=selected, blobs=blobs, key=key, binary=binary,
-                                           commit=commit)
+                     commit=None, environment_fingerprint=""):
+        to_run, _, hashes = self.partition(
+            selected=selected, blobs=blobs, key=key, binary=binary,
+            commit=commit, environment_fingerprint=environment_fingerprint,
+        )
         lines = output_lines or [f"- PASS `{sid}` [sqlite 1]: `true`" for sid in to_run]
         return preflight.update_suite_cache(
             self.root, "sqlite", to_run, hashes, "\n".join(lines),
             commit=commit or self.commit, tree=self.tree,
             binary_sha256=binary or self.binary, build_key=key or self.key,
+            environment_fingerprint=environment_fingerprint,
         )
 
     def test_cache_skips_unchanged_suites_and_reruns_only_changed_suite(self):
@@ -313,6 +320,78 @@ class SuiteCacheTests(unittest.TestCase):
         forced = self.partition(force_all=True)
         self.assertEqual(forced[0], ["a", "b"])
         self.assertEqual(forced[1], [])
+
+    def test_shared_unmatched_test_helper_forces_all_suites(self):
+        self.cache_passes(["a", "b"])
+        to_run, reused, _ = self.partition(changed_files=["tests/shared/helper.py"])
+        self.assertEqual(to_run, ["a", "b"])
+        self.assertEqual(reused, [])
+        # Docs-only changes are provably non-product and do not force cached suites.
+        to_run, reused, _ = self.partition(changed_files=["docs/guide.md"])
+        self.assertEqual(to_run, [])
+        self.assertEqual(reused, ["a", "b"])
+        self.assertTrue(preflight.unmatched_changed_file_forces_all(
+            ["tests/shared/helper.py"], self.by_id))
+        self.assertFalse(preflight.unmatched_changed_file_forces_all(
+            ["tests/a/test.py", "docs/guide.md"], self.by_id))
+
+    def test_changed_environment_fingerprint_invalidates_cached_passes(self):
+        self.cache_passes(["a", "b"], environment_fingerprint="env-1")
+        self.assertEqual(self.partition(environment_fingerprint="env-1")[:2], ([], ["a", "b"]))
+        to_run, reused, _ = self.partition(environment_fingerprint="env-2")
+        self.assertEqual(to_run, ["a", "b"])
+        self.assertEqual(reused, [])
+
+    def test_environment_fingerprint_tracks_venv_blood_and_pg_native(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            venv = make_venv(root)
+            site_pkg = venv / "lib" / "site-packages" / "pkg.py"
+            site_pkg.parent.mkdir(parents=True)
+            site_pkg.write_text("version = 1\n")
+            blood = root / "blood"
+            blood.write_text("blood1\n")
+            node = root / "node"
+            node.write_text("node1\n")
+            pg = root / "pg-native"
+            (pg / "lib").mkdir(parents=True)
+            (pg / "bin").mkdir(parents=True)
+            (pg / "lib" / "libpq.so").write_text("libpq1\n")
+            (pg / "bin" / "postgres").write_text("pg1\n")
+            chromium = root / "chromium"
+            chromium.write_text("chromium1\n")
+            tool_info = {
+                "venv": venv,
+                "blood": blood,
+                "bloodVersion": "blood 0.0.28 (#one)",
+                "node": node,
+                "nodeVersion": "v24.0.0",
+                "toolchainImageId": "sha256:image",
+            }
+            fp1 = preflight.preflight_environment_fingerprint(tool_info, pg, chromium)
+            site_pkg.write_text("version = 2 changed bytes\n")
+            fp2 = preflight.preflight_environment_fingerprint(tool_info, pg, chromium)
+            self.assertNotEqual(fp1, fp2)
+            blood.write_text("blood2 changed bytes\n")
+            fp3 = preflight.preflight_environment_fingerprint(tool_info, pg, chromium)
+            self.assertNotEqual(fp2, fp3)
+            tool_info["bloodVersion"] = "blood 0.0.29 (#two)"
+            fp4 = preflight.preflight_environment_fingerprint(tool_info, pg, chromium)
+            self.assertNotEqual(fp3, fp4)
+            (pg / "lib" / "libpq.so").write_text("libpq2 changed bytes\n")
+            fp5 = preflight.preflight_environment_fingerprint(tool_info, pg, chromium)
+            self.assertNotEqual(fp4, fp5)
+
+            # Package metadata/version output also changes the venv fingerprint.
+            def fake_python(argv, timeout=None):
+                return Result(0, '{"python":"3.14.4","packages":["demo==1"]}\n')
+
+            v1 = preflight.venv_fingerprint(venv, run_cmd=fake_python)
+            def fake_python_changed(argv, timeout=None):
+                return Result(0, '{"python":"3.14.4","packages":["demo==2"]}\n')
+
+            v2 = preflight.venv_fingerprint(venv, run_cmd=fake_python_changed)
+            self.assertNotEqual(v1, v2)
 
     def test_resume_from_named_suite_requires_same_commit_and_binary_and_reruns_failures(self):
         self.cache_passes(["a", "b"])
