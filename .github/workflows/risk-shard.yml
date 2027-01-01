@@ -39,6 +39,10 @@ on:
       main_ref:
         required: true
         type: boolean
+      browser_enabled:
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -135,21 +139,21 @@ jobs:
           python3 tests/d2/hydrate.py "$RUNNER_TEMP/pg-fixture/package"
           echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.shard == 'live-web' && inputs.main_ref
+        if: inputs.browser_enabled && inputs.main_ref
         with:
           artifact-ids: ${{ inputs.browser_artifact_id }}
           path: ${{ runner.temp }}/browser-download
           digest-mismatch: error
           merge-multiple: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: inputs.shard == 'live-web'
+        if: inputs.browser_enabled
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
           package-manager-cache: false
       - name: Verify downloaded browser fragment provenance
-        if: inputs.shard == 'live-web' && inputs.main_ref
+        if: inputs.browser_enabled && inputs.main_ref
         run: |
           python3 - "$RUNNER_TEMP/browser-download/browser-products.json" "$RUNNER_TEMP/browser-download/web.tar" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
           import hashlib, json, sys
@@ -164,7 +168,7 @@ jobs:
           print("browser fragment exact same-run provenance and archive SHA verified")
           PY
       - name: Extract verified main browser artifact for risk UI test
-        if: inputs.shard == 'live-web' && inputs.main_ref
+        if: inputs.browser_enabled && inputs.main_ref
         run: |
           mkdir -p web/dist
           tar -xf "$RUNNER_TEMP/browser-download/web.tar" -C web/dist
@@ -172,7 +176,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
       - name: Build branch web app for risk UI test
-        if: inputs.shard == 'live-web' && !inputs.main_ref
+        if: inputs.browser_enabled && !inputs.main_ref
         run: |
           cd web
           npm ci --ignore-scripts --no-audit --no-fund

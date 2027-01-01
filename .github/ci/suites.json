@@ -14,7 +14,7 @@
   "suites": [
     {
       "id": "ci-workflow",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^\\.github/",
         "^tests/gauge/"
@@ -34,7 +34,7 @@
     },
     {
       "id": "build-provenance",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^package\\.blood$",
         "^package\\.lock$",
@@ -83,7 +83,7 @@
     },
     {
       "id": "auth-keyring",
-      "shard": "auth-keyring",
+      "shard": "live-web",
       "paths": [
         "^src/auth/",
         "^src/api/admin/",
@@ -201,7 +201,7 @@
     },
     {
       "id": "protocol-mcp",
-      "shard": "auth-keyring",
+      "shard": "live-web",
       "paths": [
         "^src/mcp/",
         "^src/contracts/mcp/",
@@ -284,7 +284,7 @@
     },
     {
       "id": "events-beacon",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^src/events/",
         "^src/contracts/events/",
@@ -366,7 +366,7 @@
     },
     {
       "id": "migration-db",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^src/db/",
         "^src/contracts/db/",
@@ -433,7 +433,7 @@
     },
     {
       "id": "catalog-uploads",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^src/attachments/",
         "^src/storage/",
@@ -710,14 +710,13 @@
             "{pg_native}",
             "--fixture-venv",
             "{venv}"
-          ],
-          "if_file": "web/node_modules/@playwright/test/package.json"
+          ]
         }
       ]
     },
     {
       "id": "cli-u4",
-      "shard": "cli-u4",
+      "shard": "live-web",
       "paths": [
         "^src/cli/",
         "^src/mcp/tools/",
@@ -784,7 +783,7 @@
     },
     {
       "id": "bridge-sync",
-      "shard": "catalog-coordinator",
+      "shard": "live-web",
       "paths": [
         "^src/sync/",
         "^tests/bridge/"

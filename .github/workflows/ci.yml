@@ -531,206 +531,6 @@ jobs:
         with:
           path: ~/.cache/pip
           key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
-  fast-risk-auth-keyring-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',auth-keyring:sqlite,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: auth-keyring
-      backend: sqlite
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-auth-keyring-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',auth-keyring:postgres,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: auth-keyring
-      backend: postgres
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-cli-u4-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',cli-u4:sqlite,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: cli-u4
-      backend: sqlite
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-cli-u4-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',cli-u4:postgres,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: cli-u4
-      backend: postgres
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-catalog-coordinator-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',catalog-coordinator:sqlite,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: catalog-coordinator
-      backend: sqlite
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-catalog-coordinator-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',catalog-coordinator:postgres,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: catalog-coordinator
-      backend: postgres
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-core-domain-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:sqlite,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: core-domain
-      backend: sqlite
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
-  fast-risk-core-domain-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
-    if: |
-      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
-      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:postgres,') &&
-      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
-      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/risk-shard.yml
-    with:
-      shard: core-domain
-      backend: postgres
-      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
-      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
-      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
-      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
-      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
-      fixtures: ${{ needs.plan.outputs.fixtures }}
-      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-      main_ref: ${{ github.ref == 'refs/heads/main' }}
   fast-risk-live-web-sqlite:
     needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
     if: |
@@ -756,8 +556,87 @@ jobs:
       fixtures: ${{ needs.plan.outputs.fixtures }}
       browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
       main_ref: ${{ github.ref == 'refs/heads/main' }}
+      browser_enabled: ${{ contains(format(',{0},', needs.plan.outputs.selected_suites), ',live-web,') }}
+  fast-risk-live-web-postgres:
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    if: |
+      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
+      needs.plan.outputs.run_build == 'true' &&
+      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',live-web:postgres,') &&
+      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
+      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/risk-shard.yml
+    with:
+      shard: live-web
+      backend: postgres
+      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
+      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
+      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
+      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
+      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
+      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixtures: ${{ needs.plan.outputs.fixtures }}
+      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
+      main_ref: ${{ github.ref == 'refs/heads/main' }}
+      browser_enabled: ${{ contains(format(',{0},', needs.plan.outputs.selected_suites), ',live-web,') }}
+  fast-risk-core-domain-sqlite:
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    if: |
+      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
+      needs.plan.outputs.run_build == 'true' &&
+      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:sqlite,') &&
+      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
+      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/risk-shard.yml
+    with:
+      shard: core-domain
+      backend: sqlite
+      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
+      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
+      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
+      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
+      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
+      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixtures: ${{ needs.plan.outputs.fixtures }}
+      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
+      main_ref: ${{ github.ref == 'refs/heads/main' }}
+      browser_enabled: false
+  fast-risk-core-domain-postgres:
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    if: |
+      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
+      needs.plan.outputs.run_build == 'true' &&
+      contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:postgres,') &&
+      (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
+      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/risk-shard.yml
+    with:
+      shard: core-domain
+      backend: postgres
+      plan_artifact_id: ${{ needs.plan.outputs.plan_artifact_id }}
+      root_artifact_id: ${{ needs.native-root-build.outputs.artifact-id }}
+      root_bundle_sha256: ${{ needs.native-root-build.outputs.bundle-sha256 }}
+      binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
+      fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
+      fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixtures: ${{ needs.plan.outputs.fixtures }}
+      browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
+      main_ref: ${{ github.ref == 'refs/heads/main' }}
+      browser_enabled: false
   fast-result:
-    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk-auth-keyring-sqlite, fast-risk-auth-keyring-postgres, fast-risk-cli-u4-sqlite, fast-risk-cli-u4-postgres, fast-risk-catalog-coordinator-sqlite, fast-risk-catalog-coordinator-postgres, fast-risk-core-domain-sqlite, fast-risk-core-domain-postgres, fast-risk-live-web-sqlite, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk-live-web-sqlite, fast-risk-live-web-postgres, fast-risk-core-domain-sqlite, fast-risk-core-domain-postgres, fixture-queue, fixture-intake]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

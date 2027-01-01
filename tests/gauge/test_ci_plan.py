@@ -2,7 +2,9 @@
 """Unit tests for the Gauge-owned CI cumulative impact planner."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
 import subprocess
@@ -195,20 +197,19 @@ class CiPlanTests(unittest.TestCase):
         all_ids = sorted(s["id"] for s in table["suites"])
         jobs = ci_plan.active_risk_jobs(all_ids, table)
         self.assertEqual(jobs, [
-            "auth-keyring:postgres", "auth-keyring:sqlite",
-            "catalog-coordinator:postgres", "catalog-coordinator:sqlite",
-            "cli-u4:postgres", "cli-u4:sqlite",
             "core-domain:postgres", "core-domain:sqlite",
-            "live-web:sqlite",
+            "live-web:postgres", "live-web:sqlite",
         ])
-        table_core = ci_plan.load_suites(ROOT)
-        self.assertEqual(ci_plan.active_risk_jobs(["core-domain"], table_core),
+        self.assertEqual(ci_plan.active_risk_jobs(["core-domain"], table),
                          ["core-domain:postgres", "core-domain:sqlite"])
-        self.assertEqual(ci_plan.active_risk_jobs(["live-web"], table_core), ["live-web:sqlite"])
-        self.assertEqual(ci_plan.active_risk_jobs(["auth-keyring"], table_core),
-                         ["auth-keyring:postgres", "auth-keyring:sqlite"])
-        self.assertEqual(ci_plan.active_risk_jobs(["ci-workflow"], table_core),
-                         ["catalog-coordinator:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["live-web"], table),
+                         ["live-web:postgres", "live-web:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["auth-keyring"], table),
+                         ["live-web:postgres", "live-web:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["ci-workflow"], table), ["live-web:sqlite"])
+        live = next(s for s in table["suites"] if s["id"] == "live-web")
+        self.assertTrue(live["postgres"])
+        self.assertNotIn("if_file", live["postgres"][0])
         # A suite without a valid shard cannot silently disappear from the plan.
         bad = {"suites": [{"id": "demo", "sqlite": [["python", "-V"]]}]}
         with self.assertRaises(ValueError):
@@ -254,9 +255,11 @@ class SchemaGateTests(unittest.TestCase):
         import os
         old = os.environ.get("GITHUB_STEP_SUMMARY")
         os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        stdout, stderr = io.StringIO(), io.StringIO()
         try:
             try:
-                rc = mod.main(["--root", str(self.root)])
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    rc = mod.main(["--root", str(self.root)])
             except SystemExit as error:
                 rc = error.code if isinstance(error.code, int) else 1
         finally:
@@ -264,6 +267,11 @@ class SchemaGateTests(unittest.TestCase):
                 os.environ.pop("GITHUB_STEP_SUMMARY", None)
             else:
                 os.environ["GITHUB_STEP_SUMMARY"] = old
+        # These are expected unit-test controls, not CI's schema gate decision.
+        # Label every captured line so a refusal from a negative fixture cannot
+        # be mistaken in a passing run's log for a real refusal.
+        for line in (stdout.getvalue() + stderr.getvalue()).splitlines():
+            print(f"schema-gate unit-test expected control: {line}")
         return rc, summary.read_text()
 
     def test_schema_10_matches_approved_production_baseline(self):

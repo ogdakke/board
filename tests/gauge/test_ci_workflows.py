@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -28,7 +29,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("plasma-fast-", ci)
         self.assertIn("native-unit-tests:", ci)
         self.assertIn("uses: ./.github/workflows/risk-shard.yml", ci)
-        self.assertEqual(ci.count("uses: ./.github/workflows/risk-shard.yml"), 9)
+        self.assertEqual(ci.count("uses: ./.github/workflows/risk-shard.yml"), 4)
+        self.assertIn("fast-risk-live-web-postgres:", ci)
+        self.assertIn("browser_enabled:", ci)
         self.assertIn("risk_jobs: ${{ steps.plan.outputs.risk_jobs }}", ci)
         self.assertIn("PLAN_RISK_JOBS", ci)
         risk = self.text("risk-shard.yml")
@@ -142,10 +145,6 @@ class FastResultAndRunnerTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    RISK_JOBS = [
-        "auth-keyring-", "catalog-coordinator-", "cli-u4-", "core-domain-",
-    ]
-
     def base_needs(self):
         needs = {
             "plan": {"result": "success"},
@@ -157,20 +156,19 @@ class FastResultAndRunnerTests(unittest.TestCase):
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
         }
-        for prefix in ("auth-keyring", "cli-u4", "catalog-coordinator", "core-domain"):
+        for prefix in ("live-web", "core-domain"):
             for backend in ("sqlite", "postgres"):
                 needs[f"fast-risk-{prefix}-{backend}"] = {"result": "skipped"}
-        needs["fast-risk-live-web-sqlite"] = {"result": "skipped"}
         return needs
 
     def test_fast_result_requires_every_planned_risk_shard(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
-        jobs = ["auth-keyring:sqlite", "core-domain:postgres"]
+        jobs = ["live-web:sqlite", "core-domain:postgres"]
         errors = mod.validate(needs, True, False, True, True, False, [], jobs)
-        self.assertTrue(any("fast-risk-auth-keyring-sqlite required by plan but got skipped" in e for e in errors), errors)
+        self.assertTrue(any("fast-risk-live-web-sqlite required by plan but got skipped" in e for e in errors), errors)
         self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got skipped" in e for e in errors), errors)
-        needs["fast-risk-auth-keyring-sqlite"] = {"result": "success"}
+        needs["fast-risk-live-web-sqlite"] = {"result": "success"}
         needs["fast-risk-core-domain-postgres"] = {"result": "cancelled"}
         errors = mod.validate(needs, True, False, True, True, False, [], jobs)
         self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got cancelled" in e for e in errors), errors)
@@ -186,9 +184,9 @@ class FastResultAndRunnerTests(unittest.TestCase):
         self.assertTrue(any("invalid planned risk shard key" in e for e in errors), errors)
         errors = mod.validate(needs, True, False, True, True, False, [], [])
         self.assertTrue(any("plan selected suites but no risk shard jobs" in e for e in errors), errors)
-        needs["fast-risk-cli-u4-sqlite"] = {"result": "success"}
+        needs["fast-risk-live-web-postgres"] = {"result": "success"}
         errors = mod.validate(needs, True, False, True, True, False, [], jobs)
-        self.assertTrue(any("unselected risk shard fast-risk-cli-u4-sqlite expected skipped" in e for e in errors), errors)
+        self.assertTrue(any("unselected risk shard fast-risk-live-web-postgres expected skipped" in e for e in errors), errors)
 
     def test_fast_result_requires_selected_fixture_jobs(self):
         mod = self.load("ci_fast_result")
@@ -273,6 +271,32 @@ class FastResultAndRunnerTests(unittest.TestCase):
             res = subprocess.run(bad, text=True, capture_output=True)
             self.assertEqual(res.returncode, 1)
             self.assertIn("missing fixture manifest", res.stderr)
+
+    def test_runner_lists_if_file_skips_in_step_summary(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            table = {"suites": [{
+                "id": "demo", "shard": "live-web", "sqlite": [
+                    {"argv": [sys.executable, "-c", "print('ok')"], "if_file": "missing/optional-test.py"},
+                ],
+            }]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["demo"]}))
+            summary = root / "summary.md"
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), PYTHONDONTWRITEBYTECODE="1")
+            res = subprocess.run([
+                sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+                "--plan", str(plan_path), "--table", str(table_path),
+                "--backend", "sqlite", "--root", str(root),
+                "--binary", str(table_path), "--venv", str(root), "--scratch", str(root),
+            ], env=env, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            text = summary.read_text()
+            self.assertIn("- skip `demo` [sqlite 1] missing optional lane test `missing/optional-test.py`", text)
+            self.assertIn("skipped=1", text)
 
     def test_non_main_requires_main_artifacts_skipped(self):
         mod = self.load("ci_fast_result")
