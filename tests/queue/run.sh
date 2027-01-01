@@ -1,4 +1,5 @@
 #!/bin/sh
+# probe-only no-op marker: measure parallel fixture build
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PYTHON=$(command -v "${A2_PYTHON:-python3}")
