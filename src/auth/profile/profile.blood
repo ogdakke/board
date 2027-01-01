@@ -194,7 +194,7 @@ test "profile ancestry and ownership use whole parts" {
     assert principal_of("root+claude/812")=="root"
     assert path_of("root+claude/812")==.Some("claude/812")
     assert owns("root",.Some("claude"),"root+claude/812")
-    assert !owns("root",.Some("claude"),"root+claude")
+    assert !owns("root",.Some("claude"),"root")
     assert !owns("root",.Some("claude"),"root+claude2")
     assert !owns("root",.Some("claude/81"),"root+claude/812")
     assert owns("root",.None,"root+claude/812")

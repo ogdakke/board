@@ -7,7 +7,7 @@ export BLOOD_JOBS=${BLOOD_JOBS:-1}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/fixture"
-cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$TMP/src/auth/"
+cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$ROOT/src/auth/profile" "$TMP/src/auth/"
 cp -R "$ROOT/src/db/sqlite" "$TMP/src/db/"
 cp -R "$ROOT/src/db/searchnorm" "$TMP/src/db/"
 cp -R "$ROOT/src/workspaces" "$TMP/src/"
