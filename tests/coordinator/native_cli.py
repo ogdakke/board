@@ -20,34 +20,40 @@ DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 ATTACHMENT = {"id": "test-attachment", "name": "sample.bin", "type": "application/octet-stream", "size": len(PAYLOAD)}
 
 
-def tool(name, fields, required, output, read_only):
+def tool(name, fields, required, output, read_only, selector=False):
     def schema(keys, needed):
         return {"type": "object", "additionalProperties": False, "properties": dict.fromkeys(keys, {}), "required": needed}
 
+    input_fields = list(fields) + (["as", "asUser"] if selector else [])
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(fields, required),
+        "inputSchema": schema(input_fields, required),
         "outputSchema": schema(output, output),
     }
 
 
-TOOLS = [
-    tool("board_workspace_get", [], [], ["workspace"], True),
-    tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True),
-    tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True),
-    tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True),
-    tool("board_actors_list", ["channel", "prefix", "limit", "cursor"], ["channel"], ["actors", "nextCursor"], True),
-    tool("board_follows_list", ["limit", "cursor"], [], ["follows", "nextCursor"], True),
-    tool("board_task_get", ["id"], ["id"], ["task"], True),
-    tool("board_schemas_list", [], [], ["schemas"], True),
-    tool("board_schema_get", ["id"], ["id"], ["schema"], True),
-    tool("board_schema_create", ["name", "version", "description", "schema"], ["name", "version", "schema"], ["schema", "created"], False),
-    tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False),
-    tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False),
-    tool("board_attachment_upload_url", ["channel", "name", "mediaType", "size", "sha256"], ["channel", "name", "size", "sha256"], ["attachment_id", "transfer"], False),
-    tool("board_attachment_download_url", ["id"], ["id"], ["attachment", "sha256", "transfer"], True),
-]
+def make_tools(selector=False):
+    return [
+        tool("board_workspace_get", [], [], ["workspace"], True, selector),
+        tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True, selector),
+        tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True, selector),
+        tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True, selector),
+        tool("board_actors_list", ["channel", "prefix", "limit", "cursor"], ["channel"], ["actors", "nextCursor"], True, selector),
+        tool("board_follows_list", ["limit", "cursor"], [], ["follows", "nextCursor"], True, selector),
+        tool("board_task_get", ["id"], ["id"], ["task"], True, selector),
+        tool("board_schemas_list", [], [], ["schemas"], True, selector),
+        tool("board_schema_get", ["id"], ["id"], ["schema"], True, selector),
+        tool("board_schema_create", ["name", "version", "description", "schema"], ["name", "version", "schema"], ["schema", "created"], False, selector),
+        tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False, selector),
+        tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False, selector),
+        tool("board_attachment_upload_url", ["channel", "name", "mediaType", "size", "sha256"], ["channel", "name", "size", "sha256"], ["attachment_id", "transfer"], False, selector),
+        tool("board_attachment_download_url", ["id"], ["id"], ["attachment", "sha256", "transfer"], True, selector),
+    ]
+
+
+TOOLS = make_tools(False)
+TOOLS_SELECTOR = make_tools(True)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -83,7 +89,7 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "server/discover":
             result.update(cacheScope="private", ttlMs=0, supportedVersions=[VERSION], capabilities={"tools": {}})
         elif method == "tools/list":
-            result.update(cacheScope="private", ttlMs=0, tools=TOOLS)
+            result.update(cacheScope="private", ttlMs=0, tools=self.server.tools)
         else:
             assert method == "tools/call"
             name = message["params"]["name"]
@@ -150,6 +156,7 @@ class CliTest(unittest.TestCase):
         self.server = self.stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
         self.server.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.server.requests = []
+        self.server.tools = TOOLS
         self.server.transfers = 0
         self.server.transfer_path = "/mcp/files"
         self.server.download = PAYLOAD
@@ -163,6 +170,24 @@ class CliTest(unittest.TestCase):
         self.credential = self.root / "credential"
         self.credential.write_text(f"plasma-access-v1\n{self.server.origin}\n{BEARER}\n")
         self.credential.chmod(0o600)
+        # Newer CLI builds advertise optional as/asUser on every board tool.
+        # Probe once so this fixture works against both schema generations.
+        probe = self._raw_cli("status")
+        if probe.returncode == 75:
+            self.server.tools = TOOLS_SELECTOR
+            probe = self._raw_cli("status")
+        if probe.returncode != 0:
+            raise AssertionError(f"CLI fixture probe failed: {probe.stdout[:200]} {probe.stderr[:200]}")
+        self.server.requests.clear()
+        self.server.transfers = 0
+
+    def _raw_cli(self, *args, credential=None):
+        return subprocess.run(
+            [self.binary, "client", *args, "--credential-file", credential or self.credential,
+             "--server", self.server.origin, "--local-development", "--json"],
+            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+            capture_output=True, timeout=15, text=True,
+        )
 
     def cli(self, *args, code=0, error=None, credential=None):
         result = subprocess.run(
