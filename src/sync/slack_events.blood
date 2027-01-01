@@ -90,6 +90,13 @@ priv fn se_file_type(mime:Option<std.json.Value>)->str {
     "file"
 }
 
+priv fn se_team_field(team:Option<std.json.Value>)->Option<(str,std.json.Value)> {
+    match team {
+        .Some(t)=>if js_truthy_opt(.Some(t.clone())) {.Some(("teamId",t.clone()))} else {.None},
+        .None=>.None,
+    }
+}
+
 // Chat SDK createAttachment (dist/index.js:3956-3994) + Board externalFile
 // mapping (chat-provider.ts:121-130), max 20 files for a message.
 priv fn se_external_files(files:Option<std.json.Value>,team_id:Option<std.json.Value>,team:Option<std.json.Value>)->Option<std.json.Value> {
@@ -105,10 +112,10 @@ priv fn se_external_files(files:Option<std.json.Value>,team_id:Option<std.json.V
         let url_private=se_prop(.Some(file.clone()),"url_private")
         let name=se_prop(.Some(file.clone()),"name")
         let mut_fields:Vec<(str,std.json.Value)>=[
-            ("type".clone(),jstr(se_file_type(mime.clone()))),
+            ("type",jstr(se_file_type(mime.clone()))),
         ]
         match name {
-            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("name".clone(),jstr(se_str_slice(s.clone(),1000u64))))},
+            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("name",jstr(se_str_slice(s.clone(),1000u64))))},
             .Some(x)=>if js_truthy_opt(.Some(x.clone())) {
                 // A non-string truthy name would throw on .slice in the adapter;
                 // keep a safe omitted field for pure malformed input.
@@ -116,25 +123,23 @@ priv fn se_external_files(files:Option<std.json.Value>,team_id:Option<std.json.V
             .None=>{},
         }
         match mime {
-            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("mimeType".clone(),jstr(se_str_slice(s.clone(),255u64))))},
+            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("mimeType",jstr(se_str_slice(s.clone(),255u64))))},
             _=>{},
         }
         let size=se_prop(.Some(file.clone()),"size")
         if se_int_nonneg(size.clone()) {
-            match size {.Some(x)=>mut_fields.push(("size".clone(),x)),.None=>{}}
+            match size {.Some(x)=>mut_fields.push(("size",x)),.None=>{}}
         }
         match url_private.clone() {
-            .Some(.Str{value:u})=>if u!="" && u.len<=4000u64 {mut_fields.push(("url".clone(),jstr(u)))},
+            .Some(.Str{value:u})=>if u!="" && u.len<=4000u64 {mut_fields.push(("url",jstr(u)))},
             _=>{},
         }
         let meta:Vec<(str,std.json.Value)>=[]
         if js_truthy_opt(url_private.clone()) {
-            match url_private.clone() {.Some(u)=>meta.push(("url".clone(),u)),.None=>{}}
+            match url_private.clone() {.Some(u)=>meta.push(("url",u)),.None=>{}}
         }
-        if js_truthy_opt(team_arg.clone()) {
-            match team_arg.clone() {.Some(t)=>meta.push(("teamId".clone(),t)),.None=>{}}
-        }
-        if meta.len()>0u64 {mut_fields.push(("fetchMetadata".clone(),jobj(meta)))}
+        match se_team_field(team_arg) {.Some(kv)=>meta.push(kv),.None=>{}}
+        if meta.len()>0u64 {mut_fields.push(("fetchMetadata",jobj(meta)))}
         out.push(jobj(mut_fields))
     }
     .Some(jarr(out))
@@ -158,27 +163,25 @@ priv fn se_link_files(files:Option<std.json.Value>,team:Option<std.json.Value>)-
             .None=>jnull(),
             .Some(_)=>jnull(),
         }
-        let fields:Vec<(str,std.json.Value)>=[("name".clone(),name.clone()),("url".clone(),url)]
+        let fields:Vec<(str,std.json.Value)>=[("name",name.clone()),("url",url)]
         let raw_url=se_prop(.Some(file.clone()),"url_private")
         let has_private=match raw_url.clone() {.Some(.Str{value:s})=>s!="" && s.len<=4000u64,_=>false}
         if has_private {
             match raw_url {
                 .Some(.Str{value:url_private})=>{
                     let kind=se_file_type(se_prop(.Some(file.clone()),"mimetype"))
-                    let source:Vec<(str,std.json.Value)>=[("type".clone(),jstr(kind)),("name".clone(),name),("url".clone(),jstr(url_private.clone()))]
+                    let source:Vec<(str,std.json.Value)>=[("type",jstr(kind)),("name",name),("url",jstr(url_private.clone()))]
                     match se_prop(.Some(file.clone()),"mimetype") {
-                        .Some(.Str{value:s})=>if s!="" {source.push(("mimeType".clone(),jstr(se_str_slice(s.clone(),255u64))))},
+                        .Some(.Str{value:s})=>if s!="" {source.push(("mimeType",jstr(se_str_slice(s.clone(),255u64))))},
                         _=>{},
                     }
                     if se_int_nonneg(se_prop(.Some(file.clone()),"size")) {
-                        match se_prop(.Some(file.clone()),"size") {.Some(sz)=>source.push(("size".clone(),sz)),.None=>{}}
+                        match se_prop(.Some(file.clone()),"size") {.Some(sz)=>source.push(("size",sz)),.None=>{}}
                     }
-                    let meta:Vec<(str,std.json.Value)>=[("url".clone(),jstr(url_private))]
-                    if js_truthy_opt(team.clone()) {
-                        match team.clone() {.Some(t)=>meta.push(("teamId".clone(),t)),.None=>{}}
-                    }
-                    source.push(("fetchMetadata".clone(),jobj(meta)))
-                    fields.push(("source".clone(),jobj(source)))
+                    let meta:Vec<(str,std.json.Value)>=[("url",jstr(url_private))]
+                    match se_team_field(team) {.Some(kv)=>meta.push(kv),.None=>{}}
+                    source.push(("fetchMetadata",jobj(meta)))
+                    fields.push(("source",jobj(source)))
                 },
                 _=>{},
             }
@@ -238,8 +241,8 @@ priv fn se_author_from_event(event:std.json.Value)->std.json.Value {
         let icon=if js_truthy_opt(icon0.clone()) {icon0} else {icon1}
         let avatar=if js_truthy_opt(icon.clone()) {or_value(icon,jnull())} else {jnull()}
         return jobj([
-            ("avatar".clone(),avatar),("handle".clone(),name0.clone()),("id".clone(),id),
-            ("isBot".clone(),jbool(true)),("name".clone(),name0),
+            ("avatar",avatar),("handle",name0.clone()),("id",id),
+            ("isBot",jbool(true)),("name",name0),
         ])
     }
     let user_val:Option<std.json.Value>=if js_truthy_opt(username.clone()) {username.clone()}
@@ -248,8 +251,8 @@ priv fn se_author_from_event(event:std.json.Value)->std.json.Value {
     let author_val=or_value(user_val,jstr("unknown"))
     let is_bot=js_truthy_opt(bot_id)
     jobj([
-        ("avatar".clone(),jnull()),("handle".clone(),author_val.clone()),("id".clone(),id),
-        ("isBot".clone(),jbool(is_bot)),("name".clone(),author_val),
+        ("avatar",jnull()),("handle",author_val.clone()),("id",id),
+        ("isBot",jbool(is_bot)),("name",author_val),
     ])
 }
 
@@ -263,7 +266,7 @@ priv fn se_raw_text(event:std.json.Value)->str {
 priv fn se_blocks_text(blocks:Option<std.json.Value>)->str {
     let out=""
     for block in as_list(blocks) {
-        let btype=match se_prop(.Some(block.clone()),"type") {.Some(.Str{value:t})=>t.clone(),_=>"".clone()}
+        let btype=match se_prop(.Some(block.clone()),"type") {.Some(.Str{value:t})=>t.clone(),_=>""}
         if btype!="rich_text" {continue}
         let sections=as_list(se_prop(.Some(block.clone()),"elements"))
         for section in sections {
@@ -284,26 +287,26 @@ priv fn se_blocks_text(blocks:Option<std.json.Value>)->str {
 }
 
 priv fn se_huddle_text(event:std.json.Value)->Option<str> {
-    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>""}
     if subtype!="huddle_thread" {return .None}
     let .Some(room)=se_prop(.Some(event.clone()),"room") else {return .None}
     if !room.is_object() {return .None}
     let ended=match se_prop(.Some(room.clone()),"has_ended") {.Some(.Bool{value:true})=>true,_=>false}
     if !ended {
         let bt=se_blocks_text(se_prop(.Some(event.clone()),"blocks"))
-        return .Some(if bt=="" {"A huddle started".clone()} else {bt})
+        return .Some(if bt=="" {"A huddle started"} else {bt})
     }
     let start=se_num_f64(se_prop(.Some(room.clone()),"date_start"))
     let end=se_num_f64(se_prop(.Some(room),"date_end"))
-    let .Some(e)=end else {return .Some("A huddle happened".clone())}
-    let .Some(s)=start else {return .Some("A huddle happened".clone())}
+    let .Some(e)=end else {return .Some("A huddle happened")}
+    let .Some(s)=start else {return .Some("A huddle happened")}
     let minutes=((e-s)/60.0 + 0.5).to_i64()
-    if minutes<0i64 {return .Some("A huddle happened".clone())}
+    if minutes<0i64 {return .Some("A huddle happened")}
     let mins=if minutes<1i64 {1i64} else {minutes}
-    if minutes<60i64 {return .Some("A huddle happened · ${mins} min".clone())}
+    if minutes<60i64 {return .Some("A huddle happened · ${mins} min")}
     let hours=minutes/60i64
     let rem=minutes%60i64
-    if rem==0i64 {.Some("A huddle happened · ${hours} h".clone())} else {.Some("A huddle happened · ${hours} h ${rem} min".clone())}
+    if rem==0i64 {.Some("A huddle happened · ${hours} h")} else {.Some("A huddle happened · ${hours} h ${rem} min")}
 }
 
 priv fn se_opens_block(line:str)->bool {
@@ -345,10 +348,10 @@ priv fn se_forward_text(links:Vec<std.json.Value>)->str {
         if !se_truthy(snap.clone()) {continue}
         let .Some(snapshot)=snap else {continue}
         let author=js_string_opt(se_prop(.Some(snapshot.clone()),"author"))
-        let text=match se_prop(.Some(snapshot),"text") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+        let text=match se_prop(.Some(snapshot),"text") {.Some(.Str{value:s})=>s.clone(),_=>""}
         let trimmed=js_trim(text.clone())
         let lines:Vec<str>=[]
-        if trimmed!="" {lines=std.text.split(trimmed,"\n")} else {lines.push("".clone())}
+        if trimmed!="" {lines=std.text.split(trimmed,"\n")} else {lines.push("")}
         let first=lines.get(0u64)??""
         let body=""
         if se_opens_block(first.clone()) {
@@ -446,8 +449,8 @@ priv fn se_permalink_of(url:str)->Option<std.json.Value> {
     let query=utf8_slice(url,ts_end,match_end)
     let thread=match se_thread_ts_query(query) {.Some(t)=>t,.None=>ts.clone()}
     .Some(jobj([
-        ("channel".clone(),jstr(channel)),("thread".clone(),jstr(thread)),
-        ("ts".clone(),jstr(ts)),("url".clone(),jstr(url_clean)),
+        ("channel",jstr(channel)),("thread",jstr(thread)),
+        ("ts",jstr(ts)),("url",jstr(url_clean)),
     ]))
 }
 
@@ -458,18 +461,22 @@ priv fn se_slack_md(text:str)->str {
 priv fn se_snapshot_of(att:std.json.Value,ts:str,team:Option<std.json.Value>)->std.json.Value {
     let author0=se_or_fallback(se_prop(.Some(att.clone()),"author_subname"),se_or_fallback(se_prop(.Some(att.clone()),"author_name"),se_or_fallback(se_prop(.Some(att.clone()),"author_id"),jstr("someone"))))
     let author=jstr(se_str_slice(js_string_opt(.Some(author0)),256u64))
-    let raw_text=match se_prop(.Some(att.clone()),"text") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let raw_text=match se_prop(.Some(att.clone()),"text") {.Some(.Str{value:s})=>s.clone(),_=>""}
     let text=jstr(se_str_slice(se_slack_md(raw_text),10000u64))
     let att_ts:Option<str>=match se_prop(.Some(att.clone()),"ts") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
     let created=se_ts_time(match att_ts {.Some(s)=>.Some(s),.None=>.Some(ts.clone())})
     let files=se_link_files(se_prop(.Some(att.clone()),"files"),team)
     jobj([
-        ("author".clone(),author),("createdAt".clone(),created),("files".clone(),jarr(files)),("text".clone(),text),
+        ("author",author),("createdAt",created),("files",jarr(files)),("text",text),
     ])
 }
 
 // Placeholder: link collection is implemented below as a returning function to keep
 // mutation explicit in Blood.
+priv fn se_link_obj(url:std.json.Value,thread:str,message:str,snapshot:std.json.Value)->std.json.Value {
+    jobj([("url",url.clone()),("thread",jstr(thread.clone())),("message",jstr(message.clone())),("snapshot",snapshot.clone())])
+}
+
 priv fn se_links_add(links:Vec<std.json.Value>,key:str,found:std.json.Value,att:Option<std.json.Value>,team:Option<std.json.Value>)->Vec<std.json.Value> {
     let url=js_string_opt(se_prop(.Some(found.clone()),"url"))
     let channel=js_string_opt(se_prop(.Some(found.clone()),"channel"))
@@ -486,13 +493,12 @@ priv fn se_links_add(links:Vec<std.json.Value>,key:str,found:std.json.Value,att:
                 match att {
                     .Some(a)=>{
                         let snap=se_snapshot_of(a,ts.clone(),team)
-                        let fields:Vec<(str,std.json.Value)>=[
-                            ("url".clone(),se_prop(.Some(old.clone()),"url")??jnull()),
-                            ("thread".clone(),jstr(link_thread)),("message".clone(),jstr(ts)),
-                            ("snapshot".clone(),snap),
-                        ]
                         let out:Vec<std.json.Value>=[]
-                        for j in 0u64..links.len() {if j==i {out.push(jobj(fields.clone()))} else {out.push(links.get(j)??jnull())}}
+                        for j in 0u64..links.len() {
+                            if j==i {
+                                out.push(se_link_obj(se_prop(.Some(old.clone()),"url")??jnull(),link_thread,ts,snap))
+                            } else {out.push(links.get(j)??jnull())}
+                        }
                         return out
                     },
                     .None=>{},
@@ -503,9 +509,9 @@ priv fn se_links_add(links:Vec<std.json.Value>,key:str,found:std.json.Value,att:
     }
     if url.len()>4000u64 || links.len()>=10u64 {return links.clone()}
     let link=jobj([
-        ("url".clone(),jstr(url)),("thread".clone(),jstr(link_thread)),
-        ("message".clone(),jstr(ts)),
-        ("snapshot".clone(),match att {.Some(a)=>se_snapshot_of(a,ts,team),.None=>.Null}),
+        ("url",jstr(url)),("thread",jstr(link_thread)),
+        ("message",jstr(ts)),
+        ("snapshot",match att {.Some(a)=>se_snapshot_of(a,ts,team),.None=>.Null}),
     ])
     let out:Vec<std.json.Value>=[]
     for l in links {out.push(l.clone())}
@@ -589,9 +595,9 @@ priv fn se_mentions(text:str)->Vec<std.json.Value> {
                         for mi in 0u64..out.len() {let m=out.get(mi)??jnull();if js_string_opt(se_prop(.Some(m.clone()),"id"))=="${prefix}${user}" {seen=true;break}}
                         if !seen && out.len()<50u64 {
                             out.push(jobj([
-                                ("avatar".clone(),jnull()),("handle".clone(),jstr(user.clone())),
-                                ("id".clone(),jstr("${prefix}${user}")),("isBot".clone(),jbool(false)),
-                                ("name".clone(),jstr(user)),
+                                ("avatar",jnull()),("handle",jstr(user.clone())),
+                                ("id",jstr("${prefix}${user}")),("isBot",jbool(false)),
+                                ("name",jstr(user)),
                             ]))
                         }
                     }
@@ -645,7 +651,7 @@ priv fn se_slack_markdown(raw:str)->str {
 }
 
 priv fn se_huddle_participants_append(text:str,event:std.json.Value)->str {
-    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>""}
     if subtype!="huddle_thread" {return text.clone()}
     let .Some(room)=se_prop(.Some(event.clone()),"room") else {return text.clone()}
     if !room.is_object() {return text.clone()}
@@ -664,7 +670,7 @@ priv fn se_huddle_participants_append(text:str,event:std.json.Value)->str {
         }
         if !valid {continue}
         let known=false
-        for u in seen {if u==user.clone() {known=true;break}}
+        for u in seen {if u==user {known=true;break}}
         if !known {seen.push(user.clone())}
     }
     let total=seen.len()
@@ -692,7 +698,7 @@ priv fn se_message_text(raw_text:str,event:std.json.Value,team_opt:Option<std.js
 }
 
 priv fn se_event_layers(key:str,channel:str,thread_ts:str)->(str,str,str) {
-    ("${key}:${channel}".clone(),"${key}:${channel}:${thread_ts}".clone(),"${key}:${channel}:${thread_ts}".clone())
+    ("${key}:${channel}","${key}:${channel}:${thread_ts}","${key}:${channel}:${thread_ts}")
 }
 
 priv fn se_message_event(key:str,event:std.json.Value,envelope_team:Option<std.json.Value>)->Option<std.json.Value> {
@@ -702,7 +708,6 @@ priv fn se_message_event(key:str,event:std.json.Value,envelope_team:Option<std.j
     let thread_ts_val=if se_truthy(se_prop(.Some(event.clone()),"thread_ts")) {se_prop(.Some(event.clone()),"thread_ts")} else {se_prop(.Some(event.clone()),"ts")}
     let thread_ts=js_string_opt(thread_ts_val.clone())
     let (ch_field,thread,precise)=se_event_layers(key,ch.clone(),thread_ts.clone())
-    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
     let raw_text=se_raw_text(event.clone())
     let team_id0=se_prop(.Some(event.clone()),"team_id")
     let team0=se_prop(.Some(event.clone()),"team")
@@ -716,16 +721,16 @@ priv fn se_message_event(key:str,event:std.json.Value,envelope_team:Option<std.j
     let ts=js_string_opt(se_prop(.Some(event.clone()),"ts"))
     let is_root=thread_ts==ts
     let mut_fields:Vec<(str,std.json.Value)>=[
-        ("kind".clone(),jstr("message")),("channel".clone(),jstr(ch_field)),
-        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-        ("message".clone(),jstr(ts)),("isRoot".clone(),jbool(is_root)),
-        ("text".clone(),jstr(text)),("context".clone(),jnull()),
-        ("author".clone(),author),
+        ("kind",jstr("message")),("channel",jstr(ch_field)),
+        ("thread",jstr(thread)),("subthread",jnull()),
+        ("message",jstr(ts)),("isRoot",jbool(is_root)),
+        ("text",jstr(text)),("context",jnull()),
+        ("author",author),
     ]
-    if links.len()>0u64 {mut_fields.push(("links".clone(),jarr(links)))}
+    if links.len()>0u64 {mut_fields.push(("links",jarr(links)))}
     let mentioned2=se_mentions(js_string_opt(se_prop(.Some(jobj(mut_fields.clone())),"text")))
-    if mentioned2.len()>0u64 {mut_fields.push(("mentioned".clone(),jarr(mentioned2)))}
-    match files {.Some(f)=>mut_fields.push(("files".clone(),f)),.None=>{}}
+    if mentioned2.len()>0u64 {mut_fields.push(("mentioned",jarr(mentioned2)))}
+    match files {.Some(f)=>mut_fields.push(("files",f)),.None=>{}}
     .Some(jobj(mut_fields))
 }
 
@@ -747,7 +752,7 @@ priv fn se_message_changed(key:str,event:std.json.Value,envelope_team:Option<std
     let .Some(inner)=se_prop(.Some(event.clone()),"message") else {return .None}
     if !inner.is_object() {return .None}
     if !se_truthy(se_prop(.Some(event.clone()),"channel")) {return .None}
-    let inner_subtype=match se_prop(.Some(inner.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let inner_subtype=match se_prop(.Some(inner.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>""}
     if inner_subtype=="tombstone" {return .None}
     let prev=se_prop(.Some(event.clone()),"previous_message")
     let prev_text=se_prop(prev.clone(),"text")
@@ -779,13 +784,13 @@ priv fn se_message_changed(key:str,event:std.json.Value,envelope_team:Option<std
     let author=se_author_from_event(normalized.clone())
     let ts=js_string_opt(se_prop(.Some(normalized),"ts"))
     let out_fields2:Vec<(str,std.json.Value)>=[
-        ("kind".clone(),jstr("edited")),("channel".clone(),jstr(ch_field)),
-        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-        ("message".clone(),jstr(ts)),("text".clone(),jstr(text.clone())),("author".clone(),author),
+        ("kind",jstr("edited")),("channel",jstr(ch_field)),
+        ("thread",jstr(thread)),("subthread",jnull()),
+        ("message",jstr(ts)),("text",jstr(text.clone())),("author",author),
     ]
-    if links.len()>0u64 {out_fields2.push(("links".clone(),jarr(links)))}
+    if links.len()>0u64 {out_fields2.push(("links",jarr(links)))}
     let mentioned=se_mentions(text)
-    if mentioned.len()>0u64 {out_fields2.push(("mentioned".clone(),jarr(mentioned)))}
+    if mentioned.len()>0u64 {out_fields2.push(("mentioned",jarr(mentioned)))}
     let _=envelope_team
     .Some(jobj(out_fields2))
 }
@@ -810,9 +815,9 @@ priv fn se_message_deleted(key:str,event:std.json.Value)->Option<std.json.Value>
     let _=channel_type
     let msg=js_string_opt(.Some(deleted_ts_val))
     .Some(jobj([
-        ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(ch_field)),
-        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-        ("message".clone(),jstr(msg)),
+        ("kind",jstr("deleted")),("channel",jstr(ch_field)),
+        ("thread",jstr(thread)),("subthread",jnull()),
+        ("message",jstr(msg)),
     ]))
 }
 
@@ -837,14 +842,14 @@ priv fn se_reaction_event(key:str,event:std.json.Value)->Option<std.json.Value> 
         if ok {mut_replaced_bs.push_byte(cp.to_u8())} else {mut_replaced_bs.push_byte(95u8)}
     }
     let replaced=mut_replaced_bs.finish()
-    let emoji=if replaced=="" {"unknown".clone()} else {se_str_slice(replaced,64u64)}
+    let emoji=if replaced=="" {"unknown"} else {se_str_slice(replaced,64u64)}
     let added=match se_prop(.Some(event.clone()),"type") {.Some(.Str{value:s})=>s=="reaction_added",_=>false}
     let author=se_author_from_event(event)
     .Some(jobj([
-        ("kind".clone(),jstr("reaction")),("channel".clone(),jstr(ch_field)),
-        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-        ("message".clone(),jstr(ts)),("emoji".clone(),jstr(emoji)),
-        ("added".clone(),jbool(added)),("author".clone(),author),
+        ("kind",jstr("reaction")),("channel",jstr(ch_field)),
+        ("thread",jstr(thread)),("subthread",jnull()),
+        ("message",jstr(ts)),("emoji",jstr(emoji)),
+        ("added",jbool(added)),("author",author),
     ]))
 }
 
@@ -861,46 +866,46 @@ priv fn se_resolve_slack_emoji(raw:str)->str {
     let en=if bs.len>st && bs[bs.len-1u64]==58u8 {bs.len-1u64} else {bs.len}
     let cleaned=js_lower(utf8_slice(trimmed,st,en))
     let aliases:Vec<(str,str)>=[
-        ("+1".clone(),"thumbs_up".clone()),("thumbsup".clone(),"thumbs_up".clone()),
-        ("-1".clone(),"thumbs_down".clone()),("thumbsdown".clone(),"thumbs_down".clone()),
-        ("clap".clone(),"clap".clone()),("wave".clone(),"wave".clone()),("pray".clone(),"pray".clone()),
-        ("muscle".clone(),"muscle".clone()),("ok_hand".clone(),"ok_hand".clone()),
-        ("point_up".clone(),"point_up".clone()),("point_down".clone(),"point_down".clone()),
-        ("point_left".clone(),"point_left".clone()),("point_right".clone(),"point_right".clone()),
-        ("raised_hands".clone(),"raised_hands".clone()),("shrug".clone(),"shrug".clone()),("facepalm".clone(),"facepalm".clone()),
-        ("heart".clone(),"heart".clone()),("smile".clone(),"smile".clone()),("slightly_smiling_face".clone(),"smile".clone()),
-        ("laughing".clone(),"laugh".clone()),("satisfied".clone(),"laugh".clone()),("joy".clone(),"laugh".clone()),
-        ("thinking_face".clone(),"thinking".clone()),("cry".clone(),"sad".clone()),("sad".clone(),"sad".clone()),
-        ("white_frowning_face".clone(),"sad".clone()),("sob".clone(),"cry".clone()),("angry".clone(),"angry".clone()),
-        ("heart_eyes".clone(),"love_eyes".clone()),("sunglasses".clone(),"cool".clone()),("wink".clone(),"wink".clone()),
-        ("open_mouth".clone(),"surprised".clone()),("worried".clone(),"worried".clone()),("confused".clone(),"confused".clone()),
-        ("neutral_face".clone(),"neutral".clone()),("sleeping".clone(),"sleeping".clone()),("nauseated_face".clone(),"sick".clone()),
-        ("exploding_head".clone(),"mind_blown".clone()),("relieved".clone(),"relieved".clone()),("grimacing".clone(),"grimace".clone()),
-        ("rolling_eyes".clone(),"rolling_eyes".clone()),("hugging_face".clone(),"hug".clone()),("zany_face".clone(),"zany".clone()),
-        ("white_check_mark".clone(),"check".clone()),("heavy_check_mark".clone(),"check".clone()),("x".clone(),"x".clone()),
-        ("heavy_multiplication_x".clone(),"x".clone()),("question".clone(),"question".clone()),("exclamation".clone(),"exclamation".clone()),
-        ("warning".clone(),"warning".clone()),("octagonal_sign".clone(),"stop".clone()),("information_source".clone(),"info".clone()),
-        ("100".clone(),"100".clone()),("fire".clone(),"fire".clone()),("star".clone(),"star".clone()),("sparkles".clone(),"sparkles".clone()),
-        ("zap".clone(),"lightning".clone()),("boom".clone(),"boom".clone()),("eyes".clone(),"eyes".clone()),
-        ("large_green_circle".clone(),"green_circle".clone()),("large_yellow_circle".clone(),"yellow_circle".clone()),
-        ("red_circle".clone(),"red_circle".clone()),("large_blue_circle".clone(),"blue_circle".clone()),
-        ("white_circle".clone(),"white_circle".clone()),("black_circle".clone(),"black_circle".clone()),
-        ("rocket".clone(),"rocket".clone()),("tada".clone(),"party".clone()),("partying_face".clone(),"party".clone()),
-        ("confetti_ball".clone(),"confetti".clone()),("balloon".clone(),"balloon".clone()),("gift".clone(),"gift".clone()),
-        ("trophy".clone(),"trophy".clone()),("first_place_medal".clone(),"medal".clone()),("bulb".clone(),"lightbulb".clone()),
-        ("gear".clone(),"gear".clone()),("wrench".clone(),"wrench".clone()),("hammer".clone(),"hammer".clone()),
-        ("bug".clone(),"bug".clone()),("link".clone(),"link".clone()),("lock".clone(),"lock".clone()),("unlock".clone(),"unlock".clone()),
-        ("key".clone(),"key".clone()),("pushpin".clone(),"pin".clone()),("memo".clone(),"memo".clone()),("clipboard".clone(),"clipboard".clone()),
-        ("calendar".clone(),"calendar".clone()),("clock1".clone(),"clock".clone()),("hourglass".clone(),"hourglass".clone()),
-        ("bell".clone(),"bell".clone()),("mega".clone(),"megaphone".clone()),("speech_balloon".clone(),"speech_bubble".clone()),
-        ("email".clone(),"email".clone()),("inbox_tray".clone(),"inbox".clone()),("outbox_tray".clone(),"outbox".clone()),
-        ("package".clone(),"package".clone()),("file_folder".clone(),"folder".clone()),("page_facing_up".clone(),"file".clone()),
-        ("chart_with_upwards_trend".clone(),"chart_up".clone()),("chart_with_downwards_trend".clone(),"chart_down".clone()),
-        ("coffee".clone(),"coffee".clone()),("pizza".clone(),"pizza".clone()),("beer".clone(),"beer".clone()),
-        ("arrow_up".clone(),"arrow_up".clone()),("arrow_down".clone(),"arrow_down".clone()),("arrow_left".clone(),"arrow_left".clone()),
-        ("arrow_right".clone(),"arrow_right".clone()),("arrows_counterclockwise".clone(),"refresh".clone()),
-        ("sunny".clone(),"sun".clone()),("cloud".clone(),"cloud".clone()),("rain_cloud".clone(),"rain".clone()),
-        ("snowflake".clone(),"snow".clone()),("rainbow".clone(),"rainbow".clone()),
+        ("+1","thumbs_up"),("thumbsup","thumbs_up"),
+        ("-1","thumbs_down"),("thumbsdown","thumbs_down"),
+        ("clap","clap"),("wave","wave"),("pray","pray"),
+        ("muscle","muscle"),("ok_hand","ok_hand"),
+        ("point_up","point_up"),("point_down","point_down"),
+        ("point_left","point_left"),("point_right","point_right"),
+        ("raised_hands","raised_hands"),("shrug","shrug"),("facepalm","facepalm"),
+        ("heart","heart"),("smile","smile"),("slightly_smiling_face","smile"),
+        ("laughing","laugh"),("satisfied","laugh"),("joy","laugh"),
+        ("thinking_face","thinking"),("cry","sad"),("sad","sad"),
+        ("white_frowning_face","sad"),("sob","cry"),("angry","angry"),
+        ("heart_eyes","love_eyes"),("sunglasses","cool"),("wink","wink"),
+        ("open_mouth","surprised"),("worried","worried"),("confused","confused"),
+        ("neutral_face","neutral"),("sleeping","sleeping"),("nauseated_face","sick"),
+        ("exploding_head","mind_blown"),("relieved","relieved"),("grimacing","grimace"),
+        ("rolling_eyes","rolling_eyes"),("hugging_face","hug"),("zany_face","zany"),
+        ("white_check_mark","check"),("heavy_check_mark","check"),("x","x"),
+        ("heavy_multiplication_x","x"),("question","question"),("exclamation","exclamation"),
+        ("warning","warning"),("octagonal_sign","stop"),("information_source","info"),
+        ("100","100"),("fire","fire"),("star","star"),("sparkles","sparkles"),
+        ("zap","lightning"),("boom","boom"),("eyes","eyes"),
+        ("large_green_circle","green_circle"),("large_yellow_circle","yellow_circle"),
+        ("red_circle","red_circle"),("large_blue_circle","blue_circle"),
+        ("white_circle","white_circle"),("black_circle","black_circle"),
+        ("rocket","rocket"),("tada","party"),("partying_face","party"),
+        ("confetti_ball","confetti"),("balloon","balloon"),("gift","gift"),
+        ("trophy","trophy"),("first_place_medal","medal"),("bulb","lightbulb"),
+        ("gear","gear"),("wrench","wrench"),("hammer","hammer"),
+        ("bug","bug"),("link","link"),("lock","lock"),("unlock","unlock"),
+        ("key","key"),("pushpin","pin"),("memo","memo"),("clipboard","clipboard"),
+        ("calendar","calendar"),("clock1","clock"),("hourglass","hourglass"),
+        ("bell","bell"),("mega","megaphone"),("speech_balloon","speech_bubble"),
+        ("email","email"),("inbox_tray","inbox"),("outbox_tray","outbox"),
+        ("package","package"),("file_folder","folder"),("page_facing_up","file"),
+        ("chart_with_upwards_trend","chart_up"),("chart_with_downwards_trend","chart_down"),
+        ("coffee","coffee"),("pizza","pizza"),("beer","beer"),
+        ("arrow_up","arrow_up"),("arrow_down","arrow_down"),("arrow_left","arrow_left"),
+        ("arrow_right","arrow_right"),("arrows_counterclockwise","refresh"),
+        ("sunny","sun"),("cloud","cloud"),("rain_cloud","rain"),
+        ("snowflake","snow"),("rainbow","rainbow"),
     ]
     for (slack,normalized) in aliases {if slack==cleaned {return normalized.clone()}}
     raw.clone()

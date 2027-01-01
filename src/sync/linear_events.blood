@@ -99,8 +99,8 @@ priv fn le_author(user:Option<std.json.Value>,own:bool)->std.json.Value {
         }
     }
     jobj([
-        ("avatar".clone(),avatar),("handle".clone(),handle),("id".clone(),id),
-        ("isBot".clone(),jbool(is_bot)),("name".clone(),name),
+        ("avatar",avatar),("handle",handle),("id",id),
+        ("isBot",jbool(is_bot)),("name",name),
     ])
 }
 
@@ -148,12 +148,12 @@ priv fn le_properties(data:std.json.Value)->LeProps {
     let priority=le_prop(.Some(data.clone()),"priority")
     let priority_label=le_prop(.Some(data.clone()),"priorityLabel")
     if le_number_zero(priority.clone()) || le_str_is(priority_label.clone(),"No priority") {
-        unset.push("priority".clone())
+        unset.push("priority")
     } else if js_truthy_opt(priority_label.clone()) {
         match priority_label {
             .Some(.Str{value:s})=>{
                 let slug=board_slug(s.clone())
-                if slug!="" {labels=le_label_put(labels,"priority".clone(),jstr(utf8_slice(slug,0u64,256u64)))}
+                if slug!="" {labels=le_label_put(labels,"priority",jstr(utf8_slice(slug,0u64,256u64)))}
             },
             _=>{},
         }
@@ -166,7 +166,7 @@ priv fn le_properties(data:std.json.Value)->LeProps {
             .Some(.Str{value:s})=>{
                 let slug=board_slug(s.clone())
                 if slug!="" {
-                    labels=le_label_put(labels,"project".clone(),jstr(utf8_slice(slug,0u64,256u64)))
+                    labels=le_label_put(labels,"project",jstr(utf8_slice(slug,0u64,256u64)))
                     placed=true
                 }
             },
@@ -174,11 +174,11 @@ priv fn le_properties(data:std.json.Value)->LeProps {
         }
     }
     if !placed && !js_truthy_opt(project) && !js_truthy_opt(le_prop(.Some(data.clone()),"projectId")) {
-        unset.push("project".clone())
+        unset.push("project")
     }
     let label_list=le_prop(.Some(data.clone()),"labels")
     if label_list is .Some(.List{items:_}) {
-        owns.push("tag.".clone())
+        owns.push("tag.")
         for label in as_list(label_list.clone()) {
             let tag=le_tag_value("tag",le_prop(.Some(label.clone()),"name"))
             match tag {.Some(kv)=>{labels=le_label_put(labels,kv.0,kv.1)},.None=>{}}
@@ -186,11 +186,11 @@ priv fn le_properties(data:std.json.Value)->LeProps {
     }
     let assignee=le_prop(.Some(data.clone()),"assignee")
     if js_truthy_opt(assignee.clone()) {
-        owns.push("assignee.".clone())
+        owns.push("assignee.")
         let tag=le_tag_value("assignee",le_handle_of(assignee))
         match tag {.Some(kv)=>{labels=le_label_put(labels,kv.0,kv.1)},.None=>{}}
     } else if !js_truthy_opt(le_prop(.Some(data.clone()),"assigneeId")) {
-        owns.push("assignee.".clone())
+        owns.push("assignee.")
     }
     LeProps{labels:labels,unset:unset,owns:owns}
 }
@@ -266,16 +266,64 @@ priv fn le_commented_event(channel:str,thread:str,author:std.json.Value,issue:Op
     let title_raw="${js_string_opt(.Some(identifier.clone()))}: ${js_string_opt(.Some(or_value(le_prop(issue,"title"),jstr(""))))}"
     let title=js_trim(title_raw)
     let url=or_value(link,jnull())
-    let labels=le_label_put([],"issue".clone(),identifier)
+    let labels=le_label_put([],"issue",identifier)
     let fields:Vec<(str,std.json.Value)>=[
-        ("kind".clone(),jstr("lifecycle")),("channel".clone(),jstr(channel)),
-        ("thread".clone(),jstr(thread)),("author".clone(),author.clone()),
-        ("type".clone(),jstr("issue.commented")),("title".clone(),jstr(title)),
-        ("url".clone(),url),("labels".clone(),jobj(labels)),
-        ("unset".clone(),jarr([])),("reply".clone(),jnull()),
-        ("createRoot".clone(),jbool(true)),
+        ("kind",jstr("lifecycle")),("channel",jstr(channel)),
+        ("thread",jstr(thread)),("author",author.clone()),
+        ("type",jstr("issue.commented")),("title",jstr(title)),
+        ("url",url),("labels",jobj(labels)),
+        ("unset",jarr([])),("reply",jnull()),
+        ("createRoot",jbool(true)),
     ]
     .Some(jobj(fields))
+}
+
+priv fn le_issue_would_throw(data:std.json.Value)->bool {
+    match le_prop(.Some(data.clone()),"description") {
+        .Some(x)=>if !x.is_null() && !x.is_str() {return true},
+        _=>{},
+    }
+    let state=le_prop(.Some(data.clone()),"state")
+    let stype=le_prop(state.clone(),"type")
+    let has_type=match stype {.Some(x)=>!x.is_null(),_=>false}
+    if !has_type {
+        match le_prop(state,"name") {
+            .Some(x)=>if !x.is_null() && !x.is_str() {return true},
+            _=>{},
+        }
+    }
+    let priority=le_prop(.Some(data.clone()),"priority")
+    let priority_label=le_prop(.Some(data.clone()),"priorityLabel")
+    let priority_unset=le_number_zero(priority) || le_str_is(priority_label.clone(),"No priority")
+    if !priority_unset && js_truthy_opt(priority_label.clone()) {
+        match priority_label {.Some(.Str{value:_})=>{},_=>return true}
+    }
+    let project=le_prop(.Some(data.clone()),"project")
+    let project_name=le_prop(project,"name")
+    if js_truthy_opt(project_name.clone()) {
+        match project_name {.Some(.Str{value:_})=>{},_=>return true}
+    }
+    let labels=le_prop(.Some(data.clone()),"labels")
+    if labels is .Some(.List{items:_}) {
+        for item in as_list(labels.clone()) {
+            let is_obj=item.is_object()
+            if !is_obj && item.is_null() {return true}
+            if is_obj {
+                let label_name=le_prop(.Some(item.clone()),"name")
+                if js_truthy_opt(label_name.clone()) {
+                    match label_name {.Some(.Str{value:_})=>{},_=>return true}
+                }
+            }
+        }
+    }
+    let assignee=le_prop(.Some(data.clone()),"assignee")
+    if js_truthy_opt(assignee.clone()) {
+        let handle=le_handle_of(assignee)
+        if js_truthy_opt(handle.clone()) {
+            match handle {.Some(.Str{value:_})=>{},_=>return true}
+        }
+    }
+    false
 }
 
 pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.Value> {
@@ -294,6 +342,7 @@ pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         let created=le_str_is(action_opt.clone(),"create")
         let updated=le_str_is(action_opt,"update")
         if !created&&!updated {return []}
+        if le_issue_would_throw(data.clone()) {return []}
         let actor=le_prop(.Some(payload.clone()),"actor")
         let own=match le_prop(actor.clone(),"id") {.Some(x)=>x.is_null(),.None=>false}
         let actor_user=le_str_is(le_prop(actor.clone(),"type"),"user")
@@ -307,22 +356,22 @@ pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         let body=le_body_of(le_prop(.Some(data.clone()),"description"))
         let state=le_state_of(le_prop(.Some(data.clone()),"state"))
         let labels:Vec<(str,std.json.Value)>=[]
-        labels=le_label_put(labels,"issue".clone(),ident_val)
+        labels=le_label_put(labels,"issue",ident_val)
         match state.clone() {
-            .Some(sv)=>if js_truthy_opt(.Some(sv.clone())) {labels=le_label_put(labels,"state".clone(),sv)},
+            .Some(sv)=>if js_truthy_opt(.Some(sv.clone())) {labels=le_label_put(labels,"state",sv)},
             .None=>{},
         }
         for (k,v) in props.labels {labels=le_label_put(labels,k,v)}
         let fields:Vec<(str,std.json.Value)>=[
-            ("kind".clone(),jstr("lifecycle")),("channel".clone(),jstr(channel)),
-            ("thread".clone(),jstr("${channel}:${data_id}")),("author".clone(),author),
-            ("type".clone(),jstr(if created {"issue.created"} else {"issue.updated"})),
-            ("title".clone(),jstr(title_raw)),("url".clone(),url),("body".clone(),body),
-            ("labels".clone(),jobj(labels)),("unset".clone(),jarr(le_jstr_list(props.unset))),
-            ("owns".clone(),jarr(le_jstr_list(props.owns))),("reply".clone(),jnull()),
-            ("createRoot".clone(),jbool(opens)),
+            ("kind",jstr("lifecycle")),("channel",jstr(channel)),
+            ("thread",jstr("${channel}:${data_id}")),("author",author),
+            ("type",jstr(if created {"issue.created"} else {"issue.updated"})),
+            ("title",jstr(title_raw)),("url",url),("body",body),
+            ("labels",jobj(labels)),("unset",jarr(le_jstr_list(props.unset))),
+            ("owns",jarr(le_jstr_list(props.owns))),("reply",jnull()),
+            ("createRoot",jbool(opens)),
         ]
-        if updated {fields.push(("retitled".clone(),jbool(true)))}
+        if updated {fields.push(("retitled",jbool(true)))}
         return [jobj(fields)]
     }
     if ptype=="Comment" {
@@ -348,11 +397,11 @@ pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
                 .None=>{},
             }
             events.push(jobj([
-                ("kind".clone(),jstr("message")),("channel".clone(),jstr(channel)),
-                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-                ("message".clone(),jstr(c_id)),("isRoot".clone(),jbool(false)),
-                ("text".clone(),jstr(text)),("context".clone(),jnull()),
-                ("author".clone(),by),
+                ("kind",jstr("message")),("channel",jstr(channel)),
+                ("thread",jstr(thread)),("subthread",jnull()),
+                ("message",jstr(c_id)),("isRoot",jbool(false)),
+                ("text",jstr(text)),("context",jnull()),
+                ("author",by),
             ]))
             return events
         }
@@ -360,17 +409,17 @@ pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         if le_str_is(action.clone(),"update") {
             if text=="" {return []}
             return [jobj([
-                ("kind".clone(),jstr("edited")),("channel".clone(),jstr(channel)),
-                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-                ("message".clone(),jstr(c_id)),("text".clone(),jstr(text)),
-                ("author".clone(),by),
+                ("kind",jstr("edited")),("channel",jstr(channel)),
+                ("thread",jstr(thread)),("subthread",jnull()),
+                ("message",jstr(c_id)),("text",jstr(text)),
+                ("author",by),
             ])]
         }
         if le_str_is(action,"remove") {
             return [jobj([
-                ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(channel)),
-                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
-                ("message".clone(),jstr(c_id)),
+                ("kind",jstr("deleted")),("channel",jstr(channel)),
+                ("thread",jstr(thread)),("subthread",jnull()),
+                ("message",jstr(c_id)),
             ])]
         }
         return []

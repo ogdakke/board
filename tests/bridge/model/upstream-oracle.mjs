@@ -401,11 +401,13 @@ unicodeEvents.push(['unicode-duplicate-slug-order', 'issues', {
 }])
 
 const ghCases = []
-const ghSkipped = []
+const ghClassified = []
 for (const [label, event, body, channel] of [...ghSeeds.map(([l, e, b]) => [l, e, b, 'github:acme/web']), ...ghVariants, ...unicodeEvents.map(([l, e, b]) => [l, e, b, 'github:acme/web'])]) {
   const out = ghCanonical(event, body, channel)
-  if (typeof out === 'object') ghSkipped.push({ label, event, error: out.throws })
-  else ghCases.push([label, event, body, channel, out])
+  if (typeof out === 'object') {
+    ghClassified.push({ label, event, error: out.throws })
+    ghCases.push([label, event, body, channel, '[]'])
+  } else ghCases.push([label, event, body, channel, out])
 }
 
 // ---------------------------------------------------------------------------
@@ -702,11 +704,13 @@ for (let batch = 0; batch < 20; batch++) {
 }
 
 const linCases = []
-const linSkipped = []
+const linClassified = []
 for (const [label, body, channel] of [...linSeeds.map(([l, b]) => [l, b, 'linear:issues']), ...linVariants]) {
   const out = linCanonical(body, channel)
-  if (typeof out === 'object') linSkipped.push({ label, error: out.throws })
-  else linCases.push([label, body, channel, out])
+  if (typeof out === 'object') {
+    linClassified.push({ label, error: out.throws })
+    linCases.push([label, body, channel, '[]'])
+  } else linCases.push([label, body, channel, out])
 }
 
 // Blood string literals escape controls and lone surrogates explicitly.
@@ -801,9 +805,9 @@ const eventsOut = process.argv[3]
 const eventCode = emitEventTests(ghCases)
 if (eventsOut) writeFileSync(eventsOut, eventCode)
 else console.log(eventCode)
-console.error(`Pinned linearEvents: seeds=${linSeeds.length} generated=${linVariants.length} compared=${linCases.length} boardThrows=${linSkipped.length}`)
-if (linSkipped.length) console.error('linearEvents skipped (Board throws): ' + JSON.stringify(linSkipped.map((x) => x.label)))
-console.error(`Pinned githubEvents: seeds=${ghSeeds.length + unicodeEvents.length} generated=${ghVariants.length} compared=${ghCases.length} boardThrows=${ghSkipped.length}`)
-if (ghSkipped.length) console.error('githubEvents skipped (Board throws): ' + JSON.stringify(ghSkipped.map((x) => x.label)))
+console.error(`Pinned linearEvents: seeds=${linSeeds.length} generated=${linVariants.length} compared=${linCases.length} classifiedRefusals=${linClassified.length}`)
+if (linClassified.length) console.error('linearEvents Board-throw inputs classified as controlled refusal [] : ' + JSON.stringify(linClassified.map((x) => x.label)))
+console.error(`Pinned githubEvents: seeds=${ghSeeds.length + unicodeEvents.length} generated=${ghVariants.length} compared=${ghCases.length} classifiedRefusals=${ghClassified.length}`)
+if (ghClassified.length) console.error('githubEvents Board-throw inputs classified as controlled refusal [] : ' + JSON.stringify(ghClassified.map((x) => x.label)))
 console.error(`Seeded slug/tagOf generator: seed=${SYNC_SEED} names=${generatedNames.length} directComparisons=${directCases.length * 2} textTrimLower=${textCases.length} unicodeEvents=${unicodeEvents.length} tagOfBoundarySplit=${splitNames.length}`)
 if (splitNames.length) console.error('tagOf boundary-split safe-prefix names (exact Board lone-surrogate string not representable in Blood): ' + JSON.stringify(splitNames.slice(0, 20)))

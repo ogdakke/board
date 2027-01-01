@@ -69,11 +69,11 @@ priv fn tags_of(item:Option<std.json.Value>)->Vec<(str,std.json.Value)> {
 priv fn owned_by(item:Option<std.json.Value>)->Vec<str> {
     let out:Vec<str>=[]
     match prop(item.clone(),"labels") {
-        .Some(.List{items:_})=>out.push("tag.".clone()),
+        .Some(.List{items:_})=>out.push("tag."),
         _=>{},
     }
     match prop(item,"assignees") {
-        .Some(.List{items:_})=>out.push("assignee.".clone()),
+        .Some(.List{items:_})=>out.push("assignee."),
         _=>{},
     }
     out
@@ -125,7 +125,7 @@ priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
         let has_head=js_truthy_opt(sha_opt.clone())
         let head_labels:Vec<(str,std.json.Value)>=[]
         if has_head {
-            if sha_opt is .Some(s) {head_labels.push(("head".clone(),s))}
+            if sha_opt is .Some(s) {head_labels.push(("head",s))}
         }
         let repo_full_pr=or_value(prop(prop(.Some(body.clone()),"repository"),"full_name"),jstr(""))
         let pr_label=label_put(head_labels.clone(),"pr",pull_label(repo_full_pr,number.clone()))
@@ -197,7 +197,7 @@ priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
         let base=new_lc("",title_s,prop(.Some(pr.clone()),"html_url"))
         if action=="dismissed" {
             base.kind_type="review.dismissed"
-            base.unset=["review".clone()]
+            base.unset=["review"]
             base.reply=jnull()
             base.create_root=false
             return .Some(Found{number:number,user:user,lc:base})
@@ -208,7 +208,7 @@ priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
         let state=js_lower(js_string_opt(.Some(state_raw)))
         let verdict=if state=="approved" {"approved"} else if state=="changes_requested" {"changes requested"} else {""}
         let mut_text=""
-        if verdict!="" {mut_text="approved by ${login_str}".clone(); if state=="changes_requested" {mut_text="changes requested by ${login_str}".clone()}}
+        if verdict!="" {mut_text="approved by ${login_str}"; if state=="changes_requested" {mut_text="changes requested by ${login_str}"}}
         let body_raw=prop(.Some(review),"body")
         let has_body=js_truthy_opt(body_raw.clone())
         if has_body {
@@ -270,23 +270,23 @@ priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
 
 priv fn lc_value(channel:str,thread:str,author:std.json.Value,lc:Lc)->std.json.Value {
     let fields:Vec<(str,std.json.Value)>=[
-        ("kind".clone(),jstr("lifecycle")),
-        ("channel".clone(),jstr(channel)),
-        ("thread".clone(),jstr(thread)),
-        ("author".clone(),author.clone()),
-        ("type".clone(),jstr(lc.kind_type)),
-        ("title".clone(),jstr(lc.title)),
-        ("labels".clone(),jobj(lc.labels.clone())),
-        ("unset".clone(),jarr(jstr_list_values(lc.unset))),
-        ("reply".clone(),lc.reply.clone()),
-        ("createRoot".clone(),jbool(lc.create_root)),
+        ("kind",jstr("lifecycle")),
+        ("channel",jstr(channel)),
+        ("thread",jstr(thread)),
+        ("author",author.clone()),
+        ("type",jstr(lc.kind_type)),
+        ("title",jstr(lc.title)),
+        ("labels",jobj(lc.labels.clone())),
+        ("unset",jarr(jstr_list_values(lc.unset))),
+        ("reply",lc.reply.clone()),
+        ("createRoot",jbool(lc.create_root)),
     ]
-    match lc.url.clone() {.Some(u)=>{fields.push(("url".clone(),u.clone()))},.None=>{}}
+    match lc.url.clone() {.Some(u)=>{fields.push(("url",u.clone()))},.None=>{}}
     match lc.owns.clone() {
-        .Some(os)=>{fields.push(("owns".clone(),jarr(jstr_list_values(os))))},
+        .Some(os)=>{fields.push(("owns",jarr(jstr_list_values(os))))},
         .None=>{},
     }
-    if lc.include_retitled && lc.retitled {fields.push(("retitled".clone(),jbool(true)))}
+    if lc.include_retitled && lc.retitled {fields.push(("retitled",jbool(true)))}
     jobj(fields)
 }
 
@@ -297,7 +297,9 @@ priv fn jstr_list_values(values:Vec<str>)->Vec<std.json.Value> {
 }
 
 priv fn at(channel:str,repo_id:std.json.Value,number:Option<std.json.Value>)->(str,str) {
-    (channel.clone(), "${channel}:${js_string_opt(.Some(repo_id.clone()))}:${js_string_opt(number)}")
+    let ch="${channel}"
+    let th="${channel}:${js_string_opt(.Some(repo_id.clone()))}:${js_string_opt(number)}"
+    (ch,th)
 }
 
 priv fn item_lifecycle(name:str,body:std.json.Value)->Option<Found> {
@@ -376,8 +378,8 @@ priv fn workflow_run(body:std.json.Value)->Vec<Found> {
     let conclusion=prop(.Some(run.clone()),"conclusion")
     if !js_truthy_opt(name.clone()) || !js_truthy_opt(path.clone()) || !js_truthy_opt(head_sha.clone()) ||
        !js_truthy_opt(conclusion.clone()) || !js_truthy_opt(repo_full.clone()) || !is_number(repo_id.clone()) {return out}
+    match head_sha {.Some(.Str{value:s})=>if s=="" {return out},_=>return out}
     let path_s=js_string_opt(path)
-    let last=path_s.len
     let pbs:[u8]=path_s
     let i=0u64
     let base_at=0u64
@@ -405,20 +407,20 @@ priv fn workflow_run(body:std.json.Value)->Vec<Found> {
     let html_url=prop(.Some(run.clone()),"html_url")
     for pr in pull_requests {
         let pr_sha=prop(prop(.Some(pr.clone()),"head"),"sha")
-        if !strict_eq(pr_sha,head_sha.clone()) {continue}
+        if !strict_eq(pr_sha,head_sha) {continue}
         let pr_number=prop(.Some(pr.clone()),"number")
-        let key_full="${ci_prefix(ci_repo.clone(),pr_number)}${file_slug}"
+        let key_full="${ci_prefix(ci_repo,pr_number)}${file_slug}"
         let key=js_utf16_prefix(key_full.clone(),64u64)
-        let verdict=if conc_s=="failure" {"failed"} else {js_string_replace_first(conc_s.clone(),"_"," ")}
+        let verdict=if conc_s=="failure" {"failed"} else {js_string_replace_first(conc_s,"_"," ")}
         let lc=new_lc(if failed {"ci.failed"} else {"ci.passed"},"PR #${js_string_opt(pr_number.clone())}",.Some(jstr("https://github.com/${repo_s}/pull/${js_string_opt(pr_number)}")))
-        if failed {let conclusion_val=or_value(conclusion.clone(),jnull());lc.labels=label_put([],"${key}".clone(),conclusion_val)} else {lc.unset=["${key}".clone()]}
+        if failed {let conclusion_val=or_value(conclusion,jnull());lc.labels=label_put([],"${key}",conclusion_val)} else {lc.unset=["${key}"]}
         if failed {
             let mut_reply="${js_string_opt(name)} ${verdict} on ${repo_name}#${js_string_opt(pr_number)} at ${sha7}"
-            if js_truthy_opt(html_url.clone()) {mut_reply.push(": ");mut_reply.push(js_string_opt(html_url))}
+            if js_truthy_opt(html_url) {mut_reply.push(": ");mut_reply.push(js_string_opt(html_url))}
             lc.reply=jstr(mut_reply)
         }
         lc.create_root=false
-        let actions=jobj([("id".clone(),jnum(41898282i64)),("login".clone(),jstr("github-actions[bot]")),("type".clone(),jstr("Bot"))])
+        let actions=jobj([("id",jnum(41898282i64)),("login",jstr("github-actions[bot]")),("type",jstr("Bot"))])
         out.push(Found{number:pr_number,user:actions,lc:lc})
     }
     out
@@ -450,7 +452,7 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         let found=item_lifecycle(delivery_name,body.clone())
         match found {
             .Some(f)=>{
-                let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),f.number.clone())
+                let (ch,th)=at(channel,or_value(repo_id,jnull()),f.number)
                 let author=gh_external_author(.Some(f.user))
                 return [lc_value(ch,th,author,f.lc)]
             },
@@ -460,7 +462,7 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
     if delivery_name=="workflow_run" {
         let events:Vec<std.json.Value>=[]
         for f in workflow_run(body.clone()) {
-            let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),f.number.clone())
+            let (ch,th)=at(channel,or_value(repo_id,jnull()),f.number)
             events.push(lc_value(ch.clone(),th.clone(),gh_external_author(.Some(f.user.clone())),f.lc.clone()))
         }
         return events
@@ -472,7 +474,7 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         let comment_id=prop(.Some(comment.clone()),"id")
         let subj_num=prop(.Some(subject.clone()),"number")
         if !is_number(comment_id.clone()) || !is_number(subj_num.clone()) {return []}
-        let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),subj_num.clone())
+        let (ch,th)=at(channel,or_value(repo_id,jnull()),subj_num)
         let message=jstr(js_string_opt(comment_id))
         let body_field=prop(.Some(comment.clone()),"body")
         let text=if body_field is .Some(.Str{value:s}) {js_trim(s.clone())} else {""}
@@ -492,11 +494,11 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
                 } else {jnull()}
             } else {jnull()}
             let msg=jobj([
-                ("kind".clone(),jstr("message")),("channel".clone(),jstr(ch)),
-                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
-                ("message".clone(),message),("isRoot".clone(),jbool(false)),
-                ("text".clone(),jstr(text)),("context".clone(),context),
-                ("author".clone(),gh_external_author(prop(.Some(comment),"user"))),
+                ("kind",jstr("message")),("channel",jstr(ch)),
+                ("thread",jstr(th)),("subthread",jnull()),
+                ("message",message),("isRoot",jbool(false)),
+                ("text",jstr(text)),("context",context),
+                ("author",gh_external_author(prop(.Some(comment),"user"))),
             ])
             events.push(msg)
             return events
@@ -504,18 +506,18 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         if action=="edited" {
             if text=="" {return []}
             let ed=jobj([
-                ("kind".clone(),jstr("edited")),("channel".clone(),jstr(ch)),
-                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
-                ("message".clone(),message),("text".clone(),jstr(text)),
-                ("author".clone(),gh_external_author(prop(.Some(comment),"user"))),
+                ("kind",jstr("edited")),("channel",jstr(ch)),
+                ("thread",jstr(th)),("subthread",jnull()),
+                ("message",message),("text",jstr(text)),
+                ("author",gh_external_author(prop(.Some(comment),"user"))),
             ])
             return [ed]
         }
         if action=="deleted" {
             let dl=jobj([
-                ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(ch)),
-                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
-                ("message".clone(),message),
+                ("kind",jstr("deleted")),("channel",jstr(ch)),
+                ("thread",jstr(th)),("subthread",jnull()),
+                ("message",message),
             ])
             return [dl]
         }

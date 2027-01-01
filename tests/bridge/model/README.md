@@ -11,17 +11,18 @@ pinned `packages/board/src/sync/github-events.ts`,
 complete canonical JSON and direct text outputs.
 
 GitHub event vectors: 147 seed payloads plus 97 generated missing/null/
-wrong-type/unknown-action variants, 241 compared cases. Three malformed payloads
+wrong-type/unknown-action variants, 244 compared cases. Three malformed payloads
 where Board itself throws (`review-missing-review`, `review-null-review`,
-`wf-head-sha-number`) are reported by the generator and excluded from the
-differential vector rather than compared against invented Board output.
+`wf-head-sha-number`) are classified as controlled refusal cases (empty event
+vector `[]`, no crash/coercion/retry) and included in the 244 compared cases.
 The GitHub port covers lifecycle/PR/issue/comment/review/workflow_run,
 label/assignee tags via the shared slug/tag code, repo-id thread identity,
 owns/unset/retitled and all text rules.
 
 Linear event vectors: 32 seed payloads plus 251 generated missing/null/
-wrong-type/unknown variants, 275 compared cases. Eight malformed payloads where
-Board itself throws are excluded and reported by the generator:
+wrong-type/unknown variants, 283 compared cases. Eight malformed payloads where
+Board itself throws are classified as controlled refusal cases (empty event
+vector `[]`, no crash/coercion/retry) and included in the 283 compared cases:
 `lin-issue-description-false`, `lin-issue-description-number`,
 `lin-issue-state-name-number`, `lin-issue-state-name-false`,
 `lin-issue-priority-label-number`, `lin-issue-project-name-number`,
