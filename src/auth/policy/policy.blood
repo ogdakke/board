@@ -400,8 +400,9 @@ fn rule(op: str) -> Option<Rule> {
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
         "workspace.update" | "grant.list" | "channel.update" | "channel.delete" | "message.moderate" =>
             .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
-        // Board writes.ts:894-897: channel create requires read+post, not manage;
-        // ordinary members and delegated callers with post may create channels.
+        // Board writes.ts:894-897: channel create requires read+post at the
+        // destination path, not manage; both board:read and message:write
+        // scopes are required below so a token cannot gain beyond its scopes.
         "channel.create" => .Some(Rule { scope:"message:write",min_role:2u8,delegates:true }),
         "membership.list" | "invite.create" | "invite.revoke" | "membership.remove" | "channel.access.update" | "membership.change_role" =>
             .Some(Rule { scope:"membership:manage",min_role:3u8,delegates:false }),
@@ -662,15 +663,37 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     .None
 }
 fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthError> {
-    if !can_see(ctx,p,t,op) { return .Some(.NotFound) }
+    if !can_see(ctx,p,t,op) {
+        // Channel creation says only that the caller may not create there,
+        // never whether a path is visible, hidden or absent.
+        if op == "channel.create" { return .Some(.Forbidden) }
+        return .Some(.NotFound)
+    }
     let .Some(r) = rule(op) else { return .Some(.Forbidden) }
     if p.kind != PrincipalKind.Human && !r.delegates { return .Some(.Forbidden) }
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
+    // Board writes.ts:894-897: creation is a read and a post at the path.
+    // Every scope layer (credential, principal and delegated grant) must carry
+    // both; an existing token cannot gain creation from only one of them.
+    if op == "channel.create" && !scope_permitted(ctx,p,"board:read") { return .Some(.Forbidden) }
     // Both models must pass: the caller's own narrowing (x-board-can) and the
     // workspace grant and board access model.
     if narrowed(ctx,t,op) is .Some(e) { return .Some(e) }
-    if t.channel is .Some(ch) {
+    if op == "channel.create" {
+        let path=(t.path ?? "").clone()
+        if path=="" {if t.channel is .Some(ch) {path=ch.path.clone()}}
+        if path=="" { return .Some(.Forbidden) }
+        let ws=(t.workspace_id ?? "").clone()
+        if ws=="" { return .Some(.Forbidden) }
+        let access=board_can_at(ctx.board_access,ws,path)
+        if ctx.grant is .Some(g) {
+            if g.workspace_id != ws { return .Some(.Forbidden) }
+            access=access & can_resolve(g.can,path,"",CAN_ALL)
+        }
+        let required=CAN_READ | CAN_POST
+        if (access & required)!=required { return .Some(.Forbidden) }
+    } else if t.channel is .Some(ch) {
         let access=board_can_at(ctx.board_access,ch.workspace_id,ch.path)
         if ctx.grant is .Some(g) {access=access & can_resolve(g.can,ch.path,ch.id,CAN_ALL)}
         let required=operation_mask(op)

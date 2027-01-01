@@ -89,7 +89,7 @@ claim that the full upstream kit passes on unmodified main.
   the native CLI response validator accepts an optional `claim` key.
 - **Swarm/CLI task targets and implicit channels.** Single and batch task
   creation in an absent channel use the same open-channel path as a first post
-  (owner/admin with channel.create), and assigning or creating a task for an
+  (callers with channel.create read+post at the path), and assigning or creating a task for an
   owner's named profile materializes that profile and its ancestors inside the
   authorized task transaction before the task FK write.
 - **Needs-input and crash/expiry recovery.** Blocking a live claim with

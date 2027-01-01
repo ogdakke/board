@@ -34,7 +34,7 @@ def pg_database(base):
         dsn = "postgresql://" + quote(runtime["user"], safe="") + ":" + quote(runtime["password"], safe="") + "@" + runtime["host"] + ":" + str(runtime["port"]) + "/" + runtime["database"] + "?" + urlencode({"hostaddr": runtime["hostaddr"], "sslmode": "verify-full", "sslrootcert": runtime["ca"]})
         yield {"BOARD_DB_DRIVER": "postgres", "BOARD_DB_URL": dsn}
 
-def suite(owner, base, port, connection):
+def suite(owner, base, port, connection, pg):
     owner_id = owner.json_call("/api/session")["actor"]["id"]
     ws = base.rsplit("/", 1)[1]
     def error(path, status, code, method="GET", body=None, browser=None):
@@ -46,6 +46,20 @@ def suite(owner, base, port, connection):
     def events():
         with connection() as (db, mark):
             return db.execute(f"SELECT count(*) FROM events").fetchone()[0]
+    def channel_paths():
+        with connection() as (db, mark):
+            return [r[0] for r in db.execute(f"SELECT path FROM channels WHERE workspace_id={mark} ORDER BY path", (ws,)).fetchall()]
+    def raw_json(browser, path, method, body, extra=None):
+        headers = browser.headers(method != "GET")
+        if extra:
+            headers.update(extra)
+        payload = json.dumps(body).encode() if body is not None else None
+        st, raw, _ = bench.request(port, path, method, payload, headers, 30)
+        return st, json.loads(raw)
+    def refused_all(label, browser, path, body, extra=None):
+        st, data = raw_json(browser, path, "POST", body, extra)
+        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (label, st, data)
+        return st, json.dumps(data, sort_keys=True)
     def enroll(code, email, role):
         token = owner.json_call("/api/invitations/issue", "POST", {"workspaceId": ws, "role": role, "email": email})["token"]
         b = bench.Browser(port); b.csrf = b.json_call("/api/session")["csrf"]
@@ -97,6 +111,146 @@ def suite(owner, base, port, connection):
     error(chans + "/rename", 403, "forbidden", "POST", {"from": "member-created", "to": "member-renamed"}, browser=member)
     narrow_created = bench.request(port, chans, "POST", json.dumps({"path": "member-narrow"}).encode(), {**member.headers(True), "x-board-can": "member-narrow=read,post"}, 30)[:2]
     assert narrow_created[0] == 201 and json.loads(narrow_created[1])["created"] is True and json.loads(narrow_created[1])["channel"]["path"] == "member-narrow", narrow_created
+
+    # Board writes.ts:894-897: channel create needs read and post at the path,
+    # refused alike for existing, hidden and absent paths. Narrowing, board
+    # grants, role caps and scopes all clip the same destination permission.
+    hidden_exists = "hidden-create"
+    owner.json_call(chans, "POST", {"path": hidden_exists})
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, hidden_exists))
+    existing_target = "fresh"
+    missing_target = "narrow-missing"
+    targets = [existing_target, hidden_exists, missing_target]
+    paths_before = channel_paths()
+    for label, can in (
+        ("narrowed read only", "*=read"),
+        ("narrowed post only", "*=post"),
+        ("narrowed other path", "somewhere-else=read,post"),
+    ):
+        responses = [refused_all(label, member, chans, {"path": target}, {"x-board-can": can}) for target in targets]
+        assert len({r for r in responses}) == 1, (label, responses)
+        assert channel_paths() == paths_before, label
+    for target in targets:
+        st, data = raw_json(member, chans, "POST", {"path": target}, {"x-board-can": f"*=read,post;{target}="})
+        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (target, st, data)
+    assert channel_paths() == paths_before
+
+    # The same rule through open_channel: a first post creates only with read
+    # and post at the destination path; post-only remains allowed where the
+    # channel already exists.
+    st, data = raw_json(member, posts, "POST", {"channel": "narrow-auto", "text": "read and post creates"}, {"x-board-can": "narrow-auto=read,post"})
+    assert st == 201 and data["message"]["channel"] == "narrow-auto", (st, data)
+    for path, can in (
+        ("auto-read-only", "*=read"),
+        ("auto-post-only", "*=post"),
+        ("auto-other-path", "somewhere-else=read,post"),
+        ("auto-neither", f"*=read,post;auto-neither="),
+    ):
+        st, data = raw_json(member, posts, "POST", {"channel": path, "text": "must not create"}, {"x-board-can": can})
+        assert st == 404 and data == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (path, st, data)
+        assert path not in channel_paths(), path
+    owner.json_call(chans, "POST", {"path": "post-only-existing"})
+    st, data = raw_json(member, posts, "POST", {"channel": "post-only-existing", "text": "existing needs post only"}, {"x-board-can": "post-only-existing=post"})
+    assert st == 201 and data["message"]["channel"] == "post-only-existing", (st, data)
+
+    # A second member exercises board grants, revoked-grant rollback and viewer caps.
+    intruder, intruder_id = enroll("intruder", "intruder@example.invalid", "member")
+    with connection() as (db, mark):
+        intruder_uid = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (intruder_id,)).fetchone()[0]
+    # Stored grant over the same hidden area: existing hidden and missing paths
+    # are indistinguishable for both create and first-post creation.
+    hidden_area_existing = "feedback/existing"
+    hidden_area_missing = "feedback/missing"
+    owner.json_call(chans, "POST", {"path": hidden_area_existing})
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, hidden_area_existing))
+    area_grant = owner.json_call(base + "/grants", "POST", {
+        "principals": [{"kind": "user", "userId": intruder_uid}], "can": {"feedback/": ["post"]},
+    })["grant"]
+    area_fields = base + "/grants/" + area_grant["id"]
+    area_before = channel_paths()
+    st1, data1 = raw_json(intruder, chans, "POST", {"path": hidden_area_existing})
+    st2, data2 = raw_json(intruder, chans, "POST", {"path": hidden_area_missing})
+    assert st1 == st2 == 403 and data1 == data2 == {"error": {"code": "forbidden", "message": "forbidden"}}, (st1, data1, st2, data2)
+    assert channel_paths() == area_before
+    st1, data1 = raw_json(intruder, posts, "POST", {"channel": hidden_area_existing, "text": "hidden stored grant"})
+    st2, data2 = raw_json(intruder, posts, "POST", {"channel": hidden_area_missing, "text": "hidden stored grant"})
+    assert st1 == st2 == 404 and data1 == data2 == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (st1, data1, st2, data2)
+    assert channel_paths() == area_before
+    with connection() as (db, mark):
+        assert db.execute(f"SELECT count(*) FROM messages WHERE workspace_id={mark} AND text='hidden stored grant'", (ws,)).fetchone()[0] == 0
+    owner.json_call(area_fields + "/revoke", "POST", {})
+
+    grant = owner.json_call(base + "/grants", "POST", {
+        "principals": [{"kind": "user", "userId": intruder_uid}], "can": {"*": ["read"]},
+    })["grant"]
+    grant_id = grant["id"]
+    grant_fields = base + "/grants/" + grant_id
+    paths_before_grants = channel_paths()
+    for label, can in (
+        ("board read only", {"*": ["read"]}),
+        ("board post only", {"*": ["post"]}),
+        ("board neither", {"*": []}),
+        ("board other path", {"*": ["read"], "other-board": ["read", "post"]}),
+    ):
+        if label != "board read only":
+            owner.json_call(grant_fields + "/update", "POST", {"can": can})
+        responses = [refused_all(label, intruder, chans, {"path": target}) for target in targets]
+        assert len({r for r in responses}) == 1, (label, responses)
+        after_paths = channel_paths()
+        assert after_paths == paths_before_grants, (label, paths_before_grants, after_paths)
+    owner.json_call(grant_fields + "/update", "POST", {"can": {"*": ["read", "post"]}})
+    before_existing = channel_paths()
+    st, data = raw_json(intruder, chans, "POST", {"path": existing_target})
+    assert st == 200 and data["created"] is False and data["channel"]["id"] == made["channel"]["id"], (st, data)
+    st, data = raw_json(intruder, chans, "POST", {"path": "grant-made"})
+    assert st == 201 and data["created"] is True and data["channel"]["path"] == "grant-made", (st, data)
+    st, data = raw_json(intruder, chans, "POST", {"path": hidden_exists})
+    assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (st, data)
+    assert channel_paths() == sorted(before_existing + ["grant-made"])
+    owner.json_call(grant_fields + "/revoke", "POST", {})
+
+    # A grant revoked after both checks but before the write is caught inside
+    # the transaction; the insert and trigger update roll back with no row.
+    revoke_grant = owner.json_call(base + "/grants", "POST", {
+        "principals": [{"kind": "user", "userId": intruder_uid}], "can": {"*": ["read", "post"]},
+    })["grant"]
+    revoke_gid = revoke_grant["id"]
+    escaped_gid = revoke_gid.replace("'", "''")
+    try:
+        with connection() as (db, mark):
+            assert db.execute(f"SELECT pattern,permissions FROM board_grant_can WHERE workspace_id={mark} AND grant_id={mark}", (ws, revoke_gid)).fetchall() == [("*", 3)]
+            if pg:
+                db.execute("CREATE OR REPLACE FUNCTION relay_revoke_channel_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.path IN ('revoked-create','revoked-auto') THEN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped_gid + "'; END IF; RETURN NEW; END $$")
+                db.execute("CREATE TRIGGER relay_revoke_channel_grant AFTER INSERT ON channels FOR EACH ROW EXECUTE FUNCTION relay_revoke_channel_grant()")
+            else:
+                db.execute("CREATE TRIGGER relay_revoke_channel_grant AFTER INSERT ON channels WHEN NEW.path IN ('revoked-create','revoked-auto') BEGIN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped_gid + "'; END")
+        st, data = raw_json(intruder, chans, "POST", {"path": "revoked-create"})
+        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (st, data)
+        st, data = raw_json(intruder, posts, "POST", {"channel": "revoked-auto", "text": "must rollback", "id": "revoked-auto-root"})
+        assert st == 404 and data == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (st, data)
+        with connection() as (db, mark):
+            assert db.execute(f"SELECT count(*) FROM channels WHERE workspace_id={mark} AND path IN ('revoked-create','revoked-auto')", (ws,)).fetchone()[0] == 0
+            assert db.execute(f"SELECT count(*) FROM messages WHERE workspace_id={mark} AND text='must rollback'", (ws,)).fetchone()[0] == 0
+            assert db.execute(f"SELECT pattern,permissions FROM board_grant_can WHERE workspace_id={mark} AND grant_id={mark}", (ws, revoke_gid)).fetchall() == [("*", 3)]
+    finally:
+        with connection() as (db, mark):
+            if pg:
+                db.execute("DROP TRIGGER IF EXISTS relay_revoke_channel_grant ON channels")
+                db.execute("DROP FUNCTION IF EXISTS relay_revoke_channel_grant()")
+            else:
+                db.execute("DROP TRIGGER IF EXISTS relay_revoke_channel_grant")
+        owner.json_call(base + "/grants/" + revoke_gid + "/revoke", "POST", {})
+
+    # A viewer cannot create even with read+post narrowing; no row is written.
+    with connection() as (db, mark):
+        db.execute(f"UPDATE memberships SET role={mark} WHERE workspace_id={mark} AND user_id={mark}", ("viewer", ws, intruder_uid))
+    viewer_before = channel_paths()
+    for extra in (None, {"x-board-can": "*=read,post"}):
+        st, data = raw_json(intruder, chans, "POST", {"path": "viewer-made"}, extra)
+        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (extra, st, data)
+    assert channel_paths() == viewer_before
 
     # Posts, replies, noSync, mentions response, idempotency including label order.
     first_events = events()
@@ -457,7 +611,7 @@ def main():
                 with closing(sqlite3.connect(root / "data/board.sqlite3")) as d:
                     with d: yield d, "?"
         with bench.process([a.binary.resolve(), "serve"], root, env, port, 60, grace=25) as (proc, *_):
-            owner = bench.Browser(port); base, _ = owner.login(proof, 60); suite(owner, base, port, connection)
+            owner = bench.Browser(port); base, _ = owner.login(proof, 60); suite(owner, base, port, connection, envdb.get("BOARD_DB_DRIVER") == "postgres")
         assert proc.returncode == 0
 
 if __name__ == "__main__": main()
