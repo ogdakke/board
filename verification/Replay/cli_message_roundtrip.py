@@ -44,18 +44,16 @@ def build(path,case):
    require(barrier['kind']=='barrier' and barrier['opId']=='restart' and barrier['operation']=='server.restart' and set(barrier['happensAfter'])==set(done) and same(barrier['observation'],{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0}),'actual restart missing');done.append('restart')
   inv,res,rb=r[idx:idx+3];idx+=3;oid=f'op{n}';args=inv['args'];o=res['observation'];s=rb['observation'];actual_op='cli.reply' if op=='reply' else 'cli.thread.show' if op=='read' else 'cli.post'
   require(inv['kind']=='invocation' and inv['opId']==oid and inv['operation']==actual_op and same(inv['caller'],{'principal':1,'actor':22,'authEpoch':epoch}) and set(inv['happensAfter'])==set(done) and res['kind']=='response' and res['opId']==oid and rb['kind']=='durableReadback' and rb['operation']=='readback' and rb['opId']=='readback-'+oid and rb['happensAfter']==[oid],'mandatory native CLI op/readback missing')
-  require(o['scope']=='actual native CLI process stdout' and same(o['exit'],1 if op=='conflict' else 0),'actual native CLI stdout/exit mismatch')
+  require(o['scope']=='actual native CLI process stdout' and same(o['exit'],0),'actual native CLI stdout/exit mismatch')
   common={'scope','exit'}
   if op in ('post','retry','conflict'):
    fields(args,{'channel','text','key'},'CLI post args');require(args['channel']==CHANNEL and pos(args['key']) and args['text']==(CONFLICT if op=='conflict' else ROOT_TEXT),'selected keyed args')
    if op=='post':first_key=args['key'];keys[first_key]=ROOT_TEXT
    else:require(same(args['key'],first_key),'retry used different key')
    snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority)
-   if op=='conflict':fields(o,common|{'error'},'CLI post denial');require(o['error']=='duplicate_id' and res['knowledge']=='denial','conflicting key not denied');cmd={'base':{'command':{'post':{'key':first_key,'text':CONFLICT,'allocated':None}}}};obs='duplicateId'
-   else:
-    fields(o,common|{'messageId','replayed'},'CLI post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],op=='retry'),'post/retry response mismatch')
-    if op=='post':root=o['messageId']
-    require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'base':{'command':{'post':{'key':first_key,'text':ROOT_TEXT,'allocated':root if op=='post' else None}}}};obs={'written':{'message':m}}
+   fields(o,common|{'messageId','replayed'},'CLI post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],op!='post'),'post/retry response mismatch')
+   if op=='post':root=o['messageId']
+   require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'base':{'command':{'post':{'key':first_key,'text':CONFLICT if op=='conflict' else ROOT_TEXT,'allocated':root if op=='post' else None}}}};obs={'written':{'message':m}}
   elif op=='reply':
    fields(args,{'root','parent','after','text','key','replyRequestSha256'},'CLI keyed reply args');key=args['key'];require(same(args['root'],root) and same(args['parent'],root) and same(args['after'],root) and args['text']==REPLY_TEXT and pos(key) and key not in keys and hexsha(args['replyRequestSha256']),'CLI keyed direct reply guard missing')
    keys[key]=REPLY_TEXT;reply_fingerprints[key]=args['replyRequestSha256'];snap=snapshot(s,db,epoch,channel,keys,prev,reply_fingerprints=reply_fingerprints,authority=authority);fields(o,common|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'keyedReply':{'root':root,'after':root,'key':key,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}

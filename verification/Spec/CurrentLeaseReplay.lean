@@ -2,12 +2,17 @@ import Spec.SealedLeaseReplay
 import Spec.DispositionReplay
 
 /-!
-Explicit v3 binding to the landed C2 contract. The original C2 bytes at
-c921c1a8c52856c1038bac9c14d47c55cd5478ea and the landed bytes at
-5a3ca453d8e126e7bd06143208a2a35225cbe77f differ by exactly the C3 authority
-note "actor.list is governed by C3." (one insertion). No lease or event rule
-changed. This model does not model actor.list or infer caller authorization;
-F3/C3 and live observations remain separate.
+Explicit v3 binding to the landed C2 contract. Historical v2 C2 was
+fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232; the
+prior v3 C2 was 3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a
+(one C3 authority note "actor.list is governed by C3" from v2). Current C2
+aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20 changes
+message post/reply/task-root retry identity (same author + channel/root/replyTo
+place, not request digest; task batch keeps digest) and states the
+channel.create rule for first posts/channels while rename stays manage-only.
+No lease or event rule changed. This model does not model message/channel
+authorization or actor.list and does not infer caller authorization; F3/C3 and
+live observations remain separate.
 
 v2 remains an independent historical contract checker: no version retag or
 mixed contract hashes. v3 intentionally reuses the already proven legal
@@ -17,7 +22,7 @@ namespace Plasma.CurrentLeaseReplay
 open Plasma.Leases
 
 def priorC2 : String := Plasma.SealedLeaseReplay.contractC2
-def contractC2 : String := "3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a"
+def contractC2 : String := "aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20"
 
 def accepts (w : Plasma.LeaseReplay.Witness) : Bool :=
   w.version == 3 && w.rule == .nonShortening &&

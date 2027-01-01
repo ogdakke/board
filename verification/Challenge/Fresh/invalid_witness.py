@@ -13,7 +13,7 @@ import json
 import subprocess
 import sys
 
-PIN = "3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a"
+PIN = "aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20"
 REASONS = {
     "invalid-expired-witness": "expired-proof-at-equality",
     "invalid-stale-generation-witness": "stale-generation",

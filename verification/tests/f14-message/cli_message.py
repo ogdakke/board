@@ -35,7 +35,7 @@ def fixture(db,scenario):
  args={'channel':CH,'text':ROOT_TEXT,'key':key};call(1,'cli.post',args,{'messageId':31,'replayed':False},create_root)
  reply_args={'root':31,'parent':31,'after':31,'text':REPLY,'key':6,'replyRequestSha256':'a'*64}
  view={'root':wire(root),'replies':[wire(reply)],'nextCursor':None}
- def retry(n):call(n,'cli.post',args,{'messageId':31,'replayed':True});call(n+1,'cli.post',dict(args,text=CONFLICT),{'error':'duplicate_id'})
+ def retry(n):call(n,'cli.post',args,{'messageId':31,'replayed':True});call(n+1,'cli.post',dict(args,text=CONFLICT),{'messageId':31,'replayed':True})
  if scenario=='message-roundtrip':retry(2);call(4,'cli.reply',reply_args,{'messageId':32,'replayed':False},create_reply);call(5,'cli.thread.show',{'id':31},view)
  else:call(2,'cli.reply',reply_args,{'messageId':32,'replayed':False},create_reply);call(3,'cli.thread.show',{'id':31},view)
  snap('snapshot-before-restart',done);append('barrier','restart','server.restart',{}, {'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},None,None,done);done.append('restart')

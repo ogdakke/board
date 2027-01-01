@@ -61,7 +61,9 @@ def step (s : ClientState) : Command → Option Result
           match lookup s.durable r.result with
           | none => none
           | some m =>
-            if r.text = p.text ∧ m.text = p.text ∧ m.actor = s.durable.actor ∧ m.channel = s.durable.channel ∧ m.deleted = false then
+            if r.actor = s.durable.actor ∧ r.place = rootPlace s.durable ∧
+                m.text = p.text ∧ m.actor = s.durable.actor ∧
+                m.channel = s.durable.channel ∧ m.deleted = false then
               some ⟨{s with pending := none},.found m⟩
             else none
       else none
@@ -82,7 +84,8 @@ inductive Legal (s : ClientState) : Command → Result → Prop
     Legal s (.refresh key) ⟨{s with pending := some {p with reviewed := true}},.missing⟩
   | refreshFound {key p r m} : s.pending = some p → p.key = key → p.reviewed = false →
     keyed s.durable key = some r → lookup s.durable r.result = some m →
-    r.text = p.text → m.text = p.text → m.actor = s.durable.actor → m.channel = s.durable.channel → m.deleted = false →
+    r.actor = s.durable.actor → r.place = rootPlace s.durable →
+    m.text = p.text → m.actor = s.durable.actor → m.channel = s.durable.channel → m.deleted = false →
     Legal s (.refresh key) ⟨{s with pending := none},.found m⟩
   | retry {key text id m} : s.pending = some ⟨key,text,true⟩ → keyed s.durable key = none →
     fresh s.durable id = true → validText text = true → (create s.durable id none text (some key)).observation = .written m →
@@ -99,7 +102,7 @@ theorem legal_complete {s cmd result} (h : Legal s cmd result) : step s cmd = so
   | lossMissing he => simp [step,he]
   | lossCommitted he hf => simp [step,he,hf]
   | refreshMissing hp hk hv hr => simp [step,hp,hk,hv,hr]
-  | refreshFound hp hk hv hr hm ht hmt ha hc hd => simp [step,hp,hk,hv,hr,hm,ht,hmt,ha,hc,hd]
+  | refreshFound hp hk hv hr hm hra hpl hmt ha hc hd => simp [step,hp,hk,hv,hr,hm,hra,hpl,hmt,ha,hc,hd]
   | retry hp hk hf ht hm => simp [step,hp,hk,hf,ht,hm]
 
 theorem step_sound {s cmd result} (h : step s cmd = some result) : Legal s cmd result := by
@@ -138,7 +141,7 @@ theorem step_sound {s cmd result} (h : step s cmd = some result) : Legal s cmd r
             · rename_i hs
               injection h with hres
               subst result
-              exact .refreshFound hp hpv.1 hpv.2 hr hm hs.1 hs.2.1 hs.2.2.1 hs.2.2.2.1 hs.2.2.2.2
+              exact .refreshFound hp hpv.1 hpv.2 hr hm hs.1 hs.2.1 hs.2.2.1 hs.2.2.2.1 hs.2.2.2.2.1 hs.2.2.2.2.2
             · contradiction
       · contradiction
   | retry key text allocated =>

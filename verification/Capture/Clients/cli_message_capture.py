@@ -100,7 +100,7 @@ def main():
    code,first=br.call('cli.post',args);assert code==0 and not first['replayed'];mid=first['message_id']
    def retry():
     code,r=br.call('cli.post',args);assert code==0 and r=={'message_id':mid,'replayed':True}
-    code,r=br.call('cli.post',dict(args,text=CONFLICT));assert code==1 and r['error']['code']=='duplicate_id'
+    code,r=br.call('cli.post',dict(args,text=CONFLICT));assert code==0 and r=={'message_id':mid,'replayed':True}
    if a.scenario=='message-roundtrip':retry()
    code,r=br.call('cli.reply',{'root':mid,'parent':mid,'after':mid,'text':REPLY_TEXT,'key':replykey});assert code==0 and not r['replayed'];br.call('cli.thread.show',{'id':mid});before=br.readback();br.snap('snapshot-before-restart',before,br.done)
   assert proc.returncode==0;br.rows.append({'kind':'barrier','opId':'restart','operation':'server.restart','args':{},'observation':{'scope':'clean SIGTERM shutdown then new listener same DB','firstExit':0},'caller':None,'knowledge':None,'decisionTime':None,'happensAfter':list(br.done)});br.done.append('restart');env['BOARD_MIGRATIONS']='check'

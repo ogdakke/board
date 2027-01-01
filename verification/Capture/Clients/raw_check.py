@@ -65,7 +65,7 @@ def check(path):
  for oid,r in inv.items():
   o=resp[oid]['observation'];args=r['args'];
   if r['operation']=='message.create' and args.get('text')=='F14 keyed message':successful.append((args, o))
-  if args.get('text')=='F14 conflicting keyed message' and r['operation']=='message.create':conflict.append((args,o))
+  if args.get('text')=='F14 conflicting keyed message' and r['operation'] in ('message.create','message.reply'):conflict.append((args,o))
   if args.get('text')=='F14 conflicting keyed message' and r['operation']=='message.edit':stale.append((args,o))
   if r['sequence']>barrier and o.get('message',{}).get('id')==root['id'] and o['message']['text']==root['text']:read_after.append(o)
  assert len(successful)==2 and len(conflict)==1 and len(stale)==1 and read_after

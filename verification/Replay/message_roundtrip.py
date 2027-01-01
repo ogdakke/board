@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Selected F14 SQLite and PostgreSQL HTTP message-roundtrip raw→exact Lean witness.
+C2 (a) keyed post/reply retries replay by the same author and place
+(channel/root/replyTo), not by text; the synthetic controls exercise changed
+text at the same place and a duplicate key at another place.
 No unknown commits or fabricated observations. Outer fresh join separately
 validates trusted same-run release artifact provenance. Local model verdict
 is not an implementation-wide or release acceptance claim.
@@ -18,7 +21,7 @@ BACKENDS={CASE:'sqlite',PG_CASE:'postgres',RESTART_SQLITE:'sqlite',RESTART_PG:'p
 REASONS={CASE:REASON,PG_CASE:PG_REASON,RESTART_SQLITE:'selected_sqlite_restart_before_retry_exact_db_readback_v2',RESTART_PG:'selected_postgres_restart_before_retry_exact_db_readback_v2'}
 RESTART_CASES={RESTART_SQLITE,RESTART_PG}
 PG_READBACK={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
-C2='3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a'
+C2='aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20'
 C8='e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'
 TRACE_PINS={'C2':C2,'C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':C8}
 TRACE_FIELDS={'header','sequence','kind','opId','caller','operation','args','observation','knowledge','decisionTime','happensAfter'}
@@ -28,8 +31,8 @@ MSG_FIELDS={'id','channel','root','replyTo','actor','text','revision','version',
 SQL_MSG_FIELDS=MSG_FIELDS|{'thread','attribution'}
 OWNER={'principal':1,'actor':11,'role':'owner','active':True}
 ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol':1,'grantAbsent':True,'hasBrowserSession':True,'onBehalfAbsent':True,'onBehalfIsOwner':False}
-OPS=['channel.create','message.create','message.reply','message.create','message.create','message.create','message.edit','message.edit','messages.read']
-RESTART_OPS=['channel.create','message.create','message.reply','message.edit','messages.read','message.create','message.create','message.edit','messages.read']
+OPS=['channel.create','message.create','message.reply','message.create','message.create','message.reply','message.edit','message.edit','messages.read']
+RESTART_OPS=['channel.create','message.create','message.reply','message.edit','messages.read','message.create','message.reply','message.edit','messages.read']
 class Rejected(ValueError):pass
 
 def require(c,reason):
@@ -146,9 +149,17 @@ def observe(inv,res,channel,seen_keys):
   if key is not None and key not in seen_keys and status==200:seen_keys[key]=text
   return {'post':{'key':key,'text':text,'allocated':allocated}},obs
  if op=='message.reply':
-  fields(args,common|{'root','text'},'reply argument shape');require(args['method']=='POST' and pos(args['root']) and status==200,'unsupported reply outcome')
+  keyed='symbolicRequestKey' in args
+  fields(args,common|{'root','text'}|({'symbolicRequestKey'} if keyed else set()),'reply argument shape')
+  require(args['method']=='POST' and pos(args['root']),'unsupported reply method/root')
+  text=check_text(args['text'])
+  if keyed:
+   key=args['symbolicRequestKey'];require(pos(key) and status==409 and key in seen_keys,'keyed reply conflict shape')
+   fields(o,base|{'error'},'keyed reply denial shape');require(same(o['error'],{'code':'duplicate_id'}),'keyed reply wrong error')
+   return {'replyKeyed':{'key':key,'root':args['root'],'text':text,'allocated':None}},'duplicateId'
+  require(status==200,'unsupported reply outcome')
   fields(o,base|{'message'},'reply success shape');m=message(o['message'],channel)
-  return {'reply':{'root':args['root'],'text':check_text(args['text']),'allocated':m['id']}},{'written':{'message':m}}
+  return {'reply':{'root':args['root'],'text':text,'allocated':m['id']}},{'written':{'message':m}}
  if op=='message.edit':
   fields(args,common|{'id','action','text','revision'},'edit argument shape');require(args['method']=='POST' and args['action']=='edit' and pos(args['id']) and pos(args['revision']),'unsupported edit input')
   if status==200:
@@ -212,17 +223,18 @@ def build_witness(trace,case=CASE):
  # history is insufficient to discharge this exact case.
  if restarted:
   # The distinct scenario has the material edit before restart; read, same-key
-  # recovery, conflicting key, stale revision, final read occur after restart.
+  # replay with changed request text, conflicting key at another place, stale
+  # revision, final read occur after restart.
   a,b,c,d,e,f,g,h=raw_ops
-  root=a[0]['post'];reply=b[0]['reply'];edit=c[0]['edit'];r1=d[0]['read'];retry=e[0]['post'];conflict=f[0]['post'];stale=g[0]['edit'];r2=h[0]['read']
+  root=a[0]['post'];reply=b[0]['reply'];edit=c[0]['edit'];r1=d[0]['read'];retry=e[0]['post'];conflict=f[0]['replyKeyed'];stale=g[0]['edit'];r2=h[0]['read']
   require(pos(root['key']) and root['allocated'] is not None and reply['root']==root['allocated'],'keyed root/direct reply missing')
   require(edit['id']==stale['id']==r1['id']==r2['id']==root['allocated'] and edit['revision']==stale['revision'] and edit['text']!=root['text'] and stale['text']!=edit['text'] and isinstance(c[1],dict) and g[1]=='revisionConflict','material edit or stale denial missing')
-  require(root['key']==retry['key']==conflict['key'] and root['text']==retry['text'] and root['text']!=conflict['text'] and retry['allocated'] is None and conflict['allocated'] is None and same(e[1],c[1]) and f[1]=='duplicateId','post-restart exact key recovery/conflict missing')
+  require(root['key']==retry['key']==conflict['key'] and root['allocated']==conflict['root'] and retry['allocated'] is None and conflict['allocated'] is None and same(e[1],c[1]) and f[1]=='duplicateId','post-restart same-place replay / other-place conflict missing')
   require(isinstance(d[1],dict) and same(d[1],h[1]),'post-restart authoritative reads differ')
  else:
   a,b,c,d,e,f,g,h=raw_ops
   require(a[0]['post']['key'] is None and a[0]['post']['allocated'] is not None and b[0]['reply']['root']==a[0]['post']['allocated'],'root/direct reply case missing')
-  pc,pd,pe=c[0]['post'],d[0]['post'],e[0]['post'];require(pos(pc['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text'] and pc['text']!=pe['text'] and pd['allocated'] is None and pe['allocated'] is None and isinstance(c[1],dict) and same(c[1],d[1]) and e[1]=='duplicateId','keyed retry/conflict scenario absent')
+  pc,pd,pe=c[0]['post'],d[0]['post'],e[0]['replyKeyed'];require(pos(pc['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']!=pd['text'] and pd['allocated'] is None and pe['allocated'] is None and pe['root']==a[0]['post']['allocated'] and isinstance(c[1],dict) and same(c[1],d[1]) and e[1]=='duplicateId','keyed changed-text replay / other-place conflict scenario absent')
   ef,eg=f[0]['edit'],g[0]['edit'];require(ef['id']==eg['id']==a[0]['post']['allocated']==h[0]['read']['id'] and ef['revision']==eg['revision'] and ef['text']!=eg['text'] and ef['text']!=a[0]['post']['text'] and isinstance(f[1],dict) and g[1]=='revisionConflict' and isinstance(h[1],dict),'revision conflict/restart scenario absent')
  last=rows[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(completed),'final independent restart readback missing')
  final=snapshot(last['observation'],channel,epoch,seen_keys,prior,backend);require(same(final,records[-1]['readback']) and same(final,before_state),'restart state differs')

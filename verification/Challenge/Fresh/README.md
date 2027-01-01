@@ -2,22 +2,33 @@
 
 ## Explicit C2 v3 binding — model evidence only
 
-Baseline candidate for this review is
-`5a3ca453d8e126e7bd06143208a2a35225cbe77f`. Historical v2's pinned C2
-source was recovered from
+Historical v2's pinned C2 source was recovered from
 `c921c1a8c52856c1038bac9c14d47c55cd5478ea:src/contracts/domain/v1.md`
 and hashed to
 `fd27cd38d604e4a3d22774c2a5e38cda45868d58b404db93765f206245fe3232`.
-The exact current C2 at that candidate hashes to
-`3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a`.
-The reproducible Git diff between these exact files has just one
-insertion into the C3 authority notes: **actor.list is governed by C3.**
+The prior v3 C2 source at
+`5a3ca453d8e126e7bd06143208a2a35225cbe77f` hashed to
+`3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a`;
+its diff from v2 was one C3 authority note (**actor.list is governed by C3**).
+The current C2 at the batch-4 review candidate hashes to
+`aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20`.
+Its two reviewed changes are message idempotency and channel creation:
+(a) post/reply/task-root retry is recognized by the same author and place
+(channel plus root/replyTo), not by request digest, so changed payload at that
+place replays the landed message while another author or another place gets
+409 duplicate_id; task batch keeps its digest; and (b) a first post and
+POST /channels share the read+post channel.create rule while renaming stays
+manage-only.
 No timing, work, proof, expiry, event, commit, authorization-of-work
-or observation rule changed. Actor enumeration is not covered by the
-lease model; C3/F3 and live authorization evidence are separate. The
-root implementation coordinator reviewed and approved binding the
-unchanged lease relation to current C2 as an explicit **v3** model
-version, with both exact hashes preserved.
+or observation rule changed. Actor enumeration and channel authorization are
+not covered by the lease model; C3/F3 and live authorization evidence are
+separate. The message model and its replay controls model the changed C2 (a)
+rule explicitly (`Spec/Messages.lean`, `Spec/BrowserMessages.lean`,
+`Spec/BrowserUncertain.lean`, `Replay/message_roundtrip.py` and the F14
+synthetic controls); historical recorded traces under `verification/evidence/f14`
+retain their old C2 hashes and are not rewritten. The root implementation
+coordinator reviewed binding the unchanged lease relation to current C2 as an
+explicit **v3** model version, with all exact hashes preserved.
 
 `Spec/CurrentLeaseReplay.lean` introduces separate accepts predicates,
 metadata proofs and v2-separation theorems for both known commit and

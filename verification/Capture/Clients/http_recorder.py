@@ -67,7 +67,7 @@ class HttpProtocol:
   key=str(uuid.uuid4());body={'channel':'f14-live','id':key,'text':'F14 keyed message'}
   status,first=self.call('message.create','/messages',body);assert status==200
   status,retry=self.call('message.create','/messages',body);assert status==200 and first['message']['id']==retry['message']['id']
-  status,conflict=self.call('message.create','/messages',{**body,'text':'F14 conflicting keyed message'});assert status==409 and conflict['error']['code']=='duplicate_id'
+  status,conflict=self.call('message.reply','/messages',{'re':root['id'],'id':key,'text':'F14 conflicting keyed message'});assert status==409 and conflict['error']['code']=='duplicate_id'
   status,edit=self.call('message.edit','/messages/'+root['id']+'/edit',{'text':'F14 edited root','revision':root['revision']});assert status==200
   status,stale=self.call('message.edit','/messages/'+root['id']+'/edit',{'text':'F14 conflicting keyed message','revision':root['revision']});assert status==409 and stale['error']['code']=='revision_conflict'
  def resume(self):
@@ -84,7 +84,7 @@ class HttpProtocol:
   # durable material edit first, then retry the original request key and body.
   self.resume()
   status,retry=self.call('message.create','/messages',self.restart_body);assert status==200 and retry['message']['id']==self.root['id']
-  status,conflict=self.call('message.create','/messages',{**self.restart_body,'text':'F14 conflicting keyed message'});assert status==409 and conflict['error']['code']=='duplicate_id'
+  status,conflict=self.call('message.reply','/messages',{'re':self.root['id'],'id':self.restart_body['id'],'text':'F14 conflicting keyed message'});assert status==409 and conflict['error']['code']=='duplicate_id'
   status,stale=self.call('message.edit','/messages/'+self.root['id']+'/edit',{'text':'F14 conflicting keyed message','revision':self.root['revision']});assert status==409 and stale['error']['code']=='revision_conflict'
   self.resume()
 

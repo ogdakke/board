@@ -1,7 +1,11 @@
 import Spec.Core
 
 /-! Selected F4/F14 one-current-owner, one-channel, text-only serial message
-roundtrip. Allocation IDs are symbolic observations, not opaque ID ordering.
+roundtrip. C2 (a) message idempotency is modeled by same author and place
+(channel plus root/replyTo), not by a request digest: a changed payload at the
+same place replays the landed message, while another author or another place
+is duplicate_id; task batch keeps its own digest and is outside this model.
+Allocation IDs are symbolic observations, not opaque ID ordering.
 Attachments/mentions, concurrency, denied authority, deletion, uncertain commit
 and clock-dependent decisions are not certified. Real current C3 authority and
 channel/credential ownership are separate capture premises. -/
@@ -17,10 +21,17 @@ structure Message where
   version : Nat
   deleted : Bool
   deriving Repr, DecidableEq, BEq, Lean.ToJson, Lean.FromJson
+/-- C2 post/reply retry place: channel plus root/replyTo. Text, labels,
+attachments and after do not identify a post key retry. -/
+structure Place where
+  channel : ChannelId
+  root : Option MessageId
+  replyTo : Option MessageId
+  deriving Repr, DecidableEq, BEq, Lean.ToJson, Lean.FromJson
 structure Receipt where
   actor : ActorId
   key : Nat
-  text : String
+  place : Place
   result : MessageId
   deriving Repr, DecidableEq, BEq, Lean.ToJson, Lean.FromJson
 structure ReceiptView where
@@ -60,6 +71,7 @@ def initial (channel actor : Nat) : State := ⟨channel,actor,[],[],[],[]⟩
 inductive Command
   | post (key : Option Nat) (text : String) (allocated : Option MessageId)
   | reply (root : MessageId) (text : String) (allocated : Option MessageId)
+  | replyKeyed (key : Nat) (root : MessageId) (text : String) (allocated : Option MessageId)
   | edit (id : MessageId) (revision : Nat) (text : String)
   | read (id : MessageId)
   deriving Repr, DecidableEq, BEq, Lean.ToJson, Lean.FromJson
@@ -75,7 +87,12 @@ structure Result where
 
 def reject (s : State) (obs : Observation) : Result := ⟨s,obs⟩
 def lookup (s : State) (id : MessageId) : Option Message := s.messages.find? (fun m => m.id == id)
-def keyed (s : State) (key : Nat) : Option Receipt := s.receipts.find? (fun r => r.actor == s.actor && r.key == key)
+/-- Creation keys are unique in the workspace operation namespace. A key
+recorded for another author or another place is a duplicate, never a second
+create or a replay. -/
+def keyed (s : State) (key : Nat) : Option Receipt := s.receipts.find? (fun r => r.key == key)
+def rootPlace (s : State) : Place := ⟨s.channel,none,none⟩
+def replyPlace (s : State) (root : MessageId) : Place := ⟨s.channel,some root,none⟩
 def validText (t : String) : Bool :=
   t.toList.any (fun c => !c.isWhitespace) &&
   t.toList.all (fun c => c != '\x00' && c != '@') &&
@@ -84,7 +101,8 @@ def fresh (s : State) (id : MessageId) : Bool := id > 0 && (lookup s id).isNone
 def create (s : State) (id : MessageId) (root : Option MessageId) (text : String) (key : Option Nat) : Result :=
   let m : Message := ⟨id,s.channel,s.actor,root,none,text,1,1,false⟩
   let ev : Event := ⟨s.events.length+1,s.actor,s.channel,id,"message.created",root.getD id,root,1,none⟩
-  let rs : List Receipt := match key with | none => [] | some k => [⟨s.actor,k,text,id⟩]
+  let place : Place := ⟨s.channel,root,none⟩
+  let rs : List Receipt := match key with | none => [] | some k => [⟨s.actor,k,place,id⟩]
   let after := {s with messages := s.messages ++ [m], receipts := s.receipts ++ rs,
                        events := s.events ++ [ev], projection := s.projection ++ [id]}
   ⟨after,.written m⟩
@@ -97,7 +115,7 @@ def step (s : State) : Command → Result
     if !(validText text) then reject s .invalidWitness
     else match key.bind (keyed s) with
       | some r =>
-        if r.text != text then reject s .duplicateId
+        if ¬ (r.actor = s.actor ∧ r.place = rootPlace s) then reject s .duplicateId
         else if allocated.isSome then reject s .invalidWitness
         else match lookup s r.result with
           | some m => if m.actor == s.actor && !m.deleted then ⟨s,.written m⟩ else reject s .invalidWitness
@@ -111,6 +129,21 @@ def step (s : State) : Command → Result
       if m.root.isNone && !m.deleted && m.channel == s.channel && fresh s id && validText text then create s id (some root) text none
       else reject s .invalidWitness
     | _,_ => reject s .invalidWitness
+  | .replyKeyed key root text allocated =>
+    match lookup s root with
+    | none => reject s .invalidWitness
+    | some m =>
+      if ¬ (m.root = none ∧ m.deleted = false ∧ m.channel = s.channel ∧ validText text = true) then reject s .invalidWitness
+      else match keyed s key with
+        | some r =>
+          if ¬ (r.actor = s.actor ∧ r.place = replyPlace s root) then reject s .duplicateId
+          else if allocated.isSome then reject s .invalidWitness
+          else match lookup s r.result with
+            | some landed => if landed.root == some root && landed.actor == s.actor && !landed.deleted then ⟨s,.written landed⟩ else reject s .invalidWitness
+            | none => reject s .invalidWitness
+        | none => match allocated with
+          | some id => if fresh s id then create s id (some root) text (some key) else reject s .invalidWitness
+          | none => reject s .invalidWitness
   | .edit id revision text =>
     match lookup s id with
     | some m => if m.actor != s.actor || m.deleted || !validText text then reject s .invalidWitness
@@ -127,12 +160,27 @@ def step (s : State) : Command → Result
 inductive Legal (s : State) : Command → Result → Prop
   | newPost {key text id} : validText text = true → key.bind (keyed s) = none → fresh s id = true →
       Legal s (.post key text (some id)) (create s id none text key)
-  | retry {key text r m} : validText text = true → key.bind (keyed s) = some r → r.text = text →
-      lookup s r.result = some m → m.actor = s.actor → m.deleted = false → Legal s (.post key text none) ⟨s,.written m⟩
-  | conflict {key text r allocated} : validText text = true → key.bind (keyed s) = some r → r.text ≠ text →
+  | retryPost {key text r m} : validText text = true → key.bind (keyed s) = some r →
+      r.actor = s.actor → r.place = rootPlace s →
+      lookup s r.result = some m → m.actor = s.actor → m.deleted = false →
+      Legal s (.post key text none) ⟨s,.written m⟩
+  | conflictPost {key text r allocated} : validText text = true → key.bind (keyed s) = some r →
+      ¬ (r.actor = s.actor ∧ r.place = rootPlace s) →
       Legal s (.post key text allocated) (reject s .duplicateId)
   | directReply {root text id m} : lookup s root = some m → m.root = none → m.deleted = false →
       m.channel = s.channel → fresh s id = true → validText text = true → Legal s (.reply root text (some id)) (create s id (some root) text none)
+  | newReplyKeyed {key root text id m} : lookup s root = some m → m.root = none → m.deleted = false →
+      m.channel = s.channel → validText text = true → keyed s key = none → fresh s id = true →
+      Legal s (.replyKeyed key root text (some id)) (create s id (some root) text (some key))
+  | retryReplyKeyed {key root text r landed m} : lookup s root = some m → m.root = none → m.deleted = false →
+      m.channel = s.channel → validText text = true → keyed s key = some r →
+      r.actor = s.actor → r.place = replyPlace s root →
+      lookup s r.result = some landed → landed.root = some root → landed.actor = s.actor → landed.deleted = false →
+      Legal s (.replyKeyed key root text none) ⟨s,.written landed⟩
+  | conflictReplyKeyed {key root text r allocated m} : lookup s root = some m → m.root = none → m.deleted = false →
+      m.channel = s.channel → validText text = true → keyed s key = some r →
+      ¬ (r.actor = s.actor ∧ r.place = replyPlace s root) →
+      Legal s (.replyKeyed key root text allocated) (reject s .duplicateId)
   | edit {id revision text m} : lookup s id = some m → m.actor = s.actor → m.deleted = false →
       validText text = true → m.revision = revision → m.text ≠ text → Legal s (.edit id revision text) (update s m text)
   | stale {id revision text m} : lookup s id = some m → m.actor = s.actor → m.deleted = false →
@@ -143,9 +191,12 @@ inductive Legal (s : State) : Command → Result → Prop
 theorem legal_complete {s cmd result} (h : Legal s cmd result) : step s cmd = result := by
   cases h with
   | newPost ht hk hf => simp [step,ht,hk,hf]
-  | retry ht hk he hl ha hd => simp [step,ht,hk,he,hl,ha,hd]
-  | conflict ht hk he => simp [step,ht,hk,he]
+  | retryPost ht hk ha hp hl ham hd => simp [step,ht,hk,ha,hp,hl,ham,hd]
+  | conflictPost ht hk hne => simp [step,ht,hk,hne]
   | directReply hl hr hd hc hf ht => simp [step,hl,hr,hd,hc,hf,ht]
+  | newReplyKeyed hl hr hd hc ht hk hf => simp [step,hl,hr,hd,hc,ht,hk,hf]
+  | retryReplyKeyed hl hr hd hc ht hk ha hp hlnd hroot hla hld => simp [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,hroot,hla,hld]
+  | conflictReplyKeyed hl hr hd hc ht hk hne => simp [step,hl,hr,hd,hc,ht,hk,hne]
   | edit hl ha hd ht hr changed => simp [step,hl,ha,hd,ht,hr,changed]
   | stale hl ha hd ht hr => simp [step,hl,ha,hd,ht,hr]
   | read hl hr hd => simp [step,hl,hr,hd]
@@ -165,19 +216,21 @@ theorem step_sound {s cmd} (h : (step s cmd).observation ≠ .invalidWitness) : 
           | false => simp [step,ht,hk,hf,reject] at h
           | true => simpa [step,ht,hk,hf] using (Legal.newPost (s:=s) ht hk hf)
       | some r =>
-        by_cases he : r.text = text
-        · cases allocated with
-          | some id => simp [step,ht,hk,he,reject] at h
+        by_cases hsame : r.actor = s.actor ∧ r.place = rootPlace s
+        · obtain ⟨ha,hp⟩ := hsame
+          cases allocated with
+          | some id => simp [step,ht,hk,ha,hp,reject] at h
           | none =>
             cases hl : lookup s r.result with
-            | none => simp [step,ht,hk,he,hl,reject] at h
+            | none => simp [step,ht,hk,ha,hp,hl,reject] at h
             | some m =>
-              by_cases ha : m.actor = s.actor
+              by_cases ham : m.actor = s.actor
               · cases hd : m.deleted with
-                | true => simp [step,ht,hk,he,hl,ha,hd,reject] at h
-                | false => simpa [step,ht,hk,he,hl,ha,hd] using (Legal.retry (s:=s) ht hk he hl ha hd)
-              · simp [step,ht,hk,he,hl,ha,reject] at h
-        · simpa [step,ht,hk,he] using (Legal.conflict (s:=s) (allocated:=allocated) ht hk he)
+                | true => simp [step,ht,hk,ha,hp,hl,ham,hd,reject] at h
+                | false => simpa [step,ht,hk,ha,hp,hl,ham,hd] using (Legal.retryPost (s:=s) ht hk ha hp hl ham hd)
+              · simp [step,ht,hk,ha,hp,hl,ham,reject] at h
+        · have hconf : ¬ (r.actor = s.actor ∧ r.place = rootPlace s) := hsame
+          simpa [step,ht,hk,hconf] using (Legal.conflictPost (s:=s) (allocated:=allocated) ht hk hconf)
   | reply root text allocated =>
     cases hl : lookup s root with
     | none => cases allocated <;> simp [step,hl,reject] at h
@@ -192,6 +245,41 @@ theorem step_sound {s cmd} (h : (step s cmd).observation ≠ .invalidWitness) : 
             simp [step,hl,neg,reject] at h
         obtain ⟨hr,hd,hc,hf,ht⟩ := guards
         simpa [step,hl,hr,hd,hc,hf,ht] using (Legal.directReply (s:=s) hl hr hd hc hf ht)
+  | replyKeyed key root text allocated =>
+    cases hl : lookup s root with
+    | none => simp [step,hl,reject] at h
+    | some m =>
+      by_cases hg : m.root = none ∧ m.deleted = false ∧ m.channel = s.channel ∧ validText text = true
+      · obtain ⟨hr,hd,hc,ht⟩ := hg
+        cases hk : keyed s key with
+        | none =>
+          cases allocated with
+          | none => simp [step,hl,hr,hd,hc,ht,hk,reject] at h
+          | some id =>
+            cases hf : fresh s id with
+            | false => simp [step,hl,hr,hd,hc,ht,hk,hf,reject] at h
+            | true => simpa [step,hl,hr,hd,hc,ht,hk,hf] using (Legal.newReplyKeyed (s:=s) hl hr hd hc ht hk hf)
+        | some r =>
+          by_cases hsame : r.actor = s.actor ∧ r.place = replyPlace s root
+          · obtain ⟨ha,hp⟩ := hsame
+            cases allocated with
+            | some id => simp [step,hl,hr,hd,hc,ht,hk,ha,hp,reject] at h
+            | none =>
+              cases hlnd : lookup s r.result with
+              | none => simp [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,reject] at h
+              | some landed =>
+                by_cases hroot : landed.root = some root
+                · by_cases hla : landed.actor = s.actor
+                  · cases hld : landed.deleted with
+                    | true => simp [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,hroot,hla,hld,reject] at h
+                    | false => simpa [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,hroot,hla,hld] using (Legal.retryReplyKeyed (s:=s) hl hr hd hc ht hk ha hp hlnd hroot hla hld)
+                  · simp [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,hroot,hla,reject] at h
+                · simp [step,hl,hr,hd,hc,ht,hk,ha,hp,hlnd,hroot,reject] at h
+          · have hconf : ¬ (r.actor = s.actor ∧ r.place = replyPlace s root) := hsame
+            simpa [step,hl,hr,hd,hc,ht,hk,hconf] using
+              (Legal.conflictReplyKeyed (s:=s) (allocated:=allocated) hl hr hd hc ht hk hconf)
+      · have neg : ¬ (m.root = none ∧ m.deleted = false ∧ m.channel = s.channel ∧ validText text = true) := hg
+        simp [step,hl,neg,reject] at h
   | edit id revision text =>
     cases hl : lookup s id with
     | none => simp [step,hl,reject] at h
@@ -227,8 +315,46 @@ theorem denied_unchanged {s cmd result} (h : Legal s cmd result)
   cases h <;> simp_all [create,update,reject]
 
 theorem retry_unchanged {s key text r m} (ht : validText text = true) (hk : key.bind (keyed s) = some r)
-    (he : r.text = text) (hl : lookup s r.result = some m) (ha : m.actor = s.actor) (hd : m.deleted = false) :
-    step s (.post key text none) = ⟨s,.written m⟩ := legal_complete (.retry ht hk he hl ha hd)
+    (ha : r.actor = s.actor) (hp : r.place = rootPlace s)
+    (hl : lookup s r.result = some m) (ham : m.actor = s.actor) (hd : m.deleted = false) :
+    step s (.post key text none) = ⟨s,.written m⟩ := legal_complete (.retryPost ht hk ha hp hl ham hd)
+
+/-- C2 (a): changed payload at the same author/place replays the landed message. -/
+theorem changed_text_same_place_replays {s key text r m} (ht : validText text = true)
+    (hk : key.bind (keyed s) = some r) (ha : r.actor = s.actor) (hp : r.place = rootPlace s)
+    (hl : lookup s r.result = some m) (ham : m.actor = s.actor) (hd : m.deleted = false) :
+    step s (.post key text none) = ⟨s,.written m⟩ :=
+  legal_complete (.retryPost ht hk ha hp hl ham hd)
+
+/-- C2 (a) negative neighbor: another author using the key gets 409 duplicate_id. -/
+theorem other_author_key_conflict {s key text r allocated} (ht : validText text = true)
+    (hk : key.bind (keyed s) = some r) (hne : r.actor ≠ s.actor) :
+    step s (.post key text allocated) = reject s .duplicateId := by
+  have hconf : ¬ (r.actor = s.actor ∧ r.place = rootPlace s) := fun h => hne h.1
+  exact legal_complete (.conflictPost ht hk hconf)
+
+/-- C2 (a) negative neighbor: same author in another place gets 409 duplicate_id. -/
+theorem other_place_key_conflict {s key text r allocated} (ht : validText text = true)
+    (hk : key.bind (keyed s) = some r) (hne : r.place ≠ rootPlace s) :
+    step s (.post key text allocated) = reject s .duplicateId := by
+  have hconf : ¬ (r.actor = s.actor ∧ r.place = rootPlace s) := fun h => hne h.2
+  exact legal_complete (.conflictPost ht hk hconf)
+
+/-- C2 (a) reply retry: same author/root place replays the landed reply for changed text. -/
+theorem reply_changed_text_same_place_replays {s key root text r landed m} (ht : validText text = true)
+    (hl : lookup s root = some m) (hr : m.root = none) (hd : m.deleted = false) (hc : m.channel = s.channel)
+    (hk : keyed s key = some r) (ha : r.actor = s.actor) (hp : r.place = replyPlace s root)
+    (hlnd : lookup s r.result = some landed) (hroot : landed.root = some root)
+    (hla : landed.actor = s.actor) (hld : landed.deleted = false) :
+    step s (.replyKeyed key root text none) = ⟨s,.written landed⟩ :=
+  legal_complete (.retryReplyKeyed hl hr hd hc ht hk ha hp hlnd hroot hla hld)
+
+/-- C2 (a) reply negative neighbor: different author or root/place gets duplicate_id. -/
+theorem reply_other_place_key_conflict {s key root text r allocated m} (ht : validText text = true)
+    (hl : lookup s root = some m) (hr : m.root = none) (hd : m.deleted = false) (hc : m.channel = s.channel)
+    (hk : keyed s key = some r) (hne : ¬ (r.actor = s.actor ∧ r.place = replyPlace s root)) :
+    step s (.replyKeyed key root text allocated) = reject s .duplicateId := by
+  exact legal_complete (.conflictReplyKeyed (s:=s) (allocated:=allocated) hl hr hd hc ht hk hne)
 structure Record where
   command : Command
   observed : Observation
@@ -265,7 +391,7 @@ theorem replay_sound {s rs finish} (h : replay s rs = some finish) : LegalTrace 
       exact .cons (step_sound guard.1.1) guard.1.2 guard.2 (ih h)
     · contradiction
 
-def contractC2 : String := "3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a"
+def contractC2 : String := "aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20"
 def contractC8 : String := "e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26"
 def finish (w : Witness) : Option State :=
   if w.version == 1 && w.contractC2Sha256 == contractC2 && w.contractC8Sha256 == contractC8 &&

@@ -8,7 +8,7 @@ P=pathlib.Path
 ROOT=P(__file__).resolve().parents[2]
 HANDLER=ROOT/'Replay/message_roundtrip.py'
 CASE='f14.sqlite.http.message-roundtrip'
-PIN={'C2':'3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a','C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
+PIN={'C2':'aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20','C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
 HEADER={'version':1,'runId':'f14-http-message-roundtrip-SYNTHETIC-ONLY','layer':'clientCapture','backend':'sqlite','productSha':'1'*40,'verificationSha':'2'*40,'binarySha256':'3'*64,'contractSha256':list(map(list,PIN.items())),'toolchain':'SYNTHETIC ONLY; actual Python signed HTTP client (not browser) schema simulation; message-roundtrip v2 per-operation independent DB readback simulated, never actual capture'}
 ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol':1,'grantAbsent':True,'hasBrowserSession':True,'onBehalfAbsent':True,'onBehalfIsOwner':False}
 OWNER={'principal':1,'actor':11,'role':'owner','active':True}
@@ -54,7 +54,9 @@ def fixture(restart=False):
   read={'workspace':1,'method':'GET','resource':'messages','id':1};view={'message':wire(edit),'replies':[wire(reply)]}
   call(5,'messages.read',read,view)
   call(6,'message.create',orig,{'message':wire(edit)})
-  call(7,'message.create',dict(orig,text='conflict'),{'error':{'code':'duplicate_id'}})
+  # C2 (a): same author and same place replays even after payload/after change;
+  # the same key at another place (direct reply root) is duplicate_id.
+  call(7,'message.reply',dict(common,root=1,text='conflict',symbolicRequestKey=1),{'error':{'code':'duplicate_id'}})
   call(8,'message.edit',dict(ea,text='stale'),{'error':{'code':'revision_conflict'}})
   call(9,'messages.read',read,view)
   snap('snapshot-after-restart',done);assert len(rows)==31;return rows
@@ -62,8 +64,10 @@ def fixture(restart=False):
   add(keyed,'message.created');dg=hashlib.sha256(b'["post.create","channel","f14-live","keyed"]').hexdigest();state['receipts']=[{'actor':11,'operation':'post.create','key':1,'digestSymbol':1,'result':3,'syntheticRequestSha256':dg}]
  ka=dict(common,channel='f14-live',text='keyed',symbolicRequestKey=1)
  call(4,'message.create',ka,{'message':wire(keyed)},keyed_mutation)
- call(5,'message.create',ka,{'message':wire(keyed)})
- call(6,'message.create',dict(ka,text='conflict'),{'error':{'code':'duplicate_id'}})
+ # Changed text at the same author/place replays the landed message.
+ call(5,'message.create',dict(ka,text='conflict'),{'message':wire(keyed)})
+ # Reusing the same key at a different place is duplicate_id.
+ call(6,'message.reply',dict(common,root=1,text='conflict',symbolicRequestKey=1),{'error':{'code':'duplicate_id'}})
  ea=dict(common,id=1,action='edit',text='edited',revision=1)
  call(7,'message.edit',ea,{'message':wire(edit)},lambda:add(edit,'message.updated'))
  call(8,'message.edit',dict(ea,text='stale'),{'error':{'code':'revision_conflict'}})

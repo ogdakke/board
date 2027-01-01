@@ -6,7 +6,7 @@ outer fresh join must never admit these fixture bytes as release evidence."""
 import argparse,copy,hashlib,importlib.util,io,json,pathlib,re,subprocess,sys,tarfile,tempfile
 P=pathlib.Path;ROOT=P(__file__).resolve().parents[2];HANDLER=ROOT/'Replay/browser_message_roundtrip.py'
 S='f14.sqlite.browser.message-roundtrip';G='f14.postgres.browser.message-roundtrip'
-PIN={'C2':'3e388898132c93a4783dbb8a988f11ab0390567c54b8ff38cb17cfc0810a006a','C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
+PIN={'C2':'aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20','C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
 PG={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
 ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol':1,'grantAbsent':True,'hasBrowserSession':True,'onBehalfAbsent':True,'onBehalfIsOwner':False}
 OWNER={'principal':1,'actor':11,'role':'owner','active':True};channel={'id':1,'path':'f14-live','visibility':'workspace'}
@@ -49,12 +49,12 @@ def fixture(backend,scenario='message-roundtrip'):
  if scenario=='restart-readback':
   call(4,'message.edit',ea,{'message':wire(edit)},{'action':'messageEdit','renderedText':TEXT[4]},lambda:add(edit,'message.updated'));restart();readUI(5,'browserReloadAfterRestart')
   ka=dict(common,channel='f14-live',text=TEXT[0],symbolicRequestKey=1)
-  call(6,'message.create',ka,{'message':wire(edit)},{'action':'browserFetchSameKey'});call(7,'message.create',dict(ka,text=TEXT[3]),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
+  call(6,'message.create',ka,{'message':wire(edit)},{'action':'browserFetchSameKey'});call(7,'message.reply',dict(common,root=1,after=1,text=TEXT[3],symbolicRequestKey=1,syntheticReplyRequestSha256='b'*64),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
   call(8,'message.edit',dict(ea,text=TEXT[3]),{'error':{'code':'revision_conflict'}},{'action':'browserFetchStaleRevision'});readUI(9,'browserReloadAfterRetry')
  else:
   assert scenario=='message-roundtrip';ka=dict(common,channel='f14-live',text=TEXT[2],symbolicRequestKey=3)
   call(4,'message.create',ka,{'message':wire(keyed)},{'action':'composerPost','renderedText':TEXT[2]},lambda:receipt(keyed,3,fingerprint(['post.create','channel','f14-live',TEXT[2]])))
-  call(5,'message.create',ka,{'message':wire(keyed)},{'action':'browserFetchSameKey'});call(6,'message.create',dict(ka,text=TEXT[3]),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
+  call(5,'message.create',ka,{'message':wire(keyed)},{'action':'browserFetchSameKey'});call(6,'message.reply',dict(common,root=1,after=1,text=TEXT[3],symbolicRequestKey=3,syntheticReplyRequestSha256='b'*64),{'error':{'code':'duplicate_id'}},{'action':'browserFetchConflictingKey'})
   call(7,'message.edit',ea,{'message':wire(edit)},{'action':'messageEdit','renderedText':TEXT[4]},lambda:add(edit,'message.updated'));call(8,'message.edit',dict(ea,text=TEXT[3]),{'error':{'code':'revision_conflict'}},{'action':'browserFetchStaleRevision'});restart();readUI(9,'browserReloadAfterRestart')
  snap('snapshot-after-restart',done);assert len(rows)==31;return rows
 

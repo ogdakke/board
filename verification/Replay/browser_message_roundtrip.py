@@ -10,8 +10,10 @@ from symbolic ID numbers or retained raw IDs."""
 from __future__ import annotations
 import argparse,re,subprocess
 from message_roundtrip import (P,Rejected,require,fields,same,canonical,sha,strict,pos,hexsha,
- TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,OPS,RESTART_OPS,message,snapshot,run_oracle,check_text,native_runtime_base_toolchain)
+ TRACE_FIELDS,HEADER_FIELDS,TRACE_PINS,C2,C8,message,snapshot,run_oracle,check_text,native_runtime_base_toolchain)
 RESTART_CASES={'f14.sqlite.browser.restart-readback':'sqlite','f14.postgres.browser.restart-readback':'postgres'}
+BROWSER_RESTART_OPS=['channel.create','message.create','message.reply','message.edit','messages.read','message.create','message.reply','message.edit','messages.read']
+BROWSER_OPS=['channel.create','message.create','message.reply','message.create','message.create','message.reply','message.edit','message.edit','messages.read']
 CASES={'f14.sqlite.browser.message-roundtrip':'sqlite','f14.postgres.browser.message-roundtrip':'postgres',**RESTART_CASES}
 TEXTS={'root':'F14 root · actual Chromium','reply':'F14 reply · actual Chromium','keyed':'F14 keyed message','conflict':'F14 conflicting keyed message','edited':'F14 edited root'}
 UI=[{'action':'channelDialog','renderedChannel':True},{'action':'composerPost','renderedText':TEXTS['root']},{'action':'composerReply','renderedText':TEXTS['reply']},{'action':'composerPost','renderedText':TEXTS['keyed']},{'action':'browserFetchSameKey'},{'action':'browserFetchConflictingKey'},{'action':'messageEdit','renderedText':TEXTS['edited']},{'action':'browserFetchStaleRevision'},{'action':'browserReloadAfterRestart','renderedRoot':TEXTS['edited'],'renderedReply':TEXTS['reply']}]
@@ -49,15 +51,24 @@ def browser_observe(ui_evidence,inv,res,channel,seen_keys,reply_fingerprints):
  status=o.get('status');require(type(status) is int and status in (200,409) and res['knowledge']==('success' if status==200 else 'denial'),'unsupported browser response outcome')
  if op=='message.create':
   fields(args,common|{'channel','text','symbolicRequestKey'},'browser post argument shape');key=args['symbolicRequestKey'];text=check_text(args['text']);require(args['method']=='POST' and args['channel']==channel['path'] and pos(key),'browser post wrong channel/method/key')
-  require(key not in reply_fingerprints,'cross-kind key retry unsupported');allocated=None
+  allocated=None;obs=None
   if status==200:
    fields(o,base|{'message'},'browser post success shape');m=message(o['message'],channel);obs={'written':{'message':m}}
-   if key not in seen_keys:allocated=m['id'];seen_keys[key]=text
+   if key not in seen_keys and key not in reply_fingerprints:allocated=m['id'];seen_keys[key]=text
   else:
    fields(o,base|{'error'},'browser post denial shape');require(same(o['error'],{'code':'duplicate_id'}),'post wrong error');obs='duplicateId'
   return {'base':{'command':{'post':{'key':key,'text':text,'allocated':allocated}}}},obs
  if op=='message.reply':
-  fields(args,common|{'root','after','text','symbolicRequestKey','syntheticReplyRequestSha256'},'browser keyed reply argument shape');key=args['symbolicRequestKey'];digest=args['syntheticReplyRequestSha256'];text=check_text(args['text']);require(args['method']=='POST' and pos(args['root']) and pos(args['after']) and pos(key) and key not in seen_keys and hexsha(digest) and status==200,'unsupported keyed direct reply')
+  fields(args,common|{'root','after','text','symbolicRequestKey','syntheticReplyRequestSha256'},'browser keyed reply argument shape');key=args['symbolicRequestKey'];digest=args['syntheticReplyRequestSha256'];text=check_text(args['text']);require(args['method']=='POST' and pos(args['root']) and pos(args['after']) and pos(key) and hexsha(digest),'unsupported keyed direct reply')
+  if key in reply_fingerprints:
+   require(status==200,'same-place keyed reply must replay')
+   fields(o,base|{'message'},'keyed reply replay shape');m=message(o['message'],channel)
+   return {'keyedReply':{'root':args['root'],'after':args['after'],'key':key,'text':text,'allocated':None}},{'written':{'message':m}}
+  if key in seen_keys:
+   require(status==409,'cross-author/other-place way key must conflict')
+   fields(o,base|{'error'},'keyed reply denial shape');require(same(o['error'],{'code':'duplicate_id'}),'keyed reply wrong error')
+   return {'keyedReply':{'root':args['root'],'after':args['after'],'key':key,'text':text,'allocated':None}},'duplicateId'
+  require(status==200,'unsupported keyed direct reply')
   fields(o,base|{'message'},'keyed reply success shape');m=message(o['message'],channel);seen_keys[key]=text;reply_fingerprints[key]=digest
   return {'keyedReply':{'root':args['root'],'after':args['after'],'key':key,'text':text,'allocated':m['id']}},{'written':{'message':m}}
  if op=='message.edit':
@@ -75,7 +86,7 @@ def build_witness(trace,case):
  backend=CASES[case];restarted=case in RESTART_CASES;ui_evidence=RESTART_UI if restarted else UI;rows=load_trace(trace,case);initial=rows[0];require(initial['kind']=='durableReadback' and initial['opId']=='snapshot-initial' and initial['operation']=='readback' and initial['happensAfter']==[],'missing initial browser readback')
  epoch=initial['observation'].get('authEpoch');require(pos(epoch),'invalid initial epoch');empty=snapshot(initial['observation'],None,epoch,{},backend=backend)
  prior=initial['observation'];seen_keys={};reply_fingerprints={};records=[];completed=['snapshot-initial'];idx=1;channel=None;before_state=None;raw_ops=[]
- for i,op in enumerate(RESTART_OPS if restarted else OPS):
+ for i,op in enumerate(BROWSER_RESTART_OPS if restarted else BROWSER_OPS):
   if i==(4 if restarted else 8):
    before=rows[idx];barrier=rows[idx+1];idx+=2
    require(before['kind']=='durableReadback' and before['opId']=='snapshot-before-restart' and before['operation']=='readback' and set(before['happensAfter'])==set(completed),'missing before-restart readback or causal chain')
@@ -96,15 +107,15 @@ def build_witness(trace,case):
  # Exact selected UI and adverse probes, not merely arbitrary accepted history.
  def base(x,k):return x[0]['base']['command'][k]
  if restarted:
-  a,b,c,d,e,f,g,h=raw_ops;root=base(a,'post');reply=b[0]['keyedReply'];edit=base(c,'edit');r1=base(d,'read');retry=base(e,'post');conflict=base(f,'post');stale=base(g,'edit');r2=base(h,'read')
+  a,b,c,d,e,f,g,h=raw_ops;root=base(a,'post');reply=b[0]['keyedReply'];edit=base(c,'edit');r1=base(d,'read');retry=base(e,'post');conflict=f[0]['keyedReply'];stale=base(g,'edit');r2=base(h,'read')
   require(pos(root['key']) and root['allocated'] is not None and root['text']==TEXTS['root'] and reply['root']==reply['after']==root['allocated'] and reply['text']==TEXTS['reply'] and reply['key']!=root['key'],'actual browser root/keyed direct reply missing')
   require(edit['id']==stale['id']==r1['id']==r2['id']==root['allocated'] and edit['revision']==stale['revision'] and edit['text']==TEXTS['edited'] and stale['text']==TEXTS['conflict'] and isinstance(c[1],dict) and g[1]=='revisionConflict','actual browser material edit or stale denial missing')
-  require(root['key']==retry['key']==conflict['key'] and root['text']==retry['text'] and conflict['text']==TEXTS['conflict'] and retry['allocated'] is None and conflict['allocated'] is None and same(e[1],c[1]) and f[1]=='duplicateId','actual browser post-restart exact key recovery/conflict missing')
+  require(root['key']==retry['key']==conflict['key'] and conflict['root']==root['allocated'] and conflict['text']==TEXTS['conflict'] and retry['allocated'] is None and conflict['allocated'] is None and same(e[1],c[1]) and f[1]=='duplicateId','actual browser post-restart same-place replay / other-place conflict missing')
   require(isinstance(d[1],dict) and same(d[1],h[1]),'post-restart actual browser authoritative reads differ')
  else:
-  a,b,c,d,e,f,g,h=raw_ops;pa=base(a,'post');reply=b[0]['keyedReply'];pc,pd,pe=map(lambda x:base(x,'post'),(c,d,e));ef,eg=base(f,'edit'),base(g,'edit');read=base(h,'read')
+  a,b,c,d,e,f,g,h=raw_ops;pa=base(a,'post');reply=b[0]['keyedReply'];pc,pd=base(c,'post'),base(d,'post');pe=raw_ops[4][0]['keyedReply'];ef,eg=base(f,'edit'),base(g,'edit');read=base(h,'read')
   require(pos(pa['key']) and pa['allocated'] is not None and pa['text']==TEXTS['root'] and reply['root']==reply['after']==pa['allocated'] and reply['text']==TEXTS['reply'] and reply['key']!=pa['key'],'actual root/keyed direct reply case missing')
-  require(pos(pc['key']) and pc['key'] not in (pa['key'],reply['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text']==TEXTS['keyed'] and pe['text']==TEXTS['conflict'] and pd['allocated'] is None and pe['allocated'] is None and same(c[1],d[1]) and e[1]=='duplicateId','actual browser keyed retry/conflict scenario absent')
+  require(pos(pc['key']) and pc['key'] not in (pa['key'],reply['key']) and pc['allocated'] is not None and pc['key']==pd['key']==pe['key'] and pc['text']==pd['text']==TEXTS['keyed'] and pe['root']==pa['allocated'] and pe['text']==TEXTS['conflict'] and pd['allocated'] is None and pe['allocated'] is None and same(c[1],d[1]) and raw_ops[4][1]=='duplicateId','actual browser keyed retry / other-place conflict scenario absent')
   require(ef['id']==eg['id']==pa['allocated']==read['id'] and ef['revision']==eg['revision'] and ef['text']==TEXTS['edited'] and eg['text']==TEXTS['conflict'] and isinstance(f[1],dict) and g[1]=='revisionConflict' and isinstance(h[1],dict),'actual browser edit conflict/restart scenario absent')
  last=rows[idx];require(last['kind']=='durableReadback' and last['opId']=='snapshot-after-restart' and last['operation']=='readback' and set(last['happensAfter'])==set(completed),'final independent restart readback missing')
  final=snapshot(last['observation'],channel,epoch,seen_keys,prior,backend,reply_fingerprints);require(same(final,records[-1]['readback']) and same(final,before_state),'restart state differs')

@@ -66,11 +66,9 @@ def build(path,case):
    if n==1:first_key=args['key'];keys[first_key]=ROOT_TEXT
    else:require(same(args['key'],first_key),'retry used different key')
    snap=snapshot(s,db,epoch,channel,keys,prev,authority=authority)
-   if n==3:fields(o,set(SDK)|{'error'},'MCP post denial');require(o['error']=='duplicate_id' and res['knowledge']=='denial','conflicting key not denied');cmd={'post':{'key':first_key,'text':CONFLICT,'allocated':None}};obs='duplicateId'
-   else:
-    fields(o,set(SDK)|{'messageId','replayed'},'MCP post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],n==2),'post/retry response mismatch')
-    if n==1:root=o['messageId']
-    require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'post':{'key':first_key,'text':ROOT_TEXT,'allocated':root if n==1 else None}};obs={'written':{'message':m}}
+   fields(o,set(SDK)|{'messageId','replayed'},'MCP post result');require(res['knowledge']=='success' and pos(o['messageId']) and same(o['replayed'],n>=2),'post/retry response mismatch')
+   if n==1:root=o['messageId']
+   require(same(o['messageId'],root),'replay returned different ID');m=next((m for m in snap['messages'] if m['id']==root),None);require(m is not None,'observed post ID missing from SQL');cmd={'post':{'key':first_key,'text':CONFLICT if n==3 else ROOT_TEXT,'allocated':root if n==1 else None}};obs={'written':{'message':m}}
   elif n==4:
    require(same(args,{'parent':root,'text':REPLY_TEXT}),'direct reply args');snap=snapshot(s,db,epoch,channel,keys,prev,authority=authority);fields(o,set(SDK)|{'messageId','replayed'},'reply result');require(res['knowledge']=='success' and pos(o['messageId']) and o['messageId']!=root and same(o['replayed'],False),'reply ID/replay mismatch');reply=o['messageId'];m=next((m for m in snap['messages'] if m['id']==reply),None);require(m is not None,'reply ID missing from SQL');cmd={'reply':{'root':root,'text':REPLY_TEXT,'allocated':reply}};obs={'written':{'message':m}}
   else:
