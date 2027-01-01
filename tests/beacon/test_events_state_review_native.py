@@ -527,7 +527,7 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                 status_http, raw_http, _ = bench.request(
                     port, base + "/events?last=10&all=true", "GET", None,
                     {"Authorization": "Bearer " + agent_vis_token}, 30)
-                assert status_http == 401 and raw_http == b"" or (status_http == 401 and vc2.encode() not in raw_http), (status_http, raw_http[:120])
+                assert status_http in (401, 403) and vc1.encode() not in raw_http and vc2.encode() not in raw_http, (status_http, raw_http[:120])
                 # Also human member narrowed by a board grant cannot read denied channel through /events.
                 member_uid = sql_query("SELECT user_id FROM actors WHERE actor_id=?", (member_id,))[0][0]
                 team.api("/grants", "POST", {"principals": [{"kind": "user", "userId": member_uid}], "can": {allowed_ch: ["read"], "agent-deny-secret": []}})
