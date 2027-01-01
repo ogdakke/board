@@ -270,6 +270,7 @@ export class BoardApi {
     catch(e){if(signal.aborted)throw e;throw new ApiError("unavailable")}
     if(!r.ok)throw await refused(r,"unavailable")
     let x:unknown;try{x=await r.json()}catch{return bad()}
+    if(obj(x)&&obj(x.attachment))x=x.attachment
     if(!obj(x)||!nonempty(x.id)||!str(x.name)||!str(x.type)||x.size!==file.size)return bad()
     return x as Attachment
   }
