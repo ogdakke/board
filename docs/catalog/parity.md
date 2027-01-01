@@ -82,3 +82,19 @@ safe inline disposition, normalized names and empty-file refusal.
   Plasma CLI transfer contract.
 - Full upstream `vb conformance` and pinned CLI/SDK harness rerun remain Sol/Gauge
   integration gates.
+
+## Verified checkpoint
+
+At `eaafed39968945c5ec061dc31d8abe8491c9a071` on branch
+`t3/catalog-schemas-uploads-and-search`:
+
+- `blood --frozen check --all-errors`: ok.
+- `blood --frozen test --engine native`: 61 passed, 0 failed, 0 skipped.
+- `node tests/catalog/differential.mjs <pinned-board>`: 18 names, 9 media,
+  34 ranges match the pinned TypeScript implementations.
+- `tests/catalog/test_native.py` with a dev native build passed on SQLite/local
+  and real PostgreSQL 18.7/local.
+- Dev build `/tmp/opencode/catalog/plasma` was compiled with Blood 0.0.28 in
+  the toolchain container; host `/tmp`/cache paths are rejected by the trusted
+  provider verifier, so fixture scratch and cache copy must use private paths
+  owned by the runtime user without group/other write bits.
