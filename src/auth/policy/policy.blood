@@ -622,6 +622,21 @@ pub fn schema_manage_allowed(ctx:AuthContext)->bool {
     for r in g.can {if r.pattern=="*"&&r.anchor_id.is_none() {root.push(r.clone())}}
     (can_resolve(root,"*","",CAN_ALL) & CAN_MANAGE)!=0i64
 }
+// Early grant-route gate: revalidate, require an admin workspace role and
+// the credential/grant workspace:manage scope before any grant or principal
+// lookup. Unlike workspace.update it does not require manage everywhere from
+// a narrowed caller; changed-pattern checks still run for each grant write.
+pub fn workspace_manage_scope(ctx:AuthContext)->bool {
+    if revalidate(ctx).is_some() {return false}
+    let .Some(p)=ctx.principal else {return false}
+    let ws=ctx.board_access.workspace_id
+    if ws=="" || !ctx.board_access.admitted || effective_role(ctx,p,ws)<3u8 {return false}
+    if p.kind!=PrincipalKind.Human {
+        let .Some(g)=ctx.grant else {return false}
+        if g.workspace_id!=ws {return false}
+    }
+    scope_permitted(ctx,p,"workspace:manage")
+}
 fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> Option<AuthError> {
     // A session is the person's. An inbox is one actor's alone: a profile's
     // is not its person's, nor the other way round.
