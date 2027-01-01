@@ -548,8 +548,9 @@ tar -C "$tmp" -ch -cf - .
             ("PREFLIGHT_MISSING_CLANG_RESOURCE",
              f"pinned build image {image_id} clang has no resource include directory"),
         )
+        stderr_lines = {line.strip() for line in stderr.splitlines() if line.strip()}
         for marker, message in markers:
-            if marker in stderr:
+            if marker in stderr_lines:
                 return [message]
         detail = first_error_line(stderr.splitlines()) or f"docker run exited {result.returncode}"
         return [f"failed to prepare compile toolchain from build image {image_id}: {detail}"]
@@ -788,6 +789,82 @@ def discover_suite_python_imports(root: pathlib.Path, selected: list[str],
                     process_token(value)
 
     external: dict[str, set[str]] = {}
+
+    def catches_import_error(handler_type) -> bool:
+        if handler_type is None:
+            return True
+        if isinstance(handler_type, ast.Name):
+            return handler_type.id in ("ImportError", "ModuleNotFoundError")
+        if isinstance(handler_type, ast.Attribute):
+            return handler_type.attr in ("ImportError", "ModuleNotFoundError")
+        if isinstance(handler_type, ast.Tuple):
+            return any(catches_import_error(item) for item in handler_type.elts)
+        return False
+
+    def is_type_checking(test) -> bool:
+        if isinstance(test, ast.Name):
+            return test.id == "TYPE_CHECKING"
+        if isinstance(test, ast.Attribute):
+            return test.attr == "TYPE_CHECKING"
+        return False
+
+    def record_module(module: str, rel: str) -> None:
+        if not module or module in stdlib:
+            return
+        if module in local_modules:
+            same_dir = [
+                candidate for candidate in local_candidates.get(module, [])
+                if pathlib.PurePosixPath(candidate).parent == pathlib.PurePosixPath(rel).parent
+            ]
+            chosen = same_dir or (
+                local_candidates[module] if len(local_candidates.get(module, [])) == 1 else []
+            )
+            for candidate in chosen:
+                add_python_path(root / candidate)
+            return
+        external.setdefault(module, set()).add(rel)
+
+    class ImportCollector(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.optional_depth = 0
+
+        def visit_Import(self, node: ast.Import) -> None:
+            if self.optional_depth:
+                return
+            for alias in node.names:
+                record_module(alias.name.split(".", 1)[0], current_rel)
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if self.optional_depth or node.level != 0 or not node.module:
+                return
+            record_module(node.module.split(".", 1)[0], current_rel)
+
+        def visit_Try(self, node) -> None:
+            optional = any(catches_import_error(handler.type) for handler in node.handlers)
+            if not optional:
+                self.generic_visit(node)
+                return
+            self.optional_depth += 1
+            for statement in node.body:
+                self.visit(statement)
+            self.optional_depth -= 1
+            for handler in node.handlers:
+                for statement in handler.body:
+                    self.visit(statement)
+            for statement in node.orelse:
+                self.visit(statement)
+            for statement in node.finalbody:
+                self.visit(statement)
+
+        visit_TryStar = visit_Try
+
+        def visit_If(self, node: ast.If) -> None:
+            if is_type_checking(node.test):
+                for statement in node.orelse:
+                    self.visit(statement)
+                return
+            self.generic_visit(node)
+
     position = 0
     while position < len(discovered):
         rel = discovered[position]
@@ -797,28 +874,8 @@ def discover_suite_python_imports(root: pathlib.Path, selected: list[str],
             tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, SyntaxError):
             continue
-        for node in ast.walk(tree):
-            module_names: list[str] = []
-            if isinstance(node, ast.Import):
-                module_names = [alias.name.split(".", 1)[0] for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level == 0 and node.module:
-                    module_names = [node.module.split(".", 1)[0]]
-            for module in module_names:
-                if not module or module in stdlib:
-                    continue
-                if module in local_modules:
-                    same_dir = [
-                        candidate for candidate in local_candidates.get(module, [])
-                        if pathlib.PurePosixPath(candidate).parent == pathlib.PurePosixPath(rel).parent
-                    ]
-                    chosen = same_dir or (
-                        local_candidates[module] if len(local_candidates.get(module, [])) == 1 else []
-                    )
-                    for candidate in chosen:
-                        add_python_path(root / candidate)
-                    continue
-                external.setdefault(module, set()).add(rel)
+        current_rel = rel
+        ImportCollector().visit(tree)
     return external
 
 

@@ -197,10 +197,13 @@ class CompileToolchainTests(unittest.TestCase):
         self.assertEqual(info["clangVersion"], "clang version 18.1.3 (fake)")
 
     def test_extraction_missing_clang_or_libcurl_headers_gives_clear_message(self):
-        for marker, expected in (
-            ("PREFLIGHT_MISSING_CLANG", "missing required compile tool 'clang'"),
-            ("PREFLIGHT_MISSING_LIBCURL_HEADERS", "missing required libcurl headers"),
-        ):
+        cases = (
+            ("PREFLIGHT_MISSING_CLANG", "missing required compile tool 'clang'", None),
+            ("PREFLIGHT_MISSING_LIBCURL_HEADERS", "missing required libcurl headers", None),
+            ("PREFLIGHT_MISSING_CLANG_RESOURCE",
+             "clang has no resource include directory", "missing required compile tool 'clang'"),
+        )
+        for marker, expected, forbidden in cases:
             with self.subTest(marker=marker):
                 fake_docker = self.tmp / f"docker-{marker}"
                 fake_docker.write_text(f"#!/bin/sh\necho {marker} >&2\nexit 41\n")
@@ -210,8 +213,11 @@ class CompileToolchainTests(unittest.TestCase):
                     heavy_root, "sha256:fakeimage", str(fake_docker), ["clang", "libcurl"]
                 )
                 self.assertEqual(info, {})
-                self.assertIn(expected, "\n".join(errors))
-                self.assertIn("sha256:fakeimage", "\n".join(errors))
+                text = "\n".join(errors)
+                self.assertIn(expected, text)
+                self.assertIn("sha256:fakeimage", text)
+                if forbidden:
+                    self.assertNotIn(forbidden, text)
 
     def test_present_prepared_toolchain_checks_and_runs_suite_command(self):
         payload_dir = self.tmp / "payload"
@@ -354,6 +360,37 @@ class PythonImportCheckTests(unittest.TestCase):
             "from present_fake_module import VALUE\n",
             encoding="utf-8",
         )
+        errors, info = preflight.check_suite_python_imports(
+            self.root, ["auth-keyring"], self.by_id, self.venv,
+            tracked_paths=self.tracked,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(info["modules"], ["present_fake_module"])
+
+    def test_optional_imports_are_not_required(self):
+        self.test_file.write_text(
+            "from typing import TYPE_CHECKING\n"
+            "try:\n"
+            "    import missing_optional_try\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "try:\n"
+            "    import missing_optional_tuple\n"
+            "except (ImportError, OSError):\n"
+            "    pass\n"
+            "try:\n"
+            "    import missing_optional_module_not_found\n"
+            "except ModuleNotFoundError:\n"
+            "    pass\n"
+            "if TYPE_CHECKING:\n"
+            "    import missing_optional_type_check\n"
+            "from present_fake_module import VALUE\n",
+            encoding="utf-8",
+        )
+        imports = preflight.discover_suite_python_imports(
+            self.root, ["auth-keyring"], self.by_id, tracked_paths=self.tracked,
+        )
+        self.assertEqual(sorted(imports), ["present_fake_module"])
         errors, info = preflight.check_suite_python_imports(
             self.root, ["auth-keyring"], self.by_id, self.venv,
             tracked_paths=self.tracked,
