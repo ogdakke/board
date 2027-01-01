@@ -734,7 +734,8 @@ def main(argv: list[str]) -> int:
 
     start_mono = time.monotonic()
     enqueued_epoch = time.time()
-    last_reason = None
+    last_reason_key = None
+    last_reason_at = 0.0
     exit_code = 128 + (state["stopping"] or signal.SIGTERM)
     wait_s = 0.0
     run_s = 0.0
@@ -862,9 +863,26 @@ def main(argv: list[str]) -> int:
                             slot_label = slot_name
                             wait_s = time.monotonic() - start_mono
                             break
-            if reason and reason != last_reason:
-                print(f"heavy: job {job} ({lane}) waiting: {reason}", file=sys.stderr, flush=True)
-                last_reason = reason
+            if reason:
+                if reason.startswith("memory headroom"):
+                    reason_key = "memory-headroom"
+                elif reason.startswith("memory pressure"):
+                    reason_key = "memory-pressure"
+                elif reason.startswith("io pressure"):
+                    reason_key = "io-pressure"
+                elif reason.startswith("swap use"):
+                    reason_key = "swap-use"
+                elif reason.startswith("cpu temperature"):
+                    reason_key = "cpu-temperature"
+                elif reason.startswith("elevated load"):
+                    reason_key = "elevated-load"
+                else:
+                    reason_key = reason
+                now_wait = time.monotonic()
+                if reason_key != last_reason_key or now_wait - last_reason_at >= 30.0:
+                    print(f"heavy: job {job} ({lane}) waiting: {reason}", file=sys.stderr, flush=True)
+                    last_reason_key = reason_key
+                    last_reason_at = now_wait
             time.sleep(POLL_SECONDS)
 
         if state["slot_lock"] is None:
