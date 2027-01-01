@@ -26,7 +26,11 @@ or change production state without explicit authorization.
   maps paths to behavior commands (SQLite and, where affected, PostgreSQL).
   Lanes add suites there. Unmapped `src/**` is a test failure. PostgreSQL
   suites run in a parallel job for auth, migration/db, tasks, messages, events
-  and data-safety changes. Blood unit tests run in a job parallel to the build.
+  and data-safety changes. The SQLite job keeps SQLite classes; the PostgreSQL
+  job runs only PG classes. Active fixtures are built once in parallel fixture
+  jobs and reused as same-run artifacts; never rebuild a fixture per lane or
+  repeat SQLite classes in the PG lane. Blood unit tests run in a job parallel
+  to the build.
 - **Schema gate.** Print the target SQLite/PostgreSQL schema version (baseline
   10). Any different target fails unless `deploy/schema-approval.json` names
   the exact `targetSchemaVersion`, `approvedBy` and `reason`.

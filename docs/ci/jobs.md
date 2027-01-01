@@ -26,11 +26,24 @@ Jobs:
    artifact and targeted tests without main-only formal OCI/browser fragments.
 5. `fast-smoke`: exact artifact restore, native CLI/config/migrate readiness,
    and actual native listener persistence/authorization smoke.
-6. `fast-risk`: runs SQLite commands selected from `.github/ci/suites.json`;
-   prepares web/Playwright only when the `live-web` suite is selected.
-7. `fast-risk-postgres` (parallel): runs PostgreSQL commands from selected
-   suites on a disposable native PostgreSQL 18 fixture.
-8. `fast-result`: verifies required results, writes metrics/artifact summary
+6. `fixture-queue` / `fixture-intake` (parallel with the native build): when
+   the plan's selected suites need a native test fixture, each active fixture
+   is built once (with `BLOOD_JOBS=4`), packed with its helper and SHA-256
+   manifest, and uploaded as a same-run immutable artifact. Both backend risk
+   jobs download the exact artifact ID with `digest-mismatch: error` and verify
+   the manifest candidate and file hashes. Fixtures are skipped when not
+   selected.
+7. `fast-risk`: runs only SQLite commands selected from
+   `.github/ci/suites.json`; prepares web/Playwright only when the `live-web`
+   suite is selected. Queue runs its seven SQLite test IDs, Intake its five
+   SQLite test IDs and H1 its seven SQLite test IDs once in this lane.
+8. `fast-risk-postgres` (parallel): runs only PostgreSQL commands from
+   selected suites on a disposable native PostgreSQL 18 fixture. Queue runs
+   its seven PG test IDs and Intake its five PG test IDs; it does not repeat
+   SQLite classes or build fixtures. All 31 distinct test IDs remain covered
+   across the two lanes: 19 SQLite IDs run only in the SQLite lane and 12 PG
+   IDs run only in the PostgreSQL lane; the old PG job re-ran 19 SQLite tests.
+9. `fast-result`: verifies required results, writes metrics/artifact summary
    (target schema, suites, cache hit/miss, artifact hashes) and on `main`
    publishes an assigned `[ci-triage]` issue on failure. Non-main failures are
    summary-only.
@@ -48,10 +61,40 @@ all three produced byte-identical binary SHA-256
 The fast build job therefore uses the compiler default with >8 GiB headroom;
 unit tests now also use the default (probe run 53160357944: 56s job / 56 tests
 passed vs 71-102s with one worker). Risk fixture scripts default to one worker
-when unset, so fast-risk/fast-risk-postgres pass `BLOOD_JOBS=4` explicitly:
-probe run 53160357944 cut SQLite Queue fixture+suite 111.3s -> 60.4s and
-PostgreSQL job 296-313s -> 207s with identical coverage. Release flags
-unchanged; outer jobs retain one worker until separately measured.
+when unset, so fixture builds pass `BLOOD_JOBS=4` explicitly: probe run
+53160357944 cut SQLite Queue fixture+suite 111.3s -> 60.4s and PostgreSQL job
+296-313s -> 207s with identical coverage. Release flags unchanged; outer jobs
+retain one worker until separately measured.
+
+Before the fixture split, main `dcc463f` run 53161408455 ran both fixtures in
+both risk jobs: fast-risk 306s and fast-risk-postgres 388s (job wall), with
+the PG lane repeating Queue/Intake/H1 SQLite classes and recompiling both
+binaries. Test IDs are the same method names before and after:
+Queue SQLite/PG `test_task_lifecycle_event_snapshots_and_hold_kind`,
+`test_batch_key_limit_and_all_or_none`,
+`test_profile_claim_isolation_assignment_and_list_subtree`,
+`test_swarm_profile_targets_implicit_channel_and_plan`,
+`test_needs_input_block_lease_fence_reclaim_and_crash_expiry`,
+`test_profile_materialization_denied_atomic_and_preserves_metadata`,
+`test_profile_manage_ownership`; Intake SQLite/PG
+`test_follow_provenance_post_mention_and_paths`,
+`test_legacy_channel_id_follows_convert_and_unfollow`,
+`test_rename_with_legacy_and_path_follow_rows`,
+`test_follows_page_channels_first_then_threads`,
+`test_filters_combinations_and_event_coalescing`; H1 SQLite
+`test_native_first_post_and_replay`,
+`test_membership_visibility_and_actor_bound_cursor`,
+`test_actor_autocomplete_reactions_and_mentions`,
+`test_native_task_routes_projection_and_fencing`,
+`test_inbox_follow_and_snooze_routes`, `test_label_and_batch_routes`,
+`test_strict_scope_and_cursor`. SQLite lane keeps all 19 SQLite IDs; PG lane
+keeps all 12 PG IDs and no longer repeats the 19 SQLite IDs. Providers
+`sqlite-local` stays in fast-risk and `pg-local` stays in fast-risk-postgres.
+Sharding providers/Queue/Intake into separately booted jobs was measured not
+faster because each job repeats checkout, Blood cache restore, libpq and the
+disposable PostgreSQL/venv setup; building the two fixtures in parallel jobs
+and reusing them removes the repeated compile while keeping one PostgreSQL
+setup.
 
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;

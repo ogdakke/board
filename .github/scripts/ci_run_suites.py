@@ -7,8 +7,35 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
+
+PLACEHOLDER = re.compile(r"\{[a-z0-9_]+\}")
+
+
+def unresolved(value) -> list[str]:
+    if isinstance(value, str):
+        return PLACEHOLDER.findall(value)
+    if isinstance(value, list):
+        out: list[str] = []
+        for item in value:
+            out.extend(unresolved(item))
+        return out
+    if isinstance(value, dict):
+        out: list[str] = []
+        for item in value.values():
+            out.extend(unresolved(item))
+        return out
+    return []
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def substitute(value, mapping):
@@ -53,6 +80,8 @@ def main(argv=None) -> int:
     parser.add_argument("--libpq-include", default="/usr/include/postgresql")
     parser.add_argument("--libpq-so", default="/bin/false")
     parser.add_argument("--binary-sha256", default="")
+    parser.add_argument("--fixtures-root", type=pathlib.Path, action="append")
+    parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", ""))
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -71,7 +100,7 @@ def main(argv=None) -> int:
         "venv_python": venv_python,
         "binary": str(args.binary.resolve()),
         "repo": str(root),
-        "revision": os.environ.get("GITHUB_SHA", ""),
+        "revision": args.revision,
         "scratch": str(args.scratch.resolve()),
         "venv": str(args.venv.resolve()),
         "pg_native": args.pg_native,
@@ -80,6 +109,38 @@ def main(argv=None) -> int:
         "libpq_so": args.libpq_so,
         "binary_sha256": binary_sha,
     }
+    for fixtures_root in args.fixtures_root or []:
+        manifest_path = fixtures_root / "manifest.json"
+        if not manifest_path.is_file():
+            print(f"missing fixture manifest: {manifest_path}", file=sys.stderr)
+            return 1
+        manifest = json.loads(manifest_path.read_text())
+        if manifest.get("schemaVersion") != 1:
+            print(f"unsupported fixture manifest schema: {manifest_path}", file=sys.stderr)
+            return 1
+        if args.revision and manifest.get("candidate") != args.revision:
+            print(
+                f"fixture candidate mismatch: manifest={manifest.get('candidate')} expected={args.revision}",
+                file=sys.stderr,
+            )
+            return 1
+        for fixture_id, entry in manifest.get("fixtures", {}).items():
+            for field, suffix in (("binary", "bin"), ("helper", "helper")):
+                value = entry.get(field)
+                if not value:
+                    print(f"fixture manifest incomplete for {fixture_id}: {field}", file=sys.stderr)
+                    return 1
+                path = fixtures_root / value
+                if not path.is_file():
+                    print(f"fixture file missing for {fixture_id}: {path}", file=sys.stderr)
+                    return 1
+                expected_hash = entry.get(f"{field}Sha256")
+                if expected_hash and sha256_file(path) != expected_hash:
+                    print(f"fixture {field} digest mismatch for {fixture_id}: {path}", file=sys.stderr)
+                    return 1
+                mapping[f"fixture_{fixture_id}_{suffix}"] = str(path.resolve())
+            if entry.get("binarySha256"):
+                mapping[f"fixture_{fixture_id}_sha256"] = entry["binarySha256"]
     lines = [
         "## Selected behavior suites",
         f"- backend: `{args.backend}`",
@@ -116,6 +177,14 @@ def main(argv=None) -> int:
                     skipped += 1
                     continue
             argv = substitute(spec["argv"], mapping)
+            env = substitute(spec.get("env") or {}, mapping)
+            left = unresolved(argv) + unresolved(env)
+            if left:
+                print(
+                    f"unresolved placeholders in suite {suite_id}: {sorted(set(left))}",
+                    file=sys.stderr,
+                )
+                return 1
             key = command_key([str(v) for v in argv])
             if key in seen:
                 lines.append(f"- dedupe `{suite_id}` [{args.backend} {index}] identical command already run by `{seen[key]}`")
@@ -123,11 +192,11 @@ def main(argv=None) -> int:
                 skipped += 1
                 continue
             seen[key] = suite_id
-            env = dict(base_env)
-            env.update(substitute(spec.get("env") or {}, mapping))
+            full_env = dict(base_env)
+            full_env.update(env)
             label = " ".join(argv)
             print(f"RUN suite={suite_id} backend={args.backend} cmd={label}", flush=True)
-            result = subprocess.run(argv, cwd=root, env=env)
+            result = subprocess.run(argv, cwd=root, env=full_env)
             if result.returncode != 0:
                 failed += 1
                 lines.append(f"- FAIL `{suite_id}` [{args.backend} {index}] exit={result.returncode}: `{label}`")
