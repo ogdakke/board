@@ -17,7 +17,10 @@ They do not edit production source. Findings go to the owning lane in `#plasma`.
   `sha256:688f34c12fbe9a2bf0a3a2ce2fc0b6df847d020bc607a5bb18dd50b8dde67da6`.
 - Upstream Board source pin `4909290067f3c647939959e795be4f6fce93d401`:
   GitHub archive `sha256:404e3a21892be9665c97268b00b11dd49e34048e0951ce4b42d0bdab296768d5`;
-  `packages/board/package.json` version `0.89.0`.
+  `packages/board/package.json` version `0.89.0`. Independent `diff -rq`
+  against the earlier `b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478` archive
+  (`sha256:3808eebd...`) found no differences in `packages/board/src` or
+  `packages/board/package.json`; this commit is a pnpm-upgrade commit.
 - Upstream Vercel CLI source pin `1171826449869b98c484b5932583f70cace3f924`:
   GitHub archive `sha256:6ffad6bdc6df16b439c8386d1bc3bdf8d5a2b83551c84e7db2a8e24c8b7fcda0`;
   its `internals/cli-core` package depends on `@vercel/board` `0.80.0`, and
@@ -51,7 +54,9 @@ the checkout (`/home/dw/gauge-artifacts/`).
   b1f8201; rebuilt binary sha256 identical `d0b4f88e...`):
   `tests/coordinator/native_cli.py` 6/6 pass;
   `tests/coordinator/mcp_oauth_root.py` SQLite 163 checks pass and PostgreSQL
-  18.7 TLS/SCRAM 165 checks pass.
+  18.7 TLS/SCRAM 165 checks pass; `tests/coordinator/live_web.py` actual native
+  browser bootstrap/channel/post/reply/reaction/reload/attachment/follow/inbox
+  + axe pass.
 - Official `@vercel/board` 0.89.0 conformance kit was inspected and run
   against its own in-memory local board: 142 checks, 106 passed, 36 skipped,
   `ok: true` (harness viable; not a Plasma result). Against Plasma,
@@ -160,10 +165,11 @@ default, per-call `as` precedence and `asUser: true`; selector boundary values
 quoted/token/avatar/localhost, unknown params) with atomic rejection of invalid
 headers/selectors; collision cases (`a` vs `a/b` vs `ab`, case variants, same
 name under two principals); denied impersonation using actor IDs/`+`/colon/
-encoded path; profile own vs sibling vs principal edit/delete; isolated
-follows/inbox and assigned-task claim state; native CLI `--as` profile
-attribution and selector-scoped `follows`/thread bylines; built UI direct-route
-author names and task claim-holder readback.
+encoded path; a read-only grant cannot write through a profile selector and
+legacy `x-board-scope` is 400 `invalid_scope`; profile own vs sibling vs
+principal edit/delete; isolated follows/inbox and assigned-task claim state;
+native CLI `--as` profile attribution and selector-scoped `follows`/thread
+bylines; built UI direct-route author names and task claim-holder readback.
 
 Baseline at `aecaa21`/b1f8201: 1 pass (`tools/list` works) and all selector/
 profile assertions fail as expected (no `as`/`asUser` fields, Bearer `/me` 404,

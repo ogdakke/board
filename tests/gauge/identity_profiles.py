@@ -47,9 +47,20 @@ ALL_SCOPES = [
 ]
 
 
-def issue_oauth(browser, port, origin, base, scopes, label):
+def issue_oauth(browser, port, origin, base, scopes, label, *, workspace_wide=True):
     client_id = bench.dcr_register(browser, f"Gauge {label} {secrets.token_hex(4)}", REDIRECT, scopes)
-    q, verifier, code = bench.dcr_enroll(browser, client_id, REDIRECT, scopes)
+    cap = 0
+    for scope in scopes:
+        if scope in ("board:read", "task:read", "actor:read", "inbox:read", "inbox:write", "events:read"):
+            cap |= 1
+        if scope in ("message:write", "attachment:write", "task:manage"):
+            cap |= 2
+        if scope == "interaction:write":
+            cap |= 1 | 4 | 8
+        if scope in ("task:work", "task:manage"):
+            cap |= 1 | 8
+    channels = f"x:{cap}" if workspace_wide else None
+    q, verifier, code = bench.dcr_enroll(browser, client_id, REDIRECT, scopes, channels=channels)
     resource = origin + "/mcp"
     form = {
         "grant_type": "authorization_code", "client_id": client_id,
@@ -609,6 +620,33 @@ def main():
                 return {"edited": True, "siblingDenied": e, "deleteDenied": e2}
 
             observe("profile edits own message; sibling edit/delete denied; principal asUser edits profile message", profile_ownership_mcp)
+
+            def scope_checked_selection():
+                read_auth = issue_oauth(owner, ctx.port, ctx.origin, ctx.base, ["board:read"], f"readonly-{nonce}")
+                read_mc = McpConnection(ctx.port, read_auth["token"])
+                before = sql_one(ctx, "SELECT count(*) FROM messages")
+                r = read_mc.call_tool("board_post", {
+                    "channel": channel, "text": "readonly selector must not write",
+                    "idempotencyKey": f"gauge-readonly-write-{nonce}",
+                }, profile="gauge-readonly")
+                err = read_mc.tool_error(r)
+                after = sql_one(ctx, "SELECT count(*) FROM messages")
+                assert err in ("forbidden", "invalid_request"), f"read-only credential wrote via profile: {err} raw={r['raw'][:200]}"
+                assert after == before, "read-only profile selector expanded write scope"
+                # Reading as a profile under a read-only credential is allowed by the credential's read scope.
+                rr = read_mc.call_tool("board_thread_get", {"id": report["observed"].get("alphaMessage", "")}, profile="gauge-readonly")
+                er = read_mc.tool_error(rr)
+                assert er in ("not_found",) or er is None, f"read-only profile read unexpected error: {er}"
+                # Legacy x-board-scope header is refused with 400 invalid_scope on the HTTP API.
+                status, raw, _, _ = http_json(
+                    ctx, owner, ctx.base + "/messages", "POST",
+                    {"channel": channel, "text": "legacy scope header", "id": f"gauge-scope-{nonce}"},
+                    {"x-board-profile": "gauge-scope", "x-board-scope": "read"},
+                )
+                assert status == 400 and b"invalid_scope" in raw, f"x-board-scope not refused: {status} {raw[:160]!r}"
+                return {"readonlyWrite": err, "legacyScopeStatus": status}
+
+            observe("profile selection cannot expand a grant's scopes and legacy x-board-scope is invalid_scope", scope_checked_selection)
 
             def follow_inbox_isolation():
                 r = mc.call_tool("board_follow", {"channel": channel2}, profile="gauge-alpha")
