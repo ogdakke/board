@@ -340,6 +340,30 @@ def suite(owner, base, port, connection):
     assert all(x["message"]["id"] != lab_target["id"] for x in filtered)
     deleted_read = owner.json_call(posts + "/" + lab_target["id"])["message"]
     assert deleted_read["labels"] == {}
+    # Board routes.ts:53-59 / inherited-names.test.ts:56-85: filters accept
+    # constructor and any value alternative syntax without write limits, while
+    # writes still refuse inherited names.
+    error(lab, 400, "invalid_request", "POST", {"set": {"constructor": "x"}})
+    owner.json_call(chans, "POST", {"path": "label-filter"})
+    lf_msg = owner.json_call(posts, "POST", {"channel": "label-filter", "text": "old constructor label", "id": "lf-msg"})["message"]
+    long_val = "x" * 300
+    many_val = "|".join(f"v{i}" for i in range(20))
+    with connection() as (db, mark):
+        for key, value in (("constructor", "open"), ("long", long_val), ("ctl", "a\tb"), ("empty", "")):
+            db.execute(f"INSERT INTO labels(workspace_id,message_id,key,value) VALUES({mark},{mark},{mark},{mark})", (ws, lf_msg["id"], key, value))
+    def lf_ids(label):
+        return [m["message"]["id"] for m in owner.json_call(base + "/threads?channel=label-filter&label=" + quote(label, safe=""))["threads"]]
+    assert lf_ids("constructor") == [lf_msg["id"]]
+    assert lf_ids("constructor=open") == [lf_msg["id"]]
+    assert lf_ids("constructor=closed|open") == [lf_msg["id"]]
+    assert lf_ids("long=" + long_val) == [lf_msg["id"]]
+    assert lf_ids("ctl=a\tb") == [lf_msg["id"]]
+    assert lf_ids("empty=") == [lf_msg["id"]]
+    alt_msg = owner.json_call(posts, "POST", {"channel": "label-filter", "text": "alt value", "id": "lf-alt", "labels": {"alt": "v19"}})["message"]
+    assert lf_ids("alt=" + many_val) == [alt_msg["id"]]
+    error(posts + "?channel=label-filter&label=Bad", 400, "invalid_request")
+    error(posts + "?channel=label-filter&label=__proto__", 400, "invalid_request")
+    assert lf_ids("constructor=open|") == [lf_msg["id"]]
 
     # Typing: nested target root, renewal keeps start order, post/delete does not revive, no durable event.
     tint = posts + "/" + t["id"] + "/typing"

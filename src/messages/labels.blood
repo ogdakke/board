@@ -35,20 +35,33 @@ pub fn valid_label_value(value:str) -> bool {
     }
     units<=256u64
 }
+// Board routes.ts:53-59 label filter syntax: a lowercase key, optionally
+// followed by "=" and any values split on "|". Read filters accept inherited
+// JS names such as constructor; writes still refuse them.
+pub fn valid_label_filter_key(key:str) -> bool {
+    let bs:[u8]=key
+    if bs.len==0u64 {return false}
+    let first=true
+    for b in bs {
+        let plain=(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)
+        if !plain && (first || (b!=95u8 && b!=46u8 && b!=45u8)) {return false}
+        first=false
+    }
+    true
+}
 // key has the label, key=value has that value, key=a|b has either.
 pub fn label_filter(text:str) -> plasma.db.sqlite.LabelMatch fails {Error} {
     let bs:[u8]=text
     let at=0u64
     while at<bs.len && bs[at]!=61u8 {at+=1u64}
     let key=std.text.from_utf8_slice(bs[0u64..at]) ?? fail Error.InvalidRequest
-    if !valid_label_key(key) {fail Error.InvalidRequest}
+    if !valid_label_filter_key(key) {fail Error.InvalidRequest}
     let values:Vec<str>=[]
     if at<bs.len {
         let start=at+1u64
         for i in start..bs.len+1u64 {
             if i<bs.len && bs[i]!=124u8 {continue}
             let value=std.text.from_utf8_slice(bs[start..i]) ?? fail Error.InvalidRequest
-            if !valid_label_value(value) || values.len()>=16u64 {fail Error.InvalidRequest}
             values.push(value.clone())
             start=i+1u64
         }
