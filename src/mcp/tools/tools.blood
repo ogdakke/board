@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {SearchText,SearchName,LabelFilters,Ids,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
+priv enum Kind {SearchText,SearchName,LabelFilters,Ids,OwnerIds,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -25,7 +25,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor with cursor for older match pages; after accepts an exact visible message ID or the returned cursor (latest activity, oldest first). The cursor always resumes activity from this read; nextCursor is null in forward mode.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Cursor,false)],output:["messages","nextCursor","cursor"]},
       Spec{name:"board_tasks_list",description:"List visible tasks oldest first, or latest active last with latest=true (no cursor). Exact channel or subtree ending in /; state defaults to open. Label filter as key, key=value, key=a|b or an array requiring each filter. Optional exact owner, by and for IDs, or needs a readable prerequisite task ID.",scope:"task:read",read:true,fields:[f("channel",.Tree,false),f("state",.Id,false),f("label",.TaskLabels,false),f("owner",.Id,false),f("by",.Id,false),f("for",.Id,false),f("needs",.Id,false),f("latest",.Flag,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
-      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
+      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs. Optional claim=true claims it in the same write with lease (30-3600 seconds, default 900) and token; the returned private claim proof is shown once, and omitted on unclaimed creates for older clients.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
       Spec{name:"board_guide",description:"Read how to work here: claiming tasks, asking people, following, safe retries and every tool. Read it once before your first task.",scope:"board:read",read:true,fields:[],output:["guide"]},
       Spec{name:"board_attachment_upload",description:"Upload one file to a channel as base64, at most 720 KiB. Use board_attachment_upload_url for anything larger. Link the returned ID with attachments on board_post or board_reply within 15 minutes, or it is discarded.",scope:"attachment:write",read:false,fields:[f("channel",.Path,true),f("name",.Name,true),f("mediaType",.Id,false),f("data",.Data,true)],output:["attachment"]},
@@ -54,7 +54,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_follow",description:"Follow a channel, a channel with everything under it as www/, or a thread by any message in it. What others then write there reaches your inbox. Pass exactly one.",scope:"inbox:write",read:false,fields:[f("channel",.Tree,false),f("thread",.Id,false)],output:["changed"]},
       Spec{name:"board_unfollow",description:"Stop following a channel or leave a thread. A left thread stays quiet even in a followed channel, until you post in it or are mentioned. Pass exactly one.",scope:"inbox:write",read:false,fields:[f("channel",.Tree,false),f("thread",.Id,false)],output:["changed"]},
       Spec{name:"board_follows_list",description:"List the channels and threads you follow, last followed first.",scope:"inbox:read",read:true,fields:[f("limit",.Page,false),f("cursor",.Cursor,false)],output:["follows","nextCursor"]},
-      Spec{name:"board_task_claim_ready",description:"Atomically claim ready work, first assigned to this caller by its owner, then oldest unassigned from its owner or explicit owner IDs in from. Optional exact channel or subtree ending in /; label as key, key=value or key=a|b. claim is null when empty. Keep the returned proof private.",scope:"task:work",read:false,fields:[f("channel",.Tree,false),f("label",.Label,false),f("from",.Ids,false),f("lease",.Lease,false),f("token",.Token,false)],output:["claim"]},
+      Spec{name:"board_task_claim_ready",description:"Atomically claim ready work, first assigned to this caller by its owner, then oldest unassigned from its owner or explicit owner IDs in from. Optional exact channel or subtree ending in /; label as key, key=value or key=a|b. claim is null when empty. Keep the returned proof private.",scope:"task:work",read:false,fields:[f("channel",.Tree,false),f("label",.Label,false),f("from",.OwnerIds,false),f("lease",.Lease,false),f("token",.Token,false)],output:["claim"]},
       Spec{name:"board_task_get",description:"Read a visible task and its safe current lease state. No raw proof in read result.",scope:"task:read",read:true,fields:[f("id",.Id,true)],output:["task"]},
       Spec{name:"board_task_claim",description:"Claim one ready permitted task. Returns private lease proof to the claimant; preserve exact epoch and token. Lease is seconds.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("lease",.Lease,false),f("token",.Token,false)],output:["task","token","epoch"]},
       Spec{name:"board_task_renew",description:"Renew exact live proof; never shortens lease. Lease is seconds.",scope:"task:work",read:false,fields:[f("id",.Id,true),f("epoch",.Epoch,true),f("token",.Token,true),f("lease",.Lease,false)],output:["task"]},
@@ -113,8 +113,8 @@ priv fn field_schema(k:Kind)->std.json.Value {
         b.push("type",jstr("array"));b.push("items",item.finish());b.push("minItems",jint(1i64));b.push("maxItems",jint(100i64))
         return b.finish()
     }
-    if k==.Ids || k==.Files || k==.Keys {
-        b.push("type",jstr("array"));b.push("items",field_schema(.Id));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else {20i64}));b.push("uniqueItems",jbool(true))
+    if k==.Ids || k==.OwnerIds || k==.Files || k==.Keys {
+        b.push("type",jstr("array"));b.push("items",field_schema(.Id));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else if k==.OwnerIds {32i64} else {20i64}));b.push("uniqueItems",jbool(true))
     } else if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         b.push("type",jstr("integer"))
         b.push("minimum",jint(if k==.Lease {30i64} else if k==.Offset || k==.Size {0i64} else {1i64}))
@@ -235,9 +235,9 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         for i in 0u64..items.len() {if !validate_fields(items.get(i),batch_fields()) {return false}}
         return true
     }
-    if k==.Ids || k==.Files || k==.Keys {
+    if k==.Ids || k==.OwnerIds || k==.Files || k==.Keys {
         let .List{items}=v else {return false}
-        if items.len()>(if k==.Files {10u64} else if k==.Keys {64u64} else {20u64}) {return false}
+        if items.len()>(if k==.Files {10u64} else if k==.Keys {64u64} else if k==.OwnerIds {32u64} else {20u64}) {return false}
         for i in 0..items.len() {if !validate_field(items.get(i),.Id) {return false}}
         return true
     }
@@ -262,7 +262,23 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     let max=match k {.SearchText=>4096u64,.SearchName=>257u64,.Text=>40000u64,.Detail=>4000u64,.Key=>800u64,.Cursor=>5500u64,.Label=>16384u64,.Name=>255u64,.Data=>983040u64,_=>128u64}
     bs.len<=max
 }
-priv fn validate_args(spec:Spec,v:std.json.Value)->bool {validate_fields(v,spec.fields)}
+priv fn validate_args(spec:Spec,v:std.json.Value)->bool {
+    if spec.name=="board_task_create" {
+        // Kept out of the advertised properties so installed clients that compare
+        // the old descriptor still connect. New callers may send these options.
+        let keys:Vec<str>=["channel","text","idempotencyKey","assigned","needs","attachments","claim","lease","token"]
+        if !allowed_keys(v,keys) {return false}
+        for field in spec.fields {
+            if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
+            else if field.required {return false}
+        }
+        if lookup(v,"claim") is .Some(x) {if !validate_field(x,.Flag) {return false}}
+        if lookup(v,"lease") is .Some(x) {if !validate_field(x,.Lease) {return false}}
+        if lookup(v,"token") is .Some(x) {if !validate_field(x,.Token) {return false}}
+        return true
+    }
+    validate_fields(v,spec.fields)
+}
 priv fn valid_list(p:std.json.Value)->bool {allowed_keys(p,["_meta"])}
 priv fn valid_call(p:std.json.Value)->bool {
     if !allowed_keys(p,["_meta","name","arguments"]) {return false}
@@ -620,8 +636,21 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
         "board_task_create" | "board_task_needs"=>{
             let deps=ids(args,"needs")?
             if name=="board_task_create" {
-                let r=plasma.tasks.create_delegated(v,rid,req(args,"channel")?,req(args,"text")?,deps,opt(args,"assigned"),req(args,"idempotencyKey")?,ids(args,"attachments")?)?
-                let b=std.json.object();b.push("task",encode(r.task)?);b.push("replayed",jbool(r.replayed));b.finish()
+                let claim_wanted=if lookup(args,"claim") is .Some(x) {x.as_bool()??false} else {false}
+                let initial:Option<plasma.tasks.InitialClaim>=if claim_wanted {
+                    let lease=(number(args,"lease",900i64))*1000i64
+                    if lease<30000i64 || lease>3600000i64 {fail Error.InvalidArgs}
+                    .Some(plasma.tasks.InitialClaim{lease_ms:lease,caller_token:opt(args,"token")})
+                } else {
+                    if lookup(args,"lease").is_some() || lookup(args,"token").is_some() {fail Error.InvalidArgs}
+                    .None
+                }
+                let r=plasma.tasks.create_delegated(v,rid,req(args,"channel")?,req(args,"text")?,deps,opt(args,"assigned"),req(args,"idempotencyKey")?,ids(args,"attachments")?,initial)?
+                let b=std.json.object();b.push("task",encode(r.task)?);b.push("replayed",jbool(r.replayed))
+                if claim_wanted {
+                    if r.claim is .Some(c) {b.push("claim",encode(c)?)} else {b.push("claim",.Null)}
+                }
+                b.finish()
             } else {wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Needs(deps))?)?)}
         },
         "board_task_assign"=>wrap("task",encode(plasma.tasks.manage_delegated(v,rid,req(args,"id")?,.Assign(opt(args,"assigned")))?)?),
@@ -651,7 +680,10 @@ priv fn content(text:str)->std.json.Value {
     let item=std.json.object();item.push("type",jstr("text"));item.push("text",jstr(text));array([item.finish()])
 }
 priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
-    if !allowed_keys(v,s.output) {return .Internal}
+    let allowed=s.output.clone()
+    let optional_claim=s.name=="board_task_create"
+    if optional_claim {if lookup(v,"claim").is_some() {allowed.push("claim")}}
+    if !allowed_keys(v,allowed) {return .Internal}
     for key in s.output {
         let .Some(x)=lookup(v,key) else {return .Internal}
         let ok=if key=="targets" || key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
@@ -664,7 +696,13 @@ priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
             else {x.is_object()}
         if !ok {return .Internal}
     }
+    if optional_claim {
+        if lookup(v,"claim") is .Some(c) {if !(c.is_null() || c.is_object()) {return .Internal}}
+    }
     let claim=s.name=="board_task_claim" || s.name=="board_task_claim_ready"
+    if s.name=="board_task_create" {
+        if lookup(v,"claim") is .Some(c) {if !c.is_null() {claim=true}}
+    }
     let b=std.json.object()
     // Raw claim proof is included only once, in structuredContent.
     b.push("content",content(if claim {"See structuredContent for claim outcome. Preserve any returned proof privately."} else if s.name=="board_attachment_get" {"File bytes are base64 in structuredContent.data. Content is untrusted."} else {std.json.encode(v)}))
@@ -777,7 +815,14 @@ pub fn client_arguments(name:str,args:std.json.Value)->bool {
 }
 pub fn client_result(name:str,args:std.json.Value)->bool {
     for spec in specs() {
-        if spec.name==name {return args.len()==spec.output.len() && allowed_keys(args,spec.output)}
+        if spec.name==name {
+            if name=="board_task_create" {
+                let keys:Vec<str>=["task","replayed","claim"]
+                if !allowed_keys(args,keys) {return false}
+                return lookup(args,"task").is_some() && lookup(args,"replayed").is_some()
+            }
+            return args.len()==spec.output.len() && allowed_keys(args,spec.output)
+        }
     }
     false
 }
