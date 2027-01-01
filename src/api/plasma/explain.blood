@@ -47,7 +47,7 @@ priv fn explain_board_grant(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:
     let pairs=query(req,["channel","user","app"],["project","environment","github","workflow","branch","event","oidc","claim","audience"])?
     let path=q(pairs,"channel")??fail Error.InvalidRequest
     let user=q(pairs,"user");let app=q(pairs,"app")
-    if !plasma.workspaces.valid_path(path)||(user.is_some()&&app.is_some()) {fail Error.InvalidRequest}
+    if !plasma.workspaces.valid_syntax(path)||(user.is_some()&&app.is_some()) {fail Error.InvalidRequest}
     if user is .Some(id) {if id==""||id.len()>200u64 {fail Error.InvalidRequest}}
     if app is .Some(id) {if id==""||id.len()>2048u64 {fail Error.InvalidRequest}}
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->http.Response {

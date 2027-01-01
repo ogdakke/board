@@ -20,7 +20,7 @@ pub struct ChannelPage {
 }
 
 // Strict ASCII C2 concrete paths; no wildcard, normalization or traversal.
-pub fn valid_path(path:str) -> bool {
+pub fn valid_syntax(path:str) -> bool {
     let bs:[u8]=path
     if bs.len==0u64 || bs.len>2048u64 { return false }
     let first=true
@@ -35,11 +35,16 @@ pub fn valid_path(path:str) -> bool {
     }
     !first
 }
+// Caller-created channels cannot take the server-owned quarantine path.
+pub fn valid_path(path:str) -> bool {
+    if path==plasma.db.sqlite.DIRECT_CHANNEL_PATH { return false }
+    valid_syntax(path)
+}
 
 priv fn valid_filter(prefix:str) -> bool {
     if prefix=="" { return true }
     let bs:[u8]=prefix
-    if bs[bs.len-1u64]!=47u8 { return valid_path(prefix) }
+    if bs[bs.len-1u64]!=47u8 { return valid_syntax(prefix) }
     if bs.len<2u64 || bs.len>2049u64 { return false }
     let first=true
     let i=0u64
@@ -142,7 +147,7 @@ pub fn authorize_workspace(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.P
 }
 
 pub fn authorize_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str,op:str) -> AuthorizedChannel needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
-    if !valid_path(path) { fail Error.InvalidPath }
+    if !valid_syntax(path) { fail Error.InvalidPath }
     let ctx=browser_context(scope,p,request_id)?
     let _=consume(ctx,"workspace.read",workspace_target(scope)?)?
     let .Some(row)=plasma.db.sqlite.channel_path(scope,path)? else { fail Error.ChannelNotFound }
@@ -154,8 +159,9 @@ pub fn authorize_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Pri
 // whoever may make channels; to anyone else it stays not found, which is also
 // what a channel they may not see answers.
 pub fn open_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str,op:str) -> AuthorizedChannel needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error,plasma.db.sqlite.Error} {
-    if !valid_path(path) {fail Error.InvalidPath}
+    if !valid_syntax(path) {fail Error.InvalidPath}
     if plasma.db.sqlite.channel_path(scope,path)? is .None {
+        if !valid_path(path) {fail Error.InvalidPath}
         let _=authorize_workspace(scope,p,request_id,"workspace.read")?
         // What it narrowed itself to is held to `op` below, before any of
         // this is kept: whoever may post there may start it.
