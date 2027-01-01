@@ -225,10 +225,11 @@ def suite(owner, base, port, connection):
     assert [r["id"] for r in after_mid["replies"]] == [reps[51]["id"], reps[52]["id"]]
     newest = owner.json_call(posts + "/" + t["id"] + "?limit=2")
     assert newest["message"]["id"] == t["id"] and [r["id"] for r in newest["replies"]] == [reps[101]["id"], reps[102]["id"]]
-    assert newest["older"]
-    older_replies = owner.json_call(posts + "/" + t["id"] + "?before=" + quote(newest["older"]) + "&limit=2")
-    assert [r["id"] for r in older_replies["replies"]] == [reps[99]["id"], reps[100]["id"]]
-    error(posts + "/" + t["id"] + "?after=" + quote(reps[0]["id"]) + "&before=" + quote(newest["older"]), 400, "invalid_request")
+    # Board ThreadQuery is strict (no before extension).
+    error(posts + "/" + t["id"] + "?before=" + quote(newest["older"]), 400, "invalid_request")
+    # Wrong-thread after is invalid_request; an unknown after message is message_not_found.
+    error(posts + "/" + t["id"] + "?after=" + quote(root["id"]), 400, "invalid_request")
+    error(posts + "/" + t["id"] + "?after=not-a-message", 404, "message_not_found")
 
     # Reply after-fence counts tombstones: a deleted newest reply is still the anchor;
     # replying after an older message once a newer (even deleted) one exists conflicts.

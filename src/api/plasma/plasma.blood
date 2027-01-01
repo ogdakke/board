@@ -503,11 +503,11 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
-            let qs=query(req,["limit","after","before"],[])?
-            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
+            let qs=query(req,["limit","after"],[])?
             let b=binding(p,ws,"message",id)?
             let bb=binding(p,ws,"messageBefore",id)?
-            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,500i64)?)?
+            let limit=if q(qs,"limit").is_some() {page_limit(qs,500i64)?} else {0i64}
+            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,.None,limit)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)

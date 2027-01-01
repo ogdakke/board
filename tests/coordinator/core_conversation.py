@@ -43,8 +43,9 @@ def suite(browser,base,root,pg):
     foreign=post(channel='other',text='foreign thread');hidden=post(channel='hidden',text='hidden synthetic content')
     execute(root,pg,"UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='hidden'",(ws,))
     missing=secrets.token_urlsafe(32)
-    wrong=[error_route(messages+'/'+rid+'?'+urlencode({'after':a}),400,'invalid_after') for a in (foreign['id'],hidden['id'],missing)]
-    assert wrong[0]==wrong[1]==wrong[2]
+    wrong=[error_route(messages+'/'+rid+'?'+urlencode({'after':a}),400,'invalid_request') for a in (foreign['id'],hidden['id'])]
+    assert wrong[0]==wrong[1]
+    error_route(messages+'/'+rid+'?'+urlencode({'after':missing}),404,'message_not_found')
     error_route(messages+'/'+foreign['id']+'?'+urlencode({'after':old_page['cursor']}),400,'invalid_cursor')
     gone=update(nested['id'],'delete',{'revision':nested['revision']});assert gone['deleted'] and gone['text']==''
     error_route(messages,409,'newer_message','POST',{'re':rid,'after':first['id'],'text':'stale'})
