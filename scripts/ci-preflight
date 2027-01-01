@@ -681,6 +681,8 @@ def main(argv=None) -> int:
         )
         suite_env["D2_LIBPQ_INCLUDE"] = str(vendor_include)
         suite_env["D2_LIBPQ_SO"] = str(vendor_so)
+        if backend == "postgres" and pg_native:
+            suite_env["D2_PG_NATIVE"] = str(pg_native)
         if chromium:
             suite_env["CHROMIUM_PATH"] = str(chromium)
         argv = [
