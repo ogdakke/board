@@ -424,12 +424,9 @@ priv fn reaction_views(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,b
     result
 }
 
-// Whose access an actor has: a person's own, a profile's person, or whoever
-// an agent was given its grant by. A service answers for itself.
-priv fn principal_of(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor,on_behalf:Option<str>) -> Option<str> needs {sql.Db} fails {sql.Error} {
-    if on_behalf is .Some(uid) {
-        return if plasma.db.sqlite.delegated_human_actor(scope,uid)? is .Some(h) {.Some(h.actor_id.clone())} else {.None}
-    }
+// The root principal of an actor: a person's own, a profile's root, or a
+// delegated agent/service itself. Matches /me and event by attribution.
+priv fn principal_of(a:plasma.db.sqlite.Actor) -> Option<str> {
     .Some(plasma.auth.accounts.principal_id(a.actor_id))
 }
 priv fn actor_via(a:plasma.db.sqlite.Actor) -> Option<ActorVia> {
@@ -458,7 +455,7 @@ priv fn actor_view(a:plasma.db.sqlite.Actor) -> ActorView {
 priv fn view(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:principal_of(scope,actor.clone(),m.on_behalf_of_user_id.clone())?,profile:actor_view(actor.clone())}
+    let author=AuthorView {actor:m.actor_id.clone(),principal:principal_of(actor.clone()),profile:actor_view(actor.clone())}
     MessageView{id:m.message_id.clone(),no_sync:plasma.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
