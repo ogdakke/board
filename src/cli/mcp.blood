@@ -159,6 +159,7 @@ priv fn tool_error(code:str)->Failure {
         "task_waiting"=>Failure{status:1u8,code:code.clone(),message:"Task waiting."},
         "task_blocked"=>Failure{status:1u8,code:code.clone(),message:"Task blocked."},
         "task_finished"=>Failure{status:1u8,code:code.clone(),message:"Task finished."},
+        "invalid_cursor"=>Failure{status:64u8,code:code.clone(),message:"Invalid cursor. Re-read from the first page."},
         "cursor_invalid"=>Failure{status:64u8,code:code.clone(),message:"Invalid event cursor."},
         "cursor_expired"=>Failure{status:1u8,code:code.clone(),message:"Event cursor expired. Resynchronize before continuing."},
         "cursor_scope_changed"=>Failure{status:77u8,code:code.clone(),message:"Event cursor scope changed. Resynchronize under the current grant."},

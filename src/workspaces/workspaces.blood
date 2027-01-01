@@ -16,6 +16,7 @@ pub struct AuthorizedChannel {
 pub struct ChannelPage {
     pub channels: Vec<plasma.db.sqlite.Channel>,
     pub next_path: Option<str>,
+    pub event_head: i64,
 }
 
 // Strict ASCII C2 concrete paths; no wildcard, normalization or traversal.
@@ -269,7 +270,7 @@ pub fn list_channels(p:plasma.auth.accounts.Principal,request_id:str,ws:str,pref
             let more=plasma.db.sqlite.list_visible_human_channels(scope,p.user_id,p.actor_id,prefix,last,1,reach(p))?
             if more.len()>0u64 { next=.Some(last.clone()) }
         }
-        ChannelPage{channels:rows,next_path:next}
+        ChannelPage{channels:rows,next_path:next,event_head:plasma.db.sqlite.head(scope)?.last_seq}
     })?
 }
 
