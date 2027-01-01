@@ -391,15 +391,11 @@ priv fn readable(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.d
     if a.status=="staged" {
         if !same_uploader(a.owner_actor_id,actor_id(p)) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
         // Board ownUpload: the uploader may read its staged file even when
-        // narrowed away from the channel it is staged in. A staged direct
-        // upload lives in the hidden quarantine channel, so still check the
-        // live workspace principal there (without channel read narrowing).
-        if plasma.db.sqlite.direct_channel(scope)? is .Some(q) {
-            if a.channel_id==q.channel_id {
-                let ctx=context(scope,p,rid)?
-                let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
-            }
-        }
+        // narrowed away from the channel it is staged in. Still recheck the
+        // live workspace principal every time (including the second readable()
+        // after buffered network I/O), without channel read narrowing.
+        let ctx=context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         return a
     } else if a.status=="attached" {
         let m=plasma.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound

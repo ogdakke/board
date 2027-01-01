@@ -58,9 +58,16 @@ names and media types:
   acting profile as `owner_actor_id`. Board owns uploads by principal
   (`a2.ts:865,870,873-874`, `blob.ts:77,183`), so profiles of one person share
   finish/link/read while a different principal, including another OAuth app
-  actor of the same human, is refused. Attached GET/HEAD follows channel read
-  and restricted-channel visibility under the caller's narrowing; the uploader
-  principal may still read its own staged file. The signed direct-PUT `/data`
+  actor of the same human, is refused. Every staged read rechecks the live
+  workspace principal (`workspace.read`) and ownership, so a removed member or
+  a revoked OAuth grant can no longer read a staged file (including between
+  the two readability checks in a download). Attached GET/HEAD follows channel
+  read and restricted-channel visibility under the caller's narrowing; the
+  uploader principal may still read its own staged file even when narrowed
+  away from the staging channel. Known difference: Board `attachmentReadable`
+  (`a2.ts:383-384`) also lets `access.readsAll` read another uploader's staged
+  file; Plasma keeps staged reads uploader-only and does not widen this. The
+  signed direct-PUT `/data`
   URL still refuses caller-narrowing headers because it carries only its
   sealed ticket. The sealed `/mcp/files` GET revalidates its ticket credential,
   profile, live grant scope `board:read`, grant `can` and channel visibility;

@@ -486,6 +486,33 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     assert_hidden(member,"admin-*grant",can_list_grants=True)
     assert_channel_locked(member,"admin-*grant")
 
+    # Every staged read rechecks the live workspace principal. Cover an
+    # ordinary staged upload in a visible channel and a direct staged upload in
+    # quarantine; channel narrowing away from the staging channel still allows
+    # the uploader principal to read its own staged file.
+    st,raw,_=raw_upload(member,b"member ordinary staged",channel="integration",name="member-staged.txt")
+    assert st==201,(st,raw[:300]); member_ordinary=json.loads(raw)["attachment"]
+    st,raw,_=call(member,base+"/attachments/uploads","POST",{"name":"member-direct.bin","type":"application/octet-stream","size":len(b"member direct staged")})
+    assert st==200,(st,raw[:300]); member_direct_ticket=json.loads(raw)
+    assert put(member_direct_ticket,b"member direct staged")[0]==200
+    st,raw,_=finish(member,member_direct_ticket["id"])
+    assert st==201,(st,raw[:300]); member_direct=json.loads(raw)["attachment"]
+    for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+        assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,att["id"]))==[("staged",)],label
+        st,got,_=download(member,att["id"],{"X-Board-Can":"elsewhere/=read"})
+        assert st==200 and got==body,(label,st,got[:80])
+    db_query(root,env,pg,"UPDATE memberships SET active=FALSE WHERE workspace_id=? AND user_id=?",(ws,member_user))
+    try:
+        for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+            st,got,_=download(member,att["id"])
+            assert st!=200 and got!=body,(label,st,got[:80])
+            assert st in (401,403,404),(label,st,got[:80])
+    finally:
+        db_query(root,env,pg,"UPDATE memberships SET active=TRUE WHERE workspace_id=? AND user_id=?",(ws,member_user))
+    for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+        st,got,_=download(member,att["id"])
+        assert st==200 and got==body,(label,st,got[:80])
+
     # Size mismatch and checksum mismatch are rejected and stay quarantined.
     expected_digest=base64.b64encode(hashlib.sha256(b"good").digest()).decode()
     hashed=start(owner,{"name":"hash.bin","type":"application/octet-stream","size":4,"sha256":expected_digest})
@@ -555,12 +582,14 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         fields={"grant_type":"authorization_code","client_id":client,"redirect_uri":redirect,"resource":owner.origin+"/mcp","code":code,"code_verifier":verifier}
         st,raw,_=bench.request(port,"/oauth/token","POST",urlencode(fields).encode(),{"Content-Type":"application/x-www-form-urlencoded"},30)
         assert st==200,(name,st,raw[:300]); token=json.loads(raw)["access_token"]
-        actor,_=bench.dcr_actor_grant(owner,ws,client)
-        return token,actor
-    def rpc(token,name,args):
+        actor,grant=bench.dcr_actor_grant(owner,ws,client)
+        return token,actor,grant
+    def rpc_response(token,name,args):
         body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":name,"arguments":args}}
         headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28","Mcp-Method":"tools/call","Mcp-Name":name}
-        st,raw,_=bench.request(port,"/mcp","POST",json.dumps(body).encode(),headers,30)
+        return bench.request(port,"/mcp","POST",json.dumps(body).encode(),headers,30)
+    def rpc(token,name,args):
+        st,raw,_=rpc_response(token,name,args)
         assert st==200,(name,st,raw[:300])
         return json.loads(raw)["result"]
     def tool(token,name,args):
@@ -570,8 +599,8 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     def refusal(token,name,args,code):
         result=rpc(token,name,args)
         assert result.get("isError") and result["content"][0]["text"]==code,(name,args,result)
-    token_a,actor_a=app("Upload app A")
-    token_b,actor_b=app("Upload app B")
+    token_a,actor_a,grant_a=app("Upload app A")
+    token_b,actor_b,grant_b=app("Upload app B")
     assert actor_a!=actor_b and actor_a.split("+",1)[0]!=actor_b.split("+",1)[0],(actor_a,actor_b)
     app_data=b"app a file"
     uploaded=tool(token_a,"board_attachment_upload",{"channel":"integration","name":"app-a.txt","mediaType":"text/plain","data":base64.b64encode(app_data).decode()})["attachment"]
@@ -590,6 +619,25 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     assert st==200,(st,raw[:300])
     refusal(token_b,"board_attachment_get",{"id":finished["attachment_id"],"offset":0},"not_found")
     refusal(token_b,"board_reply",{"parent":profile_msg["id"],"text":"cross-app reply","attachments":[finished["attachment_id"]],"idempotencyKey":"cross-app-reply"},"not_found")
+
+    # A revoked OAuth grant stops an app from reading its staged file over MCP
+    # and from using /mcp/files tickets minted before the revocation.
+    token_c,actor_c,grant_c=app("Revoked upload app")
+    revoked_data=b"revoked app staged"
+    revoked_att=tool(token_c,"board_attachment_upload",{"channel":"integration","name":"revoked-staged.txt","mediaType":"text/plain","data":base64.b64encode(revoked_data).decode()})["attachment"]
+    assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,revoked_att["id"]))==[("staged",)]
+    assert tool(token_c,"board_attachment_get",{"id":revoked_att["id"],"offset":0})["data"]==base64.b64encode(revoked_data).decode()
+    minted_download=tool(token_c,"board_attachment_download_url",{"id":revoked_att["id"]})
+    minted_upload=tool(token_c,"board_attachment_upload_url",{"channel":"integration","name":"revoked-upload.txt","mediaType":"application/octet-stream","size":4,"sha256":hashlib.sha256(b"late").hexdigest()})
+    st,raw,_=owner.call("/api/grants/revoke","POST",{"workspaceId":ws,"grantId":grant_c})
+    assert st==204,(st,raw[:300])
+    st,raw,_=rpc_response(token_c,"board_attachment_get",{"id":revoked_att["id"],"offset":0})
+    assert st==401 and revoked_data not in raw,(st,raw[:300])
+    st,raw,_=bench.request(port,urlsplit(minted_download["transfer"]["url"]).path,"GET",None,{"X-Board-Transfer":minted_download["transfer"]["headers"]["X-Board-Transfer"]},30)
+    assert st==401 and revoked_data not in raw,(st,raw[:300])
+    st,raw,_=bench.request(port,urlsplit(minted_upload["transfer"]["url"]).path,"PUT",b"late",{"X-Board-Transfer":minted_upload["transfer"]["headers"]["X-Board-Transfer"],"Content-Type":"application/octet-stream"},30)
+    assert st==401,(st,raw[:300])
+    assert db_query(root,env,pg,"SELECT count(*) FROM attachments WHERE workspace_id=? AND name=?",(ws,"revoked-upload.txt"))[0][0]==0
     return {"linked":made,"member":member,"hidden_path":HIDDEN,"restricted_path":restricted_path,"legacy_path":LEGACY}
 
 def main():
