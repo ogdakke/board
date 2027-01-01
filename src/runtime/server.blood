@@ -219,8 +219,9 @@ priv fn hold_events(config:plasma.api.plasma.Config,waits:Waits,timeout:u64,meta
         match plasma.api.plasma.poll(config,req,.Some(position.clone()),over) {.Answer(r)=>return r,.Hold{ws:_,position:at,seconds:_}=>{position=at.clone()}}
     }
 }
-priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,meta:http.RequestMeta,req:http.Request)->http.Outcome
+priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,streams:plasma.events.stream.Registry,meta:http.RequestMeta,req:http.Request)->http.Outcome
     needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,std.sys.Stdio} {
+    if req.route_id==plasma.events.stream.ROUTE_ID {return plasma.events.stream.start(streams,config.cursor_key.clone(),config.admin.clone(),meta,req,std.sys.Clock.now())}
     if plasma.api.admin.owns(req.route_id) {return .Reply(plasma.api.admin.handle(config.admin,req))}
     if plasma.api.plasma.is_typing(req.route_id) {return .Reply(plasma.api.plasma.handle_typing(config,typing,meta,timeout,req))}
     if plasma.api.plasma.waits(req.route_id) {return .Reply(hold_events(config,waits,timeout,meta,req))}
@@ -247,7 +248,7 @@ priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.Work
     }
     .Reply(http.Response.status(404u16))
 }
-priv layer Worker(config:plasma.api.plasma.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,admission:plasma.runtime.http.admission.Limiter):http.WorkerHandler
+priv layer Worker(config:plasma.api.plasma.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,admission:plasma.runtime.http.admission.Limiter,streams:plasma.events.stream.Registry):http.WorkerHandler
     needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,plasma.auth.trust.Native,plasma.db.postgres.Native,plasma.storage.local.Native,std.sys.Stdio} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
@@ -258,11 +259,11 @@ priv layer Worker(config:plasma.api.plasma.Config,db:Db,host:str,web_root:Option
             match db {
                 .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                     plasma.db.sqlite.configure()?
-                    route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,meta,req)
+                    route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,streams,meta,req)
                 },
                 .Pg {config:pg,flag}=>{
                     if flag.get()!=1u64 {return .Reply(http.Response.status(503u16))}
-                    provide {plasma.db.postgres.Open(pg)} {route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,meta,req)}
+                    provide {plasma.db.postgres.Open(pg)} {route_db(config,mcp,state,typing,blob,upload_limit,timeout,waits,streams,meta,req)}
                 },
             }
         }
@@ -276,6 +277,63 @@ priv fn nap(ms:u64) {
     let flag=std.sync.WaitFlag.new()
     defer flag.close()
     let _=flag.wait_timeout(ms*1_000_000u64)
+}
+// Replays open browser streams for the reactor to drain. Each batch opens its
+// own database scope and keeps no transaction between batches. A failed batch
+// leaves its streams due, so the next nap retries them.
+priv service StreamPump {
+    fn run() -> ()
+}
+priv fn pump_sqlite(path: str, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config) -> () needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,plasma.auth.trust.Native} {
+    while !plasma.events.stream.closing(streams) {
+        let now=std.sys.Clock.now()
+        let jobs = plasma.events.stream.due(streams, now)
+        if jobs.len() > 0u64 {
+            let keys:Vec<u64>=Vec.new()
+            for job in jobs.view_of() {keys.push(job.key)}
+            let done:Result<(),sql.Error> = try {
+                provide {sql.sqlite.Open(path, busy_ms: 3000u64)} {
+                    plasma.db.sqlite.configure()?
+                    plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
+                }
+            }
+            if done.is_err() {plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())}
+        }
+        nap(plasma.events.stream.PUMP_NAP_MS)
+    }
+}
+priv fn pump_pg_batch(pg: plasma.db.postgres.Config, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config, move jobs: Vec<plasma.events.stream.Job>) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
+    let keys:Vec<u64>=Vec.new()
+    for job in jobs.view_of() {keys.push(job.key)}
+    let done:Result<(),sql.Error> = try {
+        provide {plasma.db.postgres.Open(pg.clone())} {
+            plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
+        }
+    }
+    if done.is_err() {plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())}
+}
+priv fn pump_postgres(pg: plasma.db.postgres.Config, flag: PgFlag, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
+    while !plasma.events.stream.closing(streams) {
+        let now=std.sys.Clock.now()
+        let jobs = plasma.events.stream.due(streams, now)
+        if jobs.len() > 0u64 {
+            if flag.get() == 1u64 {pump_pg_batch(pg, streams, key, admin, move jobs)}
+            else {
+                let keys:Vec<u64>=Vec.new()
+                for job in jobs.view_of() {keys.push(job.key)}
+                plasma.events.stream.unavailable(streams, move keys, std.sys.Clock.now())
+            }
+        }
+        nap(plasma.events.stream.PUMP_NAP_MS)
+    }
+}
+priv layer StreamPump.Live(db: Db, key: str, streams: plasma.events.stream.Registry, admin: plasma.api.admin.Config): StreamPump needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Stdio,plasma.db.postgres.Native,plasma.auth.trust.Native} {
+    fn run() -> () {
+        match db {
+            .Sqlite {path} => pump_sqlite(path, streams, key, admin),
+            .Pg {config: pg, flag} => pump_postgres(pg, flag, streams, key, admin),
+        }
+    }
 }
 priv fn pg_guard(pg:plasma.db.postgres.Config,flag:PgFlag,auto:bool) needs {plasma.db.postgres.Native,plasma.db.migrate.Native,std.sys.Stdio} {
     let ok:Option<bool>=try {
@@ -415,22 +473,31 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:plas
     // Half the workers at most, so held polls never keep other requests out.
     let waits=Waits.new(limits.max_operations/2u64)
     defer Waits.release(move waits)
+    let streams=plasma.events.stream.Registry.new(limits.max_stream_connections)
+    defer plasma.events.stream.Registry.release(move streams)
     let typing=plasma.typing.Presence.new(limits.max_operations)
     defer plasma.typing.Presence.release(move typing)
-    provide {Worker(config,db,host,web_root,mcp,state,typing,store,upload_limit,timeout,waits,admission),plasma.runtime.http.WorkerGate(c,handle,timeout)} {
+    provide {Worker(config,db,host,web_root,mcp,state,typing,store,upload_limit,timeout,waits,admission,streams),plasma.runtime.http.WorkerGate(c,handle,timeout),StreamPump.Live(db,config.cursor_key.clone(),streams,config.admin.clone())} {
         scope {
             let checker=fork {monitor(c,config.admin,db,store)}
+            let streamer=fork {StreamPump.run()}
             let t_pool=fork {pool.run()}
             let listening:bool=try {
-                provide {plasma.runtime.http.Gate(c,handle,timeout),http.WorkerLane.FromPool(pool),http.Ticker.None} {server.run()?}
+                provide {http.WorkerLane.FromPool(pool),http.Ticker.None} {
+                    provide {plasma.events.stream.Pulls(streams)} {
+                        provide {plasma.runtime.http.Gate(c,handle,timeout)} {server.run()?}
+                    }
+                }
                 true
             } catch {
                 _=>{let _=(try std.sys.Stdio.write_err_bytes("serve: LISTENER_FAILED\n")).ok();false},
             }
             let _=c.begin_drain()
+            plasma.events.stream.close(streams)
             pool.close()
             t_pool.join_ok()
             checker.join_ok()
+            streamer.join_ok()
             if pool.in_flight()!=0u64 {let _=(try std.sys.Stdio.write_err_bytes("serve: REQUESTS_STILL_RUNNING\n")).ok()}
             listening && pool.in_flight()==0u64
         }

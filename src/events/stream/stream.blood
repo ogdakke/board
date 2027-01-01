@@ -1,0 +1,548 @@
+namespace plasma.events.stream
+
+// Live browser updates over one pull stream per open GET. A background pump
+// replays each stream through delivery.blood with that stream's own sealed
+// cursor and parks at most one page as text. The reactor pull only drains
+// that text, so an open stream holds no request worker and no database
+// transaction, and shutdown only waits for the pump's current nap.
+//
+// Client contract (the browser must follow this exactly):
+//   event: envelope  one event; id: on the last envelope of a batch.
+//   event: reset     reason cursor_expired, scope_changed or cursor_invalid; a fresh id;
+//                    the stream then ends and the client reconnects from that id.
+//   event: closed    reason session_ended: sign in again, do not reconnect.
+//                    reason access_lost: stop for good, show no access, do not reconnect.
+//                    reason unavailable: reconnect with back-off from the last id.
+//   retry: 1000      sent at the 300 s lifetime end; reconnect after about 1 s.
+//   : keepalive      every 15 s; no event.
+// This replaces the earlier rule that no closed frame allows a reconnect: unavailable
+// is a transient fault and does reconnect. Shutdown sends no frame.
+
+pub const ROUTE_ID:u32=22120u32
+pub const NAMESPACE:str="plasma.browser.events.v1"
+pub const MAX_PER_USER:u64=16u64
+pub const MAX_STREAMS_CAP:u64=128u64
+pub const IDLE_RECHECK_NS:u64=10000000000u64
+pub const KEEPALIVE_NS:u64=15000000000u64
+pub const CHECK_NS:u64=1000000000u64
+pub const LIFETIME_NS:u64=300000000000u64
+pub const GRACE_NS:u64=60000000000u64
+pub const PUMP_NAP_MS:u64=250u64
+
+// Pure rule for a GET, which skips the unsafe-method CSRF path. A foreign
+// Origin, or any Sec-Fetch-Site other than same-origin, is refused.
+pub fn origin_allowed(origin:Option<str>,site:Option<str>,public_origin:str)->bool {
+    match origin {
+        .Some(o)=>{if o!=public_origin {return false}},
+        .None=>{},
+    }
+    match site {
+        .Some(s)=>{if s!="same-origin" {return false}},
+        .None=>{},
+    }
+    true
+}
+
+test "stream origin and fetch-site table" {
+    let base="https://plasma.example"
+    assert origin_allowed(.None,.None,base)
+    assert origin_allowed(.Some("https://plasma.example"),.None,base)
+    assert !origin_allowed(.Some("https://evil.example"),.None,base)
+    assert !origin_allowed(.Some("null"),.None,base)
+    assert origin_allowed(.Some("https://plasma.example"),.Some("same-origin"),base)
+    assert !origin_allowed(.None,.Some("cross-site"),base)
+    assert !origin_allowed(.None,.Some("same-site"),base)
+    assert !origin_allowed(.None,.Some("none"),base)
+}
+
+priv enum Header {Missing,Invalid,Value{value:str}}
+priv fn header(req:http.Request,sought:str)->Header {
+    let bytes:[u8]=req.rx.view_of()
+    let at=req.head.headers.off.to_u64()
+    let end=at+req.head.headers.len.to_u64()
+    if end>bytes.len() {return .Invalid}
+    let result:Header=.Missing
+    while at<end {
+        let e=at
+        while e<end && bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end || bytes[e+1u64]!=10u8 {return .Invalid}
+        let colon=at
+        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return .Invalid}
+        let name=std.text.from_utf8_slice(bytes[at..colon]) ?? return .Invalid
+        if name.eq_ignore_ascii_case(sought) {
+            if !(result is .Missing) {return .Invalid}
+            let begin=colon+1u64
+            let last=e
+            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
+            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
+            result=.Value{value:std.text.from_utf8_slice(bytes[begin..last]) ?? return .Invalid}
+        }
+        at=e+2u64
+    }
+    result
+}
+
+priv fn request_origin_ok(req:http.Request,public_origin:str)->bool {
+    if header(req,"origin") is .Invalid || header(req,"sec-fetch-site") is .Invalid {return false}
+    let origin:Option<str>=if header(req,"origin") is .Value {value} {.Some(value.clone())} else {.None}
+    let site:Option<str>=if header(req,"sec-fetch-site") is .Value {value} {.Some(value.clone())} else {.None}
+    origin_allowed(origin,site,public_origin)
+}
+
+// Authority: admission and per-user caps, decided under one lock.
+pub enum StartError {Unauthorized,Forbidden,Limited,Unavailable}
+
+priv struct Stream {
+    key:u64,
+    actor:str,
+    who:plasma.auth.accounts.Principal,
+    token:str,
+    workspace:str,
+    resume:Option<str>,
+    // Last cursor the client can actually present as Last-Event-ID (last frame sent).
+    sent:Option<str>,
+    next_ns:u64,
+    last_write_ns:u64,
+    seen:i64,
+    replayed_ns:u64,
+    deadline_ns:u64,
+    pending:str,
+    ended:bool,
+}
+priv struct State {streams:Vec<Stream>,closing:bool,cap_total:u64,cap_user:u64}
+
+pub struct Registry {priv inner:std.sync.Shared<std.sync.Mutex<State>>}
+// Caps are the server's dedicated stream connection allowance, independent of
+// request-body reservations: at most 128 in total, and no user may take more
+// than half of the total (capped at 16), with at least two slots for a user
+// when the server admits at least two streams.
+pub fn Registry.new(max_streams:u64)->Registry {
+    let total=if max_streams>MAX_STREAMS_CAP {MAX_STREAMS_CAP} else if max_streams<1u64 {1u64} else {max_streams}
+    let share=total/2u64
+    if share<2u64 && total>=2u64 {share=2u64}
+    let per=if share<MAX_PER_USER {share} else {MAX_PER_USER}
+    let user=if per<1u64 {1u64} else if per>total {total} else {per}
+    Registry {inner:std.sync.Shared.new(std.sync.Mutex.new(State{streams:Vec.new(),closing:false,cap_total:total,cap_user:user}))}
+}
+pub fn Registry.release(move r:Registry) {
+    let Registry {inner}=move r
+    std.sync.Shared.release_with(move inner,|move m:std.sync.Mutex<State>|{let _=std.sync.Mutex.into_inner(move m)})
+}
+
+// Work handed to the pump: one stream whose pending text is empty and whose check is due.
+pub struct Job {pub key:u64,pub who:plasma.auth.accounts.Principal,pub token:str,pub seen:i64,pub replayed_ns:u64,pub workspace:str,pub resume:Option<str>}
+pub struct Step {pub text:str,pub cursor:str,pub more:bool,pub ended:bool}
+pub struct Drain {pub found:bool,pub text:str,pub done:bool}
+
+// Registers a browser stream keyed by its request id. Refused when closing or over a cap.
+pub fn register(r:Registry,key:u64,who:plasma.auth.accounts.Principal,workspace:str,resume:Option<str>,sent:Option<str>,token:str,now:u64)->bool {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        // Retired streams are still parked until their next drain, so they do not count.
+        let live=0u64
+        let mine=0u64
+        for st in s.streams {
+            if !st.ended {
+                live+=1u64
+                if st.actor==who.actor_id {mine+=1u64}
+            }
+        }
+        if s.closing || live>=s.cap_total {return false}
+        if mine>=s.cap_user {return false}
+        s.streams.push(Stream{key:key,actor:who.actor_id.clone(),who:who.clone(),token:token.clone(),workspace:workspace.clone(),resume:resume.clone(),sent:sent.clone(),next_ns:now,last_write_ns:now,seen:-1i64,replayed_ns:now,deadline_ns:now+LIFETIME_NS,pending:"",ended:false})
+        true
+    })
+}
+
+pub fn closing(r:Registry)->bool {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {s.closing})
+}
+pub fn close(r:Registry) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        s.closing=true
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {next.push(shut(st))}
+        s.streams=next
+        true
+    })
+}
+// Shutdown ends every open stream after any text already parked; no terminal frame is sent.
+// A reconnect is only the same logical stream when it presents the exact sealed cursor
+// that stream last resumed from, in the same session and workspace. Never take a healthy
+// peer tab's stream: a second tab must keep its independent read, and an invalid or stale
+// Last-Event-ID must not displace anyone. The cap still bounds abandoned streams; a
+// matching reconnect retires only its own old stream so it does not collide with itself.
+pub fn retire(r:Registry,actor:str,workspace:str,token:str,resume:str) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let next:Vec<Stream>=Vec.new()
+        let retired_one=false
+        for st in move std.mem.take(mut s.streams) {
+            if !retired_one && st.actor==actor && st.workspace==workspace && st.token==token
+                && !st.ended && st.sent is .Some(cur) && cur==resume {
+                retired_one=true
+                next.push(retired(st))
+            } else {next.push(st)}
+        }
+        s.streams=next
+        true
+    })
+}
+priv fn retired(move st:Stream)->Stream {
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,seen:st.seen,replayed_ns:st.replayed_ns,pending:"",ended:true}
+}
+priv fn shut(move st:Stream)->Stream {
+    let text=st.pending.clone()
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:true,seen:st.seen,replayed_ns:st.replayed_ns}
+}
+pub fn forget(r:Registry,key:u64) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {if st.key!=key {next.push(st)}}
+        s.streams=next
+        true
+    })
+}
+
+// Called by the reactor pull. Returns the text to write now, and whether the
+// stream is over. A stream that is not registered is reported as not found, so
+// other pull producers keep their own behaviour.
+pub fn drain(r:Registry,key:u64,now:u64)->Drain {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->Drain {
+        let next:Vec<Stream>=Vec.new()
+        let out=Drain{found:false,text:"",done:true}
+        for st in move std.mem.take(mut s.streams) {
+            if st.key==key {
+                let (kept,d)=drain_one(st,now)
+                let done=d.done
+                out=d
+                if !done {next.push(kept)}
+            } else {next.push(st)}
+        }
+        s.streams=next
+        out
+    })
+}
+priv fn drain_one(move st:Stream,now:u64)->(Stream,Drain) {
+    // At the lifetime limit the stream ends with retry 1000, so the browser reconnects after
+    // one second from its last event ID. A stopped server then costs one attempt a second.
+    let expiring=!st.ended && now>=st.deadline_ns
+    let ended=st.ended || expiring
+    let text=st.pending.clone()
+    if expiring {text.push("retry: 1000\n\n")}
+    let last=if text.len>0u64 {now} else {st.last_write_ns}
+    if text.len==0u64 && !ended && now>=last && now-last>=KEEPALIVE_NS {
+        text=": keepalive\n\n"
+        last=now
+    }
+    let done=ended && text.len==0u64
+    let kept=Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:last,seen:st.seen,replayed_ns:st.replayed_ns,deadline_ns:st.deadline_ns,pending:"",ended:ended}
+    (kept,Drain{found:true,text:text,done:done})
+}
+
+// Streams whose pending text is empty and whose next check is due.
+pub fn due(r:Registry,now:u64)->Vec<Job> {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->Vec<Job> {
+        let out:Vec<Job>=Vec.new()
+        let next:Vec<Stream>=Vec.new()
+        let closing=s.closing
+        for st in move std.mem.take(mut s.streams) {
+            // Past its lifetime plus grace, a stream no pull ever drained is dropped here,
+            // so an abandoned connection cannot hold a slot or keep being replayed.
+            if now>=st.deadline_ns+GRACE_NS {continue}
+            if !closing && now<st.deadline_ns && !st.ended && st.pending.len==0u64 && st.next_ns<=now {
+                out.push(Job{key:st.key,who:st.who.clone(),token:st.token.clone(),seen:st.seen,replayed_ns:st.replayed_ns,workspace:st.workspace.clone(),resume:st.resume.clone()})
+            }
+            next.push(st)
+        }
+        s.streams=next
+        out
+    })
+}
+
+// Ends due streams with the documented transient reason when their database
+// batch cannot even open/configure. The browser reconnects from its last cursor.
+pub fn unavailable(r:Registry,move keys:Vec<u64>,now:u64) {
+    for key in move keys {apply(r,key,closed("unavailable"),-1i64,now)}
+}
+
+// Stores one checked step. A stream that vanished while the pump ran is ignored.
+pub fn apply(r:Registry,key:u64,step:Step,head:i64,now:u64) {
+    let text=step.text
+    let cursor=step.cursor
+    let more=step.more
+    let ended=step.ended
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {
+            if st.key==key {next.push(settle(st,text.clone(),cursor.clone(),more,ended,head,now))} else {next.push(st)}
+        }
+        s.streams=next
+        true
+    })
+}
+priv fn settle(move st:Stream,move text:str,move cursor:str,more:bool,ended:bool,head:i64,now:u64)->Stream {
+    let resume:Option<str>=if cursor.len>0u64 {.Some(cursor.clone())} else {st.resume.clone()}
+    // A bounded page that still has rows to scan must run again at once, not
+    // wait for the idle recheck merely because the workspace head was sampled.
+    let sent:Option<str>=if text.len>0u64 && cursor.len>0u64 {.Some(cursor.clone())} else {st.sent.clone()}
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:resume,sent:sent,next_ns:if more {now} else {now+CHECK_NS},last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:ended,seen:if more {-1i64} else {head},replayed_ns:now}
+}
+
+// Settings for a browser stream. Small pages keep each pull under the 64 KiB reactor bound:
+// delivery allows sum(encoded envelope + 2) <= 32768 over at most 8 events, so
+// 32750 envelope bytes + 8*24 bytes of event framing + 5 bytes id prefix + the
+// 5500-byte maximum sealed cursor wire value = 38447 bytes worst case.
+priv fn config(key:str)->plasma.events.delivery.Config fails {plasma.events.delivery.Error} {
+    plasma.events.delivery.Config.new(plasma.events.delivery.Settings{namespace_id:NAMESPACE,cursor_key:key.clone(),event_limit:8i64,byte_limit:32768u64})?
+}
+priv fn no_filter()->plasma.events.delivery.Filter {
+    plasma.events.delivery.Filter{kinds:.None,channel_id:.None,subject_type:.None,subject_id:.None}
+}
+
+// One SSE data line per envelope, with the cursor only on the last one, so a
+// batch carries one large sealed cursor. A line break inside data is refused.
+priv fn frames(page:plasma.events.delivery.Page)->Option<str> {
+    let out=""
+    let n=page.events.len()
+    let i=0u64
+    for e in page.events {
+        let data=std.json.encode(e.clone())
+        let bytes:[u8]=data
+        for c in bytes {if c==10u8 || c==13u8 {return .None}}
+        if i+1u64==n {out.push("id: ${page.cursor}\n")}
+        out.push("event: envelope\ndata: ${data}\n\n")
+        i+=1u64
+    }
+    if n==0u64 {out.push("id: ${page.cursor}\n\n")}
+    .Some(out)
+}
+
+test "maximum stream page fits the 64 KiB reactor pull bound" {
+    // delivery.scan allows sum(encoded envelope + 2) <= 32768 over at most 8
+    // events, and open() accepts cursor wire values up to 5500 bytes. Fill
+    // both maxima and prove the framed SSE page stays below Gate.pull's 64 KiB.
+    let events:Vec<std.json.Value>=Vec.new()
+    let i=0u64
+    while i<8u64 {
+        let len=if i<6u64 {4092u64} else {4091u64}
+        events.push(std.json.Value.Str{value:std.text.repeat("x",len)})
+        i+=1u64
+    }
+    let cursor=std.text.repeat("c",5500u64)
+    let page=plasma.events.delivery.Page{events:events,cursor:cursor,internal_scan_pending:false,visible_more:false}
+    match frames(page) {
+        .Some(text)=>assert text.len==38447u64 && text.len<65536u64,
+        .None=>assert false,
+    }
+}
+
+priv fn replay_from(key:str,move who:plasma.auth.accounts.Principal,rid:str,ws:str,start:plasma.events.delivery.Start)->Result<plasma.events.delivery.Page,plasma.events.delivery.Error> needs {sql.Db,plasma.auth.trust.Native} {
+    try {plasma.events.delivery.replay(config(key.clone())?,plasma.events.delivery.Access.Browser(who),rid,ws,no_filter(),start)?}
+}
+
+priv fn reset(key:str,move who:plasma.auth.accounts.Principal,rid:str,ws:str,reason:str)->Step needs {sql.Db,plasma.auth.trust.Native} {
+    match replay_from(key,who,rid,ws,plasma.events.delivery.Start.Checkpoint) {
+        .Ok(page)=>Step{text:"id: ${page.cursor}\nevent: reset\ndata: {\"reason\":\"${reason}\"}\n\n",cursor:page.cursor.clone(),more:false,ended:true},
+        .Err(plasma.events.delivery.Error.PermissionDenied)=>closed("access_lost"),
+        .Err(_)=>closed("unavailable"),
+    }
+}
+// Close reasons, the only ones a client may see. The client must do this for each:
+//   session_ended  the session is gone: show sign-in again, do not reconnect.
+//   access_lost    the person no longer has access to this workspace: stop for good
+//                  and show that, do not reconnect.
+//   unavailable    a transient server fault: reconnect with back-off from the last
+//                  event ID.
+// Any other reason is a bug on the server.
+priv fn closed(reason:str)->Step {
+    Step{text:"event: closed\ndata: {\"reason\":\"${reason}\"}\n\n",cursor:"",more:false,ended:true}
+}
+
+test "close frames carry only the three reasons" {
+    assert closed("session_ended").text=="event: closed\ndata: {\"reason\":\"session_ended\"}\n\n"
+    assert closed("access_lost").text=="event: closed\ndata: {\"reason\":\"access_lost\"}\n\n"
+    assert closed("unavailable").text=="event: closed\ndata: {\"reason\":\"unavailable\"}\n\n"
+    assert closed("access_lost").ended
+}
+
+// Runs one check per due stream. A failure ends only that stream, except a token
+// failure, which stops the batch and leaves the rest due for the next nap.
+pub fn run(r:Registry,key:str,admin:plasma.api.admin.Config,move jobs:Vec<Job>,now:u64) needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
+    let names:Vec<str>=Vec.new()
+    let found:Vec<i64>=Vec.new()
+    for job in move jobs {
+        let cached:i64=-2i64
+        let i=0u64
+        while i<names.len() {if names[i]==job.workspace {cached=found[i]}; i+=1u64}
+        let head:i64=if cached!=-2i64 {cached} else {
+            let h=head_of(job.workspace.clone())
+            names.push(job.workspace.clone())
+            found.push(h)
+            h
+        }
+        if head>=0i64 && head<=job.seen && now<job.replayed_ns+IDLE_RECHECK_NS {continue}
+        let minted:Result<str,plasma.auth.trust.Error>=try {plasma.auth.trust.new_token()?}
+        let .Ok(rid)=minted else {continue}
+        let k=job.key
+        let step=check(key,admin,job,rid)
+        apply(r,k,step,head,now)
+    }
+}
+
+// Newest event number for a workspace, or -1 when unknown. One cheap row read
+// through the shared dialect-aware repository facade.
+pub fn head_of(ws:str)->i64 needs {sql.Db} {
+    let h:Option<i64>=try {plasma.db.sqlite.read(ws,|s| plasma.db.sqlite.head(s)?.last_seq)?}
+    match h {.Some(v)=>v,.None=>-1i64}
+}
+
+// One replay check for a stream. Expired or changed cursors end the stream with
+// a reset carrying a fresh cursor. Every tick first re-checks the cookie session
+// through the browser path; a lost session, a changed actor or lost membership
+// closes the stream with a fixed reason.
+pub fn check(key:str,admin:plasma.api.admin.Config,job:Job,rid:str)->Step needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
+    // A database or availability failure is not a sign-out. Only a session
+    // credential that is actually missing/invalid/expired/revoked ends the
+    // stream with session_ended; every other failure is a transient unavailable
+    // so the browser reconnects from its last event ID.
+    let p=try {plasma.api.admin.revalidate(admin,job.token.clone())?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => return closed("session_ended"),
+        plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.accounts.Error.LoginReplay
+            | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden
+            | plasma.auth.accounts.Error.Conflict
+            | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation
+            | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..}
+            | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction
+            | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal
+            | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict
+            | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput
+            | plasma.db.sqlite.Error.Corrupt => return closed("unavailable"),
+    }
+    if p.actor_id!=job.who.actor_id {return closed("session_ended")}
+    let start:plasma.events.delivery.Start=match job.resume.clone() {
+        .Some(wire)=>plasma.events.delivery.Start.Cursor(wire),
+        .None=>plasma.events.delivery.Start.Checkpoint,
+    }
+    match replay_from(key,job.who.clone(),rid,job.workspace.clone(),start) {
+        .Ok(page)=>{
+            let cursor=page.cursor.clone()
+            let more=page.internal_scan_pending || page.visible_more
+            // An empty page sends no frame: a frame would count as a write and keep the
+            // 15 s keepalive from ever firing. apply still stores the cursor for resume.
+            if page.events.len()==0u64 {return Step{text:"",cursor:cursor,more:more,ended:false}}
+            match frames(page) {
+                .Some(text)=>Step{text:text,cursor:cursor,more:more,ended:false},
+                .None=>closed("unavailable"),
+            }
+        },
+        .Err(plasma.events.delivery.Error.CursorExpired)=>reset(key,job.who.clone(),rid,job.workspace,"cursor_expired"),
+        .Err(plasma.events.delivery.Error.CursorScopeChanged)=>reset(key,job.who.clone(),rid,job.workspace,"scope_changed"),
+        .Err(plasma.events.delivery.Error.CursorInvalid)=>reset(key,job.who.clone(),rid,job.workspace,"cursor_invalid"),
+        .Err(plasma.events.delivery.Error.PermissionDenied)=>closed("access_lost"),
+        .Err(_)=>closed("unavailable"),
+    }
+}
+
+// Opens the stream for one GET after the cookie session and workspace access
+// are checked. The pull that follows is registered under this request's id.
+priv fn start_checked(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http.RequestMeta,req:http.Request,now:u64)->http.Outcome needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} fails {StartError} {
+    if !request_origin_ok(req,admin.google.public_origin) {fail StartError.Forbidden}
+    // The browser stream uses the full session principal. A caller that asks
+    // to be narrowed or to act as a profile is refused, never served wider.
+    if !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing) || !(header(req,"x-board-scope") is .Missing) {fail StartError.Forbidden}
+    let p=try {plasma.api.admin.authenticate(admin,req,false)?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => fail StartError.Unauthorized,
+        _=>fail StartError.Unavailable,
+    }
+    let handle=try {plasma.api.admin.session_handle(admin,req)?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => fail StartError.Unauthorized,
+        _=>fail StartError.Unavailable,
+    }
+    let ws:str=(req.param(0u64) ?? fail StartError.Forbidden).clone()
+    let rid=try {plasma.auth.trust.new_token()?} catch {_=>fail StartError.Unavailable}
+    try {plasma.events.delivery.catalog(plasma.events.delivery.Access.Browser(p.clone()),rid.clone(),ws.clone())?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput
+            | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential
+            | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential
+            => fail StartError.Unauthorized,
+        plasma.events.delivery.Error.PermissionDenied | plasma.workspaces.Error.Forbidden
+            | plasma.workspaces.Error.WorkspaceNotFound
+            | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.NotFound
+            | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.NotFound
+            | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.NotFound
+            => fail StartError.Forbidden,
+        _=>fail StartError.Unavailable,
+    }
+    let last_header=header(req,"last-event-id")
+    let resume:Option<str>=match last_header {
+        .Value{value}=>.Some(value.clone()),
+        _=>{
+            // Fix the starting point when the stream opens, not on the pump's first
+            // wake-up, so an event committed right after the response arrives is not
+            // skipped by a later checkpoint.
+            match replay_from(key,p.clone(),rid,ws.clone(),plasma.events.delivery.Start.Checkpoint) {
+                .Ok(page)=> .Some(page.cursor.clone()),
+                .Err(plasma.events.delivery.Error.PermissionDenied)=>fail StartError.Forbidden,
+                .Err(_)=>fail StartError.Unavailable,
+            }
+        },
+    }
+    if closing(r) {fail StartError.Unavailable}
+    // Only retire a stream that is this same logical reconnect: its exact cursor
+    // and session match. Never retire another tab or a healthy stream for an
+    // invalid/stale Last-Event-ID.
+    let initial_sent:Option<str>=match last_header {
+        .Value{value}=>if value!="" {retire(r,p.actor_id.clone(),ws.clone(),handle.clone(),value.clone());.Some(value.clone())} else {.None},
+        _=>.None,
+    }
+    if !register(r,meta.request_id,p,ws,resume,initial_sent,handle,now) {fail StartError.Limited}
+    let head=http.ResponseHead.sse()
+    head.headers.set("Cache-Control","no-store") ?? ()
+    head.headers.set("Vary","Cookie") ?? ()
+    http.Outcome.Pull{head:head,flight:http.FlightId.new(meta.request_id)}
+}
+
+pub fn start(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http.RequestMeta,req:http.Request,now:u64)->http.Outcome needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
+    let res:Result<http.Outcome,StartError>=try start_checked(r,key,admin,meta,req,now)
+    match res {
+        .Ok(outcome)=>outcome.clone(),
+        .Err(StartError.Unauthorized)=>.Reply(error(401u16,"unauthorized")),
+        .Err(StartError.Forbidden)=>.Reply(error(403u16,"forbidden")),
+        .Err(StartError.Limited)=>.Reply(rate_limited()),
+        .Err(_)=>.Reply(error(503u16,"unavailable").with_header("Retry-After","1")),
+    }
+}
+priv fn error(status:u16,code:str)->http.Response {
+    http.Response{status,content_type:"application/json",headers:"Cache-Control: no-store\r\n",body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
+}
+priv fn rate_limited()->http.Response {
+    error(429u16,"rate_limited").with_header("Retry-After","1")
+}
+
+// Reactor-side pull for a registered stream. Other flights keep their producer.
+pub layer Pulls(reg:Registry): http.Exchange needs {http.Exchange,std.sys.Clock} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {http.Exchange.routes(mut b)?}
+    fn check_head(meta:http.RequestMeta,req:http.Request)->http.ExchangeHeadVerdict {http.Exchange.check_head(meta,req)}
+    fn handle(meta:http.RequestMeta,mut req:http.Request,body:http.CompletedBody)->http.Outcome {http.Exchange.handle(meta,mut req,body)}
+    fn on_send(meta:http.RequestMeta,mut head:http.ResponseHead) {http.Exchange.on_send(meta,mut head)}
+    fn pull(meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep {
+        let d=drain(reg,flight.raw(),std.sys.Clock.now())
+        if !d.found {return http.Exchange.pull(meta,flight,mut out)}
+        let bytes:[u8]=d.text
+        out.push_bytes(bytes)
+        if d.done {return http.PullStep.Done}
+        if bytes.len()>0u64 {http.PullStep.More} else {http.PullStep.Wait}
+    }
+    fn on_close(meta:http.RequestMeta,reason:http.StreamCloseReason) {
+        if meta.route_id==ROUTE_ID {forget(reg,meta.request_id)} else {http.Exchange.on_close(meta,reason)}
+    }
+    ..
+}
