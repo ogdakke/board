@@ -497,7 +497,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let no_sync=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
             if optional(v,"id")? is .Some(id) {valid_board_id(p,id)?}
             let r=plasma.messages.create_with(p,rid,ws,target,typed.clone(),idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync})?
-            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
+            let m=plasma.messages.read_created(p,rid,ws,r.result_ref)?
             let shown=m.text.clone()
             let out=std.json.Writer.new();out.begin_object();out.key("message");message(mut out,m)?;what_became(mut out,p,rid,ws,typed,shown)?;out.end_object()
             reply(201u16,out.finish())

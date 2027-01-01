@@ -678,6 +678,26 @@ pub fn read_message(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:st
     })?
 }
 
+// The view returned by a post write: readable callers get the ordinary view;
+// a post-only caller (Board writes.ts:186) gets its own just-created message
+// while still revalidating post authority in the same read transaction.
+pub fn read_created(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str) -> MessageView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MessageView {
+        let m=find_message(scope,id)?
+        let readable=try {let _=authorize_message(scope,p,request_id,m,"message.read")?;true} catch {
+            plasma.auth.policy.AuthError.NotFound=>false,
+            plasma.auth.policy.AuthError.Forbidden=>false,
+            _=>?,
+        }
+        if readable {return view(scope,p,request_id,m,reaction_budget())?}
+        let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
+        if !plasma.auth.policy.owned(ctx,m.actor_id.clone()) {fail Error.MessageNotFound}
+        let t=message_target(scope,ctx,m)?
+        let _=plasma.workspaces.consume(ctx,"message.create",t)?
+        view(scope,p,request_id,m,reaction_budget())?
+    })?
+}
+
 // Initial C2 thread-summary slice: exact authorized channel and backward
 // activity pages only. Global/multi-channel filters/search need B5/D1 ports.
 @derive(std.Json)
