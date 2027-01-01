@@ -165,7 +165,7 @@ class Remote(Lifecycle):
         a=self.upload(b'race')
         def attempt(i):return self.raw(self.base+'/messages',{'channel':'general','text':f'race {i}','attachments':[a['id']],'id':f'race-{i}'})
         with ThreadPoolExecutor(2) as pool:r=list(pool.map(attempt,[0,1]))
-        self.assertEqual(sorted(x['status'] for x in r),[200,404]);self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE text IN ('race 0','race 1')"),[(1,)])
+        self.assertEqual(sorted(x['status'] for x in r),[201,404]);self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE text IN ('race 0','race 1')"),[(1,)])
     def test_s3_remote_definitive_failure(self):
         old=self.remote.copy();self.remote["secret_access_key"]="wrong"
         # Do not use upload() because it asserts success. Real signed helper

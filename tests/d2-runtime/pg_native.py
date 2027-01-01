@@ -147,7 +147,7 @@ class NativePgH1(h1.H1):
                 with self.assertRaises(psycopg.errors.LockNotAvailable):
                     db.execute("SELECT singleton FROM auth_clock WHERE singleton=1 FOR UPDATE")
             r=pending.result(timeout=10)
-        self.assertEqual(r["status"],200,r["body"])
+        self.assertEqual(r["status"],201,r["body"])
         self.assertEqual(self.sql("SELECT count(*) FROM mentions"),[(1,)])
         self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE actor_id=?",(member,)),[(1,)])
         self.assertEqual(self.sql("SELECT singleton FROM auth_clock WHERE singleton=1 FOR UPDATE"),[(1,)])
@@ -198,11 +198,11 @@ class NativePgH1(h1.H1):
             l=pool.submit(logout);p=pool.submit(post)
             logout_result=l.result();post_result=p.result()
         self.assertEqual(logout_result["status"],204,logout_result["body"])
-        self.assertIn(post_result["status"],[200,401],post_result["body"])
+        self.assertIn(post_result["status"],[201,401],post_result["body"])
         self.error(posts,401,"unauthorized",{"channel":"race","text":"post after logout"})
         self.assertEqual(self.raw(ch)["status"],401)
         m=self.sql("SELECT count(*) FROM messages WHERE workspace_id=?",(self.ws,))[0][0]
-        self.assertEqual(m,1 if post_result["status"]==200 else 0)
+        self.assertEqual(m,1 if post_result["status"]==201 else 0)
         e=self.sql("SELECT count(*) FROM events WHERE workspace_id=?",(self.ws,))[0][0]
         self.assertEqual(e,m)
         self.assertEqual(self.sql("SELECT count(*) FROM credentials WHERE kind='browser-session' AND revoked_ms IS NOT NULL"),[(1,)])
