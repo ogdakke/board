@@ -1,0 +1,1030 @@
+#!/usr/bin/env python3
+"""Shared heavy-job admission wrapper for the Plasma build host.
+
+Three slots are represented by the three flock(1) files
+  /home/dw/plasma-build/locks/swarm-heavy{,-2,-3}.lock
+so direct `flock -x ...` callers and this wrapper share the same limit.  A job
+is admitted only when the host has at least 8 GiB left after every running
+job's reservation and its own limit, and pressure/swap/temperature allow it.
+Waiting is FIFO within priority; higher --priority waits ahead of lower ones.
+
+Usage:
+  heavy --lane NAME [--mem 4g] [--priority 0] -- COMMAND [ARGS...]
+  heavy status [--json]
+
+HEAVY_ROOT overrides the root directory (default /home/dw/plasma-build) for
+isolated tests.  HEAVY_PROBE_FILE points at a JSON object overriding probe
+readings (mem_available_mib, memory_pressure_avg10, io_pressure_avg10,
+swap_used_mib, cpu_temp_c) for admission tests.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+ROOT = os.environ.get("HEAVY_ROOT", "/home/dw/plasma-build")
+LOCK_DIR = os.path.join(ROOT, "locks")
+LOCK_NAMES = ("swarm-heavy.lock", "swarm-heavy-2.lock", "swarm-heavy-3.lock")
+STATE_DIR = os.path.join(ROOT, "heavy-state")
+RUNNING_DIR = os.path.join(STATE_DIR, "running")
+QUEUE_DIR = os.path.join(STATE_DIR, "queue")
+IDENT_DIR = os.path.join(STATE_DIR, "identities")
+LOG_PATH = os.path.join(ROOT, "heavy.log")
+PROBE_FILE = os.environ.get("HEAVY_PROBE_FILE")
+
+MIN_HEADROOM_MIB = 8 * 1024
+DEFAULT_MEM_MIB = 4 * 1024
+MAX_SLOTS = len(LOCK_NAMES)
+# Pressure thresholds (percent avg10 for /proc/pressure/{memory,io}).
+HOT_MEM_PSI = 20.0
+HOT_IO_PSI = 25.0
+HOT_SWAP_MIB = 1024.0
+HOT_TEMP_C = 90.0
+# Elevated readings reduce admission to at most two concurrent jobs.
+WARM_MEM_PSI = 5.0
+WARM_IO_PSI = 10.0
+WARM_SWAP_MIB = 256.0
+WARM_TEMP_C = 82.0
+POLL_SECONDS = 0.25
+EXIT_DUPLICATE = 75
+
+
+def ensure_layout() -> None:
+    os.makedirs(ROOT, mode=0o700, exist_ok=True)
+    os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+    for directory in (STATE_DIR, RUNNING_DIR, QUEUE_DIR, IDENT_DIR):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+    for name in LOCK_NAMES:
+        fd = os.open(os.path.join(LOCK_DIR, name), os.O_CREAT | os.O_RDWR, 0o664)
+        os.close(fd)
+
+
+class FileLock:
+    def __init__(self, path: str):
+        self.path = path
+        self.fd: int | None = None
+
+    def try_acquire(self) -> bool:
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o664)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        self.fd = fd
+        return True
+
+    def release(self) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+
+@contextlib.contextmanager
+def state_lock():
+    path = os.path.join(STATE_DIR, "registry.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def parse_mem(text: str) -> int:
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kKmMgG]?)[bB]?\s*", text)
+    if not match:
+        raise ValueError(f"invalid memory size: {text!r} (use e.g. 4096m or 4g)")
+    value = float(match.group(1))
+    unit = match.group(2).lower()
+    if unit == "k":
+        value /= 1024.0
+    elif unit == "g":
+        value *= 1024.0
+    elif unit == "":
+        # A bare number is MiB.
+        pass
+    return int(round(value))
+
+
+def read_pressure(path: str) -> float:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("some "):
+                    for part in line.split():
+                        if part.startswith("avg10="):
+                            return float(part.split("=", 1)[1])
+    except OSError:
+        pass
+    return 0.0
+
+
+def read_cpu_temp() -> float | None:
+    values: list[float] = []
+    for pattern_dir, prefix, suffix in (
+        ("/sys/class/thermal", "thermal_zone", "temp"),
+        ("/sys/class/hwmon", "hwmon", "temp"),
+    ):
+        try:
+            entries = sorted(os.listdir(pattern_dir))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.startswith(prefix):
+                continue
+            base = os.path.join(pattern_dir, entry)
+            try:
+                names = sorted(os.listdir(base))
+            except OSError:
+                continue
+            for name in names:
+                if prefix == "hwmon":
+                    if not (name.startswith("temp") and name.endswith("_input")):
+                        continue
+                elif not (name == suffix or name.startswith("temp")):
+                    continue
+                try:
+                    with open(os.path.join(base, name), "r", encoding="utf-8") as fh:
+                        raw = fh.read().strip()
+                    if not raw:
+                        continue
+                    value = float(raw)
+                except (OSError, ValueError):
+                    continue
+                if value > 200.0:
+                    value /= 1000.0
+                if 0.0 < value < 150.0:
+                    values.append(value)
+    return max(values) if values else None
+
+
+def read_probe() -> dict:
+    mem_available_mib = 0.0
+    swap_used_mib = 0.0
+    try:
+        values: dict[str, float] = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                parts = rest.split()
+                if parts:
+                    try:
+                        values[key] = float(parts[0])
+                    except ValueError:
+                        pass
+        mem_available_mib = values.get("MemAvailable", 0.0) / 1024.0
+        swap_used_mib = max(0.0, (values.get("SwapTotal", 0.0) - values.get("SwapFree", 0.0)) / 1024.0)
+    except OSError:
+        pass
+    probe = {
+        "mem_available_mib": round(mem_available_mib, 1),
+        "memory_pressure_avg10": read_pressure("/proc/pressure/memory"),
+        "io_pressure_avg10": read_pressure("/proc/pressure/io"),
+        "swap_used_mib": round(swap_used_mib, 1),
+        "cpu_temp_c": read_cpu_temp(),
+    }
+    if PROBE_FILE:
+        try:
+            with open(PROBE_FILE, "r", encoding="utf-8") as fh:
+                injected = json.load(fh)
+            if isinstance(injected, dict):
+                for key in probe:
+                    if key in injected:
+                        probe[key] = injected[key]
+        except (OSError, ValueError):
+            pass
+    return probe
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+
+
+def live_running() -> list[dict]:
+    """Caller holds state_lock.  Drops records whose wrapper vanished."""
+    jobs: list[dict] = []
+    try:
+        names = sorted(os.listdir(RUNNING_DIR))
+    except OSError:
+        return jobs
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        job = name[:-5]
+        lock_path = os.path.join(RUNNING_DIR, job + ".lock")
+        probe_lock = FileLock(lock_path)
+        if probe_lock.try_acquire():
+            # Nobody holds the lifetime lock: crashed wrapper's record.
+            probe_lock.release()
+            for suffix in (".json", ".lock"):
+                try:
+                    os.unlink(os.path.join(RUNNING_DIR, job + suffix))
+                except OSError:
+                    pass
+            continue
+        try:
+            with open(os.path.join(RUNNING_DIR, name), "r", encoding="utf-8") as fh:
+                record = json.load(fh)
+            record["_lock_path"] = lock_path
+            jobs.append(record)
+        except (OSError, ValueError):
+            pass
+    return jobs
+
+
+def live_tickets() -> list[dict]:
+    """Caller holds state_lock.  Drops queue files whose waiter vanished."""
+    tickets: list[dict] = []
+    try:
+        names = sorted(os.listdir(QUEUE_DIR))
+    except OSError:
+        return tickets
+    for name in names:
+        if not name.endswith(".ticket"):
+            continue
+        path = os.path.join(QUEUE_DIR, name)
+        probe = open(path, "r+b")
+        try:
+            try:
+                fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # Live waiter still holds this ticket lock.
+                probe.seek(0)
+                raw = probe.read()
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    if isinstance(data, dict):
+                        data["_path"] = path
+                        tickets.append(data)
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            else:
+                # Acquired means the owner died; remove the stale ticket.
+                fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        finally:
+            probe.close()
+    tickets.sort(key=lambda item: (-float(item.get("priority", 0)), int(item.get("seq", 0))))
+    return tickets
+
+
+def write_json_file(path: str, data: dict) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"), sort_keys=True)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def write_json_fd(fd: int, data: dict) -> None:
+    payload = (json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n").encode()
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    os.write(fd, payload)
+    os.fsync(fd)
+
+
+def read_json_fd(fd: int) -> dict:
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 65536)
+        value = json.loads(raw.decode("utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+
+
+def next_seq() -> int:
+    path = os.path.join(QUEUE_DIR, "seq")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            value = int(fh.read().strip() or "0")
+    except (OSError, ValueError):
+        value = 0
+    value += 1
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(str(value))
+    os.replace(tmp, path)
+    return value
+
+
+def git_commit(tree: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", tree, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip() or "-"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "-"
+
+
+def source_tree(cwd: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return os.path.realpath(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.path.realpath(cwd)
+
+
+def command_digest(argv: list[str]) -> str:
+    blob = json.dumps(argv, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+
+def append_log(entry: dict) -> None:
+    line = json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n"
+    fd = os.open(LOG_PATH, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def rss_mib_for_pgrp(pgrp: int) -> float:
+    page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+    total_pages = 0
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return 0.0
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as fh:
+                stat = fh.read()
+            close = stat.rfind(")")
+            if close < 0:
+                continue
+            fields = stat[close + 2 :].split()
+            # fields[0]=state, [1]=ppid, [2]=pgrp, [3]=session
+            if len(fields) < 3:
+                continue
+            if int(fields[2]) != pgrp:
+                continue
+            with open(f"/proc/{pid}/statm", "r", encoding="utf-8") as fh:
+                parts = fh.read().split()
+            if len(parts) >= 2:
+                total_pages += int(parts[1])
+        except (OSError, ValueError):
+            continue
+    return total_pages * page / (1024.0 * 1024.0)
+
+
+def occupied_external(running: list[dict]) -> int:
+    """Caller holds state_lock.  Busy lock files without a heavy job record are
+    direct `flock -x` callers; reserve the standard 4 GiB per such job."""
+    recorded = {job.get("slot") for job in running}
+    external = 0
+    for name in LOCK_NAMES:
+        lock = FileLock(os.path.join(LOCK_DIR, name))
+        if not lock.try_acquire():
+            if name not in recorded:
+                external += 1
+        else:
+            lock.release()
+    return external
+
+
+def admission_verdict(
+    probe: dict, running: list[dict], limit_mib: int, external_jobs: int = 0
+) -> tuple[bool, str, bool]:
+    reserved = sum(float(job.get("mem_limit_mib", 0)) for job in running)
+    reserved += external_jobs * DEFAULT_MEM_MIB
+    total_jobs = len(running) + external_jobs
+    available = float(probe["mem_available_mib"])
+    headroom = available - reserved - limit_mib
+    if headroom < MIN_HEADROOM_MIB:
+        return (
+            False,
+            f"memory headroom: MemAvailable {available:.0f} MiB - reserved {reserved:.0f} MiB"
+            f" - limit {limit_mib} MiB = {headroom:.0f} MiB < {MIN_HEADROOM_MIB} MiB",
+            False,
+        )
+    mem_psi = float(probe["memory_pressure_avg10"])
+    io_psi = float(probe["io_pressure_avg10"])
+    swap = float(probe["swap_used_mib"])
+    temp = probe["cpu_temp_c"]
+    if mem_psi >= HOT_MEM_PSI:
+        return False, f"memory pressure high: avg10 {mem_psi:.2f}% >= {HOT_MEM_PSI:.0f}%", True
+    if io_psi >= HOT_IO_PSI:
+        return False, f"io pressure high: avg10 {io_psi:.2f}% >= {HOT_IO_PSI:.0f}%", True
+    if swap >= HOT_SWAP_MIB:
+        return False, f"swap use high: {swap:.0f} MiB >= {HOT_SWAP_MIB:.0f} MiB", True
+    if temp is not None and float(temp) >= HOT_TEMP_C:
+        return False, f"cpu temperature high: {float(temp):.1f} C >= {HOT_TEMP_C:.0f} C", True
+    elevated = False
+    reasons: list[str] = []
+    if mem_psi >= WARM_MEM_PSI:
+        elevated = True
+        reasons.append(f"memory pressure {mem_psi:.2f}%")
+    if io_psi >= WARM_IO_PSI:
+        elevated = True
+        reasons.append(f"io pressure {io_psi:.2f}%")
+    if swap >= WARM_SWAP_MIB:
+        elevated = True
+        reasons.append(f"swap {swap:.0f} MiB")
+    if temp is not None and float(temp) >= WARM_TEMP_C:
+        elevated = True
+        reasons.append(f"cpu temperature {float(temp):.1f} C")
+    if elevated and total_jobs >= 2:
+        return (
+            False,
+            f"elevated load ({', '.join(reasons)}): {total_jobs} jobs running, limit 2",
+            True,
+        )
+    return True, "", elevated
+
+
+def make_preexec():
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        prctl = libc.prctl
+    except Exception:
+        prctl = None
+
+    def preexec() -> None:
+        os.setsid()
+        if prctl is not None:
+            # PR_SET_PDEATHSIG = 1: take the job down if the wrapper is killed.
+            prctl(1, int(signal.SIGTERM), 0, 0, 0)
+        if os.getppid() == 1:
+            os._exit(125)
+
+    return preexec
+
+
+def status_command(as_json: bool) -> int:
+    ensure_layout()
+    with state_lock():
+        jobs = live_running()
+        tickets = live_tickets()
+        probe = read_probe()
+        slots = []
+        external_jobs = occupied_external(jobs)
+        for index, name in enumerate(LOCK_NAMES, start=1):
+            path = os.path.join(LOCK_DIR, name)
+            lock = FileLock(path)
+            if lock.try_acquire():
+                free = True
+                lock.release()
+            else:
+                free = False
+            job = next((j for j in jobs if j.get("slot") == name), None)
+            slots.append({"slot": index, "lock": name, "free": free, "job": job})
+        running_summary = []
+        for job in jobs:
+            running = max(0.0, time.time() - float(job.get("started_epoch", time.time())))
+            running_summary.append(
+                {
+                    "job": job.get("job"),
+                    "lane": job.get("lane"),
+                    "pid": job.get("pid"),
+                    "slot": job.get("slot"),
+                    "commit": job.get("commit"),
+                    "runtime_s": round(running, 1),
+                    "mem_limit_mib": job.get("mem_limit_mib"),
+                    "peak_mem_mib": round(float(job.get("peak_mem_mib", 0.0)), 1),
+                    "mem_current_mib": round(float(job.get("mem_current_mib", 0.0)), 1),
+                    "command_hash": str(job.get("command_hash", ""))[:12],
+                    "source_tree": job.get("source_tree"),
+                }
+            )
+        queue_summary = []
+        for position, ticket in enumerate(tickets, start=1):
+            queued = max(0.0, time.time() - float(ticket.get("enqueued_epoch", time.time())))
+            queue_summary.append(
+                {
+                    "position": position,
+                    "job": ticket.get("job"),
+                    "lane": ticket.get("lane"),
+                    "pid": ticket.get("pid"),
+                    "priority": ticket.get("priority"),
+                    "wait_s": round(queued, 1),
+                    "mem_limit_mib": ticket.get("mem_limit_mib"),
+                    "commit": ticket.get("commit"),
+                    "command_hash": str(ticket.get("command_hash", ""))[:12],
+                }
+            )
+    reserved = sum(float(job.get("mem_limit_mib", 0)) for job in jobs)
+    report = {
+        "slots": slots,
+        "running": running_summary,
+        "queue": queue_summary,
+        "probe": probe,
+        "reserved_mib": reserved,
+        "external_jobs": external_jobs,
+        "limits": {
+            "slots": MAX_SLOTS,
+            "min_headroom_mib": MIN_HEADROOM_MIB,
+            "hot": {
+                "memory_pressure_avg10": HOT_MEM_PSI,
+                "io_pressure_avg10": HOT_IO_PSI,
+                "swap_used_mib": HOT_SWAP_MIB,
+                "cpu_temp_c": HOT_TEMP_C,
+            },
+            "warm_max_jobs": 2,
+        },
+    }
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    print(f"slots (limit {MAX_SLOTS}):")
+    for slot in slots:
+        job = slot["job"]
+        if slot["free"]:
+            print(f"  {slot['slot']} {slot['lock']}: free")
+        elif job:
+            runtime = max(0.0, time.time() - float(job.get("started_epoch", time.time())))
+            print(
+                f"  {slot['slot']} {slot['lock']}: busy job={job.get('job')} lane={job.get('lane')}"
+                f" pid={job.get('pid')} commit={job.get('commit')} runtime={runtime:.1f}s"
+                f" mem={float(job.get('peak_mem_mib', 0.0)):.1f}/{job.get('mem_limit_mib')} MiB"
+            )
+        else:
+            print(f"  {slot['slot']} {slot['lock']}: busy external holder (not started by heavy)")
+    print(
+        f"memory: MemAvailable={float(probe['mem_available_mib']):.0f} MiB"
+        f" reserved={reserved:.0f} MiB"
+        f" headroom-after-4g={float(probe['mem_available_mib']) - reserved - DEFAULT_MEM_MIB:.0f} MiB"
+    )
+    temp = probe.get("cpu_temp_c")
+    temp_text = "n/a" if temp is None else f"{float(temp):.1f} C"
+    print(
+        f"pressure: memory avg10={float(probe['memory_pressure_avg10']):.2f}%"
+        f" io avg10={float(probe['io_pressure_avg10']):.2f}%"
+        f" swap={float(probe['swap_used_mib']):.0f} MiB temp={temp_text}"
+    )
+    print(f"queue ({len(queue_summary)}):")
+    for item in queue_summary:
+        print(
+            f"  #{item['position']} job={item['job']} lane={item['lane']} pid={item['pid']}"
+            f" priority={item['priority']} wait={item['wait_s']:.1f}s"
+            f" mem={item['mem_limit_mib']} MiB commit={item['commit']}"
+        )
+    return 0
+
+
+def parse_args(argv: list[str]) -> tuple[str | None, int, float, list[str]]:
+    lane = None
+    mem_mib = DEFAULT_MEM_MIB
+    priority = 0.0
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--":
+            index += 1
+            break
+        if token in ("--lane", "--mem", "--priority"):
+            if index + 1 >= len(argv):
+                raise SystemExit(f"heavy: {token} needs a value")
+            value = argv[index + 1]
+            if token == "--lane":
+                lane = value
+            elif token == "--mem":
+                mem_mib = parse_mem(value)
+            else:
+                priority = float(value)
+            index += 2
+            continue
+        if token.startswith("--lane="):
+            lane = token.split("=", 1)[1]
+            index += 1
+            continue
+        if token.startswith("--mem="):
+            mem_mib = parse_mem(token.split("=", 1)[1])
+            index += 1
+            continue
+        if token.startswith("--priority="):
+            priority = float(token.split("=", 1)[1])
+            index += 1
+            continue
+        if token == "--release-candidate":
+            priority = max(priority, 100.0)
+            index += 1
+            continue
+        raise SystemExit(f"heavy: unknown option {token!r}; put command after --")
+    command = argv[index:]
+    if not lane:
+        raise SystemExit("heavy: --lane NAME is required")
+    if not command:
+        raise SystemExit("heavy: missing command after --")
+    if mem_mib < 1:
+        raise SystemExit("heavy: --mem must be positive")
+    return lane, mem_mib, priority, command
+
+
+def job_id_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"-{os.getpid()}"
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] == "status":
+        return status_command("--json" in argv[1:])
+    lane, mem_mib, priority, command = parse_args(argv)
+    ensure_layout()
+
+    job = job_id_now()
+    tree = source_tree(os.getcwd())
+    commit = git_commit(tree)
+    cmd_hash = command_digest(command)
+    identity_key = hashlib.sha256(
+        json.dumps({"tree": tree, "command": command}, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()[:24]
+    identity_path = os.path.join(IDENT_DIR, identity_key + ".lock")
+
+    identity_fd = os.open(identity_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(identity_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        existing = read_json_fd(identity_fd)
+        os.close(identity_fd)
+        other_job = existing.get("job", "?")
+        other_pid = existing.get("pid", "?")
+        other_lane = existing.get("lane", "?")
+        phase = existing.get("phase", "running")
+        print(
+            f"heavy: duplicate refused: job {other_job} (pid {other_pid}, lane {other_lane},"
+            f" {phase}) is already queued/running for this source tree and command.",
+            file=sys.stderr,
+        )
+        return EXIT_DUPLICATE
+
+    identity = {
+        "job": job,
+        "pid": os.getpid(),
+        "lane": lane,
+        "phase": "waiting",
+        "tree": tree,
+        "commit": commit,
+        "command_hash": cmd_hash,
+    }
+    write_json_fd(identity_fd, identity)
+
+    state = {
+        "stopping": None,
+        "child": None,
+        "forwarded": False,
+        "ticket_path": None,
+        "ticket_fd": None,
+        "running_path": None,
+        "running_lock_fd": None,
+        "slot_lock": None,
+        "slot_name": None,
+    }
+
+    def on_signal(signum, _frame):
+        if state["stopping"] is None:
+            state["stopping"] = signum
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+
+    start_mono = time.monotonic()
+    enqueued_epoch = time.time()
+    last_reason = None
+    exit_code = 128 + (state["stopping"] or signal.SIGTERM)
+    wait_s = 0.0
+    run_s = 0.0
+    peak_mem = 0.0
+    jobs_at_start = 0
+    jobs_at_end = 0
+    slot_label = None
+    child_started = False
+
+    def drop_ticket_locked() -> None:
+        path = state["ticket_path"]
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            state["ticket_path"] = None
+        fd = state["ticket_fd"]
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+            state["ticket_fd"] = None
+
+    # Register in the fair queue.
+    with state_lock():
+        seq = next_seq()
+        ticket_path = os.path.join(QUEUE_DIR, f"{job}.ticket")
+        fd = os.open(ticket_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ticket_data = {
+            "job": job,
+            "pid": os.getpid(),
+            "lane": lane,
+            "priority": priority,
+            "seq": seq,
+            "enqueued_epoch": enqueued_epoch,
+            "mem_limit_mib": mem_mib,
+            "commit": commit,
+            "command_hash": cmd_hash,
+            "source_tree": tree,
+        }
+        os.write(fd, (json.dumps(ticket_data, separators=(",", ":"), sort_keys=True) + "\n").encode())
+        state["ticket_path"] = ticket_path
+        state["ticket_fd"] = fd
+
+    try:
+        # Wait for head-of-queue, admission and a free shared slot.
+        while True:
+            if state["stopping"] is not None:
+                break
+            with state_lock():
+                tickets = live_tickets()
+                running = live_running()
+                my_ticket = next((t for t in tickets if t.get("job") == job), None)
+                if my_ticket is None or tickets[0].get("job") != job:
+                    ahead = 0
+                    mine = None
+                    for index, ticket in enumerate(tickets):
+                        if ticket.get("job") == job:
+                            mine = index
+                            break
+                    if mine is None:
+                        reason = None
+                    else:
+                        ahead = mine
+                        if ahead > 0:
+                            reason = f"queued behind {ahead} job(s) (position {mine + 1})"
+                        else:
+                            reason = None
+                    tickets_view = tickets
+                else:
+                    ahead = 0
+                    probe = read_probe()
+                    external = occupied_external(running)
+                    ok, why, _elevated = admission_verdict(probe, running, mem_mib, external)
+                    if not ok:
+                        reason = why
+                    else:
+                        acquired = None
+                        for name in LOCK_NAMES:
+                            candidate = FileLock(os.path.join(LOCK_DIR, name))
+                            if candidate.try_acquire():
+                                acquired = (name, candidate)
+                                break
+                        if acquired is None:
+                            reason = f"all {MAX_SLOTS} shared slots busy"
+                        else:
+                            # Commit admission while still holding state_lock.
+                            slot_name, slot_lock = acquired
+                            state["slot_name"] = slot_name
+                            state["slot_lock"] = slot_lock
+                            drop_ticket_locked()
+                            running_path = os.path.join(RUNNING_DIR, job + ".json")
+                            running_lock_path = os.path.join(RUNNING_DIR, job + ".lock")
+                            running_lock = FileLock(running_lock_path)
+                            if not running_lock.try_acquire():
+                                raise RuntimeError("could not lock own running record")
+                            state["running_path"] = running_path
+                            state["running_lock_fd"] = running_lock.fd
+                            # Keep ownership on FileLock object to release later.
+                            state["running_lock"] = running_lock
+                            record = {
+                                "job": job,
+                                "pid": os.getpid(),
+                                "lane": lane,
+                                "commit": commit,
+                                "slot": slot_name,
+                                "mem_limit_mib": mem_mib,
+                                "peak_mem_mib": 0.0,
+                                "mem_current_mib": 0.0,
+                                "command_hash": cmd_hash,
+                                "source_tree": tree,
+                                "started_epoch": time.time(),
+                                "priority": priority,
+                            }
+                            write_json_file(running_path, record)
+                            fresh_running = live_running()
+                            jobs_at_start = len(fresh_running) + occupied_external(fresh_running)
+                            identity["phase"] = "running"
+                            identity["slot"] = slot_name
+                            write_json_fd(identity_fd, identity)
+                            slot_label = slot_name
+                            wait_s = time.monotonic() - start_mono
+                            break
+            if reason and reason != last_reason:
+                print(f"heavy: job {job} ({lane}) waiting: {reason}", file=sys.stderr, flush=True)
+                last_reason = reason
+            time.sleep(POLL_SECONDS)
+
+        if state["slot_lock"] is None:
+            # Interrupted while waiting.
+            exit_code = 128 + int(state["stopping"] or signal.SIGTERM)
+            append_log(
+                {
+                    "ts": now_iso(),
+                    "job": job,
+                    "lane": lane,
+                    "commit": commit,
+                    "priority": priority,
+                    "command_hash": cmd_hash,
+                    "source_tree": tree,
+                    "wait_s": round(time.monotonic() - start_mono, 3),
+                    "run_s": 0.0,
+                    "peak_mem_mib": 0.0,
+                    "mem_limit_mib": mem_mib,
+                    "exit_code": exit_code,
+                    "concurrent_jobs_at_start": 0,
+                    "concurrent_jobs_at_finish": 0,
+                    "slot": None,
+                    "canceled_while_waiting": True,
+                }
+            )
+            return exit_code
+
+        child_started = True
+        state["child"] = None
+        started_epoch = time.time()
+        try:
+            proc = subprocess.Popen(command, preexec_fn=make_preexec(), close_fds=True)
+        except OSError as exc:
+            print(f"heavy: failed to start command: {exc}", file=sys.stderr)
+            exit_code = 127 if isinstance(exc, FileNotFoundError) else 126
+            run_s = 0.0
+            jobs_at_end = jobs_at_start
+            proc = None
+        if proc is not None:
+            state["child"] = proc
+            last_update = 0.0
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                current = rss_mib_for_pgrp(proc.pid)
+                if current > peak_mem:
+                    peak_mem = current
+                now_mono = time.monotonic()
+                if now_mono - last_update >= 1.0:
+                    last_update = now_mono
+                    with state_lock():
+                        path = state["running_path"]
+                        if path and os.path.exists(path):
+                            try:
+                                with open(path, "r", encoding="utf-8") as fh:
+                                    record = json.load(fh)
+                                record["mem_current_mib"] = round(current, 1)
+                                record["peak_mem_mib"] = round(peak_mem, 1)
+                                write_json_file(path, record)
+                            except (OSError, ValueError):
+                                pass
+                if state["stopping"] is not None and not state["forwarded"]:
+                    state["forwarded"] = True
+                    sig = state["stopping"]
+                    try:
+                        os.killpg(proc.pid, sig)
+                    except OSError:
+                        try:
+                            proc.send_signal(sig)
+                        except OSError:
+                            pass
+                time.sleep(0.2)
+            rc = proc.wait()
+            # A final sample after exit.
+            current = rss_mib_for_pgrp(proc.pid)
+            if current > peak_mem:
+                peak_mem = current
+            if rc < 0:
+                exit_code = 128 + (-rc)
+            else:
+                exit_code = rc
+            run_s = time.monotonic() - started_epoch
+            with state_lock():
+                fresh_running = live_running()
+                jobs_at_end = len(fresh_running) + occupied_external(fresh_running)
+        # Cleanup records and log the one line for this job.
+        with state_lock():
+            path = state["running_path"]
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            lock = state.get("running_lock")
+            if lock is not None:
+                lock.release()
+                state["running_lock"] = None
+            identity["phase"] = "finished"
+            write_json_fd(identity_fd, {})
+        append_log(
+            {
+                "ts": now_iso(),
+                "job": job,
+                "lane": lane,
+                "commit": commit,
+                "priority": priority,
+                "command_hash": cmd_hash,
+                "source_tree": tree,
+                "wait_s": round(wait_s, 3),
+                "run_s": round(run_s, 3),
+                "peak_mem_mib": round(peak_mem, 2),
+                "mem_limit_mib": mem_mib,
+                "exit_code": exit_code,
+                "concurrent_jobs_at_start": jobs_at_start,
+                "concurrent_jobs_at_finish": jobs_at_end,
+                "slot": slot_label,
+                "peak_mem_scope": "process_tree_rss",
+            }
+        )
+        return exit_code
+    except BaseException:
+        # Ensure own ticket and records do not linger.
+        with state_lock():
+            drop_ticket_locked()
+            path = state.get("running_path")
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            lock = state.get("running_lock")
+            if lock is not None:
+                lock.release()
+        raise
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_DFL)
+        with state_lock():
+            drop_ticket_locked()
+            lock = state.get("running_lock")
+            if lock is not None:
+                lock.release()
+            path = state.get("running_path")
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        slot_lock = state.get("slot_lock")
+        if slot_lock is not None:
+            slot_lock.release()
+        try:
+            os.close(identity_fd)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        raise SystemExit(130)
