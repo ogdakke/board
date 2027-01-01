@@ -1,0 +1,80 @@
+namespace plasma.sync
+
+// Provider transport and webhook verification primitives. All URLs are
+// explicit HTTPS endpoints (loopback HTTP is accepted only for operator
+// fixture servers); redirects are not followed and TLS verification stays on.
+shareable extern service Native {
+    fn http(url:[u8],method:[u8],headers:[u8],body:[u8],limit:u64,timeout_ms:u64,mut status:i32,mut frame:u64,mut length:u64)->i32 = "plasma_sync_http"
+    fn free(frame:u64)->() = "plasma_sync_free"
+    fn copy(frame:u64,mut out:[u8])->i32 = "plasma_sync_copy"
+    fn hmac_verify(key:[u8],msg:[u8],sig:[u8])->i32 = "plasma_sync_hmac_verify"
+    fn now_ms()->u64 = "plasma_sync_now_ms"
+    fn getenv(name:[u8],mut frame:u64,mut length:u64)->i32 = "plasma_sync_getenv"
+    fn sleep_ms(ms:u64)->() = "plasma_sync_sleep_ms"
+}
+
+pub struct HttpResult {
+    pub ok:bool,
+    pub status:i32,
+    pub body:str,
+}
+
+pub fn now_ms() -> i64 needs { Native } {
+    Native.now_ms().to_i64()
+}
+
+pub fn sleep_ms(ms:u64) needs { Native } {
+    Native.sleep_ms(ms)
+}
+
+pub fn hmac_ok(key:str,msg:str,hex_sig:str) -> bool needs { Native } {
+    let kb:[u8]=key
+    let mb:[u8]=msg
+    let sb:[u8]=hex_sig
+    Native.hmac_verify(kb,mb,sb)==1
+}
+
+priv fn copy_frame(frame:u64,n:u64)->std.bytes.Bytes needs { Native } {
+    defer Native.free(frame)
+    let out=std.bytes.Bytes.with_capacity(n)
+    out.resize(n,0u8)
+    Native.copy(frame,mut out.slice_mut(0u64,n))
+    out
+}
+
+pub fn config_json() -> Option<str> needs { Native } {
+    let name="PLASMA_SYNC_CONFIG"
+    let nb:[u8]=name
+    let frame=0u64
+    let n=0u64
+    let rc=Native.getenv(nb,mut frame,mut n)
+    if rc!=0u64.to_i32() || frame==0u64 || n==0u64 || n>1048576u64 {
+        if frame!=0u64 {Native.free(frame)}
+        return .None
+    }
+    let data=copy_frame(frame,n)
+    .Some((try std.text.from_utf8_slice(data.view_of()))??"")
+}
+
+pub fn http_request(method:str,url:str,headers:str,body:str,timeout_ms:u64=30000u64) -> HttpResult needs { Native } {
+    let mb:[u8]=method
+    let ub:[u8]=url
+    let hb:[u8]=headers
+    let bb:[u8]=body
+    let limit=4194304u64
+    let status=0i32
+    let frame=0u64
+    let n=0u64
+    let rc=Native.http(ub,mb,hb,bb,limit,timeout_ms,mut status,mut frame,mut n)
+    if rc!=0i32 {
+        if frame!=0u64 {Native.free(frame)}
+        return HttpResult{ok:false,status:status,body:""}
+    }
+    if frame==0u64 || n==0u64 {
+        if frame!=0u64 {Native.free(frame)}
+        return HttpResult{ok:true,status:status,body:""}
+    }
+    let data=copy_frame(frame,n)
+    let text=try {std.text.from_utf8_slice(data.view_of())?} catch {_=>""}
+    HttpResult{ok:true,status:status,body:text}
+}

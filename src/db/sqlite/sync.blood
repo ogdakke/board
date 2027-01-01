@@ -315,3 +315,47 @@ pub fn ack_sync_inbox(scope:Scope,owner:str,key:str,event_id:str,lease_token:str
         execute(scope,sql"UPDATE sync_inbox_events SET acked_ms=$now,lease_token=NULL,lease_until_ms=NULL WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND lease_token=$lease_token AND lease_until_ms>$now AND acked_ms IS NULL")?==1
     }
 }
+
+@derive(sql.Row)
+pub struct SyncOwnerRow { pub user_id:str, pub actor_id:str, pub role:str }
+
+// The workspace principal provider sync writes through: an active owner
+// membership (falling back to any active member when an ownership handoff is
+// in flight). Only server-side provider adapters call this.
+pub fn sync_owner(scope:Scope) -> Option<SyncOwnerRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncOwnerRow>(scope,sql"SELECT m.user_id AS user_id,a.actor_id AS actor_id,m.role AS role FROM memberships m JOIN actors a ON a.user_id=m.user_id AND a.kind='human' JOIN users u ON u.user_id=m.user_id WHERE m.workspace_id=$ws AND m.active=${db_bool(true)} AND u.active=${db_bool(true)} AND a.active=${db_bool(true)} ORDER BY CASE WHEN m.role='owner' THEN 0 WHEN m.role='admin' THEN 1 ELSE 2 END,m.user_id LIMIT 1")?
+}
+
+pub fn global_put_sync_credential(g:GlobalScope,c:Credential,digest:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let id=global_execute(g,sql"INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id,digest_or_issuer_ref) VALUES(${c.credential_id},${c.actor_id},${c.kind},${c.audience},${c.scopes_json},${c.expires_ms},NULL,${c.workspace_id},NULL,$digest) ON CONFLICT(digest_or_issuer_ref) DO NOTHING")?
+    id==1i64
+}
+
+pub fn global_sync_credential(g:GlobalScope,digest:str) -> Option<Credential> needs {sql.Db} fails {sql.Error} {
+    global_one<Credential>(g,sql"SELECT credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,workspace_id,grant_id FROM credentials WHERE digest_or_issuer_ref=$digest")?
+}
+
+pub fn sync_external_message_in_channel(scope:Scope,key_prefix:str,message:str) -> Option<SyncExternalThreadRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let row=one<SyncExternalMessageRow2>(scope,sql"SELECT m.external_thread,m.message_id,t.board_thread,t.owner_principal FROM sync_external_messages m JOIN sync_external_threads t ON t.workspace_id=m.workspace_id AND t.external_thread=m.external_thread WHERE m.workspace_id=$ws AND m.external_message=$message AND substr(m.external_thread,1,length($key_prefix))=$key_prefix ORDER BY m.external_thread LIMIT 1")?
+    if row is .Some(r) {.Some(SyncExternalThreadRow{external_thread:r.external_thread,board_thread:r.board_thread,owner_principal:r.owner_principal})} else {.None}
+}
+
+@derive(sql.Row)
+priv struct SyncExternalMessageRow2 { pub external_thread:str, pub message_id:str, pub board_thread:str, pub owner_principal:str }
+
+pub fn sync_copy_for_external(scope:Scope,external_thread:str,external_message:str) -> Option<SyncCopyRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncCopyRow>(scope,sql"SELECT message_id,target,owner_principal,external_thread,external_message,files_state,files_json FROM sync_copies WHERE workspace_id=$ws AND external_thread=$external_thread AND external_message=$external_message ORDER BY message_id,target LIMIT 1")?
+}
+
+pub fn sync_mark_inbox_acked(scope:Scope,owner:str,key:str,event_id:str,now:i64) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"UPDATE sync_inbox_events SET acked_ms=$now,lease_token=NULL,lease_until_ms=NULL WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND acked_ms IS NULL")?
+}
+
+pub fn sync_managed_registrations(scope:Scope) -> Vec<SyncRegistrationRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncRegistrationRow>(scope,sql"SELECT principal_id,url,watch_json,sync_json,hash FROM sync_registrations WHERE workspace_id=$ws AND principal_id='__managed__'")?
+}

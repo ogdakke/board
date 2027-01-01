@@ -1,0 +1,222 @@
+namespace plasma.sync
+
+// Self-hosted provider configuration, read from PLASMA_SYNC_CONFIG. The
+// JSON layout is:
+//   {"workspaces":{"<workspace-id or *>":{
+//      "slack":{"key":"slack","app":"slack/board","botToken":"xoxb-...",
+//               "signingSecret":"...","apiBase":"https://slack.com/api/",
+//               "channels":{"C0123":"alerts"},"outbound":true,"join":false,
+//               "slashCommand":"/vercel","workspace":"T0123"},
+//      "github":{"key":"github","token":"...","webhookSecret":"...",
+//                "apiBase":"https://api.github.com","outbound":false,
+//                "repos":{"owner/repo":"prs"},
+//                "repoRoutes":{"owner/repo":{"pulls":"prs","issues":"issues","outbound":true}}},
+//      "linear":{"key":"linear","apiKey":"...","webhookSecret":"...",
+//                "apiBase":"https://api.linear.app/graphql",
+//                "teams":{"ENG":"dev"},"outbound":true}}}}
+// Provider entries without the required secrets/tokens stay unconfigured, so
+// the standalone routes keep their documented 404/501 answers.
+
+pub struct ChannelPair { pub external:str, pub board:str }
+
+pub struct SlackConfig {
+    pub key:str,
+    pub app:str,
+    pub bot_token:str,
+    pub signing_secret:str,
+    pub api_base:str,
+    pub channels:Vec<ChannelPair>,
+    pub outbound:bool,
+    pub join:bool,
+    pub slash_command:str,
+    pub workspace:str,
+}
+
+pub struct GitHubRepoConfig {
+    pub repo:str,
+    pub pulls:Option<str>,
+    pub issues:Option<str>,
+    pub outbound:bool,
+}
+
+pub struct GitHubConfig {
+    pub key:str,
+    pub token:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub repos:Vec<GitHubRepoConfig>,
+    pub outbound:bool,
+}
+
+pub struct LinearConfig {
+    pub key:str,
+    pub api_key:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub teams:Vec<ChannelPair>,
+    pub outbound:bool,
+}
+
+pub struct WorkspaceConfig {
+    pub slack:Option<SlackConfig>,
+    pub github:Option<GitHubConfig>,
+    pub linear:Option<LinearConfig>,
+}
+
+pub fn empty_workspace() -> WorkspaceConfig {
+    WorkspaceConfig{slack:.None,github:.None,linear:.None}
+}
+
+fn cfield(v:std.json.Value,k:str) -> Option<std.json.Value> {
+    let out:Option<std.json.Value>=match (try v.get(k)).ok() {.Some(x)=>.Some(x.clone()),.None=>.None}
+    out
+}
+fn cstr(v:std.json.Value,k:str,fallback:str) -> str {
+    match cfield(v,k) {
+        .Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>fallback.clone()},
+        .None=>fallback.clone(),
+    }
+}
+fn coptstr(v:std.json.Value,k:str) -> Option<str> {
+    match cfield(v,k) {
+        .Some(x)=>match x.as_str() {.Some(s)=>if s=="" {.None} else {.Some(s.clone())},.None=>.None},
+        .None=>.None,
+    }
+}
+fn cbool(v:std.json.Value,k:str,fallback:bool) -> bool {
+    match cfield(v,k) {
+        .Some(x)=>x.as_bool()??fallback,
+        .None=>fallback,
+    }
+}
+fn chas(v:std.json.Value,k:str) -> bool {
+    match cfield(v,k) {.Some(_)=>true,.None=>false}
+}
+
+fn valid_endpoint(s:str) -> bool {
+    if s.len==0u64 || s.len>4000u64 {return false}
+    if std.text.starts_with(s,"https://") && s.len>8u64 {return true}
+    if std.text.starts_with(s,"http://127.0.0.1") || std.text.starts_with(s,"http://localhost") || std.text.starts_with(s,"http://[::1]") {return true}
+    false
+}
+fn valid_slack_app(s:str) -> bool {
+    if !std.text.starts_with(s,"slack/") || s.len<=6u64 || s.len>100u64 {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()<=32u32 || b.to_u32()==47u32 {return false}}
+    // one slash after slack/ is allowed only as the prefix separator
+    let slashes=0u64
+    for b in bs {if b.to_u32()==47u32 {slashes+=1u64}}
+    slashes==1u64
+}
+
+fn parse_channels(v:std.json.Value) -> Vec<ChannelPair> {
+    let out:Vec<ChannelPair>=[]
+    if v is .Object{keys,values} {
+        if keys.len()>200u64 {return out}
+        for i in 0u64..keys.len() {
+            let ext=keys.get(i)
+            let brd=values.get(i).as_str()??continue
+            if ext=="" || brd=="" || ext.len>100u64 || brd.len>2048u64 {continue}
+            out.push(ChannelPair{external:ext.clone(),board:brd.clone()})
+        }
+    }
+    out
+}
+
+fn parse_slack(v:std.json.Value) -> Option<SlackConfig> {
+    if !v.is_object() {return .None}
+    let bot=coptstr(v,"botToken") ?? return .None
+    let secret=coptstr(v,"signingSecret") ?? return .None
+    let api=cstr(v,"apiBase","https://slack.com/api/")
+    if !valid_endpoint(api.clone()) {return .None}
+    let key=cstr(v,"key","slack")
+    if !valid_key_text(key.clone()) {return .None}
+    let app=cstr(v,"app","slack/board")
+    if !valid_slack_app(app.clone()) {return .None}
+    let channels:Vec<ChannelPair>=if cfield(v,"channels") is .Some(ch) {parse_channels(ch)} else {Vec.new<ChannelPair>()}
+    .Some(SlackConfig{
+        key:key,app:app,bot_token:bot,signing_secret:secret,api_base:api,
+        channels:channels,outbound:cbool(v,"outbound",true),join:cbool(v,"join",false),
+        slash_command:cstr(v,"slashCommand","/vercel"),workspace:cstr(v,"workspace",""),
+    })
+}
+
+fn parse_repos(v:std.json.Value,top_outbound:bool) -> Vec<GitHubRepoConfig> {
+    let out:Vec<GitHubRepoConfig>=[]
+    if v is .Object{keys,values} {
+        if keys.len()>200u64 {return out}
+        for i in 0u64..keys.len() {
+            let repo=keys.get(i)
+            if repo=="" || repo.len>200u64 || !std.text.contains(repo,"/") {continue}
+            let val=values.get(i)
+            let pulls:Option<str>=.None
+            let issues:Option<str>=.None
+            let outbound=top_outbound
+            if val is .Str{value:s} {
+                if s!="" {pulls=.Some(s.clone())}
+            } else if val.is_object() {
+                if cfield(val.clone(),"pulls") is .Some(p) {
+                    if p.as_str() is .Some(s) {if s!="" {pulls=.Some(s.clone())}}
+                }
+                if cfield(val.clone(),"issues") is .Some(it) {
+                    if it.as_str() is .Some(s) {if s!="" {issues=.Some(s.clone())}}
+                }
+                if chas(val.clone(),"outbound") {outbound=cbool(val,"outbound",top_outbound)}
+            } else {continue}
+            if pulls.is_none() && issues.is_none() {continue}
+            out.push(GitHubRepoConfig{repo:repo.clone(),pulls:pulls,issues:issues,outbound:outbound})
+        }
+    }
+    out
+}
+
+fn parse_github(v:std.json.Value) -> Option<GitHubConfig> {
+    if !v.is_object() {return .None}
+    let secret=coptstr(v,"webhookSecret") ?? return .None
+    let token=coptstr(v,"token") ?? ""
+    let api=cstr(v,"apiBase","https://api.github.com")
+    if !valid_endpoint(api.clone()) {return .None}
+    let key=cstr(v,"key","github")
+    if !valid_key_text(key.clone()) {return .None}
+    let outbound=cbool(v,"outbound",false)
+    let repos:Vec<GitHubRepoConfig>=if cfield(v,"repos") is .Some(m) {parse_repos(m,outbound)} else {Vec.new<GitHubRepoConfig>()}
+    if outbound && token=="" {return .None}
+    if repos.len()==0u64 {return .None}
+    .Some(GitHubConfig{key:key,token:token,webhook_secret:secret,api_base:api,repos:repos,outbound:outbound})
+}
+
+fn parse_linear(v:std.json.Value) -> Option<LinearConfig> {
+    if !v.is_object() {return .None}
+    let api_key=coptstr(v,"apiKey") ?? return .None
+    let secret=coptstr(v,"webhookSecret") ?? return .None
+    let api=cstr(v,"apiBase","https://api.linear.app/graphql")
+    if !valid_endpoint(api.clone()) {return .None}
+    let key=cstr(v,"key","linear")
+    if !valid_key_text(key.clone()) {return .None}
+    let teams:Vec<ChannelPair>=if cfield(v,"teams") is .Some(m) {parse_channels(m)} else {Vec.new<ChannelPair>()}
+    if teams.len()==0u64 {return .None}
+    .Some(LinearConfig{key:key,api_key:api_key,webhook_secret:secret,api_base:api,teams:teams,outbound:cbool(v,"outbound",true)})
+}
+
+fn workspace_node(root:std.json.Value,ws:str) -> Option<std.json.Value> {
+    let mut_base:std.json.Value=root.clone()
+    if cfield(root.clone(),"workspaces") is .Some(w) {mut_base=w.clone()}
+    if cfield(mut_base.clone(),ws) is .Some(x) {return .Some(x.clone())}
+    cfield(mut_base,"*")
+}
+
+pub fn load_config(ws:str) -> WorkspaceConfig needs { Native } {
+    let raw=config_json() ?? return empty_workspace()
+    let parsed:Option<std.json.Value>=try {.Some(std.json.Value.parse(raw)?)} catch {_=>.None}
+    let root=parsed ?? return empty_workspace()
+    let node=workspace_node(root,ws) ?? return empty_workspace()
+    if !node.is_object() {return empty_workspace()}
+    let slack:Option<SlackConfig>=if cfield(node.clone(),"slack") is .Some(s) {parse_slack(s)} else {.None}
+    let github:Option<GitHubConfig>=if cfield(node.clone(),"github") is .Some(g) {parse_github(g)} else {.None}
+    let linear:Option<LinearConfig>=if cfield(node,"linear") is .Some(l) {parse_linear(l)} else {.None}
+    WorkspaceConfig{slack:slack,github:github,linear:linear}
+}
+
+pub fn has_any(c:WorkspaceConfig) -> bool {
+    c.slack.is_some() || c.github.is_some() || c.linear.is_some()
+}

@@ -691,3 +691,19 @@ pub fn list_user_workspaces(principal:Principal,after_id:str,limit:i64) -> Vec<p
         plasma.db.sqlite.global_user_workspaces(g,current(g,principal)?.user_id,after_id,limit)?
     })?
 }
+
+// Internal self-hosted sync principal support. Provider adapters (Slack,
+// GitHub, Linear) authenticate their own signed webhooks and perform sync
+// imports/receipts as the workspace owner through a non-exported local-cli
+// credential whose digest is derived from the workspace ID. The secret text is
+// never stored or exposed; only its SHA-256 digest is persisted.
+pub fn internal_sync_digest(ws:str) -> Option<str> needs {plasma.auth.trust.Native} {
+    let data:[u8]="plasma-sync:${ws}"
+    let out:Option<str>=try {.Some(plasma.auth.trust.sha256(data)?)} catch {_=>.None}
+    out
+}
+
+pub fn internal_sync_principal(g:plasma.db.sqlite.GlobalScope, expected_audience:str, ws:str, digest:str) -> Option<Principal> {
+    let out:Option<Principal>=try {.Some(validate_token(g,expected_audience.clone(),ws.clone(),digest.clone())?)} catch {_=>.None}
+    out
+}
