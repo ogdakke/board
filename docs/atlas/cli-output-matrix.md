@@ -323,8 +323,12 @@ Atlas-5 fixes the 17 REAL no-board cases. The final atlas-5 result is
 **175/244** matching texts and **244/244** matching exit codes; the remaining
 69 mismatches are all classified (0 unclassified): 64 availability
 wording/listing cases and 5 cross-lane commands. Those 69 stay in
-`tests/atlas/cli_differential_classification.json`; `tests/atlas/cli_differential.py`
-exits non-zero if any mismatch is absent from that classified list. The 5 cross-lane cases are sent to their owners with the
+`tests/atlas/cli_differential_classification.json`; each entry pins
+`plasma_sha256`, the SHA-256 of the canonical JSON `{rc, stdout, stderr}` for
+the normalized Plasma output. `tests/atlas/cli_differential.py` exits non-zero
+if any mismatch is absent from the classified list, if a classified case's
+output fingerprint changes, or if a classification goes stale (the case now
+matches). The 5 cross-lane cases are sent to their owners with the
 case names: Beacon — `bad\|schedule cancel\|in`, `bad\|schedules\|by`;
 Bridge — `bad\|syncs\|--as`, `bad\|sources\|--as`; Keyring/Sol —
 `bad\|list\|--as`.

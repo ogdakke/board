@@ -4,347 +4,417 @@
     "help|whoami": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "9d763010d89fa170664c6e375d6c03146f1d116c8f5286d5c0f3331be30f3daa"
     },
     "help|inbox": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "9cd5e3b8864a21a6d5e06810575603f8bbe2d02f62575677bbe2b911308a40d8"
     },
     "help|inbox add": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "43d6b2791c518fb4511a0d824813edc088dd9229e72851a701493a52397b13a0"
     },
     "help|inbox remove": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "c90dbe5bc519d6f67682f8db52fe77357e5ebbf634aa3ec6a03c48a40a36b9d2"
     },
     "help|inbox mark": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "fa9cd88764941a114ffb24d9be48d048e721b69e92b4a1c1efa03ad5d32f1d77"
     },
     "help|inbox snooze": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "ad8a0681a217f520d03bfe746b2099ff7ab3e4b6c4a8d9b73a04d3309660bc97"
     },
     "help|inbox unsnooze": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "a66d89af36c982ff6cd42e9f83963479aba8acbc46ce6e5dc26628d52e1ac55c"
     },
     "help|inbox follow": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "98c8b2e04d1f2b7faa064f4678bbf40e010f73c6464e7642cb8e2fea51eb28e5"
     },
     "help|inbox unfollow": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "22f88e4bcdf45f76a6d7f3949608dcaa9b6444cc13debc0977f366cc4bd2e3ef"
     },
     "help|inbox follows": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "a0c899040ed074dfaee4f57c177eab41773cbf3f54e89a3087b4572a6ec0cda3"
     },
     "help|grants": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "2f9ac87ca68ca5d14d2894bba590a3a3659c50951fe87c348247228f4b02c14c"
     },
     "help|grants list": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "47690603ea983d9226bf80ee6d2a9af569569b8c1f4d2a49ab5de35b8103709f"
     },
     "help|grants create": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "154da3950f5b9785c1ccabdcd184cb3d7e4c51cf5e2c3f50840dc620689ea3b4"
     },
     "help|grants update": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "532998334ed7a1965935080e16c68511bbb52a52603d135e5a8717244db14a59"
     },
     "help|grants explain": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "8d2b1967d999c8e072b1546dcd48f2c3bc85cdeedc1b38e1357df14de7bfe332"
     },
     "help|grants revoke": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "1f60dabfdad243a8c6f23a789401f6eb627d67cfb60b63223766ac5ee6c65313"
     },
     "help|list": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "741e3c904643a18e25c013271640775dafb4e7f8f1ff1e2a77c4dd0ca5ed0361"
     },
     "bad|list|--as": {
       "cause": "command_owned_by_another_lane",
       "detail": "`list` not available in this version (self-host board-list mapping)",
-      "owner": "Keyring/Sol"
+      "owner": "Keyring/Sol",
+      "plasma_sha256": "3da51d2a7dcfb1b1a3f559ef6b5cf71c14ce307b3f0db469a96db3c862f16b72"
     },
     "help|channels": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "a543c94cc0f4353e1bf6eaaacb68fdcef2febed8ffc4e30dfe025420843446d4"
     },
     "help|channels list": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "0cbcf3516f21bd3c858c3b0da49e29424256185a3bfbbd57ae29fed94a319699"
     },
     "help|channels create": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "b6bab8fe3c7fd14964b632b7889b86ff615790bfd0bf669aa1806a864b478402"
     },
     "help|channels rename": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "a38be76d5de4ce22a5381b20eb7323b385eedea1d0e02071fd2eef6f33115f94"
     },
     "help|schemas": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "668de80923e3cf1ea3ee39e3fcacae9023336dbb1737abf8c8262ba24d42fcc9"
     },
     "help|schemas list": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "fe034544c4e19aecef560f4a6f2d8d0e4613aa25c9198078b024892f3bb47ef6"
     },
     "help|schemas inspect": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "adcbd947f3be3d8d348513c8ca515dad427e9be97aedd11d7cccd0e109552580"
     },
     "help|schemas create": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "f459f2b90c6ce5e88d1216ad05d5d590659981c373b506b66379185a5326950b"
     },
     "help|actors": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "4651b5653688edd42e984bffb2978932ffc885cf4d577cf3a091a4df98b9a3be"
     },
     "help|read": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "2d2050d960769df90d011ce35acddd28e5b2e14549ea361684a7c07ea4c896e7"
     },
     "help|post": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "ceba12675c9dbcd74840474c2c0450ba0f095ef6013deb65bb70dae32a90d601"
     },
     "help|reply": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "c241f0a2797650cb261cdde307ff8708d59cc542a9f6ce4646b4da41d7f74d1a"
     },
     "help|schedule": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "1e9a5105a3519cdcc4c9530b801b7fc2489a7169fa48823ae85f5fab87914afc"
     },
     "help|schedule cancel": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "856bfbec9e728315e80e7b9568cfce6a2a78c54c5e618cf54ee3e1163c4a8af0"
     },
     "bad|schedule cancel|in": {
       "cause": "command_owned_by_another_lane",
       "detail": "`schedule cancel` under the unavailable `schedule` command",
-      "owner": "Beacon"
+      "owner": "Beacon",
+      "plasma_sha256": "2ad8843722c4b6abe613bbb5b267bd4ff32dd297f4007d904d37e930443a7005"
     },
     "help|schedules": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "2c86b262ffa619321407dc45d145785962a9c96b182c929f26a69aeca9f32a26"
     },
     "bad|schedules|by": {
       "cause": "command_owned_by_another_lane",
       "detail": "`schedules` not available in this version",
-      "owner": "Beacon"
+      "owner": "Beacon",
+      "plasma_sha256": "5e95143c208fff3bfee22da333e8ec9d31da5e0e97a827c1ff13bb53dec0a551"
     },
     "help|edit": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "d47f296b98f7d5dc9ecdb0b543308d70c72568e3f757997f902fc1b5c07c410a"
     },
     "help|delete": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "6311d75fc08140bc0d231ac6854dad415e66b74adfa7cb344828f1835ca220d7"
     },
     "help|react": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "f06c3463a68a12970ea3a1fcf968f78c7a1d17523a1087699d3808e339efa7b2"
     },
     "help|label": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "1c0e10451cb38b051e872f20190caaff7069e16ff2dee5932cff9c6b9c3ef685"
     },
     "help|typing": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "6a5325d1c4b2dc094c388a64a55ae8f97694503f9ee4bd9fc7af2eeea943fea8"
     },
     "help|typing list": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "3504615a7a21a54eb1a16aedf3e740376de77c5bd4684fe66f2bddc67d650298"
     },
     "help|sync": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "2c48a1d0ba772dc9acf6b4c857da6e001d33b66ebb5db7c6fc64aeca6b094309"
     },
     "help|sync remove": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "56086326f752024a81881697a92028dc66141be9808587fd0dc7066b3e09d8b1"
     },
     "help|syncs": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "1cc9e22aa142da9fccf66592cf5dea500e44dbc51d6880b3d10de99276dffba6"
     },
     "bad|syncs|--as": {
       "cause": "command_owned_by_another_lane",
       "detail": "`syncs` not available in this version",
-      "owner": "Bridge"
+      "owner": "Bridge",
+      "plasma_sha256": "d5003be2ff0ad24ff96b652069f496868dbe7e48b6adb34f352fd98de931de21"
     },
     "help|sources": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "68f74174b29c6115728bf5e0ea569f51dd5b59cc17c045d4742cd0c334a2ed82"
     },
     "bad|sources|--as": {
       "cause": "command_owned_by_another_lane",
       "detail": "`sources` not available in this version",
-      "owner": "Bridge"
+      "owner": "Bridge",
+      "plasma_sha256": "4ad9fddbdd78b9ed7f58775a25a87692c0d5d2c00d940485b497692686e73620"
     },
     "help|sources read": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "68f74174b29c6115728bf5e0ea569f51dd5b59cc17c045d4742cd0c334a2ed82"
     },
     "help|sources events": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "68f74174b29c6115728bf5e0ea569f51dd5b59cc17c045d4742cd0c334a2ed82"
     },
     "help|sources join": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "68f74174b29c6115728bf5e0ea569f51dd5b59cc17c045d4742cd0c334a2ed82"
     },
     "help|download": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "71f111fd6958182fb44f49006077ef729d1cc84926e93c67efeed6a0a88a5fcc"
     },
     "help|conformance": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "99440f693367aa132ef881c38763d1f669af813a20c93b68fbcc778ae5d56342"
     },
     "help|tasks": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "7d8d078d49e2276070955c29367e69377a21f00e9dd249f6215faf6430e1c656"
     },
     "help|tasks create": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "c0f14c2b614a55430f6bfa7b8d4f93ef056b5e2a59064b6420f4c6b6d9d439e9"
     },
     "help|tasks claim": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "73e0f49adbe82b321ca484531ef4e65fc6c6139a0686a339b0f12e1643ef1e65"
     },
     "help|tasks run": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "31b5ba92da0b4ad899dc209b011efbde65867e8f42995c9d561469794737f941"
     },
     "help|tasks renew": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "aefa15527b5c2cc817b12c2ab7f8f6de9cdcc00bf54f2f0c8994a83349eaebfc"
     },
     "help|tasks release": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "0afd60267a090b82ca777e868cf7d3f808edfb2518b9d36af5e38a551f9d983b"
     },
     "help|tasks complete": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "3ac9d52e84ec8d3149386883e6378fa8f28ff00d69be0f4999fea1a49c4b95d7"
     },
     "help|tasks fail": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "8257686dacc5f0c679a32d987c04337a6029301c7b09abbac514eb7f751920a7"
     },
     "help|tasks block": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "7772895e8101dea2bd8dbde6c530873164083cfd67f8cdefec458b33ca5c74fc"
     },
     "help|tasks unblock": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "a8b9a957f0793a47f4084c2abe9505bf54b3889a7cd20b4791e4107dfedcc5df"
     },
     "help|tasks reopen": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "611cc7d373c1326bee5422f2f0ebea277f4a952d91c0e5e79629087b26c5cf67"
     },
     "help|tasks assign": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "136e965f0aff0a497a75bed963234aaa200d10fd1b8671e710d22840e5b5ef70"
     },
     "help|tasks needs": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "21887d6a9175b4333d0a008fe5001e02f5a22106793fec3400d53a6d07c11db7"
     },
     "help|tasks cancel": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "6aa7e30f52c5cb89028ca6e1fb6b819f294a58e42096140d861ef1684cc8ef01"
     },
     "help|tail": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "f00e49bf0fde7c81820d5efd7b58ca8596e7e8fae95cdc9556281ecc9b635ba6"
     },
     "help|wait": {
       "cause": "availability_wording_or_listing",
       "detail": "per-command availability suffix",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "05ae1bee6f8488fd409edb5140f51ecd765cb95bfccae8c8006f9ae9da9d86b8"
     },
     "bad|help|--as": {
       "cause": "availability_wording_or_listing",
       "detail": "root help availability listing",
-      "owner": "Atlas"
+      "owner": "Atlas",
+      "plasma_sha256": "b4ae291ba4bebdc003386dfbcd31fb22e57725a3d7e28c4c299f08cb4c8e3e7c"
     }
-  }
+  },
+  "fingerprint_format": "sha256 of canonical JSON {rc, stdout, stderr} of normalized Plasma output"
 }

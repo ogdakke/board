@@ -17,6 +17,7 @@ extension stays untouched), with no server or credentials.
 """
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -125,6 +126,14 @@ def command_entries(meta):
         for sub in top.get("subcommands", []):
             entries.append((f"{top['name']} {sub['name']}", [top["name"], sub["name"]], top, sub))
     return entries
+
+
+def plasma_fingerprint(side):
+    payload = json.dumps(
+        {"rc": side["rc"], "stdout": side["stdout"], "stderr": side["stderr"]},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def build_probes(meta):
@@ -398,7 +407,21 @@ def main():
     classification = json.loads(classification_path.read_text())
     classified = classification["cases"]
     diff_ids = {row["id"] for row in diffs}
-    unclassified = [row for row in diffs if row["id"] not in classified]
+    unclassified = []
+    fingerprint_mismatches = []
+    for row in diffs:
+        entry = classified.get(row["id"])
+        if entry is None:
+            unclassified.append(row)
+            continue
+        expected = entry.get("plasma_sha256")
+        actual = plasma_fingerprint(row["plasma"])
+        if not isinstance(expected, str) or expected != actual:
+            fingerprint_mismatches.append({
+                "id": row["id"],
+                "expected": expected,
+                "actual": actual,
+            })
     stale = sorted(case for case in classified if case not in diff_ids)
     report = {
         "reference": str(reference),
@@ -407,11 +430,14 @@ def main():
         "total": len(rows),
         "matched": len(matches),
         "different": len(diffs),
-        "classified": len(diffs) - len(unclassified),
+        "classified": len(diffs) - len(unclassified) - len(fingerprint_mismatches),
         "unclassified": len(unclassified),
+        "fingerprintMismatches": len(fingerprint_mismatches),
+        "stale": len(stale),
         "byKind": by_kind,
         "classificationFile": str(classification_path),
         "unclassifiedCases": [row["id"] for row in unclassified],
+        "fingerprintMismatchCases": fingerprint_mismatches,
         "staleClassifications": stale,
         "differences": diffs,
     }
@@ -419,7 +445,7 @@ def main():
         a.report.parent.mkdir(parents=True, exist_ok=True)
         a.report.write_text(json.dumps(report, indent=2) + "\n")
     print(f"serverless differential: {len(matches)}/{len(rows)} probes match after CLI prefix normalization")
-    print(f"differences: {len(diffs)} ({len(diffs)-len(unclassified)} classified, {len(unclassified)} unclassified)")
+    print(f"differences: {len(diffs)} ({report['classified']} classified, {len(unclassified)} unclassified, {len(fingerprint_mismatches)} fingerprint mismatches, {len(stale)} stale)")
     print("by kind: " + json.dumps(by_kind, sort_keys=True))
     for row in diffs:
         def brief(side):
@@ -434,10 +460,16 @@ def main():
         print(f"  plas: {brief(row['plasma'])}")
     for row in unclassified:
         print(f"UNCLASSIFIED DIFF {row['id']} argv={row['argv']}")
+    for item in fingerprint_mismatches:
+        print(f"FINGERPRINT MISMATCH {item['id']} expected={item['expected']} actual={item['actual']}")
     if stale:
         print("stale classifications (no current mismatch): " + ", ".join(stale))
-    if unclassified:
-        raise SystemExit(f"{len(unclassified)} unclassified mismatch(es); classify or fix them before accepting the differential")
+    if unclassified or fingerprint_mismatches or stale:
+        raise SystemExit(
+            f"{len(unclassified)} unclassified mismatch(es), "
+            f"{len(fingerprint_mismatches)} fingerprint mismatch(es), "
+            f"{len(stale)} stale classification(s); update or fix the classified list before accepting the differential"
+        )
 
 
 if __name__ == "__main__":
