@@ -124,7 +124,10 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
+      # Hosted probe 2027-01-01 (4 CPU / 15.7 GiB runner): default Blood workers
+      # 82.48s / peak 2.53 GiB; BLOOD_JOBS=4 95.46s / 2.47 GiB; BLOOD_JOBS=1
+      # 276.7s; all produced binary sha256 0c97a73eb5b25782... identically.
+      # Default keeps >8 GiB free; release flags unchanged.
       PYTHONDONTWRITEBYTECODE: "1"
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}

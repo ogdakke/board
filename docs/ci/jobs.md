@@ -40,6 +40,14 @@ Concurrency: main fast runs keep the running job and only newest pending run
 runs. Outer hourly, outer high-risk/on-demand and recovered hourly use separate
 groups.
 
+Hosted Blood parallelism probe (ubuntu-24.04 4 CPU / 15.7 GiB, exact same
+source/release flags, peak RSS from child rusage): default RAM/cgroup workers
+82.48s / 2.53 GiB, `BLOOD_JOBS=4` 95.46s / 2.47 GiB, `BLOOD_JOBS=1` 276.7s;
+all three produced byte-identical binary SHA-256
+`0c97a73eb5b257824fbda37281f0f39cd69add5f22c765ee85ec39ad302292a5`.
+The fast build job therefore uses the compiler default with >8 GiB headroom;
+`BLOOD_JOBS=1` is retained elsewhere where unmeasured. Release flags unchanged.
+
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;
 npm cache from lockfile; pinned Playwright/Chromium; pip wheels from
