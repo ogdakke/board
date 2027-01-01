@@ -4,8 +4,7 @@ The cases deliberately avoid unsupported hosted identity kinds."""
 import json, os, subprocess
 from pathlib import Path
 from test_native import HttpOAuth, ORIGIN
-from grants_explain_oracle import HASHES, PIN
-import hashlib
+from grants_explain_oracle import HASHES, PIN, verify_pinned
 
 NODE = """
 import {pathToFileURL} from 'node:url'
@@ -30,8 +29,7 @@ console.log(JSON.stringify(result))
 
 def main():
     upstream=Path(os.environ["BOARD_UPSTREAM_PACKAGE"]).resolve()
-    for path,digest in HASHES.items():
-        assert hashlib.sha256((upstream/path).read_bytes()).hexdigest()==digest,(PIN,path)
+    verify_pinned(upstream)
     t=HttpOAuth();t.setUp()
     try:
         path="/workspaces/"+t.ws+"/grants"

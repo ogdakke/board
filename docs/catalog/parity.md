@@ -13,6 +13,8 @@ names and media types:
 - `upload_name` takes the basename after `/` or `\`, strips ASCII controls,
   trims ECMAScript whitespace, bounds to 255 UTF-16 units, and defaults to
   `file`; it rejects dotfiles and Unicode `Cf`/U+2028/U+2029 invisible marks.
+  The `invalid_attachment` response carries Board's reason and quoted stored
+  name, such as `attachment names can't start with a dot: ".npmrc"`.
   One deliberate edge difference: an astral character straddling the 255-unit
   cut is omitted instead of storing a lone surrogate.
 - `normalize_media` strips parameters, trims/lowercases, checks the media-type
@@ -44,6 +46,32 @@ names and media types:
   Legacy staged/pending rows keep their old IDs, names and media types
   through retry/reconcile (including old leading-`-` IDs and legacy invisible
   names/uppercase media readable by `view_of`); new IDs use 22 chars.
+- The upload, uploadStart, uploadFinish and attachment GET/HEAD routes parse
+  `x-board-profile` and `x-board-can` through the same profile grammar,
+  account profile naming and `narrow.blood` policy checks as messages.
+  Malformed values and the retired `x-board-scope` name are refused
+  (`invalid_profile`/`invalid_scope`), never ignored, including on Range and
+  HEAD requests. Start requires `post` or `sync` somewhere, linking a staged
+  upload requires `post` in the destination channel, and finish follows
+  Board's read-plus-ownership check (`a2.ts:872-875`), so a read-only
+  narrowing or changed grant still finishes its own ticket. Uploads store the
+  acting profile as `owner_actor_id`. Board owns uploads by principal
+  (`a2.ts:865,870,873-874`, `blob.ts:77,183`), so profiles of one person share
+  finish/link/read while a different principal, including another OAuth app
+  actor of the same human, is refused. Every staged read rechecks the live
+  workspace principal (`workspace.read`) and ownership, so a removed member or
+  a revoked OAuth grant can no longer read a staged file (including between
+  the two readability checks in a download). Attached GET/HEAD follows channel
+  read and restricted-channel visibility under the caller's narrowing; the
+  uploader principal may still read its own staged file even when narrowed
+  away from the staging channel. Known difference: Board `attachmentReadable`
+  (`a2.ts:383-384`) also lets `access.readsAll` read another uploader's staged
+  file; Plasma keeps staged reads uploader-only and does not widen this. The
+  signed direct-PUT `/data`
+  URL still refuses caller-narrowing headers because it carries only its
+  sealed ticket. The sealed `/mcp/files` GET revalidates its ticket credential,
+  profile, live grant scope `board:read`, grant `can` and channel visibility;
+  MCP file reads likewise use the live grant `can` and authorized channel.
 
 Existing `tests/s3/test_native.py` expectations were updated for stored type,
 safe inline disposition, normalized names and empty-file refusal.
@@ -54,6 +82,13 @@ safe inline disposition, normalized names and empty-file refusal.
   non-object schema, unknown field) returns `invalid_request`; only structural
   definition validation returns `invalid_schema`. Reserved, immutable,
   too-many-schemas and not-found codes are unchanged.
+- Schema, block and attachment-name errors include the pinned human-readable
+  `message` for the drop-in client: schema definition problems name the
+  keyword and path, immutable versions say whether the `definition` or
+  `description` differs, block errors quote the fence problem or the field
+  path and rule (for example `action must be "started" or "stopped"`), and a
+  missing block schema says `the <id> block names a schema this board doesn't
+  have`.
 - Built-in definitions, structural keyword/depth/size limits, block fences
   and value evaluation already match the pinned differential suite in
   `tests/schemas`. No workspace-wide schema event transport is claimed.
@@ -75,6 +110,10 @@ safe inline disposition, normalized names and empty-file refusal.
   descendants alongside the new folded forms. Raw variants are added only for
   the caller or a workspace-visible resolved actor; hidden actors do not resolve
   through handle aliases.
+- Mention scanning matches pinned `extractMentions` boundaries, unclosed
+  exact openers, colon/dot endings and email exact atoms. Mention search terms
+  are stored on message write/edit; old messages keep the terms stored before
+  a scanner change until they are edited.
 - Direct upload compatibility implements Board's three-step flow under the
   workspace API base: `POST /attachments/uploads`, signed `PUT` to the returned
   URL with its headers, then `POST /attachments/uploads/:id` returning the
@@ -105,9 +144,13 @@ safe inline disposition, normalized names and empty-file refusal.
   `{id,url,headers,expiresAt}` (`server/blob.ts:151-171`,
   `api/routes.ts:875-876`), with malformed/non-positive body 400
   `invalid_request` (`api/routes.ts:868-873`), a well-formed size above the
-  maximum 413 `too_large` (`server/blob.ts:157`), and upload-start permission
-  denial 403 `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
-  `server/errors.ts:35-36`). Finish answers 201 `{attachment:{id,name,type,size}}`
+  100 MiB Board start cap 400 `invalid_request` (`api/routes.ts:868-873`;
+  `test/attachments.test.ts:274-278`; the 413 at `server/blob.ts:157` is not
+  reachable through that route), and upload-start permission denial 403
+  `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
+  `server/errors.ts:35-36`). A size above an operator-configured lower
+  `upload.max_bytes` has no Board equivalent and remains 413 `too_large`.
+  Finish answers 201 `{attachment:{id,name,type,size}}`
   (`server/serve.ts:96,1250`, `server/blob.ts:190-195`), missing/foreign/expired
   ticket 404 `upload_not_found` (`server/blob.ts:183`), no bytes yet 409
   `not_uploaded` (`server/blob.ts:185-186`), wrong size 400 `size_mismatch`
@@ -118,7 +161,8 @@ safe inline disposition, normalized names and empty-file refusal.
   Known limits: the effective direct maximum is
   `min(MAX_FILE, upload.max_bytes)`; `MAX_FILE` is 100 MiB like pinned Board's
   `DIRECT_UPLOAD_BYTES_MAX`, so an operator-configured lower `upload.max_bytes`
-  makes our maximum smaller than Board's constant. There is no background
+  makes our maximum smaller than Board's constant and answers 413 `too_large`
+  above that lower cap. There is no background
   attachment sweeper: expired pending/staged direct uploads are orphaned and
   their stored object bytes are removed only when the next direct upload starts
   in that workspace (the existing `orphan_uploads`/`orphan_expired_upload`

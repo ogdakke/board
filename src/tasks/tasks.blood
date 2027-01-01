@@ -371,7 +371,7 @@ priv fn emit(scope:plasma.db.sqlite.Scope,op:plasma.events.log.TaskOp,id:str,act
     let _=plasma.db.sqlite.set_label(scope,id,"board.task",t.state)?
     if touch {if !plasma.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}}
     let seq=plasma.events.log.append_task(scope,op,id,actor,plasma.auth.trust.new_token()?)?
-    plasma.events.log.record_state(scope,seq,id,before,.None,false)?
+    plasma.events.log.record_state(scope,seq,id,before,.None,false,.None,.None)?
     if op==.Created || op==.Assigned {
         if t.assigned_actor_id is .Some(recipient) {
             if recipient!=actor {task_badge(scope,id,recipient,actor,"assigned",["task"])?}
@@ -505,13 +505,33 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         // Own post.create replay namespace, with current task visibility.
         // For existing root create, no message.created event; use same key
         // validation as creation plan via trusted helper (see below).
-        if idem is .Some(k) {
+        let new_root:bool=which is .New{channel:_,text:_}
+        let keyed:Option<plasma.events.log.IdempotencyKey>=if new_root {
+            match idem {
+                .Some(k)=>{
+                    let channel=match which {.New{channel,text:_}=>channel.clone(),.Existing(_)=>""}
+                    let channel_id=match plasma.db.sqlite.channel_path(scope,channel)? {.Some(ch)=>ch.channel_id.clone(),.None=>""}
+                    .Some(plasma.events.log.IdempotencyKey{key:k.key.clone(),digest:k.digest.clone(),place:.Some(plasma.events.log.IdemPlace{channel_id:channel_id.clone(),root_id:.None,reply_to_id:.None})})
+                },
+                .None=>.None,
+            }
+        } else {idem.clone()}
+        if keyed is .Some(k) {
             if plasma.db.sqlite.idempotency(scope,a.actor_id,"post.create",k.key)? is .Some(old) {
-                if old.request_digest!=k.digest {fail plasma.events.log.Error.DuplicateId}
+                if k.place is .None {
+                    if old.request_digest!=k.digest {fail plasma.events.log.Error.DuplicateId}
+                    let replay_id=old.result_ref.clone()
+                    let claim=replay_claim(scope,ctx,replay_id.clone(),if initial is .Some(i) {i.caller_token.clone()} else {.None},a.actor_id.clone())?
+                    return CreateResult {task:view(scope,ctx,replay_id)?,replayed:true,claim:claim}
+                }
+                let matched=plasma.events.log.place_matches(scope,old.result_ref.clone(),a.actor_id.clone(),k.place.clone()??fail Error.Corrupt)?
+                if !matched {fail plasma.events.log.Error.DuplicateId}
+                if plasma.db.sqlite.task(scope,old.result_ref.clone())? is .None {fail plasma.events.log.Error.DuplicateId}
                 let replay_id=old.result_ref.clone()
                 let claim=replay_claim(scope,ctx,replay_id.clone(),if initial is .Some(i) {i.caller_token.clone()} else {.None},a.actor_id.clone())?
                 return CreateResult {task:view(scope,ctx,replay_id)?,replayed:true,claim:claim}
             }
+            if k.place is .Some(_) && plasma.db.sqlite.idempotency_other(scope,a.actor_id,"post.create",k.key)? {fail plasma.events.log.Error.DuplicateId}
         }
         confirm_dependencies(scope,ctx,id,deps)?
         match which {
@@ -519,9 +539,9 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 validate_text(text)?
                 let ch=plasma.workspaces.open_channel(scope,p,request_id,channel,"task.create")?
                 let _=plasma.workspaces.consume(ctx,"message.create",plasma.workspaces.channel_target(scope,ctx,ch.channel)?)?
-                let .Proceed(plan)=plasma.events.log.begin_message(scope,.Created,id,idem,ch.actor.actor_id)? else {fail Error.Corrupt}
+                let .Proceed(plan)=plasma.events.log.begin_message(scope,.Created,id,keyed,ch.actor.actor_id)? else {fail Error.Corrupt}
                 let prepared=plasma.interactions.prepare_mentions(text)?
-                let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared)?
+                let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared,.None)?
                 validate_text(resolved.text)?
                 plasma.messages.validate_structured(scope,resolved.text)?
                 plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
@@ -1187,6 +1207,7 @@ pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,
         let a=plasma.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
         let .Some(owner)=a.on_behalf_of_user_id else {fail plasma.auth.policy.AuthError.Forbidden}
         if post.replayed {
+            if plasma.db.sqlite.task(scope,id)? is .None {fail plasma.events.log.Error.DuplicateId}
             let claim=replay_claim(scope,ctx,id,if initial is .Some(i) {i.caller_token.clone()} else {.None},a.actor_id.clone())?
             return CreateResult{task:view(scope,ctx,id)?,replayed:true,claim:claim}
         }

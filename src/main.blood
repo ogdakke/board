@@ -1,6 +1,6 @@
 namespace plasma
 
-pub fn main() -> u8 fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.os.Libc } fails { std.sys.IoError } {
     provide { std.sys.Host, std.sys.ProcSys, plasma.auth.trust.Native, plasma.db.migrate.Native, plasma.storage.local.Native, plasma.db.postgres.Native, plasma.cli.Native } {
         if plasma.cli.is_client() {return plasma.cli.run()?}
         if plasma.cli.is_board_cli() {return plasma.cli.run_board()?}

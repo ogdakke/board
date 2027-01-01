@@ -8,9 +8,16 @@ pub enum Error { InvalidInput, PermissionDenied, DuplicateId, Integrity }
 @derive(Copy, Eq, Show)
 pub enum MessageOp { Created, Updated, Deleted, ReactionChanged, LabelChanged }
 
+pub struct IdemPlace {
+    pub channel_id: str,
+    pub root_id: Option<str>,
+    pub reply_to_id: Option<str>,
+}
+
 pub struct IdempotencyKey {
     pub key: str,
     pub digest: str,
+    pub place: Option<IdemPlace> = .None,
 }
 
 pub struct WriteResult {
@@ -155,6 +162,14 @@ priv fn facts(m: plasma.db.sqlite.Message) -> MessageFacts {
     MessageFacts { id:m.message_id.clone(),channel_id:m.channel_id.clone(),root_id:m.root_id.clone(),parent_id:m.reply_to_id.clone(),version:m.version,revision:m.revision,deleted:m.deleted }
 }
 
+// Board writes.ts:283-292: a caller's own post ID replays only the same
+// author's post in the same channel/re/replyTo place. Text, labels,
+// attachments and after cannot tell a retry.
+pub fn place_matches(scope:plasma.db.sqlite.Scope,result_ref:str,actor:str,place:IdemPlace) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(landed)=plasma.db.sqlite.message(scope,result_ref)? else { return false }
+    landed.actor_id==actor && landed.channel_id==place.channel_id && landed.root_id==place.root_id && landed.reply_to_id==place.reply_to_id
+}
+
 // A private plan captures the precondition snapshot and idempotency
 // identity. Caller MUST use the same D1 write Scope for begin/change/finish.
 // This split API avoids Blood 0.0.26's nested forwarded-block limitation.
@@ -189,7 +204,20 @@ pub fn begin_message(scope:plasma.db.sqlite.Scope,op:MessageOp,id:str,idem:Optio
     let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor)? else { fail Error.PermissionDenied }
     if !a.active { fail Error.PermissionDenied }
     if idem is .Some(k) {
-        if plasma.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
+        if k.place is .Some(place) {
+            // Board writes.ts:283-292: a caller's own ID replays only the same
+            // author's post in the same channel/re/replyTo place. Text, labels,
+            // attachments and after cannot tell a retry. The stored digest stays
+            // the prior canonical digest so an older server can still roll back
+            // and replay exact requests without a migration.
+            if plasma.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
+                if !safe_id(old.result_ref,128u64) { fail Error.Integrity }
+                let matched=place_matches(scope,old.result_ref.clone(),actor.clone(),place.clone())?
+                if !matched { fail Error.DuplicateId }
+                return .Replay(WriteResult { result_ref:old.result_ref.clone(),replayed:true,changed:false })
+            }
+            if plasma.db.sqlite.idempotency_other(scope,actor,operation(op),k.key)? { fail Error.DuplicateId }
+        } else if plasma.db.sqlite.idempotency(scope,actor,operation(op),k.key)? is .Some(old) {
             if old.request_digest!=k.digest { fail Error.DuplicateId }
             if !safe_id(old.result_ref,128u64) { fail Error.Integrity }
             return .Replay(WriteResult { result_ref:old.result_ref.clone(),replayed:true,changed:false })
@@ -218,7 +246,10 @@ pub fn finish_message(scope:plasma.db.sqlite.Scope,plan:MessagePlan,changed:bool
             if (plan.op==.Updated || plan.op==.Deleted) && after.revision<=old.revision { fail Error.Integrity }
         }
         let e=encode_message(plan.op,facts(after),plan.actor,event_id)?
-        record_state(scope,append_sqlite(scope,e)?,plan.id,plan.labels,plan.emoji,plan.removed)?
+        let text:Option<str>=if plan.op==.Created || plan.op==.Updated {.Some(after.text.clone())} else {.None}
+        let before_text:Option<str>=if plan.op==.Updated {if plan.before is .Some(b) {.Some(b.text.clone())} else {.None}} else {.None}
+        record_state(scope,append_sqlite(scope,e)?,plan.id,plan.labels,plan.emoji,plan.removed,text,before_text)?
+        if plan.op==.Deleted {scrub_text(scope,plan.id)?}
     } else {
         if plan.op!=.ReactionChanged && plan.op!=.LabelChanged { fail Error.Integrity }
         if plan.before is .Some(old) {

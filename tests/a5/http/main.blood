@@ -95,6 +95,34 @@ priv fn need(a:Option<str>) -> str fails {plasma.auth.accounts.Error} {
     s.clone()
 }
 
+priv struct TokenGrant { google:plasma.auth.google.Config, secret:str }
+priv fn token_grant_error(status:u16,code:str) -> http.Response {
+    http.Response{status,content_type:"application/json",headers:"Cache-Control: no-store\r\n",body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
+}
+// Disposable fixture only: call the board grant routes with a real personal
+// token principal, bypassing the cookie-only route boundary that refuses
+// bearer headers before dispatch. Authentication and transaction checks are
+// the product ones; this exists to prove scope/role refusal happens before
+// grant or principal lookup.
+priv layer TokenGrantProbe(c:TokenGrant):http.App needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+        plasma.api.plasma.routes(mut b)?
+    }
+    fn handle(mut req:http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {return res}
+        try {
+            let ws=req.param(0u64) ?? fail plasma.auth.accounts.Error.InvalidInput
+            let p=plasma.auth.accounts.authenticate_token(c.google,ws.clone(),c.secret.clone())?
+            plasma.api.plasma.board_grants_response(p,ws,"fixture-request",req)?
+        } catch {
+            plasma.workspaces.Error.Forbidden=>token_grant_error(403u16,"forbidden"),
+            plasma.auth.policy.AuthError.Forbidden=>token_grant_error(403u16,"forbidden"),
+            plasma.auth.accounts.Error.InvalidCredential=>token_grant_error(401u16,"invalid_credential"),
+            plasma.auth.accounts.Error.AuthRequired=>token_grant_error(401u16,"unauthorized"),
+            _=>token_grant_error(500u16,"internal"),
+        }
+    }
+}
 priv layer Probe(c:plasma.api.mcp_auth.Config):http.App needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         plasma.api.admin.routes(mut b)?
@@ -162,6 +190,15 @@ priv fn run(input:Input,installation:plasma.auth.google.Installation) -> Output 
                 sql.Db.commit(id)?;closed=true
             }
             provide {Probe(ac.clone())} {
+                let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
+                let r=http.call(method,input.target??"/",input.headers??"",input.body??"")
+                let o=empty();o.status=r.status;o.headers=r.headers.clone();o.body=match r.body {.Text(s)=>s.clone(),_=>""};o
+            }
+        },
+        "http_token_grant"=>{
+            let secret=plasma.auth.tokens.secret(need(input.access)?) ?? fail plasma.auth.accounts.Error.InvalidCredential
+            let tg=TokenGrant{google:c.clone(),secret}
+            provide {TokenGrantProbe(tg)} {
                 let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
                 let r=http.call(method,input.target??"/",input.headers??"",input.body??"")
                 let o=empty();o.status=r.status;o.headers=r.headers.clone();o.body=match r.body {.Text(s)=>s.clone(),_=>""};o

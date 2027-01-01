@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <openssl/rand.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,12 +100,17 @@ static int headers(const unsigned char *p, size_t n, struct curl_slist **list) {
     return 0;
 }
 
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
+
+static void curl_init_once(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
+
 int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
         const unsigned char *method, uint64_t method_len,
         const unsigned char *fields, uint64_t fields_len,
         const unsigned char *body, uint64_t body_len, uint64_t limit,
         uint64_t timeout, int32_t *status, int32_t *flags, int32_t *retry,
         uint64_t *frame, uint64_t *length) {
+    pthread_once(&curl_once, curl_init_once);
     char *target = string(url, url_len), *verb = string(method, method_len);
     CURL *curl = curl_easy_init();
     struct curl_slist *list = NULL;
@@ -168,6 +175,233 @@ done:
 }
 
 void plasma_cli_free(uint64_t frame) { free((void *)(uintptr_t)frame); }
+
+struct pending_request {
+    unsigned char *url, *method, *fields, *body;
+    uint64_t url_len, method_len, fields_len, body_len, limit, timeout;
+    pthread_t thread;
+    pthread_mutex_t lock;
+    CURLM *multi;
+    int pipefd[2];
+    atomic_int cancel;
+    int result;
+    int32_t status, flags, retry;
+    uint64_t frame, length;
+};
+
+static unsigned char *copy_bytes(const unsigned char *p, uint64_t n) {
+    unsigned char *out = malloc((size_t)n + 1);
+    if (!out) return NULL;
+    if (n) memcpy(out, p, n);
+    out[n] = 0;
+    return out;
+}
+
+static int set_nonblock_cloexec(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return -1;
+    int fdt = fcntl(fd, F_GETFD, 0);
+    if (fdt < 0 || fcntl(fd, F_SETFD, fdt | FD_CLOEXEC) < 0) return -1;
+    return 0;
+}
+
+static void *pending_run(void *ctx) {
+    struct pending_request *pr = ctx;
+    CURL *curl = NULL;
+    CURLM *multi = pr->multi;
+    struct curl_slist *list = NULL;
+    struct buffer b = {.limit = pr->limit};
+    char *target = NULL, *verb = NULL, *metadata = NULL;
+    int rc = 1;
+    if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
+    curl = curl_easy_init();
+    target = string(pr->url, pr->url_len);
+    verb = string(pr->method, pr->method_len);
+    if (!curl || !multi || !target || !verb || headers(pr->fields, pr->fields_len, &list)) goto done;
+    if (pr->url_len > 4 && !memcmp(target + pr->url_len - 4, "/mcp", 4)) {
+        int len = asprintf(&metadata,
+            "resource_metadata=\"%.*s/.well-known/oauth-protected-resource/mcp\"",
+            (int)pr->url_len - 4, target);
+        if (len < 0) goto done;
+        b.challenge_metadata = metadata;
+    }
+#define SET(k, v) if (curl_easy_setopt(curl, CURLOPT_##k, v) != CURLE_OK) goto done
+    SET(URL, target);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    SET(PROTOCOLS_STR, "https,http");
+#else
+    SET(PROTOCOLS, (long)(CURLPROTO_HTTPS | CURLPROTO_HTTP));
+#endif
+    SET(FOLLOWLOCATION, 0L);
+    SET(PROXY, "");
+    SET(SSL_VERIFYPEER, 1L);
+    SET(SSL_VERIFYHOST, 2L);
+    SET(NOSIGNAL, 1L);
+    SET(CONNECTTIMEOUT_MS, 10000L);
+    SET(TIMEOUT_MS, (long)pr->timeout);
+    SET(CUSTOMREQUEST, verb);
+    SET(HTTPHEADER, list);
+    SET(WRITEFUNCTION, append);
+    SET(WRITEDATA, &b);
+    SET(HEADERFUNCTION, header);
+    SET(HEADERDATA, &b);
+    if (strcmp(verb, "GET")) {
+        SET(POSTFIELDS, pr->body_len ? (const char *)pr->body : "");
+        SET(POSTFIELDSIZE_LARGE, (curl_off_t)pr->body_len);
+    }
+#undef SET
+    if (curl_multi_add_handle(multi, curl) != CURLM_OK) goto done;
+    int running = 0;
+    for (;;) {
+        CURLMcode mc = curl_multi_perform(multi, &running);
+        if (mc != CURLM_OK) goto done;
+        if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
+        if (!running) break;
+#if LIBCURL_VERSION_NUM >= 0x074400
+        mc = curl_multi_poll(multi, NULL, 0, 60000, NULL);
+#else
+        mc = curl_multi_poll(multi, NULL, 0, 50, NULL);
+#endif
+        if (mc != CURLM_OK) goto done;
+        if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
+    }
+    CURLcode outcome = CURLE_OK;
+    int found = 0, queued = 0;
+    CURLMsg *msg;
+    while ((msg = curl_multi_info_read(multi, &queued))) {
+        if (msg->msg == CURLMSG_DONE && msg->easy_handle == curl) {
+            outcome = msg->data.result;
+            found = 1;
+        }
+    }
+    long code = 0;
+    if (!found || curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code) != CURLE_OK) goto done;
+    if (outcome != CURLE_OK && !(b.overflow && code >= 300)) {
+        rc = b.overflow ? 2 : 1;
+        goto done;
+    }
+    pr->status = (int32_t)code;
+    pr->flags = b.json + 2 * b.session + 4 * b.challenge;
+    pr->retry = b.retry;
+    pr->frame = (uintptr_t)b.data;
+    pr->length = b.length;
+    b.data = NULL;
+    rc = 0;
+done:
+    pthread_mutex_lock(&pr->lock);
+    CURLM *owned = pr->multi;
+    pr->multi = NULL;
+    pthread_mutex_unlock(&pr->lock);
+    if (owned && curl) curl_multi_remove_handle(owned, curl);
+    if (curl) curl_easy_cleanup(curl);
+    if (owned) curl_multi_cleanup(owned);
+    curl_slist_free_all(list);
+    free(b.data);
+    free(metadata);
+    free(target);
+    free(verb);
+    pr->result = rc;
+    char done = 1;
+    ssize_t wrote;
+    do { wrote = write(pr->pipefd[1], &done, 1); } while (wrote < 0 && errno == EINTR);
+    return NULL;
+}
+
+int32_t plasma_cli_http_start(const unsigned char *url, uint64_t url_len,
+        const unsigned char *method, uint64_t method_len,
+        const unsigned char *fields, uint64_t fields_len,
+        const unsigned char *body, uint64_t body_len, uint64_t limit,
+        uint64_t timeout, uint64_t *handle) {
+    if (!handle) return 1;
+    *handle = 0;
+    pthread_once(&curl_once, curl_init_once);
+    struct pending_request *pr = calloc(1, sizeof *pr);
+    if (!pr) return 1;
+    pr->pipefd[0] = pr->pipefd[1] = -1;
+    pr->url = copy_bytes(url, url_len);
+    pr->method = copy_bytes(method, method_len);
+    pr->fields = copy_bytes(fields, fields_len);
+    pr->body = copy_bytes(body, body_len);
+    if (!pr->url || !pr->method || !pr->fields || !pr->body) {
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    pr->url_len = url_len; pr->method_len = method_len;
+    pr->fields_len = fields_len; pr->body_len = body_len;
+    pr->limit = limit; pr->timeout = timeout;
+    atomic_init(&pr->cancel, 0);
+    if (pthread_mutex_init(&pr->lock, NULL) != 0) {
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    pr->multi = curl_multi_init();
+    if (!pr->multi) {
+        pthread_mutex_destroy(&pr->lock);
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    if (pipe(pr->pipefd) != 0 || set_nonblock_cloexec(pr->pipefd[0]) != 0 ||
+            set_nonblock_cloexec(pr->pipefd[1]) != 0) {
+        if (pr->pipefd[0] >= 0) close(pr->pipefd[0]);
+        if (pr->pipefd[1] >= 0) close(pr->pipefd[1]);
+        curl_multi_cleanup(pr->multi);
+        pthread_mutex_destroy(&pr->lock);
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    if (pthread_create(&pr->thread, NULL, pending_run, pr) != 0) {
+        close(pr->pipefd[0]); close(pr->pipefd[1]);
+        curl_multi_cleanup(pr->multi);
+        pthread_mutex_destroy(&pr->lock);
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    *handle = (uint64_t)(uintptr_t)pr;
+    return 0;
+}
+
+int32_t plasma_cli_http_fd(uint64_t handle) {
+    if (!handle) return -1;
+    struct pending_request *pr = (struct pending_request *)(uintptr_t)handle;
+    return pr->pipefd[0];
+}
+
+int32_t plasma_cli_http_finish(uint64_t handle, int32_t *status, int32_t *flags,
+        int32_t *retry, uint64_t *frame, uint64_t *length) {
+    if (!handle) return 1;
+    struct pending_request *pr = (struct pending_request *)(uintptr_t)handle;
+    pthread_join(pr->thread, NULL);
+    int rc = pr->result;
+    if (status) *status = rc == 0 ? pr->status : 0;
+    if (flags) *flags = rc == 0 ? pr->flags : 0;
+    if (retry) *retry = rc == 0 ? pr->retry : 0;
+    if (frame) *frame = rc == 0 ? pr->frame : 0;
+    if (length) *length = rc == 0 ? pr->length : 0;
+    close(pr->pipefd[0]);
+    close(pr->pipefd[1]);
+    pthread_mutex_destroy(&pr->lock);
+    free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+    return rc;
+}
+
+void plasma_cli_http_abort(uint64_t handle) {
+    if (!handle) return;
+    struct pending_request *pr = (struct pending_request *)(uintptr_t)handle;
+    atomic_store_explicit(&pr->cancel, 1, memory_order_relaxed);
+    pthread_mutex_lock(&pr->lock);
+    CURLM *multi = pr->multi;
+#if LIBCURL_VERSION_NUM >= 0x074400
+    if (multi) curl_multi_wakeup(multi);
+#endif
+    pthread_mutex_unlock(&pr->lock);
+    pthread_join(pr->thread, NULL);
+    if (pr->result == 0 && pr->frame) free((void *)(uintptr_t)pr->frame);
+    close(pr->pipefd[0]);
+    close(pr->pipefd[1]);
+    pthread_mutex_destroy(&pr->lock);
+    free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+}
+
 
 int32_t plasma_cli_copy(uint64_t frame, unsigned char *out, uint64_t n) {
     if (n) memcpy(out, (const void *)(uintptr_t)frame, n);

@@ -694,3 +694,53 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .task-manage{display:grid;gap:10px;border-top:1px solid var(--border);padding-top:10px}
 .task-manage-form{display:grid;gap:5px}
 .task-manage-form label{font-size:12px;color:var(--muted-foreground)}
+
+/* Go-to/jump dialog: a search field over the page, then the places that match. */
+.sidebar-brand-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.sidebar.collapsed .jump-trigger{display:none}
+.jump-backdrop{position:fixed;inset:0;z-index:110;background:rgb(0 0 0/.42)}
+.jump-dialog{position:fixed;z-index:111;top:14vh;left:50%;transform:translateX(-50%);width:min(560px,calc(100vw - 32px));max-height:70vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:var(--background);color:var(--foreground);box-shadow:0 12px 40px rgb(0 0 0/.24)}
+.jump-field{flex-shrink:0;width:100%;height:44px;padding:0 14px;border:0;border-bottom:1px solid var(--border);border-radius:0;background:none;color:var(--foreground);font-size:14px}
+.jump-field::placeholder{color:var(--muted-foreground)}
+.jump-field:focus-visible{outline:0!important;box-shadow:inset 0 -2px 0 var(--ring)}
+.jump-list{min-height:0;padding:6px;overflow-y:auto;display:flex;flex-direction:column;gap:1px}
+.jump-list:empty{padding:0}
+.jump-item{display:flex;align-items:center;gap:8px;min-height:36px;padding:6px 8px;border-radius:6px;color:var(--foreground);font-size:13px;cursor:default;min-width:0}
+.jump-item[aria-selected=true]{background:var(--accent);color:var(--accent-foreground)}
+.jump-item svg,.jump-view{flex-shrink:0;width:13px;height:13px;color:var(--muted-foreground)}
+.jump-view{display:inline-block;height:13px}
+.jump-item .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jump-dialog .empty-item,.jump-loading{padding:12px 14px;color:var(--muted-foreground);font-size:13px}
+.jump-loading{border-top:1px solid var(--border)}
+@media(max-width:900px){
+ .sidebar .jump-trigger{min-width:44px;min-height:44px}
+ .jump-dialog{top:10vh}
+ .jump-field{height:48px;font-size:16px}
+ .jump-item{min-height:44px;font-size:14px}
+}
+
+/* Message action menu: copy text/id and add to inbox without crowding the row. */
+.message-menu-positioner{z-index:120;outline:none}
+.message-menu{background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px rgb(0 0 0/.14);padding:5px;min-width:180px;max-width:min(260px,calc(100vw - 24px));font-size:13px}
+.message-menu-item{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:34px;padding:6px 9px;border-radius:5px;color:var(--foreground);cursor:default;outline:none}
+.message-menu-item[data-highlighted]{background:var(--accent);color:var(--accent-foreground)}
+.message-menu-item .hint{color:var(--muted-foreground);font-size:11px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.message-status{margin:6px 0 0;color:var(--muted-foreground);font-size:12px}
+@media(max-width:900px){.message-menu-item{min-height:44px}}
+
+/* Activity: the latest across every channel, filters, and a cross-channel composer. */
+.activity-meta{margin:-2px 0 12px;font-size:13px;color:var(--muted-foreground)}
+.activity-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;max-width:740px}
+.activity-filters input{flex:1;min-width:160px;max-width:420px}
+.activity-feed{max-width:740px}
+.activity-feed .message-card{padding:14px 0;border-bottom:1px solid var(--border)}
+.activity-feed .message-content{max-width:none}
+.activity-where{color:var(--muted-foreground);font-size:12px;min-width:0;overflow-wrap:anywhere}
+.activity-where a{color:var(--foreground);text-decoration:underline;text-underline-offset:2px}
+.activity-composer{max-width:740px;margin:18px 0 0;display:grid;gap:8px}
+.activity-composer-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--muted-foreground)}
+.activity-composer-head select{height:36px;font-size:13px;min-width:180px;max-width:100%}
+@media(max-width:900px){.activity-composer-head select{height:44px;font-size:16px}}
+
+/* Keep long message action rows wrapped on very narrow screens. */
+@media(max-width:900px){.message-actions{flex-wrap:wrap}}

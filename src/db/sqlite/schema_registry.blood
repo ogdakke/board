@@ -15,6 +15,13 @@ pub fn list_schema_versions(scope:Scope)->Vec<RegisteredSchema> needs {sql.Db} f
     if rows.len()>500u64 {fail Error.Corrupt}
     rows
 }
+
+// Projection reads all registered definitions in one query; pre-registry
+// texts simply ignore the rows they do not mention.
+pub fn all_schema_versions(scope:Scope)->Vec<RegisteredSchema> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<RegisteredSchema>(scope,sql"SELECT name,version,description,definition_json,by_actor_id,created_ms FROM schema_versions WHERE workspace_id=$ws ORDER BY name,version")?
+}
 pub fn schema_version_count(scope:Scope)->i64 needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM schema_versions WHERE workspace_id=$ws")?

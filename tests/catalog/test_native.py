@@ -99,7 +99,8 @@ def check_attachments(browser,port,base,vectors,root,pg,ws):
         st,body,_=raw(port,route,'POST',b'payload',h)
         if case['problem']:
             assert st==400,(case['input'],st,body[:200])
-            assert json.loads(body)['error']['code']=='invalid_attachment',(case['input'],body)
+            err=json.loads(body)['error']
+            assert err['code']=='invalid_attachment' and err['message']==case['problem'],(case['input'],err)
         else:
             assert st==201,(case['input'],st,body[:200])
             made=json.loads(body)['attachment']
@@ -180,20 +181,21 @@ def check_schemas(browser,base):
     assert made['created'] is True and made['schema']['id']=='catalog-schema@1'
     again=expect(browser,path,'POST',{'name':'catalog-schema','version':1,'description':'A catalog event','schema':{'properties':{'id':{'type':'string'}},'required':['id'],'type':'object'}},200)
     assert again['created'] is False and again['schema']==made['schema']
-    changed=expect(browser,path,'POST',{'name':'catalog-schema','version':1,'description':'A catalog event','schema':{'type':'object'}},409); assert changed['error']['code']=='schema_immutable'
+    changed=expect(browser,path,'POST',{'name':'catalog-schema','version':1,'description':'A catalog event','schema':{'type':'object'}},409); assert changed['error']['code']=='schema_immutable' and 'another definition' in changed['error']['message'],changed
+    redescribed=expect(browser,path,'POST',{'name':'catalog-schema','version':1,'description':'Different','schema':definition},409); assert redescribed['error']['code']=='schema_immutable' and 'another description' in redescribed['error']['message'],redescribed
     desc=expect(browser,path,'POST',{'name':'catalog-desc','version':1,'description':'😀'*1000,'schema':{'type':'object'}},200); assert desc['created']
     listed=expect(browser,path,'GET',None,200); assert [s['id'] for s in listed['schemas']][:3]==['git-commit@1','vercel-deployment@1','catalog-desc@1'],listed['schemas']
     got=expect(browser,path+'/catalog-schema@1','GET',None,200); assert got['schema']==made['schema']
-    assert expect(browser,path+'/missing@1','GET',None,404)['error']['code']=='schema_not_found'
-    assert expect(browser,path+'/Bad','GET',None,400)['error']['code']=='invalid_schema_id'
+    missing=expect(browser,path+'/missing@1','GET',None,404); assert missing['error']['code']=='schema_not_found' and missing['error']['message']=='schema not found: missing@1',missing
+    badid=expect(browser,path+'/Bad','GET',None,400); assert badid['error']['code']=='invalid_schema_id' and badid['error']['message']=="Bad doesn't name a schema: one is name@version, like sandbox@1",badid
     # Blocks are checked atomically on post; valid projections survive readback.
     good='```json#catalog-schema@1\n{"id":"evt-1"}\n```'
     posted=expect(browser,base+'/messages','POST',{'channel':'integration','text':'evidence\n\n'+good,'id':'catalog-block-ok'},(200,201))
     assert posted['message']['blocks']==[{'schema':'catalog-schema','version':1,'data':{'id':'evt-1'}}],posted
     before=expect(browser,base+'/messages?channel=integration','GET',None,200)['messages']
     bad='```json#catalog-schema@1\n{"id":1}\n```'
-    err=expect(browser,base+'/messages','POST',{'channel':'integration','text':bad,'id':'catalog-block-bad'},400); assert err['error']['code']=='invalid_block'
-    err=expect(browser,base+'/messages','POST',{'channel':'integration','text':'```json#missing@1\n{}\n```','id':'catalog-block-missing'},400); assert err['error']['code']=='schema_not_found'
+    err=expect(browser,base+'/messages','POST',{'channel':'integration','text':bad,'id':'catalog-block-bad'},400); assert err['error']['code']=='invalid_block' and err['error']['message']=="the catalog-schema@1 block doesn't match its schema: id must be a string",err
+    err=expect(browser,base+'/messages','POST',{'channel':'integration','text':'```json#missing@1\n{}\n```','id':'catalog-block-missing'},400); assert err['error']['code']=='schema_not_found' and err['error']['message']=="the missing@1 block names a schema this board doesn't have",err
     after=expect(browser,base+'/messages?channel=integration','GET',None,200)['messages']
     assert len(after)==len(before),'invalid block wrote a message'
     # Nested/showing fences and quotes are prose, not blocks.
@@ -233,6 +235,12 @@ def check_search(browser,base,root,pg,ws):
     assert mids(mentions='unresolved/agent')=={m2['id']}
     assert mids(mentions='unresolved/',text='CatalogNeedly')=={m2['id']}
     assert mids(mentions='doesnotexist')==set()
+    # Pinned Board mentions: a closed exact atom may hold an email, and an
+    # unclosed @[ stays prose so a handle inside it still counts.
+    mail=post({'channel':'search','text':'CatalogMail @[Grace@acme.com] hi','id':'cat-mail'})
+    opened=post({'channel':'search','text':'CatalogOpen @[(@OpenTarget hi','id':'cat-open'})
+    assert ids(search(text='CatalogMail',mentions='grace@acme.com'))=={mail['id']}
+    assert ids(search(text='CatalogOpen',mentions='opentarget'))=={opened['id']}
     # Cursor binding: older cursor cannot be reused with a different filter.
     page=browser.json_call(base+'/threads?'+urlencode({'channel':'search','text':'needle','limit':1}))
     assert len(page['threads'])==1 and page['older']
@@ -252,6 +260,24 @@ def check_search(browser,base,root,pg,ws):
     def pids(**q): return {t['message']['id'] for t in browser.json_call(base+'/threads?'+urlencode({'channel':'search','text':'ProfileNeedle',**q},doseq=True))['threads']}
     assert pids(mentions=actor+'/')=={m3['id']},(actor,pids(mentions=actor+'/'))
     assert pids(mentions=actor)==set() or m3['id'] not in pids(mentions=actor)
+    # Duplicate handle: fresh threads stay unresolved with candidates; a reply
+    # picks the one who wrote in that thread (pinned mentions-written.test.ts:52-64).
+    dup_handle='catalogduphandle'
+    dup_users=[actor+'-dup-user-1',actor+'-dup-user-2']
+    dup_actors=[actor+'-dup-actor-1',actor+'-dup-actor-2']
+    for i in range(2):
+        sql_query(root,pg,'INSERT INTO users(user_id,active,display_name) VALUES(?,?,?)',(dup_users[i],True,f'Dup User {i+1}'))
+        sql_query(root,pg,'INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)',(dup_actors[i],'human',dup_users[i],dup_handle,f'Dup Actor {i+1}','',True))
+        sql_query(root,pg,'INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,?,?,?)',(ws,dup_users[i],actor+f'-dup-membership-{i+1}','member',True))
+    fresh=browser.json_call(base+'/messages','POST',{'channel':'search','text':'DupMention @'+dup_handle+'?','id':'cat-dup-fresh'})
+    assert fresh['message']['text']=='DupMention @'+dup_handle+'?',fresh
+    assert len(fresh['mentions'])==1 and fresh['mentions'][0]['actor'] is None,fresh
+    assert {c['id'] for c in fresh['mentions'][0]['candidates']}==set(dup_actors),fresh
+    dup_root=post({'channel':'search','text':'DupThread root','id':'cat-dup-root'})
+    sql_query(root,pg,'UPDATE messages SET actor_id=? WHERE workspace_id=? AND message_id=?',(dup_actors[1],ws,dup_root['id']))
+    dup_reply=browser.json_call(base+'/messages','POST',{'re':dup_root['id'],'text':'DupReply @'+dup_handle+'?','id':'cat-dup-reply'})
+    assert dup_reply['message']['text']=='DupReply @['+dup_actors[1]+']?',dup_reply
+    assert dup_reply['mentions']==[{'written':'@'+dup_handle,'actor':{'id':dup_actors[1],'handle':dup_handle,'name':'Dup Actor 2'},'candidates':[]}],dup_reply
 
 def check_profile_search(browser,base,root,pg,ws):
     session=browser.json_call('/api/session'); owner=session['actor']['id']

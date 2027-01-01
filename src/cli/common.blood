@@ -2,6 +2,10 @@ namespace plasma.cli
 
 pub shareable extern service Native {
     fn request(url:[u8],method:[u8],headers:[u8],body:[u8],limit:u64,timeout:u64,mut status:i32,mut flags:i32,mut retry:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_http"
+    fn request_start(url:[u8],method:[u8],headers:[u8],body:[u8],limit:u64,timeout:u64,mut handle:u64)->i32 = "plasma_cli_http_start"
+    fn request_fd(handle:u64)->i32 = "plasma_cli_http_fd"
+    fn request_finish(handle:u64,mut status:i32,mut flags:i32,mut retry:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_http_finish"
+    fn request_abort(handle:u64)->() = "plasma_cli_http_abort"
     fn read(path:[u8],cap:u64,protected:i32,mut frame:u64,mut length:u64)->i32 = "plasma_cli_read"
     fn copy(frame:u64,mut out:[u8])->i32 = "plasma_cli_copy"
     fn free(frame:u64)->() = "plasma_cli_free"

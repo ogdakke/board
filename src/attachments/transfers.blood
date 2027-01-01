@@ -91,7 +91,7 @@ pub fn receive(p:Caller,rid:str,t:Ticket,data:[u8],access:BlobAccess,limit:u64,d
     if data.len!=t.size || plasma.auth.trust.sha256(data)?!=t.sha256 {fail Error.InvalidRequest}
     let status=plasma.db.sqlite.read(t.workspace,|scope:plasma.db.sqlite.Scope|->str {
         let .Some(a)=plasma.db.sqlite.attachment(scope,t.id)? else {return ""}
-        if a.owner_actor_id!=actor_id(p) {fail Error.NotFound}
+        if !plasma.auth.profile.same_principal(a.owner_actor_id,actor_id(p)) {fail Error.NotFound}
         a.status.clone()
     })?
     if status=="" {return upload_as(p,rid,t.workspace,t.id,t.channel,t.name,t.media,data,access,limit,deadline,cancelled)?}

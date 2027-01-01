@@ -250,6 +250,9 @@ priv fn write_grant(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Principa
     let t=plasma.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=req.owner_user_id.clone()
     t.delegation_request=.Some(request(r,req.scopes,req.channel_ids,grant_channels(scope,h,r,req.channel_ids)?,expiry))
+    let grant_changed:Vec<str>=[]
+    if requested is .Some(lines) {for line in lines {grant_changed.push(line.pattern.clone())}}
+    t.grant_write=.Some(plasma.auth.policy.GrantWrite{changed:grant_changed,revoked:[],spots:[],everyone:[]})
     let _=plasma.workspaces.consume(ctx,"grant.create",t)?
     plasma.db.sqlite.create_grant(scope,plasma.db.sqlite.Delegation{grant_id:id.clone(),actor_id:req.actor_id.clone(),owner_user_id:req.owner_user_id.clone(),service_actor_id:service,scopes_json:std.json.encode(req.scopes),restricted_channels:req.channel_ids.is_some()||requested.is_some(),expires_ms:expiry,revoked_ms:.None})?
     if req.channel_ids is .Some(ids) {for ch in ids {if !plasma.db.sqlite.add_grant_channel(scope,id,ch)? {fail Error.Conflict}}}
@@ -298,6 +301,9 @@ priv fn revoke_authority(scope:plasma.db.sqlite.Scope,h:plasma.auth.accounts.Pri
     let g=get_grant(scope,id)?
     let t=plasma.workspaces.workspace_target(scope)?
     t.object_id=.Some(id.clone());t.owner_user_id=g.owner_user_id.clone();t.current_grant=.Some(g.clone())
+    let grant_revoked:Vec<str>=[]
+    for line in g.can {grant_revoked.push(line.pattern.clone())}
+    t.grant_write=.Some(plasma.auth.policy.GrantWrite{changed:[],revoked:grant_revoked,spots:[],everyone:[]})
     let _=plasma.workspaces.consume(ctx,"grant.revoke",t)?
     g
 }

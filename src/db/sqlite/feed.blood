@@ -20,6 +20,22 @@ pub fn unsynced(scope:Scope,message_id:str) -> bool needs {sql.Db} fails {sql.Er
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM unsynced_messages WHERE workspace_id=$ws AND message_id=$message_id")?==1i64
 }
 
+@derive(sql.Row)
+pub struct UnsyncedId {pub message_id:str}
+pub fn unsynced_for_messages(scope:Scope,ids:Vec<str>) -> Vec<UnsyncedId> needs {sql.Db} fails {sql.Error} {
+    let out:Vec<UnsyncedId>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<UnsyncedId>(scope,sql"SELECT message_id FROM unsynced_messages WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} ORDER BY message_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn insert_event_state(scope:Scope,seq:i64,state:str) needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
     require_one(execute(scope,sql"INSERT INTO event_states(workspace_id,seq,state_json) VALUES($ws,$seq,$state)")?)?
@@ -29,6 +45,16 @@ pub struct EventStateRow {pub state_json:str}
 pub fn event_state(scope:Scope,seq:i64) -> Option<EventStateRow> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
     one<EventStateRow>(scope,sql"SELECT state_json FROM event_states WHERE workspace_id=$ws AND seq=$seq")?
+}
+@derive(sql.Row)
+pub struct EventStateSeqRow {pub seq:i64,pub state_json:str}
+pub fn message_event_states(scope:Scope,message_id:str) -> Vec<EventStateSeqRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<EventStateSeqRow>(scope,sql"SELECT s.seq,s.state_json FROM event_states s JOIN events e ON e.workspace_id=s.workspace_id AND e.seq=s.seq WHERE s.workspace_id=$ws AND e.subject_id=$message_id AND (e.subject_type='message' OR e.subject_type='task') ORDER BY s.seq")?
+}
+pub fn update_event_state(scope:Scope,seq:i64,state:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"UPDATE event_states SET state_json=$state WHERE workspace_id=$ws AND seq=$seq")?)?
 }
 
 // When a message was posted, while its event is retained.

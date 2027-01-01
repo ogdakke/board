@@ -96,6 +96,45 @@ class ProfileHttp(a5.HttpOAuth):
         r=self.browser_get(base+"/channels","x-board-can: not a can\r\n")
         self.assertEqual(r["status"],400);self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_scope")
 
+    def test_missing_workspace_manage_scope_refuses_before_grant_lookup(self):
+        base="/workspaces/"+self.ws
+        def issue(name,access):
+            made=self.json_response(self.post_json("/api/tokens/issue",{"workspaceId":self.ws,"name":name,"access":access,"days":1}),201)
+            return made["token"]
+        read_token=issue("grant-scope-read","read")
+        full_token=issue("grant-scope-full","full")
+        def token_grant(token,method,path,body=None):
+            raw=json.dumps(body) if body is not None else ""
+            r=self.call("http_token_grant",access=token,method=method,target=path,
+                        headers="Content-Type: application/json\r\n",body=raw)
+            return r["status"],json.loads(r["body"]) if r["body"] else None
+        existing={"kind":"app","app":self.client}
+        missing={"kind":"app","app":"uninstalled"}
+        def create(principal):
+            return {"principals":[principal],"can":{"general":["read"]}}
+        before=self.sql("SELECT grant_id,updated_ms FROM board_grants ORDER BY grant_id",( ))
+        existing_grant=self.sql("SELECT grant_id FROM board_grants WHERE workspace_id=? ORDER BY grant_id LIMIT 1",(self.ws,))[0][0]
+        denied=[{"error":{"code":"forbidden","message":"forbidden"}}]
+        for label,path,body in [
+            ("create existing principal",base+"/grants",create(existing)),
+            ("create missing principal",base+"/grants",create(missing)),
+            ("update existing grant",base+"/grants/"+existing_grant+"/update",{"can":{"general":["read"]}}),
+            ("update missing grant",base+"/grants/missing/update",{"can":{"general":["read"]}}),
+            ("revoke existing grant",base+"/grants/"+existing_grant+"/revoke",{}),
+            ("revoke missing grant",base+"/grants/missing/revoke",{}),
+            ("batch existing principal",base+"/grants/batch",{"grants":[create(existing)]}),
+            ("batch missing principal",base+"/grants/batch",{"grants":[create(missing)]}),
+        ]:
+            status,answer=token_grant(read_token,"POST",path,body)
+            self.assertEqual(status,403,(label,status,answer))
+            self.assertEqual(answer,denied[0],(label,status,answer))
+        self.assertEqual(self.sql("SELECT grant_id,updated_ms FROM board_grants ORDER BY grant_id",()),before)
+        # The same fixture path with a full token (workspace:manage) succeeds,
+        # so the refusal is the missing credential scope, not token transport.
+        status,answer=token_grant(full_token,"POST",base+"/grants",create(existing))
+        self.assertEqual(status,200,(status,answer))
+        self.assertEqual(answer["grant"]["can"],{"general":["read"]})
+
     def test_pat_bearer_refused_without_profile_or_mixed_auth(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]
         base="/workspaces/"+self.ws

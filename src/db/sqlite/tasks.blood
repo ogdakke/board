@@ -43,6 +43,50 @@ pub fn task(scope:Scope,id:str) -> Option<Task> needs { sql.Db } fails { sql.Err
     one<Task>(scope,sql"SELECT root_message_id,owner_user_id,by_actor_id,assigned_actor_id,state,epoch,claim_actor_id,claim_until_ms,blocked_kind,reason,result FROM tasks WHERE workspace_id=$ws AND root_message_id=$id")?
 }
 
+pub fn tasks_for_messages(scope:Scope,ids:Vec<str>) -> Vec<Task> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Task>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<Task>(scope,sql"SELECT root_message_id,owner_user_id,by_actor_id,assigned_actor_id,state,epoch,claim_actor_id,claim_until_ms,blocked_kind,reason,result FROM tasks WHERE workspace_id=$ws AND root_message_id IN ${sql.list(chunk)} ORDER BY root_message_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+@derive(sql.Row)
+pub struct PageTaskSetters {pub task_id:str,pub assigned_by:Option<str>,pub needs_by:Option<str>}
+pub fn task_setters_for(scope:Scope,ids:Vec<str>) -> Vec<PageTaskSetters> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<PageTaskSetters>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<PageTaskSetters>(scope,sql"SELECT task_id,assigned_by,needs_by FROM task_setters WHERE workspace_id=$ws AND task_id IN ${sql.list(chunk)} ORDER BY task_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+@derive(sql.Row)
+pub struct PageDependency {pub task_id:str,pub depends_on_id:str}
+pub fn dependencies_for(scope:Scope,ids:Vec<str>) -> Vec<PageDependency> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<PageDependency>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<PageDependency>(scope,sql"SELECT task_id,depends_on_id FROM (SELECT task_id,depends_on_id,ROW_NUMBER() OVER(PARTITION BY task_id ORDER BY depends_on_id) AS rn FROM task_dependencies WHERE workspace_id=$ws AND task_id IN ${sql.list(chunk)}) d WHERE rn<=21 ORDER BY task_id,depends_on_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn lease_proof(scope:Scope,id:str) -> Option<LeaseProof> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<LeaseProof>(scope,sql"SELECT state,epoch,claim_actor_id,claim_token_digest,claim_until_ms FROM tasks WHERE workspace_id=$ws AND root_message_id=$id")?

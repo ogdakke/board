@@ -26,7 +26,10 @@ pub fn mention_tokens(text:str)->Vec<plasma.db.searchnorm.MentionToken> fails {M
     }
 }
 pub fn prepare_mentions(text:str) -> PreparedMentions fails {MentionError} {
-    PreparedMentions{tokens:mention_tokens(text)?}
+    try {PreparedMentions{tokens:plasma.db.searchnorm.actor_mention_tokens(text)?}} catch {
+        plasma.db.searchnorm.ScanError.TooManyMentions=>fail MentionError.TooManyMentions,
+        plasma.db.searchnorm.ScanError.Corrupt=>fail MentionError.Corrupt,
+    }
 }
 
 priv fn has_actor(ids:Vec<str>,id:str) -> bool {
@@ -38,14 +41,14 @@ priv fn has_actor(ids:Vec<str>,id:str) -> bool {
 // against current visible recipients, not arbitrary global actor identities.
 // Text is preserved if no unique visible match. A known handle is converted
 // to the exact stable actor-ID wire atom, preserving surrounding prose.
-pub fn resolve_mentions(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,channel_id:str,text:str,prepared:PreparedMentions) -> ResolvedMentions needs {sql.Db} fails {MentionError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+pub fn resolve_mentions(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,channel_id:str,text:str,prepared:PreparedMentions,thread_root:Option<str>) -> ResolvedMentions needs {sql.Db} fails {MentionError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let recipients:Vec<str>=[]
     if prepared.tokens.len()==0u64 {return ResolvedMentions{text:text.clone(),recipients:recipients}}
     plasma.db.sqlite.require_global_identity_stability(scope)?
     let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
     let .Some(ch)=plasma.db.sqlite.channel(scope,channel_id)? else {fail MentionError.Corrupt}
     let _=plasma.workspaces.consume(ctx,"actor.list",plasma.workspaces.channel_target(scope,ctx,ch)?)?
-    resolve_tokens(scope,channel_id,text,prepared,false)?
+    resolve_tokens(scope,channel_id,text,prepared,false,thread_root)?
 }
 priv fn utf16_units(s:str) -> u64 {
     let bs:[u8]=s
@@ -99,9 +102,27 @@ priv fn profile_named(scope:plasma.db.sqlite.Scope,channel_id:str,tok:plasma.db.
     if rows.len()!=1u64 || !rows[0].active || !plasma.auth.agents.inbox_recipient(scope,channel_id,rows[0].actor_id)? {return .None}
     .Some(rows[0].actor_id.clone())
 }
-pub fn resolve_tokens(scope:plasma.db.sqlite.Scope,channel_id:str,text:str,prepared:PreparedMentions,delegated:bool)->ResolvedMentions needs {sql.Db} fails {MentionError,plasma.db.sqlite.Error,sql.Error} {
+priv fn visible_ids(rows:Vec<plasma.db.sqlite.VisibleActor>)->Vec<str> {
+    let ids:Vec<str>=[]
+    for row in rows.view_of() {ids.push(row.actor_id.clone())}
+    ids
+}
+priv fn participant_ids(dir:Directory)->Vec<str> {
+    let ids:Vec<str>=[]
+    for row in dir.actors.view_of() {ids.push(row.id.clone())}
+    ids
+}
+// Duplicate handles resolve only to the one candidate who wrote in this
+// thread; a fresh thread leaves them ambiguous with candidates listed.
+priv fn choose_candidate(scope:plasma.db.sqlite.Scope,candidates:Vec<str>,root:str)->Option<str> needs {sql.Db} fails {plasma.db.sqlite.Error,sql.Error} {
+    if candidates.len()==1u64 {return .Some(candidates[0u64].clone())}
+    if candidates.len()<2u64 || root=="" {return .None}
+    plasma.db.sqlite.thread_writer(scope,root,candidates)?
+}
+pub fn resolve_tokens(scope:plasma.db.sqlite.Scope,channel_id:str,text:str,prepared:PreparedMentions,delegated:bool,thread_root:Option<str>)->ResolvedMentions needs {sql.Db} fails {MentionError,plasma.db.sqlite.Error,sql.Error} {
     let recipients:Vec<str>=[]
     let unresolved=false
+    let root=thread_root??""
     let bytes:[u8]=text
     let out=std.bytes.Bytes.with_capacity(bytes.len)
     let at=0u64
@@ -110,11 +131,11 @@ pub fn resolve_tokens(scope:plasma.db.sqlite.Scope,channel_id:str,text:str,prepa
         out.push_bytes(bytes[at..tok.start])
         let mode=if tok.exact {"id"} else {"handle"}
         let chosen:Option<str>=if delegated {
-            let matches=participants(scope,channel_id,mode,tok.value,.None,2i64)?
-            if matches.actors.len()==1u64 {.Some(matches.actors[0].id.clone())} else {.None}
+            let matches=participants(scope,channel_id,mode,tok.value,.None,64i64)?
+            choose_candidate(scope,participant_ids(matches),root)?
         } else {
-            let matches=readable_humans(scope,channel_id,mode,tok.value,"","",2i64)?
-            if matches.len()==1u64 {.Some(matches[0].actor_id.clone())} else {.None}
+            let matches=readable_humans(scope,channel_id,mode,tok.value,"","",64i64)?
+            choose_candidate(scope,visible_ids(matches),root)?
         }
         if chosen is .Some(actor) {
             if !has_actor(recipients,actor) {

@@ -409,6 +409,23 @@
           ],
           "if_file": "tests/beacon/test_backpressure_native.py"
         },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
+        },
         [
           "{python}",
           "-m",
@@ -458,6 +475,25 @@
             "{pg_native}"
           ],
           "if_file": "tests/beacon/test_capacity_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
         }
       ]
     },
@@ -1012,6 +1048,14 @@
         [
           "{python}",
           "tests/atlas/cli_entrypoints.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_hooks.py",
           "--binary",
           "{binary}",
           "--scratch",

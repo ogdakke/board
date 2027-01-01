@@ -1,6 +1,6 @@
 # Keyring narrowing parity
 
-Notes for `swarm/candidate-keyring-2` and the proposed grant-write follow-up.
+Notes for `swarm/candidate-keyring-2` and `swarm/candidate-keyring-3`.
 
 ## Implemented in this slice
 
@@ -10,13 +10,13 @@ Notes for `swarm/candidate-keyring-2` and the proposed grant-write follow-up.
   as the conservative `.Everywhere` arm for `schema.create`.
   Tests cover HTTP with `x-board-can: general=read` (`tests/keyring/test_http_profiles.py`)
   and MCP profile reads over the channel-scoped grant (`tests/keyring/test_mcp_profiles.py`).
-- `policy.blood` now has one `OP_RULES` table (65 operations). Both
+- `policy.blood` now has one `OP_RULES` table (68 operations). Both
   `operations()` and `rule()` derive from it, and the native test checks that
   every table operation has an explicit `needs()` arm. This also restores the
   three operations that the previous hand-written list omitted:
   `search`, `channel.access.update` and `task.dependency.edit`.
 
-## Proposed follow-up (design only, not implemented): grant writes at the changed patterns
+## Grant writes at the changed patterns (implemented in candidate-keyring-3)
 
 ### Current behavior and gap
 
@@ -39,29 +39,42 @@ against the patterns the write actually changes:
 - `packages/board/src/server/trust.ts:315` and `:492`: naming an OIDC issuer
   needs `manage` everywhere, not only at the changed patterns.
 
-### Proposed shape in Plasma
+### Implemented shape in Plasma
 
-1. Carry the changed and revoked patterns on the policy `Target` for grant
-   write operations (for example a `GrantWrite` field with `changed` and
-   `revoked` pattern lists, computed inside the same authoritative transaction
-   from the stored grant and the proposed `can`). `workspace.update` remains
-   `.Everywhere` unless target metadata marks it as a board-grant write; grant
-   writes that currently reuse `workspace.update` can either carry that
-   metadata or move to explicit grant-write operations.
-2. Add a `needs()` variant for patterned grant writes. For every pattern in
-   the changed/revoked sets, require `can_gives(c, "manage", pattern)`. For
-   additions or `can` changes also require that no more-specific rule under a
-   changed pattern is outside the caller's narrowed `manage` reach (mirroring
-   `own` in `checkGrantChange`). An OIDC issuer addition keeps the stricter
-   `can_everywhere(c, "manage")` requirement.
-3. Keep the existing grant authority, membership, admission, `everyone` and
-   lockout checks. This change only replaces the blanket `.Everywhere` gate
-   for grant writes; it must not let a narrowed caller grant beyond its own
-   `x-board-can`, bypass `grant.list`'s `manage` at `*`, or weaken
-   `credential.issue` (which stays at its current conservative arm until a
-   separate Board/Plasma parity decision).
+1. `Target.grant_write: Option<GrantWrite>` carries the `changed`, `revoked`,
+   stored `spots` and proposed-state `everyone` rules, computed inside the same
+   authoritative transaction from the stored grant and the validated proposal.
+   Board-grant writes now use explicit `grant.board_create`, `grant.board_update`
+   and `grant.board_revoke` operations; `workspace.update` stays `.Everywhere`.
+   A missing grant target refuses even without narrowing. Agent
+   `grant.create`/`grant.revoke` carry the same metadata, with empty pattern
+   sets keeping the conservative manage-everywhere refusal.
+2. `Needs.GrantWrite` requires `manage` at every changed/revoked pattern and at
+   every more-specific stored or narrowing rule under one, for both the caller's
+   `x-board-can` and the caller's stored `caller`/`own` access (owner keeps the
+   existing Board owner bypass; restricted principals still need stored reach).
+   When a grant is made or widened, every permission `everyone` gives at any
+   tested spot must also be held by the narrowed caller (including owner
+   callers); revoke/removal is reach-only. Empty pattern sets keep the strict
+   `can_everywhere(c, "manage")` gate.
+3. After a stored grant is found for update/revoke, its stored patterns are
+   authorized as `revoked` before any principals or `can` are parsed. Missing
+   and out-of-reach grants therefore answer identically for valid and invalid
+   bodies, and create/batch refuse a narrowed caller with no `manage` before any
+   principal lookup. Existing grant authority, membership, lockout,
+   `grant.list` (`manage` at `*`), `credential.issue` and `workspace.update`
+   stay strict, and grant principals still reject OIDC issuer kinds.
+4. `workspace_manage_scope` in `policy.blood` restores the early
+   `workspace:manage` credential/grant-scope and admin-role gate at the start of
+   `board_grants_response` and `board_grants_batch`, before any grant listing or
+   principal lookup. It revalidates the context and checks the active workspace
+   role and credential/grant scope without requiring a narrowed caller to have
+   `manage` everywhere; the later `Needs.GrantWrite` checks still decide each
+   changed pattern. A credential missing `workspace:manage` now gets the same
+   `403 forbidden` for existing and missing grant principals and grant IDs
+   instead of reaching lookup or body validation first.
 
-### Proposed tests before implementation
+### Tests
 
 - HTTP `/api/grants` (agent grants): narrowed `general=manage` can create a
   grant whose `can` is only `general`; creating one that names `hidden` or
@@ -77,3 +90,49 @@ against the patterns the write actually changes:
 - Subtree pattern cases (`general/`, `general/sub`, `*`) and both SQLite and
   PostgreSQL, including a narrowed principal profile as well as the base
   principal.
+- Narrowed owner and admin admission on create/add/can/batch, missing vs
+  out-of-reach update parity with valid and invalid bodies, create/batch
+  manage-nowhere refusal before principal lookup, and narrowed `grant_lockout`
+  409 plus `lockMeOut` success on both databases.
+- Missing `workspace:manage` credential scope (`tests/keyring/test_http_profiles.py`,
+  run on SQLite and PostgreSQL): a read-only personal token is authenticated
+  directly as the product token principal and refused with the identical
+  `403 forbidden` on create, update, revoke and batch for an existing grant or
+  app principal and a missing grant or app principal, without changing the
+  stored grants. The same fixture path with a full token (`workspace:manage`)
+  succeeds, and the fixture layer is test-only (`tests/a5/http/main.blood`).
+- Differential table (`tests/a5/http/grants_change_oracle.py`) comparing pinned
+  Board `checkGrantChange` and Plasma over patterns `*`, `general/`, `general`,
+  `general/sub`, `everyone` present/absent, none/subtree/exact/override
+  narrowing, owner/admin and create/add/remove/can/revoke. Any case Plasma
+  allows while Board refuses is a test failure; Plasma-stricter cases are
+  reported with their reason.
+- Verified on the exact candidate: 320 actual native HTTP grant-write
+  decisions matched pinned Board `checkGrantChange` (`200/200` 156 cases,
+  `403/403` 164 cases), with zero Plasma-allows/Board-refuses cases and zero
+  Plasma-stricter cases. The pinned source commit is
+  `4909290067f3c647939959e795be4f6fce93d401`.
+- Source provenance for the earlier `b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478`
+  label: that hash is the older contract pin recorded in `docs/c2/upstream.md`
+  and other contract notes, not a commit in the grant-oracle checkout. The
+  oracle helper had copied that stale constant while its `HASHES` were computed
+  from `access.ts` and `grants.ts` at `4909290067f3c647939959e795be4f6fce93d401`,
+  and it verified only file hashes and the zod version, so the mismatched label
+  passed. `grants_explain_oracle.py` now exports `PIN =
+  4909290067f3c647939959e795be4f6fce93d401` and `verify_pinned()` requires the
+  upstream path to be a git checkout whose `HEAD` is exactly that commit (in
+  addition to the file hashes and locked `zod` version); the explain, change
+  and batch oracles all call it and refuse a different commit or non-git copy
+  before running any cases. All three were rerun against the pinned clone
+  `/home/dw/.cache/beacon-upstream/board` with its ignored `node_modules/zod`
+  provisioned at the lockfile version `4.6.5` (git status remained clean):
+  change differential 320/320 (`200/200` 156, `403/403` 164, 0 stricter), batch
+  differential 14/14 decisions and resulting grant sets, and explain
+  differential 36/36 explanations, all with zero differences.
+- A5 HTTP passed 41/41 on SQLite and 41/41 on PostgreSQL; keyring grant
+  authorization passed on both databases, and profile suites passed 8/8 HTTP
+  (including the missing-scope test above) and 5/5 MCP on both. The admin
+  allowed-case fixture updates the admin's own named grant through the real
+  `/grants/{id}/update` route to `general/:all` before testing allowed create,
+  add, can and batch, so those cases and the lockout cases still run against
+  real stored grants.

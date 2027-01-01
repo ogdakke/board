@@ -87,6 +87,11 @@ pub fn principal_of(actor:str)->str {
     let b:[u8]=actor
     (try std.text.from_utf8_slice(b[0u64..at])).ok() ?? actor.clone()
 }
+// Board ownUpload compares the root principal, so profiles of one person
+// share an upload, while actors under different principals do not.
+pub fn same_principal(a:str,b:str)->bool {
+    principal_of(a)==principal_of(b)
+}
 pub fn path_of(actor:str)->Option<str> {
     let at=(try std.text.find(actor,"+")).ok() ?? return .None
     let b:[u8]=actor
@@ -210,4 +215,14 @@ test "profile ancestry and ownership use whole parts" {
     assert parse_header("") is .None
     assert claim("claude/812","Claude")=="Claude/812"
     assert claim("claude","CLAUDE")=="CLAUDE"
+}
+test "same principal compares root principals in either order" {
+    assert same_principal("root","root+claude")
+    assert same_principal("root+claude","root")
+    assert same_principal("root+claude","root+claude/812")
+    assert same_principal("root+claude/812","root+claude")
+    assert !same_principal("root","other")
+    assert !same_principal("other","root")
+    assert !same_principal("root+claude","other+claude")
+    assert !same_principal("other+claude","root+claude")
 }

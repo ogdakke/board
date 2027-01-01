@@ -120,7 +120,7 @@ pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
 
 // The operation's permission in Vercel Board's words. An operation this does
 // not know is refused to a narrowed caller, never let through.
-priv enum Needs {Nothing,Read,TaskList,One(str),ReadAndOne(str),Owned,Everywhere,Root(str),Unknown,AnywherePost}
+priv enum Needs {Nothing,Read,TaskList,One(str),ReadAndOne(str),ReadAndPost,Owned,Everywhere,Root(str),Unknown,AnywherePost,GrantWrite}
 priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
@@ -133,19 +133,20 @@ priv fn needs(op:str) -> Needs {
         "task.list" => .TaskList,
         "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
         "attachment.upload" | "attachment.delete_self" => .One("post"),
+        // Board writes.ts:894-897: channel create needs read and post there, not manage.
+        "channel.create" => .ReadAndPost,
         // Board a2.ts:950-955: typing needs a readable channel and post there.
         "typing.write" => .ReadAndOne("post"),
         "attachment.upload_anywhere" => .AnywherePost,
         "reaction.write" => .One("react"),
         "label.write" | "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" => .One("label"),
         "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" => .Owned,
-        "message.moderate" | "channel.create" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
-        // Plasma's conservative workspace-wide admin gate. Board differs for
-        // grant writes: routes.ts:1582 and trust.ts:478/510/578 with
-        // access.ts:518-528 require manage at the changed grant's patterns,
-        // not manage everywhere. credential.issue has no Board route.
-        "credential.issue" => .Everywhere,
-        "grant.create" | "grant.revoke" | "workspace.update" => .Everywhere,
+        "message.moderate" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
+        // Board routes.ts:1582 and trust.ts:478/510/578 with access.ts:518-528
+        // require manage at the changed grant's patterns, not everywhere.
+        "grant.board_create" | "grant.board_update" | "grant.board_revoke" | "grant.create" | "grant.revoke" => .GrantWrite,
+        // credential.issue has no Board route and stays conservative.
+        "credential.issue" | "workspace.update" => .Everywhere,
         // Board schemas.ts:63 requires manage at `*` to register one; the
         // other membership and workspace lifecycle operations have no Board
         // server route.
@@ -160,13 +161,54 @@ priv fn needs_explicit(op:str) -> bool {
         _=>true,
     }
 }
+priv fn under_spot(spot:str,pattern:str)->bool {
+    if spot==pattern {return false}
+    if pattern=="*" {return true}
+    if !std.text.ends_with(pattern,"/") {return false}
+    let stem=std.text.strip_suffix(pattern,"/") ?? return false
+    spot==stem || std.text.starts_with(spot,pattern)
+}
+priv fn can_bits(c:Can,path:str)->i64 {
+    for r in c.rules {
+        if covers(r,path) {
+            let bits=0i64
+            for p in PERMISSIONS {if has(r.gives,p) {bits=bits|can_verb(p)}}
+            return bits
+        }
+    }
+    0i64
+}
+priv fn grant_under(spot:str,w:GrantWrite)->bool {
+    for p in w.changed {if under_spot(spot,p) {return true}}
+    for p in w.revoked {if under_spot(spot,p) {return true}}
+    false
+}
+priv fn grant_spot_reach(c:Can,owner:bool,own:BoardAccess,g:GrantWrite,spot:str)->bool {
+    if !grant_under(spot,g) {return true}
+    if !can_gives(c,"manage",spot) {return false}
+    owner || (board_at_pattern(own,spot)&CAN_MANAGE)!=0i64
+}
+priv fn grant_admits(ctx:AuthContext,c:Can,owner:bool,everyone:BoardAccess,spot:str)->bool {
+    let given=board_at_pattern(everyone,spot)
+    if given==0i64 {return true}
+    let scope=can_bits(c,spot)
+    let caller=if owner {scope} else {board_at_pattern(ctx.board_access,spot)&scope}
+    (caller & given)==given
+}
+priv fn own_access(a:BoardAccess)->BoardAccess {
+    let lines:Vec<CanLine>=[]
+    for l in a.lines {if l.level>1i64 {lines.push(l.clone())}}
+    BoardAccess{workspace_id:a.workspace_id.clone(),admitted:a.admitted,lines}
+}
 priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
+    let need=needs(op)
+    if need is .GrantWrite && t.grant_write is .None {return .Some(.Forbidden)}
     let .Some(c)=ctx.can else {return .None}
     let at=if t.channel is .Some(ch) {ch.path.clone()} else {(t.path ?? "").clone()}
     // What a write points at has to be readable too: a refusal to say so
     // would tell the caller what is there.
     for r in t.references {if r.channel is .Some(ch) {if !can_gives(c,"read",ch.path) {return .Some(.NotFound)}}}
-    match needs(op) {
+    match need {
         .Nothing=>.None,
         .Unknown=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
         .Everywhere=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
@@ -181,16 +223,80 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
             if !can_gives(c,p,at) {return .Some(.Forbidden)}
             .None
         },
+        .ReadAndPost=>{
+            if at=="" {return .Some(.Forbidden)}
+            if !can_gives(c,"read",at) || !can_gives(c,"post",at) {return .Some(.Forbidden)}
+            .None
+        },
         .AnywherePost=>if can_anywhere(c,"post") || can_anywhere(c,"sync") {.None} else {.Some(.Forbidden)},
+        .GrantWrite=>{
+            let .Some(g)=t.grant_write else {return .Some(.Forbidden)}
+            if g.changed.len()==0u64 && g.revoked.len()==0u64 {
+                if can_everywhere(c,"manage") {return .None}
+                return .Some(.Forbidden)
+            }
+            let owner=match ctx.membership {.Some(m)=>m.role=="owner",.None=>false}
+            let own=own_access(ctx.board_access)
+            for pat in g.changed {
+                if !can_gives(c,"manage",pat) {return .Some(.Forbidden)}
+                if !owner {
+                    if (board_at_pattern(ctx.board_access,pat)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                    if (board_at_pattern(own,pat)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                }
+            }
+            for pat in g.revoked {
+                if !can_gives(c,"manage",pat) {return .Some(.Forbidden)}
+                if !owner {
+                    if (board_at_pattern(ctx.board_access,pat)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                    if (board_at_pattern(own,pat)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                }
+            }
+            for spot in g.spots {
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            for spot in g.changed {
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            for spot in g.revoked {
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            for l in ctx.board_access.lines {
+                if !grant_spot_reach(c,owner,own,g,l.pattern) {return .Some(.Forbidden)}
+            }
+            for rule in c.rules {
+                let spot=if rule.path=="" {"*"} else if rule.below {"${rule.path}/"} else {rule.path.clone()}
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            if g.changed.len()>0u64 {
+                let everyone=BoardAccess{workspace_id:ctx.board_access.workspace_id.clone(),admitted:true,lines:g.everyone.clone()}
+                for spot in g.spots {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for spot in g.changed {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for spot in g.revoked {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for l in ctx.board_access.lines {
+                    if !grant_admits(ctx,c,owner,everyone,l.pattern) {return .Some(.Forbidden)}
+                }
+                for rule in c.rules {
+                    let spot=if rule.path=="" {"*"} else if rule.below {"${rule.path}/"} else {rule.path.clone()}
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+            }
+            .None
+        },
         _=>{
             if at=="" {return .Some(.Forbidden)}
             let reads=can_gives(c,"read",at)
-            let ok=match needs(op) {
+            let ok=match need {
                 .One(p)=>can_gives(c,p,at),
                 .Owned=>can_gives(c,"manage",at) || can_gives(c,"post",at) || can_gives(c,"label",at),
                 _=>reads,
             }
-            if ok {.None} else if !reads && t.object_id.is_some() || needs(op) is .Read {.Some(.NotFound)} else {.Some(.Forbidden)}
+            if ok {.None} else if !reads && t.object_id.is_some() || need is .Read {.Some(.NotFound)} else {.Some(.Forbidden)}
         },
     }
 }
@@ -206,7 +312,7 @@ pub fn owned(ctx:AuthContext,actor:str) -> bool {if ctx.principal is .Some(p) {o
 // a profile's are itself and the profiles under it.
 priv fn owns(p:Principal,actor:Option<str>) -> bool {
     let .Some(a)=actor else {return false}
-    let caller_profile:Option<str>=if p.acts_as is .Some(id) {plasma.auth.accounts.profile_path(id)} else {.None}
+    let caller_profile:Option<str>=if p.acts_as is .Some(id) {plasma.auth.profile.path_of(id)} else {.None}
     plasma.auth.profile.owns(p.actor_id.clone(),caller_profile,a)
 }
 // Whether the caller has the permission in the channel, or for `x/` anywhere

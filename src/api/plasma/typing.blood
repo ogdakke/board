@@ -84,6 +84,7 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
 pub fn handle_typing(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
     needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
     try {typing_inner(c,store,meta,timeout,req)?} catch {
+        plasma.messages.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.workspaces.Error.InvalidPath | plasma.auth.policy.AuthError.InvalidInput =>err(400u16,"invalid_request"),
         plasma.messages.Error.MessageNotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),
         Error.NotTask=>err(404u16,"not_a_task"),
