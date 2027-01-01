@@ -300,6 +300,21 @@ class TestWire(unittest.TestCase):
         bad = self.asrv.authenticate("Bearer " + r.body["access_token"], expected_resource="https://other.invalid/mcp")
         self.assertEqual(bad.error.status, 401)
 
+    def test_refresh_ignores_redirect_uri_without_weakening_binding(self):
+        self.issue_token()
+        old = self.last_refresh
+        form = dict(grant_type="refresh_token", client_id=CLIENT, refresh_token=old,
+                    resource=self.config.resource, redirect_uri=REDIRECT)
+        self.bad(self.asrv.token(urlencode(form) + "&redirect_uri="), "invalid_request")
+        self.bad(self.asrv.token(urlencode(dict(form, client_secret="not-allowed"))), "invalid_request")
+        self.bad(self.asrv.token(urlencode(dict(form, resource="https://other.invalid/mcp"))), "invalid_request")
+        self.bad(self.asrv.token(urlencode(dict(form, client_id=OTHER))), "invalid_grant")
+        r = self.asrv.token(urlencode(form))
+        self.assertEqual(r.status, 200, r.body)
+        self.assertNotEqual(r.body["refresh_token"], old)
+        self.assertIsNotNone(self.auth(r.body["access_token"]).principal)
+        self.assertFalse(any(k.lower() == "location" for k, _ in r.headers))
+
     def test_refresh_concurrent_one_winner_then_family_revoked(self):
         _,a=self.issue_token();rt=self.last_refresh
         with ThreadPoolExecutor(max_workers=2) as pool:

@@ -863,6 +863,22 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(self.m2(new["access_token"])["actor"],self.agent)
         self.assertIsNone(self.m2(new["access_token"],"https://other.invalid/mcp")["actor"])
 
+    def test_refresh_accepts_unrecognized_redirect_uri(self):
+        q,verifier=self.query()
+        code=self.code(self.authorize(q),q)["code"][0]
+        old=self.json_response(self.exchange(q,code,verifier))
+        f=dict(grant_type="refresh_token",client_id=q["client_id"],refresh_token=old["refresh_token"],resource=RESOURCE,redirect_uri=REDIRECT)
+        form=lambda body:self.form("/oauth/token",body,auth=False)
+        self.assertEqual(self.json_response(form(urlencode(f)+"&redirect_uri="),400)["error"],"invalid_request")
+        self.assertEqual(self.json_response(form(dict(f,client_secret="not-allowed")),400)["error"],"invalid_request")
+        self.assertEqual(self.json_response(form(dict(f,resource=ORIGIN+"/wrong")),400)["error"],"invalid_request")
+        response=form(f)
+        new=self.json_response(response)
+        self.assertNotIn("Location:",response["headers"])
+        self.assertEqual(new["scope"],q["scope"])
+        self.assertNotEqual(new["refresh_token"],old["refresh_token"])
+        self.assertEqual(self.m2(new["access_token"])["actor"],self.agent)
+
     def test_legacy_client_is_not_authority(self):
         # An upgrade need not destroy old rows; they cannot authorize or exchange.
         old="retired-client"

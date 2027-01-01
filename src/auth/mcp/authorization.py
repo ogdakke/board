@@ -742,6 +742,9 @@ class McpAuthorization:
                 if set(p) != TOKEN_FIELDS or p["resource"] != self.config.resource or not ID.fullmatch(p["client_id"]) or not CODE.fullmatch(p["code"]) or not _safe_uri(p["redirect_uri"]) or not VERIFIER.fullmatch(p["code_verifier"]):
                     raise InvalidRequestError()
             elif p.get("grant_type") == "refresh_token":
+                # RFC 6749 §3.2: redirect_uri is not a refresh-grant parameter.
+                # It is never consulted to redirect or authorize this grant.
+                p.pop("redirect_uri", None)
                 if not {"grant_type", "client_id", "refresh_token"} <= p.keys() or not p.keys() <= REFRESH_FIELDS or p.get("resource", self.config.resource) != self.config.resource or not ID.fullmatch(p["client_id"]) or not REFRESH.fullmatch(p["refresh_token"]):
                     raise InvalidRequestError()
                 if "scope" in p:
