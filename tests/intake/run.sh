@@ -44,6 +44,7 @@ else
         mkdir -p "$INTAKE_OUT"
         cp "$BIN" "$INTAKE_OUT/intake"
         cp "$HELPER" "$INTAKE_OUT/helper_fixture.py"
+        cp "$TMP/fixture/provider.py" "$INTAKE_OUT/provider.py"
         sha256sum "$INTAKE_OUT/intake" 2>/dev/null || true
     fi
 fi

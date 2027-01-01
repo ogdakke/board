@@ -125,9 +125,11 @@ def main(argv=None) -> int:
             )
             return 1
         for fixture_id, entry in manifest.get("fixtures", {}).items():
-            for field, suffix in (("binary", "bin"), ("helper", "helper")):
+            for field, suffix in (("binary", "bin"), ("helper", "helper"), ("provider", "provider")):
                 value = entry.get(field)
                 if not value:
+                    if field == "provider":
+                        continue
                     print(f"fixture manifest incomplete for {fixture_id}: {field}", file=sys.stderr)
                     return 1
                 path = fixtures_root / value
@@ -135,7 +137,7 @@ def main(argv=None) -> int:
                     print(f"fixture file missing for {fixture_id}: {path}", file=sys.stderr)
                     return 1
                 expected_hash = entry.get(f"{field}Sha256")
-                if expected_hash and sha256_file(path) != expected_hash:
+                if not expected_hash or sha256_file(path) != expected_hash:
                     print(f"fixture {field} digest mismatch for {fixture_id}: {path}", file=sys.stderr)
                     return 1
                 if field == "binary":

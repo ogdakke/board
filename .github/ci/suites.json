@@ -777,7 +777,8 @@
       },
       "outputs": {
         "binary": "queue/queue",
-        "helper": "queue/helper_fixture.py"
+        "helper": "queue/helper_fixture.py",
+        "provider": "queue/provider.py"
       }
     },
     {
@@ -795,7 +796,8 @@
       },
       "outputs": {
         "binary": "intake/intake",
-        "helper": "intake/helper_fixture.py"
+        "helper": "intake/helper_fixture.py",
+        "provider": "intake/provider.py"
       }
     }
   ]

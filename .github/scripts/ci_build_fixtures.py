@@ -101,20 +101,19 @@ def build_fixture(root: pathlib.Path, table: dict, plan: dict, fixture_id: str,
         files[field] = rel
         entries[field] = rel
     digest = sha256_file(out / files["binary"])
+    entry = {"binary": files["binary"], "helper": files["helper"]}
+    for field, rel in files.items():
+        if field not in ("binary", "helper"):
+            entry[field] = rel
+    for field, rel in files.items():
+        entry[f"{field}Sha256"] = sha256_file(out / rel)
     manifest = {
         "schemaVersion": 1,
         "candidate": plan.get("candidate"),
         "fixture": fixture_id,
         "suite": spec.get("suite"),
         "files": files,
-        "fixtures": {
-            fixture_id: {
-                "binary": files["binary"],
-                "helper": files["helper"],
-                "binarySha256": digest,
-                "helperSha256": sha256_file(out / files["helper"]),
-            }
-        },
+        "fixtures": {fixture_id: entry},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(f"fixture {fixture_id} ready binarySha256={digest}", flush=True)

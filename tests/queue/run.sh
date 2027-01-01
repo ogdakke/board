@@ -28,6 +28,7 @@ else
         mkdir -p "$LANE_OUT"
         cp "$BIN" "$LANE_OUT/queue"
         cp "$HELPER" "$LANE_OUT/helper_fixture.py"
+        cp "$TMP/fixture/provider.py" "$LANE_OUT/provider.py"
     fi
 fi
 if test "$BUILD_ONLY" = 1; then exit 0; fi

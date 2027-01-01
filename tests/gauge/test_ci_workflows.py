@@ -2,6 +2,7 @@
 """Static safety checks for Gauge-owned fast/outer CI workflows."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -261,6 +262,29 @@ class FastResultAndRunnerTests(unittest.TestCase):
         third = ["python", "tests/coordinator/mcp_oauth_root.py", "--out", "b.json", "--backend", "postgres", "--repo", "x"]
         self.assertEqual(mod.command_key(first), mod.command_key(second))
         self.assertNotEqual(mod.command_key(first), mod.command_key(third))
+
+    def test_fixture_builder_substitutes_env_and_writes_manifest(self):
+        mod = self.load("ci_build_fixtures")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            table = {"fixtures": [{
+                "id": "demo", "suite": "demo-suite",
+                "argv": [sys.executable, "-c",
+                         "import pathlib,sys; out=pathlib.Path(sys.argv[1]); (out/'demo').mkdir();"
+                         "(out/'demo'/'binary').write_text('binary');"
+                         "(out/'demo'/'helper.py').write_text('helper');",
+                         "{fixture_out}"],
+                "env": {"DEMO_OUT": "{fixture_out}/demo"},
+                "outputs": {"binary": "demo/binary", "helper": "demo/helper.py"},
+            }]}
+            plan = {"candidate": "a" * 40, "selectedSuites": ["demo-suite"], "fixtures": ["demo"]}
+            out = root / "out"
+            manifest = mod.build_fixture(root, table, plan, "demo", out)
+            entry = manifest["fixtures"]["demo"]
+            self.assertEqual(entry["binary"], "demo/binary")
+            self.assertEqual(entry["helper"], "demo/helper.py")
+            self.assertEqual(entry["binarySha256"], hashlib.sha256(b"binary").hexdigest())
+            self.assertEqual(json.loads((out / "manifest.json").read_text()), manifest)
 
     def test_fast_workflow_uses_result_script_and_pip_cache_precedes_install(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
