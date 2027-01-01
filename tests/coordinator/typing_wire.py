@@ -28,6 +28,10 @@ def suite(owner,base,port,connection):
     root=post(owner,{"channel":"presence","text":"typing fixture"});child=post(owner,{"re":root,"text":"nested reply"})
     childroot=post(owner,{"channel":"presence/child","text":"subtree fixture"})
     hiddenroot=post(owner,{"channel":"restricted","text":"restricted fixture"})
+    hdel=owner.json_call(base+"/messages","POST",{"channel":"restricted","text":"restricted deleted"})["message"]
+    owner.json_call(base+"/messages/"+hdel["id"]+"/delete","POST",{"revision":hdel["revision"]})
+    rdel=owner.json_call(base+"/messages","POST",{"channel":"presence","text":"readable deleted"})["message"]
+    owner.json_call(base+"/messages/"+rdel["id"]+"/delete","POST",{"revision":rdel["revision"]})
     # Fixture-only ACL arrangement, on this disposable DB. The native API has
     # no channel-visibility management route yet. All verdicts below are actual
     # native HTTP authorization and never trust fixture actor IDs from callers.
@@ -51,6 +55,27 @@ def suite(owner,base,port,connection):
     assert viewer.json_call(base+"/typing")==all_before
     assert entries(viewer,"restricted")==[] and len(entries(owner,"restricted"))==1
     assert peer.call(path(hiddenroot),"POST",{"lease":1})[0]==404
+    def refusal(actor, mid):
+        status, raw, _ = actor.call(path(mid), "POST", {"lease": 1})
+        return status, json.loads(raw)
+    missing=secrets.token_urlsafe(32)
+    # A member who cannot read the channel gets the same 404/body for live,
+    # deleted and nonexistent targets.
+    hidden_refusals=[refusal(peer,mid) for mid in (hiddenroot,hdel["id"],missing)]
+    assert hidden_refusals[0]==hidden_refusals[1]==hidden_refusals[2], hidden_refusals
+    assert hidden_refusals[0][0]==404 and hidden_refusals[0][1]["error"]["code"]=="message_not_found"
+    # A readable but post-less member gets 403 on the live target and 404 on
+    # the deleted one; neither leaks the other's disposition.
+    live_refusal=refusal(viewer,root);deleted_refusal=refusal(viewer,rdel["id"])
+    assert live_refusal[0]==403 and live_refusal[1]["error"]["code"]=="forbidden", live_refusal
+    assert deleted_refusal[0]==404 and deleted_refusal[1]["error"]["code"]=="message_not_found", deleted_refusal
+    # A valid session whose membership is inactive gets one identical answer
+    # for live, deleted and nonexistent targets.
+    outsider,outsider_id=enroll("outsider","outsider@example.invalid","member")
+    with connection() as (db,mark):
+        db.execute(f"UPDATE memberships SET active={mark} WHERE workspace_id={mark} AND user_id=(SELECT user_id FROM actors WHERE actor_id={mark})",(False,ws,outsider_id))
+    nonmember=[refusal(outsider,mid) for mid in (root,rdel["id"],missing)]
+    assert nonmember[0]==nonmember[1]==nonmember[2], nonmember
     empty=listing(viewer);assert empty["typing"]==[]
     start(owner,child,status="  writing  ")
     current=entries(viewer);assert len(current)==1 and current[0]["thread"]==root and current[0]["channel"]=="presence" and current[0]["status"]=="writing" and current[0]["actor"]["id"]==owner_id
@@ -89,7 +114,7 @@ def suite(owner,base,port,connection):
         assert gone["typing"]==[] and gone["cursor"]==old["cursor"]
     start(owner,waitroot,lease=120)
     assert len(entries(viewer,"elsewhere"))==1
-    print("Typing browser wire: nested target, renewal, stable actor ordering, lease/wait, commit stop, read-only denial, filter/subtree and cursor isolation passed",flush=True)
+    print("Typing browser wire: nested target, renewal, stable actor ordering, lease/wait, commit stop, read-only denial, hidden/deleted/nonexistent/non-member identical refusals, filter/subtree and cursor isolation passed",flush=True)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--binary",type=Path,required=True);p.add_argument("--venv",type=Path,required=True);p.add_argument("--revision",required=True);p.add_argument("--pg",type=Path);a=p.parse_args()

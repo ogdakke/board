@@ -861,6 +861,7 @@ pub fn active_search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:
 // nested parent). Typing is allowed by the same permission as a real reply.
 pub fn typing_start(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str,status:Option<str>,until:u64)->plasma.typing.Entry needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error,plasma.auth.trust.Error} {
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.typing.Entry {
+        let _=plasma.workspaces.browser_context(scope,p,rid)?
         let found=find_message(scope,id)?
         // A tombstoned target is not found, before post permission is checked,
         // exactly as upstream typing does.
