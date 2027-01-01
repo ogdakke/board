@@ -980,6 +980,7 @@
     },
     {
       "id": "atlas-cli",
+      "shard": "live-web",
       "paths": [
         "^src/cli/",
         "^src/main\\.blood$",
