@@ -78,6 +78,9 @@ priv fn rpc(c:Connection,method:str,name:str,args:std.json.Value)->std.json.Valu
 priv fn private_result(v:std.json.Value)->bool {
     member(v,"cacheScope")=="private" && get(v,"ttlMs").as_i64()==.Some(0i64)
 }
+priv fn schema_mismatch()->Failure {
+    Failure{status:75u8,code:"protocol",message:"MCP server tool schema is missing a required argument or declares an incompatible type."}
+}
 
 priv fn profile_path(profile:str)->str {
     let at=(try std.text.find(profile,";")).ok()
@@ -101,7 +104,8 @@ priv fn connect(origin:str,token:str,profile:str)->Connection needs {Native} fai
         for i in 0u64..tools.len() {
             let item=at(tools,i)
             let name=member(item,"name")
-            if name=="" || has(c.tools,name) || !plasma.mcp.tools.client_descriptor(name,item) {fail protocol()}
+            if name=="" || has(c.tools,name) {fail protocol()}
+            if !plasma.mcp.tools.client_descriptor(name,item) {fail schema_mismatch()}
             c.tools.push(name)
         }
         let .Some(next)=(try result.get("nextCursor")).ok() else {

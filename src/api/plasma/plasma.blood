@@ -272,7 +272,7 @@ priv fn seal_actor(c:Config,b:str,key:Option<plasma.interactions.ActorCursor>) -
 }
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
-    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    plasma.schemas.rfc3339_ms(ms)
 }
 priv fn channel(mut w:std.json.Writer,ch:plasma.db.sqlite.Channel) fails {Error} {
     w.begin_object()

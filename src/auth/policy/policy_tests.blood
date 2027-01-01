@@ -53,10 +53,15 @@ test "caller narrowing does not refuse when no narrowing was requested" {
 
 test "every policy operation has an explicit narrowing need" {
     let ops=operations()
-    assert ops.len()==62u64
+    assert ops.len()==65u64
     for op in ops {
         if !needs_explicit(op) { assert false }
     }
+}
+
+test "caller narrowing allows schema reads for an admitted caller" {
+    let .Some(c)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(c)),workspace_target(),"schema.read") is .None
 }
 
 test "caller narrowing task list allows workspace and readable channels and hides others" {

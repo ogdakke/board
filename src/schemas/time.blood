@@ -1,0 +1,32 @@
+namespace plasma.schemas
+
+// Board writes timestamps with JavaScript's Date.toISOString(): UTC, exactly
+// three fractional digits, and Z. Keeping one shared formatter here makes all
+// API, attachment, event and schema times the same fixed width, so their text
+// order is their chronological order even when milliseconds end in zeros.
+pub fn rfc3339_ms(ms:i64) -> str {
+    let raw=std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    if !std.text.ends_with(raw,"Z") {return raw}
+    let body=(try std.text.strip_suffix(raw,"Z")).ok()??return raw
+    let parts=std.text.split(body,".")
+    if parts.len()==1u64 {return "${body}.000Z"}
+    if parts.len()>2u64 {return raw}
+    let frac=parts[1u64]
+    if frac.len==1u64 {return "${body}00Z"}
+    if frac.len==2u64 {return "${body}0Z"}
+    if frac.len>3u64 {return raw}
+    raw
+}
+
+test "millisecond timestamps always have three fraction digits in text order" {
+    let base=1798830511000i64
+    assert rfc3339_ms(base)=="2027-01-01T19:08:31.000Z"
+    assert rfc3339_ms(base+100i64)=="2027-01-01T19:08:31.100Z"
+    assert rfc3339_ms(base+120i64)=="2027-01-01T19:08:31.120Z"
+    assert rfc3339_ms(base+123i64)=="2027-01-01T19:08:31.123Z"
+    let eight=rfc3339_ms(base+800i64)
+    let eight92=rfc3339_ms(base+892i64)
+    assert eight=="2027-01-01T19:08:31.800Z"
+    assert eight92=="2027-01-01T19:08:31.892Z"
+    assert eight<eight92
+}

@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +29,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", ci)
         self.assertIn("plasma-fast-", ci)
         self.assertIn("native-unit-tests:", ci)
-        self.assertIn("fast-risk-postgres:", ci)
+        self.assertIn("uses: ./.github/workflows/risk-shard.yml", ci)
+        self.assertEqual(ci.count("uses: ./.github/workflows/risk-shard.yml"), 4)
+        self.assertIn("fast-risk-live-web-postgres:", ci)
+        self.assertIn("browser_enabled:", ci)
+        self.assertIn("risk_jobs: ${{ steps.plan.outputs.risk_jobs }}", ci)
+        self.assertIn("PLAN_RISK_JOBS", ci)
+        risk = self.text("risk-shard.yml")
+        self.assertIn("workflow_call:", risk)
+        self.assertIn("--shard", risk)
         self.assertTrue((ROOT / ".github/ci/suites.json").is_file())
         self.assertIn("native-root-build:", ci)
         self.assertIn("fresh-browser-build:", ci)
@@ -46,14 +56,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(forbidden, trigger)
         self.assertIn("schema_gate.py", ci)
         self.assertIn("target schema version", ci)
-        self.assertIn("if: github.ref == 'refs/heads/main'", ci)
+        self.assertIn("github.ref == 'refs/heads/main'", ci)
+        self.assertIn("inputs.main_ref", self.text("risk-shard.yml"))
         self.assertIn("fixture-queue:", ci)
         self.assertIn("fixture-intake:", ci)
         self.assertIn("plasma-fixture-queue-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertIn("plasma-fixture-intake-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertIn("ci_build_fixtures.py", ci)
-        self.assertEqual(ci.count("--fixtures-root"), 4)
-        self.assertIn("needs: [plan, native-root-build, fixture-queue, fixture-intake]", ci)
+        risk = self.text("risk-shard.yml")
+        self.assertEqual(risk.count("--fixtures-root"), 2)
+        self.assertIn("needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]", ci)
 
     def test_no_heavy_outer_matrix_remains_on_fast_push(self):
         ci = self.text("ci.yml")
@@ -61,7 +73,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(heavy, ci, heavy)
         outer = self.text("outer.yml")
         self.assertIn("name: Plasma outer checks", outer)
-        self.assertIn("cron: '17 * * * *'", outer)
+        self.assertNotIn("schedule:", outer)
+        scheduler = self.text("outer-schedule.yml")
+        self.assertIn("cron: '17 * * * *'", scheduler)
+        self.assertIn("actions: write", scheduler)
+        self.assertNotIn("contents:", scheduler)
+        self.assertNotIn("checkout", scheduler)
+        self.assertIn("outer.yml/dispatches", scheduler)
+        self.assertIn('"reason": "hourly-verification"', scheduler)
+        self.assertIn('"formal_release_gate": "true"', scheduler)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", scheduler)
         self.assertNotIn("  push:", outer)
         self.assertNotIn("  pull_request:", outer)
         for old in ("native-root-checks:", "native-contracts-general:", "native-providers:", "native-repository-d1:",
@@ -71,6 +92,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("inputs.formal_release_gate", outer)
         self.assertIn("plasma-outer-hourly", outer)
         self.assertIn("plasma-outer-{0}", outer)
+        self.assertIn("inputs.reason == 'hourly-verification'", outer)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'schedule' || inputs.reason == 'hourly-verification' }}", outer)
         gate = outer.split("  formal-release-gate:", 1)[1].split("  ci-failure-triage:", 1)[0]
         self.assertIn("github.event_name == 'schedule'", gate)
         self.assertIn("inputs.formal_release_gate", gate)
@@ -135,52 +158,67 @@ class FastResultAndRunnerTests(unittest.TestCase):
         return mod
 
     def base_needs(self):
-        return {
+        needs = {
             "plan": {"result": "success"},
             "native-root-build": {"result": "success"},
             "native-unit-tests": {"result": "success"},
             "fresh-browser-build": {"result": "success"},
             "fresh-oci-build": {"result": "success"},
             "fast-smoke": {"result": "success"},
-            "fast-risk": {"result": "skipped"},
-            "fast-risk-postgres": {"result": "skipped"},
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
         }
+        for prefix in ("live-web", "core-domain"):
+            for backend in ("sqlite", "postgres"):
+                needs[f"fast-risk-{prefix}-{backend}"] = {"result": "skipped"}
+        return needs
 
-    def test_fast_result_requires_risk_and_postgres_success_when_planned(self):
+    def test_fast_result_requires_every_planned_risk_shard(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
-        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
-        errors = mod.validate(needs, True, False, True, True, False)
-        self.assertTrue(any("fast-risk required by plan" in e for e in errors), errors)
-        needs["fast-risk"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, False), [])
-        errors = mod.validate(needs, True, False, True, True, True)
-        self.assertTrue(any("fast-risk-postgres required by plan" in e for e in errors), errors)
-        needs["fast-risk-postgres"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, True), [])
-        needs["fast-risk"] = {"result": "skipped"}
-        needs["fast-risk-postgres"] = {"result": "skipped"}
-        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
+        jobs = ["live-web:sqlite", "core-domain:postgres"]
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-live-web-sqlite required by plan but got skipped" in e for e in errors), errors)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got skipped" in e for e in errors), errors)
+        needs["fast-risk-live-web-sqlite"] = {"result": "success"}
+        needs["fast-risk-core-domain-postgres"] = {"result": "cancelled"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got cancelled" in e for e in errors), errors)
+        needs["fast-risk-core-domain-postgres"] = {"result": "failure"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got failure" in e for e in errors), errors)
+        del needs["fast-risk-core-domain-postgres"]
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("risk shard fast-risk-core-domain-postgres missing from needs" in e for e in errors), errors)
+        needs["fast-risk-core-domain-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, False, [], jobs), [])
+        errors = mod.validate(needs, True, False, True, True, False, [], ["bad"])
+        self.assertTrue(any("invalid planned risk shard key" in e for e in errors), errors)
+        errors = mod.validate(needs, True, False, True, True, False, [], [])
+        self.assertTrue(any("plan selected suites but no risk shard jobs" in e for e in errors), errors)
+        needs["fast-risk-live-web-postgres"] = {"result": "success"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("unselected risk shard fast-risk-live-web-postgres expected skipped" in e for e in errors), errors)
 
     def test_fast_result_requires_selected_fixture_jobs(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
-        errors = mod.validate(needs, True, False, True, True, True, ["queue", "intake"])
+        jobs = ["core-domain:sqlite", "core-domain:postgres"]
+        errors = mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs)
         self.assertTrue(any("fixture-queue required by plan" in e for e in errors), errors)
         self.assertTrue(any("fixture-intake required by plan" in e for e in errors), errors)
+        self.assertTrue(any("risk shard fast-risk-core-domain-sqlite required by plan" in e for e in errors), errors)
         needs["fixture-queue"] = {"result": "success"}
         needs["fixture-intake"] = {"result": "success"}
-        needs["fast-risk"] = {"result": "success"}
-        needs["fast-risk-postgres"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, True, ["queue", "intake"]), [])
+        needs["fast-risk-core-domain-sqlite"] = {"result": "success"}
+        needs["fast-risk-core-domain-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs), [])
         needs["fixture-intake"] = {"result": "skipped"}
         self.assertTrue(any("fixture-intake required by plan" in e for e in
-                            mod.validate(needs, True, False, True, True, True, ["queue", "intake"])))
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs)))
         needs["fixture-intake"] = {"result": "success"}
         self.assertTrue(any("no fixture build job for mystery" in e for e in
-                            mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"])))
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"], jobs)))
 
     def test_runner_resolves_fixture_manifest_and_rejects_missing_placeholder(self):
         mod = self.load("ci_run_suites")
@@ -246,14 +284,40 @@ class FastResultAndRunnerTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn("missing fixture manifest", res.stderr)
 
+    def test_runner_lists_if_file_skips_in_step_summary(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            table = {"suites": [{
+                "id": "demo", "shard": "live-web", "sqlite": [
+                    {"argv": [sys.executable, "-c", "print('ok')"], "if_file": "missing/optional-test.py"},
+                ],
+            }]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["demo"]}))
+            summary = root / "summary.md"
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), PYTHONDONTWRITEBYTECODE="1")
+            res = subprocess.run([
+                sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+                "--plan", str(plan_path), "--table", str(table_path),
+                "--backend", "sqlite", "--root", str(root),
+                "--binary", str(table_path), "--venv", str(root), "--scratch", str(root),
+            ], env=env, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            text = summary.read_text()
+            self.assertIn("- skip `demo` [sqlite 1] missing optional lane test `missing/optional-test.py`", text)
+            self.assertIn("skipped=1", text)
+
     def test_non_main_requires_main_artifacts_skipped(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
         needs["fresh-browser-build"] = {"result": "skipped"}
         needs["fresh-oci-build"] = {"result": "skipped"}
-        self.assertEqual(mod.validate(needs, True, False, False, False, False), [])
+        self.assertEqual(mod.validate(needs, True, False, False, False, False, [], []), [])
         needs["fresh-oci-build"] = {"result": "success"}
-        self.assertTrue(any("non-main expected fresh-oci-build=skipped" in e for e in mod.validate(needs, True, False, False, False, False)))
+        self.assertTrue(any("non-main expected fresh-oci-build=skipped" in e for e in mod.validate(needs, True, False, False, False, False, [], [])))
 
     def test_runner_dedupes_mcp_oauth_ignoring_output_path(self):
         mod = self.load("ci_run_suites")
@@ -289,12 +353,47 @@ class FastResultAndRunnerTests(unittest.TestCase):
     def test_fast_workflow_uses_result_script_and_pip_cache_precedes_install(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("ci_fast_result.py", ci)
-        pg = ci.split("  fast-risk-postgres:", 1)[1].split("  fast-result:", 1)[0]
-        self.assertLess(pg.index("Restore dependency-addressed Python wheel cache"), pg.index("Prepare disposable PostgreSQL fixture"))
+        risk = (ROOT / ".github/workflows/risk-shard.yml").read_text()
+        self.assertLess(risk.index("Restore dependency-addressed Python wheel cache"), risk.index("Prepare disposable PostgreSQL fixture"))
         self.assertIn("PLAN_RISK_ANY", ci)
+        self.assertIn("PLAN_RISK_JOBS", ci)
+        self.assertIn("--shard", risk)
         table = (ROOT / ".github/ci/suites.json").read_text()
         self.assertIn("tests/m4/", table)
         self.assertIn("src/tasks/", table)
+
+    def test_runner_filters_selected_suites_by_shard(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marker = root / "ran.txt"
+            script = root / "record.py"
+            script.write_text(
+                "import pathlib,sys\n"
+                "with pathlib.Path(sys.argv[1]).open('a') as f: f.write(sys.argv[2]+'\\n')\n"
+            )
+            table = {"suites": [
+                {"id": "a", "shard": "one", "sqlite": [[sys.executable, str(script), str(marker), "a"]]},
+                {"id": "b", "shard": "two", "sqlite": [[sys.executable, str(script), str(marker), "b"]]},
+            ]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["a", "b"]}))
+            base = [
+                sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+                "--plan", str(plan_path), "--table", str(table_path),
+                "--backend", "sqlite", "--root", str(root),
+                "--binary", str(script), "--venv", str(root), "--scratch", str(root),
+            ]
+            res = subprocess.run(base + ["--shard", "one"], text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(marker.read_text(), "a\n")
+            self.assertIn("shard: `one`", res.stdout)
+            marker.unlink()
+            res = subprocess.run(base, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(marker.read_text(), "a\nb\n")
 
 
 class OuterTriageTests(unittest.TestCase):
@@ -391,6 +490,285 @@ class OuterTriageTests(unittest.TestCase):
                 env=env, text=True, capture_output=True, check=True,
             )
             self.assertIn("outer classification=regression", res.stdout)
+
+class CandidateCiMailSliceTests(unittest.TestCase):
+    def text(self, name):
+        return (ROOT / ".github/workflows" / name).read_text()
+
+    def load_script(self, name, path):
+        import importlib.machinery
+        loader = importlib.machinery.SourceFileLoader(name, str(path))
+        spec = importlib.util.spec_from_file_location(name, path, loader=loader)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_candidate_dispatch_workflow_is_tiny_and_guarded(self):
+        workflow = self.text("candidate-ci.yml")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("run-name: Candidate CI dispatch ${{ inputs.branch }} ${{ inputs.sha }}", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("  push:", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+        self.assertIn("actions: write", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("issues: write", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertIn("CANDIDATE_BRANCH: ${{ inputs.branch }}", workflow)
+        self.assertIn("CANDIDATE_SHA: ${{ inputs.sha }}", workflow)
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", workflow)
+        self.assertIn("run: python3 .github/scripts/candidate_dispatch.py", workflow)
+        run_lines = [line.split("run:", 1)[1] for line in workflow.splitlines() if "run:" in line]
+        self.assertTrue(run_lines)
+        for line in run_lines:
+            self.assertNotIn("${{", line, "workflow inputs must not be interpolated into shell")
+            self.assertNotIn("inputs.", line)
+        self.assertTrue((ROOT / ".github/scripts/candidate_dispatch.py").is_file())
+        self.assertTrue((ROOT / "scripts/ci-preflight").is_file())
+        self.assertTrue((ROOT / "scripts/ci-dispatch").is_file())
+        self.assertTrue(os.access(ROOT / "scripts/ci-preflight", os.X_OK))
+        self.assertTrue(os.access(ROOT / "scripts/ci-dispatch", os.X_OK))
+
+    def test_candidate_dispatch_validates_branch_sha_and_branch_head(self):
+        mod = self.load_script("candidate_dispatch", ROOT / ".github/scripts/candidate_dispatch.py")
+        class FakeApi:
+            def __init__(self, head):
+                self.head = head
+                self.calls = []
+            def request(self, method, path, payload=None, expected=(200,)):
+                self.calls.append((method, path, payload, expected))
+                if method == "GET":
+                    return {"object": {"sha": self.head}}
+                return None
+        sha = "a" * 40
+        mod.validate_inputs("swarm/candidate-ci-mail", sha)
+        for bad_branch in ("main", "swarm/candidate-", "swarm/candidate-Bad", "swarm/candidate-a/b", "swarm/candidate-a b"):
+            with self.assertRaises(mod.DispatchError):
+                mod.validate_inputs(bad_branch, sha)
+        for bad_sha in ("a" * 39, "A" * 40, "g" * 40, ""):
+            with self.assertRaises(mod.DispatchError):
+                mod.validate_inputs("swarm/candidate-ci-mail", bad_sha)
+        api = FakeApi(sha)
+        mod.dispatch_candidate(api, "ogdakke/plasma", "swarm/candidate-ci-mail", sha)
+        self.assertEqual([call[0] for call in api.calls], ["GET", "POST"])
+        post = api.calls[1]
+        self.assertTrue(post[1].endswith("/actions/workflows/ci.yml/dispatches"))
+        self.assertEqual(post[2], {"ref": "swarm/candidate-ci-mail", "inputs": {"formal_release_gate": "false"}})
+        self.assertEqual(post[3], (204,))
+        mismatch = FakeApi("b" * 40)
+        with self.assertRaises(mod.DispatchError):
+            mod.dispatch_candidate(mismatch, "ogdakke/plasma", "swarm/candidate-ci-mail", sha)
+        self.assertEqual([call[0] for call in mismatch.calls], ["GET"])
+
+    def test_preflight_and_dispatch_helpers_validate_help_and_records(self):
+        for helper in ("scripts/ci-preflight", "scripts/ci-dispatch"):
+            res = subprocess.run(
+                [sys.executable, str(ROOT / helper), "--help"],
+                cwd=ROOT, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, helper + ": " + res.stderr)
+            self.assertIn("usage:", res.stdout.lower())
+        mod = self.load_script("ci_dispatch_tool", ROOT / "scripts/ci-dispatch")
+        commit, tree = "c" * 40, "d" * 40
+        good = {
+            "schemaVersion": 1, "commit": commit, "tree": tree, "status": "green",
+            "results": [{"stage": "build", "status": "pass"}],
+            "heavy": {"admitted": True},
+        }
+        self.assertIsNone(mod.validate_record(good, commit, tree))
+        red = dict(good, status="red", results=[{"stage": "build", "status": "fail"}])
+        self.assertIn("not green", mod.validate_record(red, commit, tree))
+        self.assertIn("tree", mod.validate_record(good, commit, "e" * 40))
+        self.assertIn("heavy", mod.validate_record(dict(good, heavy={"admitted": False}), commit, tree))
+        self.assertIn("no results", mod.validate_record(dict(good, results=[]), commit, tree))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            records = root / "out" / "candidate-demo" / "preflight" / "records"
+            records.mkdir(parents=True)
+            (records / f"{commit}.json").write_text(json.dumps(good))
+            path, loaded = mod.find_record(root, "swarm/candidate-demo", None, commit, tree, None)
+            self.assertEqual(path.name, f"{commit}.json")
+            self.assertEqual(loaded["commit"], commit)
+            (records / f"{commit}.json").write_text(json.dumps(red))
+            with self.assertRaises(mod.DispatchError) as raised:
+                mod.find_record(root, "swarm/candidate-demo", None, commit, tree, None)
+            self.assertIn("not green", str(raised.exception))
+            missing = root / "missing-records"
+            isolated = root / "isolated"
+            (isolated / "scripts").mkdir(parents=True)
+            shutil.copy2(ROOT / "scripts/ci-dispatch", isolated / "scripts/ci-dispatch")
+            subprocess.run(["git", "-C", str(isolated), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(isolated), "config", "user.email", "test@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(isolated), "config", "user.name", "Test"], check=True)
+            (isolated / "file.txt").write_text("x\n")
+            subprocess.run(["git", "-C", str(isolated), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(isolated), "commit", "-qm", "base"], check=True)
+            res = subprocess.run(
+                [sys.executable, str(isolated / "scripts/ci-dispatch"),
+                 "--branch", "swarm/candidate-demo", "--repo", "ogdakke/plasma",
+                 "--record-dir", str(missing)],
+                cwd=isolated, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("no preflight record", res.stderr)
+            (isolated / "dirty.txt").write_text("dirty\n")
+            res = subprocess.run(
+                [sys.executable, str(isolated / "scripts/ci-dispatch"),
+                 "--branch", "swarm/candidate-demo", "--repo", "ogdakke/plasma",
+                 "--record-dir", str(missing)],
+                cwd=isolated, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("dirty tree", res.stderr)
+        preflight = self.load_script("ci_preflight_tool", ROOT / "scripts/ci-preflight")
+        self.assertEqual(preflight.derive_lane("swarm/candidate-ci-mail"), "candidate-ci-mail")
+        self.assertEqual(preflight.first_error_line(["noise", "2027-01-01T00:00:00Z AssertionError: bad"]),
+                         "AssertionError: bad")
+        self.assertEqual(preflight.first_error_line(["noise", "##[error]Process completed with exit code 1."]),
+                         "##[error]Process completed with exit code 1.")
+
+    def test_same_sha_blocks_only_unfinished_green_or_failed_runs(self):
+        mod = self.load_script("ci_dispatch_same_sha", ROOT / "scripts/ci-dispatch")
+        sha = "a" * 40
+        def run(status, conclusion, url="https://example/r"):
+            return {"head_sha": sha, "status": status, "conclusion": conclusion,
+                    "html_url": url, "id": "1"}
+        for status, conclusion in (("in_progress", None), ("queued", None),
+                                   ("completed", "success"), ("completed", "failure"),
+                                   ("completed", "timed_out")):
+            blocker, reason, notes = mod.same_sha_block_reason([run(status, conclusion)], sha)
+            self.assertIsNotNone(blocker, (status, conclusion))
+            self.assertTrue(reason, (status, conclusion))
+            self.assertEqual(notes, [])
+        for conclusion in ("cancelled", "startup_failure"):
+            blocker, reason, notes = mod.same_sha_block_reason(
+                [run("completed", conclusion, f"https://example/{conclusion}")], sha
+            )
+            self.assertIsNone(blocker, conclusion)
+            self.assertEqual(reason, "")
+            self.assertEqual(len(notes), 1)
+            self.assertIn(f"conclusion={conclusion}", notes[0])
+            self.assertIn("allowing a new dispatch", notes[0])
+        blocker, reason, notes = mod.same_sha_block_reason(
+            [run("completed", "cancelled"), run("completed", "failure", "https://example/failed")],
+            sha,
+        )
+        self.assertIsNotNone(blocker)
+        self.assertIn("failure", reason)
+
+    def test_concurrent_dispatches_match_own_title_when_other_fails(self):
+        import contextlib
+        import io
+        import threading
+        import urllib.parse
+        mod = self.load_script("ci_dispatch_concurrent", ROOT / "scripts/ci-dispatch")
+        repo = "ogdakke/plasma"
+        branch_a, branch_b = "swarm/candidate-lane-a", "swarm/candidate-lane-b"
+        sha_a, sha_b = "a" * 40, "b" * 40
+
+        class State:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.next_id = 100
+                self.candidate_runs = []
+                self.ci_runs = {}
+                self.ticks = 0
+                self.dispatched = []
+                self.text_calls = []
+                self.created = {}
+            def tick(self):
+                self.ticks += 1
+            def create_candidate(self, branch, sha):
+                self.next_id += 1
+                rid = self.next_id
+                self.candidate_runs.append({
+                    "id": rid, "head_sha": sha, "head_branch": "main",
+                    "status": "in_progress", "conclusion": None,
+                    "display_title": mod.candidate_run_title(branch, sha),
+                    "html_url": f"https://example/candidate/{rid}",
+                    "created_at": f"2027-01-01T00:00:{rid % 60:02d}Z",
+                })
+                self.created[branch] = rid
+                return rid
+            def update(self):
+                self.tick()
+                for run in self.candidate_runs:
+                    title = run["display_title"]
+                    if run["status"] != "completed":
+                        if branch_b in title and self.ticks >= 2:
+                            run["status"], run["conclusion"] = "completed", "failure"
+                        elif branch_a in title and self.ticks >= 3:
+                            run["status"], run["conclusion"] = "completed", "success"
+                            self.next_id += 1
+                            cid = self.next_id
+                            self.ci_runs[branch_a] = [{
+                                "id": cid, "head_sha": sha_a, "head_branch": branch_a,
+                                "status": "in_progress", "conclusion": None,
+                                "html_url": f"https://example/ci/{cid}",
+                                "created_at": "2027-01-01T00:00:59Z",
+                            }]
+                if branch_a in self.ci_runs:
+                    for run in self.ci_runs[branch_a]:
+                        if self.ticks >= 5:
+                            run["status"], run["conclusion"] = "completed", "success"
+
+        state = State()
+
+        class FakeApi:
+            def __init__(self, name):
+                self.repo = repo
+                self.name = name
+            def runs(self, workflow, query):
+                with state.lock:
+                    state.update()
+                    if workflow == "candidate-ci.yml":
+                        return [dict(run) for run in state.candidate_runs]
+                    branch = urllib.parse.unquote(query.split("branch=", 1)[1].split("&", 1)[0])
+                    return [dict(run) for run in state.ci_runs.get(branch, [])]
+            def json(self, method, path, payload=None):
+                with state.lock:
+                    if method == "POST" and path.endswith("/actions/workflows/candidate-ci.yml/dispatches"):
+                        branch = payload["inputs"]["branch"]
+                        sha = payload["inputs"]["sha"]
+                        state.dispatched.append((self.name, branch, sha))
+                        state.create_candidate(branch, sha)
+                        return None
+                    if method == "GET" and "/jobs" in path:
+                        return {"jobs": [{
+                            "id": 700 + (1 if self.name == "B" else 0),
+                            "name": f"dispatch-job-{self.name}",
+                            "conclusion": "failure",
+                            "steps": [{"name": "Validate", "conclusion": "failure"}],
+                        }]}
+                    raise AssertionError(f"unexpected fake API call {method} {path}")
+            def text(self, path):
+                with state.lock:
+                    state.text_calls.append((self.name, path))
+                    return "2027-01-01T00:00:00Z AssertionError: lane B failed\n"
+
+        results = {}
+        combined_out, combined_err = io.StringIO(), io.StringIO()
+        def runner(name, branch, sha):
+            api = FakeApi(name)
+            results[name] = mod.dispatch(api, branch, sha, timeout=2.0, poll=0.005)
+        with contextlib.redirect_stdout(combined_out), contextlib.redirect_stderr(combined_err):
+            threads = [
+                threading.Thread(target=runner, args=("A", branch_a, sha_a)),
+                threading.Thread(target=runner, args=("B", branch_b, sha_b)),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+        self.assertEqual(results, {"A": 0, "B": 1})
+        stdout, stderr = combined_out.getvalue(), combined_err.getvalue()
+        self.assertIn("candidate CI green", stdout)
+        self.assertIn(f"https://example/candidate/{state.created[branch_b]}", stderr)
+        self.assertIn("dispatch-job-B", stderr)
+        self.assertNotIn("dispatch-job-A", stderr)
+        self.assertNotIn("candidate dispatch workflow failed", stdout)
+        self.assertIn(f"https://example/candidate/{state.created[branch_a]}", stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
