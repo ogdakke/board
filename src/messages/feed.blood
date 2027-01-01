@@ -131,7 +131,78 @@ priv fn wire_kind(kind:str,removed:bool) -> Option<str> {
         _=>if std.text.starts_with(kind,"task.") {.Some(kind.clone())} else {.None},
     }
 }
-priv fn feed_event(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ctx:plasma.auth.policy.AuthContext,f:FeedFilter,e:plasma.db.sqlite.StoredEvent) -> Option<FeedEvent> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+// Board's `last` reads answer every event at the feed's end with its message
+// as the board has it now, keeping only event detail its message still carries.
+priv fn last_event(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ctx:plasma.auth.policy.AuthContext,f:FeedFilter,e:plasma.db.sqlite.StoredEvent) -> Option<FeedEvent> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if e.kind=="inbox.changed" || (e.kind=="task.renewed" && !f.all) {return .None}
+    let m=plasma.db.sqlite.message(scope,e.subject_id)? ?? return .None
+    // Cheapest first: most events in a busy workspace are for other channels.
+    let ch=plasma.db.sqlite.channel(scope,m.channel_id)? ?? fail Error.Corrupt
+    if !in_channel(f.channel,ch.path) {return .None}
+    let t=message_target(scope,ctx,m)?
+    for op in ["events.replay","message.read"] {
+        let seen:Option<bool>=try {plasma.workspaces.consume(ctx,op,if op=="events.replay" {plasma.workspaces.workspace_target(scope)?} else {t})?;.Some(true)} catch {
+            plasma.auth.policy.AuthError.NotFound=>.None,
+            plasma.auth.policy.AuthError.Forbidden=>.None,
+            _=>?,
+        }
+        if seen.is_none() {return .None}
+    }
+    let shown=view(scope,p,rid,m,reaction_budget())?
+    if !feed_match(scope,p,f,shown)? {return .None}
+    let old:Option<plasma.events.log.EventState>=if plasma.db.sqlite.event_state(scope,e.seq)? is .Some(row) {.Some(try {std.json.decode<plasma.events.log.EventState>(row.state_json)?} catch {_=>fail Error.Corrupt})} else {.None}
+    let removed=if old is .Some(s) {s.removed} else {false}
+    let emoji:Option<str>=if old is .Some(s) {s.emoji.clone()} else {.None}
+    let kind=wire_kind(e.kind,removed) ?? return .None
+    // A reaction since removed, a failed task since cleared, or a hold since
+    // lifted no longer has its whole point: leave that event out.
+    if e.kind=="message.reaction.changed" {
+        let present=false
+        if old is .Some(s) {
+            if s.emoji is .Some(want) {
+                for r in shown.reactions {if r.emoji==want && r.actor_id==e.actor_id {present=true}}
+            }
+        }
+        if !present {return .None}
+    }
+    if kind=="task.failed" {
+        let same=false
+        if old is .Some(s) {
+            if s.task is .Some(ts) {
+                if shown.task is .Some(ct) {if ct.reason==ts.reason {same=true}}
+            }
+        }
+        if !same {return .None}
+    }
+    if kind=="task.blocked" {
+        let same=false
+        if old is .Some(s) {
+            if s.task is .Some(ts) {
+                if shown.task is .Some(ct) {
+                    if ct.blocked is .Some(_) && ct.reason==ts.reason {same=true}
+                }
+            }
+        }
+        if !same {return .None}
+    }
+    let now_labels=shown_labels(plasma.events.log.label_states(scope,m)?)
+    let (labels,before)=if old is .Some(s) {(shown_labels(s.labels),shown_labels(s.before))} else {(now_labels.clone(),now_labels.clone())}
+    if f.labels.len()>0u64 {
+        let root=if m.root_id is .Some(id) {shown_labels(plasma.events.log.label_states(scope,find_message(scope,id)?)?)} else {[]}
+        for want in f.labels {if !has_label(labels,want) && !has_label(before,want) && !has_label(root,want) {return .None}}
+    }
+    let set:Vec<LabelView>=[];let unset:Vec<str>=[]
+    if e.kind=="message.label.changed" {
+        for l in labels {if !has_label(before,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {set.push(l.clone())}}
+        for l in before {if !has_label(labels,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[]}) {unset.push(l.key.clone())}}
+    }
+    let kept_set:Vec<LabelView>=[]
+    for l in set {if has_label(shown.labels,plasma.db.sqlite.LabelMatch{key:l.key.clone(),values:[l.value.clone()]}) {kept_set.push(l.clone())}}
+    let actor:Option<ActorView>=if plasma.db.sqlite.auth_actor(scope,e.actor_id)? is .Some(a) {.Some(actor_view(scope,a)?)} else {.None}
+    .Some(FeedEvent{seq:e.seq,kind,at_ms:e.occurred_ms,actor,message:shown,set:kept_set,unset,emoji})
+}
+priv fn feed_event(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ctx:plasma.auth.policy.AuthContext,f:FeedFilter,e:plasma.db.sqlite.StoredEvent,as_now:bool) -> Option<FeedEvent> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if as_now {return last_event(scope,p,rid,ctx,f,e)?}
     if e.kind=="inbox.changed" || (e.kind=="task.renewed" && !f.all) {return .None}
     let m=plasma.db.sqlite.message(scope,e.subject_id)? ?? return .None
     // Cheapest first: most events in a busy workspace are for other channels.
@@ -193,7 +264,7 @@ pub fn feed(p:plasma.auth.accounts.Principal,rid:str,ws:str,f:FeedFilter,start:F
                     if position>=head.last_seq || out.len()>=FEED_EVENTS {break}
                     for e in plasma.db.sqlite.scan_events(scope,position,FEED_SCAN)?.events {
                         position=e.seq
-                        if feed_event(scope,p,rid,ctx,f,e)? is .Some(shown) {out.push(shown.clone())}
+                        if feed_event(scope,p,rid,ctx,f,e,false)? is .Some(shown) {out.push(shown.clone())}
                         if out.len()>=FEED_EVENTS {break}
                     }
                 }
@@ -209,7 +280,7 @@ pub fn feed(p:plasma.auth.accounts.Principal,rid:str,ws:str,f:FeedFilter,start:F
                     let i=rows.len()
                     while i>0u64 && newest.len()<n.to_u64() {
                         i-=1u64
-                        if feed_event(scope,p,rid,ctx,f,rows[i])? is .Some(shown) {newest.push(shown.clone())}
+                        if feed_event(scope,p,rid,ctx,f,rows[i],true)? is .Some(shown) {newest.push(shown.clone())}
                     }
                     end=from
                 }
