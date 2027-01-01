@@ -12,7 +12,7 @@ from message_roundtrip import (current_projection,current_projection_matches,V8_
 P=pathlib.Path
 CASES={f'f14.{db}.{client}.task-lifecycle':db for db in ('sqlite','postgres') for client in ('http','browser')}
 BROWSER_CASES={f'f14.{db}.browser.task-lifecycle' for db in ('sqlite','postgres')}
-BROWSER_ROUTE_PIN='99d9631a698cf0d55f99e4807a5554132ee92b0dab59fe28822ce934616884c8'
+BROWSER_ROUTE_PIN='985887c493c6bd9949ea85f7358f7230e07aa689f5edb82e72a62a5447f51567'
 UI=[{'action':'channelDialog','renderedChannel':True},{'action':'taskComposer','renderedText':'F14 task lifecycle'},{'action':'taskClaim','renderedState':'claimed'},{'action':'taskRenew','renderedState':'claimed'},{'action':'browserFetchWrongToken'},{'action':'taskRelease','renderedState':'ready'},{'action':'taskClaim','renderedState':'claimed'},{'action':'browserFetchStaleGeneration'},{'action':'taskComplete','renderedState':'completed','renderedResult':'done'},{'action':'browserReloadAfterRestart','renderedState':'completed','renderedResult':'done'}]
 OPS=['channel.create','task.create','task.claim','task.renew','task.complete','task.release','task.claim','task.complete','task.complete','messages.read']
 SNAP={'scope','head','floor','lastWall','authEpoch','owner','channels','messages','tasks','dependencies','eventLog','searchProjection','receiptCount','migrations'}
