@@ -705,41 +705,6 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
     }
 }
 
-priv fn stream_names_contain(names: Vec<str>, sought: str) -> bool {
-    for n in names { if n==sought { return true } }
-    false
-}
-
-priv fn stream_notification(req: plasma.mcp.protocol.Request, name: str, params: std.json.Value) -> str fails { plasma.mcp.protocol.InvalidNotification } {
-    let event_names: Vec<str> = ["notifications/events/active","notifications/events/event","notifications/events/heartbeat","notifications/events/error","notifications/events/terminated"]
-    if req.method != "events/stream" || !stream_names_contain(event_names,name) || !params.is_object() || !plasma.mcp.protocol.unique_keys(params.clone()) {
-        fail plasma.mcp.protocol.InvalidNotification {}
-    }
-    let metadata = match (try params.get("_meta")).ok() {
-        .Some(v)=>v,
-        .None=>std.json.object().finish(),
-    }
-    if !plasma.mcp.protocol.valid_meta_keys(metadata) {
-        fail plasma.mcp.protocol.InvalidNotification {}
-    }
-    let out_params = std.json.object()
-    match params {
-        .Object { keys,values } => {
-            for i in 0..keys.len() {
-                let key = keys.get(i)
-                if key != "_meta" { out_params.push(key,values.get(i)) }
-            }
-        },
-        _ => {},
-    }
-    out_params.push("_meta",plasma.mcp.protocol.response_meta(metadata,req))
-    let out = std.json.object()
-    out.push("jsonrpc",.Str{value:"2.0"})
-    out.push("method",.Str{value:name.clone()})
-    out.push("params",out_params.finish())
-    std.json.encode(out.finish())
-}
-
 priv fn sse_frame(c: Config, data: str, mut out: std.bytes.Bytes) -> bool {
     // M1 encoded JSON contains no literal CR/LF; never accept raw producer
     // text, SSE IDs, or preformatted frames. A bounded frame per reactor turn.
@@ -752,7 +717,7 @@ priv fn sse_frame(c: Config, data: str, mut out: std.bytes.Bytes) -> bool {
 priv fn terminal(c: Config, stream: Active, mut out: std.bytes.Bytes) -> http.PullStep {
     // Revocation notification is generic, contains no private event data.
     let params = std.json.decode<std.json.Value>("{\"error\":{\"code\":-32024,\"message\":\"Forbidden\"}}") ?? return .Abort
-    let frame = stream_notification(stream.request,"notifications/events/terminated",params) ?? return .Abort
+    let frame = plasma.mcp.protocol.stream_notification(stream.request,"notifications/events/terminated",params) ?? return .Abort
     let result = plasma.mcp.protocol.handler_failure(stream.request,.ForbiddenEvent)
     if result is .Reply { body, .. } {
         if !stream.started || stream.terminated { return if sse_frame(c,body,mut out) { .Done } else { .Abort } }
@@ -821,7 +786,7 @@ priv fn pull_stream(c: Config, s: TransportState, reg: plasma.mcp.protocol.Regis
                 close_stream(s,meta)
                 return .Abort
             }
-            let frame = try stream_notification(stream.request,name,params)
+            let frame = try plasma.mcp.protocol.stream_notification(stream.request,name,params)
             if frame is .Ok(data) {
                 if sse_frame(c,data,mut out) {
                     touch_stream(s,meta,now,true,name == "notifications/events/terminated")
