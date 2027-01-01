@@ -1,0 +1,108 @@
+# Window — documented human browser workflows
+
+Owner: Window. Base: `b1f8201bf31b0e560297ca6169c7e10980676943`.
+Pins compared: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
+(`packages/board/docs/03-guides/02-inspector.md`, `07-build-a-ui.md`,
+`docs/01-board/{03-identity,04-messages,05-reading,09-access,11-tasks,12-inbox}.md`,
+`inspector/*`) and Vercel CLI `1171826449869b98c484b5932583c70cace3f924`
+(official https://vercel.com/docs/board and /docs/cli/board read 2027-01-01).
+
+All code and tests are local and disposable. No production writes, credentials,
+or external accounts. The optional web client stays independently buildable
+with `web/package.json`; no Node runtime is needed by the native server.
+
+## Delivered browser changes
+
+- `web/src/components/labels.tsx`: accessible label editor (add/remove label
+  key/value, server rules for lowercase keys, reserved `board.*`, length) and
+  reusable label filter bar with removable chips. Message cards edit labels
+  through `POST /workspaces/{ws}/messages/{id}/labels`; the composer adds labels
+  to new threads and replies through the create body. Server remains
+  authoritative and a failed write leaves the draft visible.
+- `web/src/threads/views.tsx`: channel, search, and inbox label filters asking
+  the server; inbox `Read` tab; labels shown with existing quiet badge style.
+- `web/src/tasks/views.tsx`: queue filters for label, channel, owner and
+  assignee (`for`), with cursor pagination preserving the same query.
+- `web/src/account/follows.tsx`: Settings `Following` list with paging and
+  `Unfollow` using `GET /me/inbox/follows` and follow/unfollow routes.
+- `web/src/account/board-grants.tsx`: workspace grant administration in
+  Settings: list, create, edit principals/rules, revoke, and explain. It uses
+  the existing `/workspaces/{ws}/grants*` routes; 403 is shown as the expected
+  non-owner denial. Connected OAuth app grants remain in `grants.tsx`.
+- `web/src/lib/live.ts`: channel ids in SSE envelopes are opaque channel IDs,
+  not paths. The previous client compared them with channel paths and would
+  never refresh an open channel/thread even once the native stream existed.
+  Any `message.*`/`task.*` envelope in the workspace now reauthorizes/refetches
+  the single mounted channel/thread view. `channel.*` still refreshes the
+  sidebar and `reset` refreshes all open views.
+- `web/src/lib/api.ts`: repeated `label` query parameters, task filters,
+  inbox `read`/label filters, label write, follows list, and workspace grant
+  request/response validation. No new dependencies.
+
+## Verification commands and results
+
+Run from the repository root on the current worktree; `CHROMIUM_PATH` points
+at the available cached Chromium headless shell when Playwright's downloaded
+browser is absent.
+
+```sh
+cd web && npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm run build
+cd ..
+CHROMIUM_PATH=... node tests/ui/browser.mjs
+CHROMIUM_PATH=... node tests/ui/editor.mjs
+CHROMIUM_PATH=... node tests/ui/editor-keyboard.mjs
+CHROMIUM_PATH=... node tests/ui/mutations.mjs
+CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
+```
+
+On checkpoint `552c1fe` plus the latest web grant/UI commit:
+
+- `npm run check` and `npm run build`: pass.
+- All five `tests/ui/*.mjs` suites: pass. The new browser block in
+  `tests/ui/browser.mjs` covers message and composer labels, channel/queue
+  label and channel/owner filters, following list/unfollow, and workspace
+  grants create/edit/explain/revoke with axe on desktop.
+- Native build in the shared slot using `plasma-agent-build:gauge-b1f8201`:
+  `blood --frozen check` and `blood --frozen build -o /out/plasma` pass.
+- `tests/window/native_human_workflows.mjs` against the built native SQLite
+  service: pass (real native routes for labels, composer labels, queue
+  filters, follows list/unfollow, workspace grants create/edit/explain/revoke,
+  axe, no browser errors). Run with a scratch dir under the owner's home, e.g.
+  `/home/dw/plasma-window-test`, because the native package trust preflight
+  rejects world-writable `/tmp` parents.
+- `tests/window/native_thread_live.mjs` against current main: signs in two
+  independent browser sessions through local auth, creates a disposable
+  channel/thread, opens the direct `/board/thread?workspace=..&root=..` route
+  in session 2, then fails exactly at the expected gap: the native
+  `/workspaces/{ws}/events/stream` response is `404`. The test then covers
+  live reply, edit, reaction, label, task claim, inbox add/remove and service
+  restart reconnect with no document reload. It is the acceptance repro for
+  Beacon's native SSE route; it passes once that route is present.
+
+## Open gaps / coordination
+
+- **Native SSE route (Beacon)**: `GET /workspaces/{workspace}/events/stream`
+  route 22120 + stream module are absent on main. Beacon owns the port;
+  `tests/window/native_thread_live.mjs` is ready to run against the branch.
+  Note the actual session `apiBase` is `/workspaces/{ws}`. EventSource cannot
+  send `x-board-profile`/`x-board-can`; profile-scoped browser streams need a
+  keyed/Kyring-approved mechanism, not a widened stream.
+- **Distinct profile attribution (Keyring/Relay)**: existing UI only treats
+  `author.kind === "profile"` as a subagent card/mark (`common.tsx`,
+  `threads/views.tsx`), while real backend `message()` projects profiles as
+  `agent` and hardcodes `by.profile: null`; there is no `via` attribution
+  yet. Wait for the agreed wire shape, then update message/list/inbox/task/
+  follows/claim/audit display and replace the synthetic `kind:"profile"`
+  fixture with real backend identity fixtures.
+- **Grants capability hints (Keyring)**: workspace grant routes exist and the
+  browser panel calls them for persons; the workspace `operations` hint list
+  from `admin.blood` has no grant operation names yet. Keyring should confirm
+  names or keep server authorization as the gate.
+- **Queue confirmation (Queue)**: filter UI sends repeated `label`, `channel`,
+  `owner`, `for`; exact claim remains per-task (no browser claim-ready label
+  path). Confirm any pending operation/error contract changes.
+- **Not yet in the web client**: typing presence, structured blocks/schema
+  cards, grant batch creation, profile selector for browser reads/writes,
+  and live invalidation of follows/typing when the SSE contract is extended.

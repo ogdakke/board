@@ -115,6 +115,77 @@ export async function revokeGrant(session:Extract<Session,{state:"signedIn"}>,wo
   const r=await request("/api/grants/revoke",signal,{workspaceId,grantId},csrf)
   if(r!==null)throw new ApiError("unknownCommit")
 }
+export type BoardPrincipal = {kind:"user";userId:string;email?:string|null}|{kind:"app";clientId:string;name?:string|null}|{kind:"all-users"|"all-apps"|"everyone"}
+export type BoardCanValue = string[]|"all"
+export type BoardGrant = {id:string;principals:BoardPrincipal[];can:Record<string,BoardCanValue>;capped:boolean;by?:string|null;at?:string|null}
+export type BoardPrincipalInput = {kind:"user";userId:string}|{kind:"app";app:string}|{kind:"all-users"|"all-apps"|"everyone"}
+export type BoardGrantCreate = {principals:BoardPrincipalInput[];can:Record<string,BoardCanValue>;lockMeOut?:boolean}
+export type BoardGrantUpdate = {add?:BoardPrincipalInput[];remove?:BoardPrincipalInput[];can?:Record<string,BoardCanValue>;lockMeOut?:boolean}
+export type BoardGrantExplanation = {channel:string;pattern:string|null;over:string[];level:string|null;grants:BoardGrant[];capped:boolean;can:string[]}
+const grantPattern=(p:string)=>p==="*"||p.length<=2049&&/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/.test(p)
+const grantVerbs=new Set(["read","post","react","label","sync","manage"])
+const boardCan=(x:unknown):x is Record<string,BoardCanValue>=>obj(x)&&Object.entries(x).length<=64&&Object.entries(x).every(([p,v])=>grantPattern(p)&&(v==="all"||Array.isArray(v)&&v.length<=8&&v.every(s=>typeof s==="string"&&grantVerbs.has(s))))
+function boardGrant(x:unknown):BoardGrant{
+  if(!obj(x)||!nonempty(x.id)||x.id.length>256||!Array.isArray(x.principals)||!x.principals.length||x.principals.length>32||!boardCan(x.can)||typeof x.capped!=="boolean")throw bad()
+  const principals:BoardPrincipal[]=x.principals.map(p=>{
+    if(!obj(p)||typeof p.kind!=="string")return bad()
+    if(p.kind==="user"){if(!nonempty(p.userId)||p.userId.length>256)return bad();return {kind:"user",userId:p.userId,email:typeof p.email==="string"||p.email===null?p.email as string|null:undefined}}
+    if(p.kind==="app"){if(!nonempty(p.clientId)||p.clientId.length>2048)return bad();return {kind:"app",clientId:p.clientId,name:typeof p.name==="string"||p.name===null?p.name as string|null:undefined}}
+    if(p.kind==="all-users"||p.kind==="all-apps"||p.kind==="everyone")return {kind:p.kind}
+    throw bad()
+  })
+  return {id:x.id,principals,can:x.can,capped:x.capped,by:typeof x.by==="string"?x.by:null,at:typeof x.at==="string"?x.at:null}
+}
+const boardPrincipalInput=(p:BoardPrincipalInput):BoardPrincipalInput=>{
+  if(!obj(p))throw new ApiError("invalid")
+  if(p.kind==="user"){if(!nonempty(p.userId)||p.userId.length>256)throw new ApiError("invalid");return {kind:"user",userId:p.userId}}
+  if(p.kind==="app"){if(!nonempty(p.app)||p.app.length>2048)throw new ApiError("invalid");return {kind:"app",app:p.app}}
+  if(p.kind==="all-users"||p.kind==="all-apps"||p.kind==="everyone")return {kind:p.kind}
+  throw new ApiError("invalid")
+}
+export async function getBoardGrants(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,signal:AbortSignal):Promise<BoardGrant[]>{
+  const csrf=grantSession(session,workspace.id)
+  void csrf
+  const r=await request(workspace.apiBase+"/grants",signal)
+  if(!obj(r)||!Array.isArray(r.grants)||r.grants.length>256)throw bad()
+  return r.grants.map(boardGrant)
+}
+export async function createBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,body:BoardGrantCreate,signal:AbortSignal):Promise<BoardGrant>{
+  const csrf=grantSession(session,workspace.id)
+  const principals=body.principals?.map(boardPrincipalInput)
+  if(!Array.isArray(principals)||!principals.length||!boardCan(body.can))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants",signal,{principals,can:body.can,...(body.lockMeOut?{lockMeOut:true}: {})},csrf)
+  if(!obj(r)||!r.grant)throw new ApiError("unknownCommit")
+  return boardGrant(r.grant)
+}
+export async function updateBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,id:string,patch:BoardGrantUpdate,signal:AbortSignal):Promise<BoardGrant>{
+  const csrf=grantSession(session,workspace.id)
+  if(!grantActorId(id))throw new ApiError("invalid")
+  const body:Record<string,unknown>={}
+  if(patch.add){body.add=patch.add.map(boardPrincipalInput);if(!(body.add as unknown[]).length)delete body.add}
+  if(patch.remove){body.remove=patch.remove.map(boardPrincipalInput);if(!(body.remove as unknown[]).length)delete body.remove}
+  if(patch.can){if(!boardCan(patch.can))throw new ApiError("invalid");body.can=patch.can}
+  if(patch.lockMeOut)body.lockMeOut=true
+  if(!Object.keys(body).length)throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/"+idPath(id)+"/update",signal,body,csrf)
+  if(!obj(r)||!r.grant)throw new ApiError("unknownCommit")
+  return boardGrant(r.grant)
+}
+export async function revokeBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,id:string,lockMeOut:boolean,signal:AbortSignal):Promise<boolean>{
+  const csrf=grantSession(session,workspace.id)
+  if(!grantActorId(id))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/"+idPath(id)+"/revoke",signal,lockMeOut?{lockMeOut:true}: {},csrf)
+  if(!obj(r)||typeof r.revoked!=="boolean")throw new ApiError("unknownCommit")
+  return r.revoked
+}
+export async function explainBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,params:{channel:string;user?:string;app?:string},signal:AbortSignal):Promise<BoardGrantExplanation>{
+  const csrf=grantSession(session,workspace.id)
+  void csrf
+  if(!nonempty(params.channel))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/explain"+query({channel:params.channel,user:params.user,app:params.app}),signal)
+  if(!obj(r)||typeof r.channel!=="string"||!(r.pattern===null||typeof r.pattern==="string")||!strings(r.over)||!(r.level===null||typeof r.level==="string")||!Array.isArray(r.grants)||typeof r.capped!=="boolean"||!strings(r.can))throw bad()
+  return {channel:r.channel,pattern:r.pattern,over:r.over,level:r.level,grants:r.grants.map(boardGrant),capped:r.capped,can:r.can}
+}
 export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
 export async function startSignIn(session:Extract<Session,{state:"signedOut"}>,id:string,enrollment:Enrollment,signal:AbortSignal){
   const provider=session.providers?.find(p=>p.id===id)
@@ -217,6 +288,11 @@ export class BoardApi {
 export const requiresReview=(error:unknown)=>error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="conflict"||error.kind==="denied")
 export function explain(error:unknown):string {
   if(!(error instanceof ApiError))return "Could not load this view. Try again."
+  if(error.code==="grant_lockout")return "This change would lock you out of managing workspace grants."
+  if(error.code==="invalid_grant")return "Check the channel pattern and allowed actions for each rule."
+  if(error.code==="not_in_grant")return "That principal is not on this grant."
+  if(error.code==="grant_empty")return "A grant needs at least one principal."
+  if(error.code==="grant_not_found")return "That grant no longer exists."
   switch(error.kind){
     case "unsupported":return "This operation is not available on the connected Plasma yet."
     case "signedOut":return "Your session has ended. Sign in again."

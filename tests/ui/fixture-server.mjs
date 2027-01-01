@@ -39,9 +39,39 @@ const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
+  let boardGrants=[{id:"default",principals:[{kind:"all-users"},{kind:"all-apps"}],can:{"*":"all"},capped:false,by:null,at:null}],grantSeq=0;
+  const grantView=(g)=>({...g,principals:g.principals.map(p=>p.kind==="user"?{kind:"user",userId:p.userId,email:null}:p.kind==="app"?{kind:"app",clientId:p.clientId,name:null}:p)});
+  const grantInput=(p)=>p.kind==="user"?{kind:"user",userId:p.userId}:p.kind==="app"?{kind:"app",clientId:p.app??p.clientId,name:null}:{kind:p.kind};
+  const sameGrantPrincipal=(a,b)=>a.kind===b.kind&&(a.kind==="user"?a.userId===b.userId:a.kind==="app"?a.clientId===b.clientId:true);
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
     recorded.push({path:pathname,method:req.method,query:u.search});
+    if(pathname==="/fixture/w1/grants"||pathname.startsWith("/fixture/w1/grants/")||pathname.startsWith("/fixture/w2/grants")){
+      if(!signed)return failure(res,401,"unauthorized");
+      if(pathname.startsWith("/fixture/w2/"))return failure(res,403,"forbidden");
+      if(req.method==="GET"&&pathname==="/fixture/w1/grants")return reply(res,{grants:boardGrants.map(grantView)});
+      if(req.method==="GET"&&pathname==="/fixture/w1/grants/explain"){
+        const channel=u.searchParams.get("channel")??"";const matched=boardGrants.filter(g=>Object.keys(g.can).some(p=>p==="*"||p===channel||p.endsWith("/")&&(channel.startsWith(p)||channel+"/"===p)));
+        const can=new Set();for(const g of matched)for(const [p,v] of Object.entries(g.can)){if(p==="*"||p===channel||p.endsWith("/")&&(channel.startsWith(p)||channel+"/"===p)){const verbs=v==="all"?["read","post","react","label","sync","manage"]:v;for(const x of verbs)can.add(x)}}
+        return reply(res,{channel,pattern:matched.length?Object.keys(matched[0].can)[0]:null,over:matched.length?["*"]:[],level:matched.length?"group":null,grants:matched.map(grantView),capped:false,can:[...can]});
+      }
+      if(req.method==="POST"){
+        if(req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden");
+        let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
+        if(pathname==="/fixture/w1/grants"){
+          if(!Array.isArray(body.principals)||!body.principals.length||typeof body.can!=="object"||!body.can||!Object.keys(body.can).length)return failure(res,400,"invalid_grant");
+          const made={id:"grant-"+(++grantSeq),principals:body.principals.map(grantInput),can:body.can,capped:false,by:actor.id,at:stamp};boardGrants.push(made);return reply(res,{grant:grantView(made)});
+        }
+        const m=pathname.match(/^\/fixture\/w1\/grants\/([^/]+)\/(update|revoke)$/);if(!m)return failure(res,404,"not_found");
+        const g=boardGrants.find(x=>x.id===decodeURIComponent(m[1]));if(!g)return failure(res,404,"grant_not_found");
+        if(m[2]==="revoke"){if(body.lockMeOut!==true&&g.can["*"]==="all"&&g.principals.some(p=>p.kind==="all-users"))return failure(res,409,"grant_lockout");if(g.id==="default"&&boardGrants.length===1)return failure(res,409,"grant_lockout");boardGrants=boardGrants.filter(x=>x!==g);return reply(res,{revoked:true})}
+        if(body.can){if(typeof body.can!=="object"||!body.can||!Object.keys(body.can).length)return failure(res,400,"invalid_grant");g.can=body.can}
+        if(Array.isArray(body.remove)){g.principals=g.principals.filter(p=>!body.remove.some(r=>sameGrantPrincipal(p,grantInput(r))));if(!g.principals.length)return failure(res,400,"grant_empty")}
+        if(Array.isArray(body.add)){for(const r of body.add){const p=grantInput(r);if(!g.principals.some(x=>sameGrantPrincipal(x,p)))g.principals.push(p)}}
+        g.by=actor.id;g.at=stamp;return reply(res,{grant:grantView(g)});
+      }
+      return failure(res,404,"not_found");
+    }
     if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",providers:[{id:"google",issuer:"https://accounts.google.com",signInUrl:"/fixture/sign-in"}],signInUrl:"/fixture/sign-in",csrf:"fixture-only-csrf"}))}
     if(pathname==="/fixture/sign-in"){
       if(req.method!=="POST"||req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
