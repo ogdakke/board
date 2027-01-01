@@ -2,7 +2,7 @@ namespace plasma.cli
 
 priv fn checked(v:std.json.Value,schema:str) fails {Failure} {
     let fields=std.text.split(schema," ")
-    if !v.is_object() || v.len()!=fields.len() {fail protocol()}
+    if !v.is_object() {fail protocol()}
     for field in fields {
         let parts=std.text.split(field,":")
         let item=(try v.get(parts[0])).ok()??fail protocol()
