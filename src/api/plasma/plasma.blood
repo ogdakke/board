@@ -37,6 +37,22 @@ pub fn header(req:http.Request,sought:str) -> Header {
     result
 }
 priv fn origin(c:Config,req:http.Request) fails {Error} {
+    match header(req,"authorization") {
+        .Invalid=>fail Error.WrongOrigin,
+        .Value{value:_}=>{
+            // Bearer credentials never combine with a browser cookie. A
+            // bearer request is not a cookie request, so CSRF/Origin is not
+            // its authority; if a browser supplies Origin it must be exact.
+            if !(header(req,"cookie") is .Missing) {fail Error.WrongOrigin}
+            match header(req,"origin") {
+                .Value{value}=>{if value!=c.admin.google.public_origin {fail Error.WrongOrigin}},
+                .Invalid=>fail Error.WrongOrigin,
+                _=>(),
+            }
+            return
+        },
+        .Missing=>{},
+    }
     match header(req,"origin") {
         .Value{value}=>{if value!=c.admin.google.public_origin {fail Error.WrongOrigin}},
         .Invalid=>fail Error.WrongOrigin,
@@ -47,9 +63,6 @@ priv fn origin(c:Config,req:http.Request) fails {Error} {
         .Invalid=>fail Error.WrongOrigin,
         _=>(),
     }
-    // Authorization with a cookie is deliberately not interchangeable with
-    // an agent bearer token. No mixed credential ambiguity.
-    if !(header(req,"authorization") is .Missing) {fail Error.WrongOrigin}
 }
 priv fn reply(status:u16,body:str) -> http.Response {
     http.Response{status,content_type:"application/json",headers:"Cache-Control: private, no-store\r\nVary: Origin, Cookie\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n",body:http.Body.Text(body.clone())}
@@ -385,8 +398,8 @@ priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Erro
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
-    let p=plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?
     let ws=path_arg(req,0u64,128u64)?
+    let p=principal(c,req,ws,unsafe_verb)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
