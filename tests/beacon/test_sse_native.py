@@ -114,6 +114,33 @@ def reject_check(port, path, headers, want, label):
             f"{label}: missing/valid Retry-After on {status}: {out!r}"
 
 
+def header_status(port, method, path, headers):
+    """Send a request head only and read the response status/headers."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    s.settimeout(10)
+    try:
+        lines = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{port}"]
+        lines.extend(f"{k}: {v}" for k, v in headers.items())
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                raise ConnectionError("closed before response head")
+            data += chunk
+        head = data.split(b"\r\n\r\n", 1)[0].decode("iso-8859-1")
+        lines = head.split("\r\n")
+        status = int(lines[0].split()[1])
+        out = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                out[k.lower()] = v.strip()
+        return status, out
+    finally:
+        s.close()
+
+
 def login_invite(port, ws, inviter_ws, token, code):
     b = bench.Browser(port)
     s = b.json_call("/api/session")
@@ -369,11 +396,18 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                         port, base + "/channels", "GET", None, owner.headers(), 10)
                     assert status == 200, ("read during body budget", status, body[:120])
                     upload_headers = {**owner.headers(True), "Content-Type": "application/octet-stream",
-                                      "X-Board-Channel": "general", "X-Board-Filename": "over.bin"}
-                    status, body, resp_headers = bench.request(
-                        port, base + "/attachments", "POST", b"", upload_headers, 10)
-                    retry = next((v for k, v in resp_headers if k.lower() == "retry-after"), None)
-                    assert status == 503 and retry == "1", ("body budget", status, retry, body[:120])
+                                      "X-Board-Channel": "general", "X-Board-Filename": "small.bin"}
+                    status, body, _ = bench.request(
+                        port, base + "/attachments", "POST", b"small", upload_headers, 10)
+                    assert status == 201, ("small upload during body budget", status, body[:120])
+                    large_headers = {
+                        "Cookie": owner_cookie, "Origin": origin, "X-Board-CSRF": owner.csrf,
+                        "Content-Type": "application/octet-stream", "X-Board-Channel": "general",
+                        "X-Board-Filename": "over.bin", "Content-Length": "104857600",
+                    }
+                    status, resp_headers = header_status(port, "POST", base + "/attachments", large_headers)
+                    assert status == 503 and resp_headers.get("retry-after") == "1", \
+                        ("body budget", status, resp_headers)
                 finally:
                     for s in stalled:
                         s.close()
