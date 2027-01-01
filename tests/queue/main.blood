@@ -1,0 +1,510 @@
+namespace plasma
+
+@derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
+priv struct Input {
+    pg:Option<PgInput>,
+    action:str,
+    rpc:Option<str>,
+    cursor_key:Option<str>,
+    client:Option<str>,redirect:Option<str>,oauth_input:Option<str>,approved:Option<bool>,mcp_origin:Option<str>,mcp_helper:Option<str>,
+    config:plasma.auth.google.Config,
+    enrollment:Option<str>,
+    proof:Option<str>,
+    workspace:Option<str>,
+    session:Option<str>,
+    csrf:Option<str>,
+    origin:Option<str>,
+    state:Option<str>,
+    binding:Option<str>,
+    code:Option<str>,
+    email:Option<str>,
+    issuer:Option<str>,
+    subject:Option<str>,
+    role:Option<str>,
+    invite_id:Option<str>,
+    path:Option<str>,
+    new_path:Option<str>,
+    prefix:Option<str>,
+    after:Option<str>,
+    limit:Option<i64>,
+    agent:Option<str>,
+    needs_ids:Option<Vec<str>>,
+    owner:Option<str>,
+    grant:Option<str>,
+    scopes:Option<Vec<str>>,
+    channels:Option<Vec<str>>,
+    ttl:Option<i64>,
+    audience:Option<str>,
+    access:Option<str>,
+    operation:Option<str>,
+    task_id:Option<str>,
+    task_needs_filter:Option<str>,
+    task_labels_filter:Option<Vec<str>>,
+    task_latest:Option<bool>,
+    credential_id:Option<str>,
+    channel:Option<str>,
+    transport:Option<str>,
+    text:Option<str>,
+    profile:Option<str>,
+    assigned:Option<str>,
+    epoch:Option<i64>,
+    claim_token:Option<str>,
+    result:Option<str>,
+    reason:Option<str>,
+    kind:Option<str>,
+    from_ids:Option<Vec<str>>,
+}
+
+@derive(std.Json)
+priv struct Output {
+    error:Option<str>,
+    oauth:Option<std.json.Value>,
+    token:Option<str>,
+    url:Option<str>,
+    binding:Option<str>,
+    csrf:Option<str>,
+    user:Option<str>,
+    actor:Option<str>,
+    credential:Option<str>,
+    invite_id:Option<str>,
+    channel_id:Option<str>,
+    paths:Vec<str>,
+    workspace_ids:Vec<str>,
+    next_path:Option<str>,
+    role:Option<str>,
+    member_users:Vec<str>,
+    grant_id:Option<str>,
+    on_behalf:Option<str>,
+    scopes:Vec<str>,
+    message_id:Option<str>,
+    changed:bool,
+}
+
+priv fn empty() -> Output {
+    Output {error:.None,oauth:.None,token:.None,url:.None,binding:.None,csrf:.None,user:.None,actor:.None,credential:.None,invite_id:.None,channel_id:.None,paths:[],workspace_ids:[],next_path:.None,role:.None,member_users:[],grant_id:.None,on_behalf:.None,scopes:[],message_id:.None,changed:false}
+}
+
+priv fn show_principal(p:plasma.auth.accounts.Principal) -> Output {
+    let o=empty()
+    o.user=.Some(p.user_id.clone())
+    o.actor=.Some(p.actor_id.clone())
+    o.credential=.Some(p.credential_id.clone())
+    o
+}
+
+priv fn show_issue(s:plasma.auth.accounts.IssuedSession) -> Output {
+    let o=show_principal(s.principal)
+    o.token=.Some(s.session_handle.clone())
+    o.csrf=.Some(s.csrf_token.clone())
+    o
+}
+
+
+// Test-fixture helper: bind a real authenticated browser session to a profile
+// through the actual accounts product path (which materializes the profile row).
+priv fn profile_principal(h:plasma.auth.accounts.Principal,ws:str,name:Option<str>) -> plasma.auth.accounts.Principal needs {sql.Db} fails {plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+    match name {
+        .Some(n)=>plasma.auth.accounts.act_as(h,ws,n,.None,true)?,
+        .None=>h,
+    }
+}
+priv fn profile_json(v:std.json.Value)->Output {
+    let o=empty();o.oauth=.Some(v.clone());o
+}
+
+priv fn need(a:Option<str>) -> str fails {plasma.auth.accounts.Error} {
+    let .Some(s)=a else {fail plasma.auth.accounts.Error.InvalidInput}
+    s.clone()
+}
+
+priv fn run(input:Input,installation:plasma.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {plasma.auth.mcp.Error,plasma.auth.agents.Error,plasma.auth.trust.Error,plasma.auth.accounts.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.auth.google.Error,plasma.tasks.Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.events.log.Error,sql.Error,plasma.db.sqlite.Error} {
+    let c=input.config
+    let mcp=plasma.auth.mcp.Installation{python:installation.python.clone(),helper:(input.mcp_helper??"").clone()}
+    let mc=plasma.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
+    match input.action {
+        "init" => empty(),
+        "seed" => {
+            let proof=plasma.auth.accounts.seed_bootstrap(installation,c)?
+            let o=empty();o.token=.Some(proof.token.clone());o
+        },
+        "start" => {
+            let e:plasma.auth.accounts.Enrollment=match input.enrollment {
+                .Some("bootstrap")=>.Bootstrap {token:need(input.proof)?},
+                .Some("invite")=>.Invite {workspace_id:need(input.workspace)?,token:need(input.proof)?},
+                .None=>.ExistingOnly,
+                _=>fail plasma.auth.accounts.Error.InvalidInput,
+            }
+            let b=plasma.auth.accounts.start_sign_in(installation,c,e)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "finish" => show_issue(plasma.auth.accounts.finish_login(installation,c,need(input.state)?,need(input.binding)?,need(input.code)?,input.session)?),
+        "link" => {
+            let b=plasma.auth.accounts.start_link(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.url=.Some(b.authorization_url.clone());o.binding=.Some(b.browser_binding.clone());o
+        },
+        "auth" => show_principal(plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?),
+        "unsafe" => show_principal(plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?),
+        "logout" => {plasma.auth.accounts.revoke_session(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?;empty()},
+        "invite" => {
+            let inv=plasma.auth.accounts.issue_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.role)?,plasma.db.sqlite.InvitationTarget {issuer:input.issuer.clone(),subject:input.subject.clone(),verified_email:input.email.clone()})?
+            let o=empty();o.token=.Some(inv.token.clone());o.invite_id=.Some(inv.invitation_id.clone());o
+        },
+        "revoke_invite" => {plasma.auth.accounts.revoke_invitation(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?,need(input.workspace)?,need(input.invite_id)?)?;empty()},
+        "workspaces" => {
+            let p=plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let o=empty()
+            for row in plasma.workspaces.list_workspaces(p,input.after ?? "",input.limit ?? 100i64)? { o.workspace_ids.push(row.workspace_id.clone()) }
+            o
+        },
+        "workspace" => {
+            let p=plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let ws=need(input.workspace)?
+            let row=plasma.workspaces.read_workspace(p,"fixture-request",ws)?
+            let m=plasma.workspaces.membership(p,"fixture-request",ws)?
+            let o=empty();o.workspace_ids.push(row.workspace_id.clone());o.role=.Some(m.role.clone());o
+        },
+        "memberships" => {
+            let p=plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let o=empty()
+            for row in plasma.workspaces.list_memberships(p,"fixture-request",need(input.workspace)?,input.after ?? "",input.limit ?? 100i64)? { o.member_users.push(row.user_id.clone()) }
+            o
+        },
+        "channels" => {
+            let p=plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let page=plasma.workspaces.list_channels(p,"fixture-request",need(input.workspace)?,input.prefix ?? "",input.after ?? "",input.limit ?? 100i64)?
+            let o=empty()
+            for row in page.channels { o.paths.push(row.path.clone()) }
+            o.next_path=page.next_path
+            o
+        },
+        "read_channel" => {
+            let p=plasma.auth.accounts.authenticate_browser(installation,c,need(input.session)?)?
+            let row=plasma.workspaces.read_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "create_channel" => {
+            let p=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let id=plasma.auth.google.new_browser_binding(installation,c)?
+            let row=plasma.workspaces.create_channel(p,id,need(input.workspace)?,id,need(input.path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "rename_channel" => {
+            let p=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let row=plasma.workspaces.rename_channel(p,"fixture-request",need(input.workspace)?,need(input.path)?,need(input.new_path)?)?
+            let o=empty();o.channel_id=.Some(row.channel_id.clone());o.paths.push(row.path.clone());o
+        },
+        "grant"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let g=plasma.auth.agents.create_grant(h,"fixture-request",need(input.workspace)?,plasma.auth.agents.GrantRequest{actor_id:need(input.agent)?,owner_user_id:input.owner.clone(),scopes:input.scopes.clone()??[],channel_ids:input.channels.clone(),ttl_ms:input.ttl??600000i64})?
+            let o=empty();o.grant_id=.Some(g.grant_id.clone());o.actor=.Some(g.actor_id.clone());o.scopes=g.scopes.clone();o
+        },
+        "fixture_dcr"=>{
+            let (client,actor)=plasma.auth.mcp.fixture_dcr_client(mc.origin,"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",need(input.redirect)?,input.scopes.clone()??[])?
+            let o=empty();o.token=.Some(client);o.actor=.Some(actor);o
+        },
+        "mcp_disable"=>{let o=empty();o.changed=plasma.auth.mcp.disable_client(need(input.client)?)?;o},
+        "mcp_preview"=>{
+            let o=empty();o.oauth=.Some(plasma.auth.mcp.preview_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "mcp_authorize"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.oauth=.Some(plasma.auth.mcp.authorize_durable(mcp,mc,h,need(input.oauth_input)?,need(input.workspace)?,need(input.grant)?,input.approved??false,"fixture-request")?);o
+        },
+        "mcp_token"=>{
+            let o=empty();o.oauth=.Some(plasma.auth.mcp.token_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "mcp_revoke"=>{
+            let o=empty();o.oauth=.Some(plasma.auth.mcp.revoke_durable(mcp,mc,need(input.oauth_input)?)?);o
+        },
+        "m4_rpc"=>{
+            let o=empty()
+            let rid=plasma.auth.trust.new_token()?
+            let a=plasma.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),[],rid)?
+            let .Some(v)=a.verified else {o.oauth=a.response.clone();return o}
+            let .Some(access)=plasma.mcp.tools.access(v,rid) else {return error_output("AUTH_UNAVAILABLE")}
+            let reg=try {plasma.mcp.protocol.registry(plasma.mcp.tools.methods())?} catch {_=>return error_output("REGISTRY")}
+            let decoded=plasma.mcp.protocol.decode(need(input.rpc)?)
+            let decision=plasma.mcp.protocol.route(decoded,reg,access,[])
+            let final=match decision {
+                .Invoke{request,method}=>{
+                    match provide {plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable} {plasma.mcp.tools.invoke(v,rid,need(input.cursor_key)?,request)} {
+                        .Result{value}=>plasma.mcp.protocol.complete(request,method,value),
+                        .InvalidParams=>plasma.mcp.protocol.handler_failure(request,.InvalidParams),
+                        .Internal=>plasma.mcp.protocol.handler_failure(request,.Internal),
+                    }
+                },
+                _=>decision.clone(),
+            }
+            if final is .Reply{body,http_status:_} {
+                o.oauth=try {.Some(std.json.Value.parse(body)?)} catch {_=>return error_output("RPC_PARSE")}
+            }
+            o
+        },
+        "fixture_owner_list"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let labels:Vec<plasma.db.sqlite.LabelMatch>=[]
+            for text in input.task_labels_filter??[] {
+                let label=try {plasma.messages.label_filter(text)?} catch {_=>return error_output("LABEL_FILTER")}
+                labels.push(label)
+            }
+            let filter=plasma.tasks.Filter{channel:input.path.clone(),state:"open",owner:input.owner.clone(),by:input.agent.clone(),assigned:.None,needs:input.task_needs_filter.clone(),labels,latest:input.task_latest??false}
+            let page=try {plasma.tasks.list(h,plasma.auth.trust.new_token()?,need(input.workspace)?,filter,.None,input.limit??50i64)?} catch {_=>return error_output("OWNER_LIST")}
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(page))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
+        "fixture_owner_queue"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let claim=try {plasma.tasks.claim_ready(h,plasma.auth.trust.new_token()?,need(input.workspace)?,input.path,30000i64,.None)?} catch {
+                plasma.auth.policy.AuthError.Forbidden=>return error_output("FORBIDDEN"),
+                _=>return error_output("OWNER_QUEUE"),
+            }
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(claim))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
+        "fixture_owner_hold"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let action:plasma.tasks.Manage=if input.operation==.Some("unblock") {.Unblock} else {.Block{reason:"Fixture human review",kind:.None}}
+            let t=try {plasma.tasks.manage(h,plasma.auth.trust.new_token()?,need(input.workspace)?,need(input.task_id)?,action)?} catch {
+                plasma.tasks.Error.TaskBlocked=>return error_output("TASK_BLOCKED"),
+                _=>return error_output("OWNER_HOLD"),
+            }
+            let o=empty()
+            o.oauth=try {.Some(std.json.Value.parse(std.json.encode(t))?)} catch {_=>return error_output("TASK_VIEW")}
+            o
+        },
+
+        "profile_task_create"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let rid=plasma.auth.trust.new_token()?
+            let channel=need(input.path)?
+            let text=(input.text??"profile task").clone()
+            let needs=input.needs_ids.clone()??[]
+            let t=plasma.tasks.create(p,rid,ws,.New{channel:channel.clone(),text:text},needs,input.assigned.clone(),.None)?
+            let v=try {std.json.Value.parse(std.json.encode(t.task))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_get"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let t=plasma.tasks.read(p,plasma.auth.trust.new_token()?,ws,need(input.task_id)?)?
+            let v=try {std.json.Value.parse(std.json.encode(t))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_claim"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let r=plasma.tasks.claim(p,plasma.auth.trust.new_token()?,ws,need(input.task_id)?,input.ttl??30000i64,input.claim_token.clone())?
+            let v=try {std.json.Value.parse(std.json.encode(r))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_claim_ready"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let from_ids=input.from_ids.clone()??[]
+            let r=plasma.tasks.claim_ready(p,plasma.auth.trust.new_token()?,ws,input.path.clone(),input.ttl??30000i64,input.claim_token.clone(),from_ids,[])?
+            let v=try {std.json.Value.parse(std.json.encode(r))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_work"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let action:plasma.tasks.Work=match need(input.operation)? {
+                "renew"=>.Renew(input.ttl??30000i64),
+                "release"=>.Release,
+                "complete"=>.Complete(input.result.clone()),
+                "fail"=>.Fail(need(input.reason)?),
+                "block"=>.Block{reason:need(input.reason)?,kind:input.kind.clone()},
+                _=>fail plasma.auth.accounts.Error.InvalidInput,
+            }
+            let t=plasma.tasks.work(p,plasma.auth.trust.new_token()?,ws,need(input.task_id)?,input.epoch??0i64,need(input.claim_token)?,action)?
+            let v=try {std.json.Value.parse(std.json.encode(t))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_manage"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let action:plasma.tasks.Manage=match need(input.operation)? {
+                "assign"=>.Assign(input.assigned.clone()),
+                "needs"=>.Needs(input.needs_ids.clone()??[]),
+                "cancel"=>.Cancel(need(input.reason)?),
+                "block"=>.Block{reason:need(input.reason)?,kind:input.kind.clone()},
+                "unblock"=>.Unblock,
+                "reopen"=>.Reopen,
+                _=>fail plasma.auth.accounts.Error.InvalidInput,
+            }
+            let t=plasma.tasks.manage(p,plasma.auth.trust.new_token()?,ws,need(input.task_id)?,action)?
+            let v=try {std.json.Value.parse(std.json.encode(t))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "profile_task_list"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let filter=plasma.tasks.Filter{channel:input.path.clone(),state:input.operation.clone()??"open",owner:input.agent.clone(),by:.None,assigned:input.assigned.clone(),needs:.None,labels:[],latest:false}
+            let page=plasma.tasks.list(p,plasma.auth.trust.new_token()?,ws,filter,.None,input.limit??50i64)?
+            let v=try {std.json.Value.parse(std.json.encode(page))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "fixture_owner_queue_from"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let from_ids=input.from_ids.clone()??[]
+            let r=plasma.tasks.claim_ready(h,plasma.auth.trust.new_token()?,need(input.workspace)?,input.path.clone(),input.ttl??30000i64,.None,from_ids,[])?
+            let v=try {std.json.Value.parse(std.json.encode(r))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "fixture_human_directory"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let page=try {plasma.interactions.list_actors(h,"fixture-directory",need(input.workspace)?,need(input.path)?,"",.None,input.limit??50i64)?} catch {_=>return error_output("ACTOR_LIST")}
+            let value=std.json.decode<std.json.Value>(std.json.encode(page)) ?? return error_output("ACTOR_LIST")
+            let o=empty();o.oauth=.Some(value);o
+        },
+        "fixture_create_task"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let rid=plasma.auth.trust.new_token()?
+            let ws=need(input.workspace)?
+            let path=need(input.path)?
+            let actor=input.agent.clone()
+            let t=try {plasma.tasks.create(h,rid,ws,.New{channel:path,text:"Agent task"},input.needs_ids??[],actor,.None)?} catch {_=>return error_output("TASK_CREATE")}
+            let o=empty();o.message_id=.Some(t.task.id.clone());o
+        },
+        "mcp_auth"=>{
+            let result=plasma.auth.mcp.authenticate_durable(mcp,mc,input.access.clone(),input.scopes.clone()??[],"fixture-request")?
+            let o=empty()
+            if result.verified is .Some(v) {
+                let t=plasma.db.sqlite.write_authorized(need(input.workspace)?,plasma.auth.agents.auth_locks(v),|scope:plasma.db.sqlite.Scope| -> plasma.auth.policy.ActorAttribution {
+                    plasma.auth.agents.authorize_channel(scope,v,"fixture-request",need(input.channel)?,input.operation??"channel.read")?
+                })?
+                o.actor=.Some(t.actor_id.clone());o.credential=.Some(t.credential_id.clone());o.grant_id=t.grant_id.clone();o.on_behalf=t.on_behalf_of_user_id.clone()
+            } else {o.oauth=result.response.clone()}
+            o
+        },
+        "revoke_credential"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.changed=plasma.auth.agents.revoke_credential(h,"fixture-request",need(input.workspace)?,need(input.grant)?,need(input.credential_id)?)?;o
+        },
+        "revoke_grant"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let o=empty();o.changed=plasma.auth.agents.revoke_grant(h,"fixture-request",need(input.workspace)?,need(input.grant)?)?;o
+        },
+        _=>fail plasma.auth.accounts.Error.InvalidInput,
+    }
+}
+priv fn error_output(code:str) -> Output {
+    let o=empty();o.error=.Some(code.clone());o
+}
+
+priv fn dispatch(input:Input,installation:plasma.auth.google.Installation) -> Output needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+            try {run(input,installation)?}
+            catch {
+                plasma.auth.mcp.Error.InvalidInput=>error_output("INVALID_INPUT"),
+                plasma.auth.mcp.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
+                plasma.auth.agents.Error.InvalidInput=>error_output("INVALID_INPUT"),
+                plasma.auth.agents.Error.AuthRequired=>error_output("AUTH_REQUIRED"),
+                plasma.auth.agents.Error.InvalidCredential=>error_output("INVALID_CREDENTIAL"),
+                plasma.auth.agents.Error.ExpiredCredential=>error_output("EXPIRED_CREDENTIAL"),
+                plasma.auth.agents.Error.RevokedCredential=>error_output("REVOKED_CREDENTIAL"),
+                plasma.auth.agents.Error.NotFound=>error_output("NOT_FOUND"),
+                plasma.auth.agents.Error.Forbidden=>error_output("FORBIDDEN"),
+                plasma.auth.agents.Error.Conflict=>error_output("CONFLICT"),
+                plasma.auth.agents.Error.AuthUnavailable=>error_output("AUTH_UNAVAILABLE"),
+                plasma.auth.accounts.Error.AuthRequired => error_output("AUTH_REQUIRED"),
+                plasma.auth.accounts.Error.InvalidCredential => error_output("INVALID_CREDENTIAL"),
+                plasma.auth.accounts.Error.ExpiredCredential => error_output("EXPIRED_CREDENTIAL"),
+                plasma.auth.accounts.Error.RevokedCredential => error_output("REVOKED_CREDENTIAL"),
+                plasma.auth.accounts.Error.LoginReplay => error_output("LOGIN_REPLAY"),
+                plasma.auth.accounts.Error.NotFound => error_output("NOT_FOUND"),
+                plasma.auth.accounts.Error.Forbidden => error_output("FORBIDDEN"),
+                plasma.auth.accounts.Error.Conflict => error_output("CONFLICT"),
+                plasma.auth.accounts.Error.InvalidInput => error_output("INVALID_INPUT"),
+                plasma.auth.accounts.Error.AuthUnavailable => error_output("AUTH_UNAVAILABLE"),
+                plasma.auth.policy.AuthError.NotFound => error_output("NOT_FOUND"),
+                plasma.auth.policy.AuthError.Forbidden => error_output("FORBIDDEN"),
+                plasma.auth.policy.AuthError.RevokedCredential => error_output("REVOKED_CREDENTIAL"),
+                plasma.auth.policy.AuthError.InvalidCredential => error_output("INVALID_CREDENTIAL"),
+                plasma.auth.policy.AuthError.ExpiredCredential => error_output("EXPIRED_CREDENTIAL"),
+                plasma.auth.policy.AuthError.AuthRequired => error_output("AUTH_REQUIRED"),
+                plasma.tasks.Error.ClaimLost => error_output("CLAIM_LOST"),
+                plasma.tasks.Error.TaskClaimed => error_output("TASK_CLAIMED"),
+                plasma.tasks.Error.TaskAssigned => error_output("TASK_ASSIGNED"),
+                plasma.tasks.Error.TaskBlocked => error_output("TASK_BLOCKED"),
+                plasma.tasks.Error.TaskFinished => error_output("TASK_FINISHED"),
+                plasma.tasks.Error.TaskWaiting => error_output("TASK_WAITING"),
+                plasma.tasks.Error.NotOwner => error_output("TASK_NOT_OWNED"),
+                plasma.tasks.Error.InvalidNeeds => error_output("INVALID_NEEDS"),
+                plasma.tasks.Error.InvalidFrom => error_output("INVALID_FROM"),
+                plasma.tasks.Error.BatchTooLarge => error_output("BATCH_TOO_LARGE"),
+                plasma.tasks.Error.InvalidRequest => error_output("INVALID_REQUEST"),
+                plasma.tasks.Error.NotFound => error_output("NOT_FOUND"),
+                plasma.tasks.Error.Corrupt => error_output("TASK_CORRUPT"),
+                plasma.workspaces.Error.ChannelNotFound => error_output("NOT_FOUND"),
+                plasma.workspaces.Error.WorkspaceNotFound => error_output("NOT_FOUND"),
+                plasma.workspaces.Error.ChannelExists => error_output("CHANNEL_EXISTS"),
+                plasma.workspaces.Error.InvalidPath => error_output("INVALID_PATH"),
+                plasma.workspaces.Error.InvalidPage => error_output("INVALID_PAGE"),
+                sql.Error.NotFound => error_output("NOT_FOUND"),
+                sql.Error.Syntax { at } => error_output("TEST_SQL_SYNTAX_${at}"),
+                sql.Error.Internal => error_output("TEST_SQL_INTERNAL"),
+                sql.Error.Usage => error_output("TEST_SQL_USAGE"),
+                sql.Error.Decode => error_output("TEST_SQL_DECODE"),
+                sql.Error.Constraint => error_output("TEST_SQL_CONSTRAINT"),
+                sql.Error.Transaction => error_output("TEST_SQL_TRANSACTION"),
+                sql.Error.Connection => error_output("TEST_SQL_CONNECTION"),
+                sql.Error.Busy => error_output("TEST_SQL_BUSY"),
+                sql.Error.Timeout => error_output("TEST_SQL_TIMEOUT"),
+                plasma.workspaces.Error.AuthUnavailable => error_output("TEST_B1_AUTH_UNAVAILABLE"),
+                plasma.auth.policy.AuthError.AuthUnavailable => error_output("TEST_A3_AUTH_UNAVAILABLE"),
+                plasma.db.sqlite.Error.Corrupt => error_output("TEST_D1_CORRUPT"),
+                plasma.db.sqlite.Error.InvalidInput => error_output("TEST_D1_INVALID_INPUT"),
+                _=>error_output("AUTH_UNAVAILABLE"),
+            }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.migrate.Error} {
+    provide {std.sys.Host,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.db.postgres.Native} {
+        let args=std.os.args()
+        if args.len()!=3u64 {return 64u8}
+        let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
+        let inst=plasma.auth.google.Installation{python:args[1].clone(),helper:args[2].clone()}
+        let out:Output=match input.pg {
+            .Some(pg)=>{
+                let c=plasma.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {plasma.db.postgres.Open(c)} {
+                    let (guard,_)=plasma.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
+                    plasma.db.migrate.verify_postgres_guard(guard)?
+                    if input.action=="init" {empty()} else {dispatch(input,inst)}
+                }
+            },
+            .None=>{
+                if input.action=="init" {
+                    let lock=plasma.db.migrate.acquire_sqlite(args[0],true)?
+                    defer plasma.db.migrate.release_sqlite(move lock)
+                    provide {sql.sqlite.Open(plasma.db.migrate.database_path(lock),busy_ms:5000u64)} {
+                        let _=plasma.db.migrate.apply_sqlite(lock,.Auto)?
+                    }
+                    empty()
+                } else {
+                    provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                        plasma.db.sqlite.configure()?
+                        dispatch(input,inst)
+                    }
+                }
+            },
+        }
+        std.sys.Stdio.write_out(std.json.encode(out))?
+        0u8
+    }
+}

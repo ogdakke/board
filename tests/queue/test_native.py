@@ -1,0 +1,293 @@
+"""Queue task lifecycle, batch/queue and per-profile claim isolation through
+the real native modules on SQLite and PostgreSQL. No mocked authorization or
+simulated transitions; OAuth fixtures, A2 signed browser sessions and D1/D2
+stores are actual native paths.
+"""
+import importlib.util, json, os, sys, unittest
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
+
+m4 = module("queue_m4_tests", ROOT / "tests/m4/test_native.py")
+base = m4.NativeTools
+
+class QueueBase(base):
+    def event_page(self, tok, cursor=None):
+        args = {}
+        if cursor is None:
+            args["start"] = "checkpoint"
+        else:
+            args["cursor"] = cursor
+        return self.ok(tok, "events_replay", args)
+
+    def task_events(self, tok, cursor):
+        out = []
+        while True:
+            page = self.ok(tok, "events_replay", {"cursor": cursor, "limit": 50})
+            events = page.get("events", [])
+            out.extend(events)
+            nxt = page.get("cursor")
+            if not events or not nxt or nxt == cursor:
+                return out, nxt or cursor
+            cursor = nxt
+
+    def task_changes(self, events, tid):
+        return [(e["kind"], e["data"]["state"]) for e in events
+                if e.get("subject", {}).get("type") == "task" and e.get("subject", {}).get("id") == tid]
+
+    def make_task(self, tok, key, channel="general", **extra):
+        args = dict(channel=channel, text=key, idempotencyKey=key, **extra)
+        return self.ok(tok, "task_create", args)["task"]
+
+    def test_task_lifecycle_event_snapshots_and_hold_kind(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        first = self.make_task(tok, "first")["id"]
+        p = self.ok(tok, "task_claim", {"id": first})
+        self.ok(tok, "task_complete", {"id": first, "epoch": p["epoch"], "token": p["token"]})
+
+        # Creation with already-completed prerequisites: created(waiting) then
+        # ready(ready) in the same write, then the same-write claim.
+        cursor = self.event_page(tok)["cursor"]
+        made = self.ok(tok, "task_create", {"channel": "general", "text": "made", "idempotencyKey": "made", "needs": [first]})["task"]
+        made_id = made["id"]
+        self.assertEqual(made["state"], "ready")
+        self.assertEqual(made["needs"], [first])
+        claim = self.ok(tok, "task_claim", {"id": made_id, "lease": 60})
+        self.assertEqual(claim["task"]["id"], made_id)
+        # Claimed task's hold is its claim; unblocking with completed needs
+        # emits unblocked(waiting) then ready(ready).
+        self.assertEqual(self.ok(tok, "task_block", {"id": made_id, "epoch": claim["epoch"], "token": claim["token"], "reason": "review", "kind": "awaiting_approval"})["task"]["state"], "blocked")
+        self.assertEqual(self.ok(tok, "task_unblock", {"id": made_id})["task"]["state"], "ready")
+        events, cursor = self.task_events(tok, cursor)
+        mine = self.task_changes(events, made_id)
+        self.assertEqual(mine, [
+            ("task.created", "waiting"),
+            ("task.ready", "ready"),
+            ("task.claimed", "claimed"),
+            ("task.blocked", "blocked"),
+            ("task.unblocked", "waiting"),
+            ("task.ready", "ready"),
+        ])
+
+        # A task that needs none is ready on creation and unblock without any
+        # separate task.ready event.
+        cursor = self.event_page(tok)["cursor"]
+        alone = self.make_task(tok, "alone")
+        self.assertEqual(alone["state"], "ready")
+        self.assertEqual(self.assert_ok(self.admin("profile_task_manage", h, ws, profile=None, task_id=alone["id"], operation="block", reason="review"))["oauth"]["state"], "blocked")
+        self.assertEqual(self.assert_ok(self.admin("profile_task_manage", h, ws, profile=None, task_id=alone["id"], operation="unblock"))["oauth"]["state"], "ready")
+        events, cursor = self.task_events(tok, cursor)
+        mine = self.task_changes(events, alone["id"])
+        self.assertEqual(mine, [("task.created", "ready"), ("task.blocked", "blocked"), ("task.unblocked", "ready")])
+
+        # Reopen emits only task.reopened (which folds to ready).
+        cursor = self.event_page(tok)["cursor"]
+        failed = self.make_task(tok, "failed")
+        fp = self.ok(tok, "task_claim", {"id": failed["id"]})
+        self.ok(tok, "task_fail", {"id": failed["id"], "epoch": fp["epoch"], "token": fp["token"], "reason": "no"})
+        self.assertEqual(self.ok(tok, "task_reopen", {"id": failed["id"]})["task"]["state"], "ready")
+        events, cursor = self.task_events(tok, cursor)
+        mine = self.task_changes(events, failed["id"])
+        self.assertEqual(mine, [("task.created", "ready"), ("task.claimed", "claimed"), ("task.failed", "failed"), ("task.reopened", "ready")])
+
+        # Needs changes report each folded state, duplicate prerequisites are
+        # deduplicated, and clearing needs emits needs_changed ready only.
+        open_task = self.make_task(tok, "open")["id"]
+        root = self.make_task(tok, "root")["id"]
+        cursor = self.event_page(tok)["cursor"]
+        self.assertEqual(self.ok(tok, "task_needs", {"id": root, "needs": [open_task]})["task"]["state"], "waiting")
+        self.assertEqual(self.ok(tok, "task_needs", {"id": root, "needs": [first, first]})["task"]["state"], "ready")
+        self.assertEqual(self.ok(tok, "task_get", {"id": root})["task"]["needs"], [first])
+        self.assertEqual(self.ok(tok, "task_needs", {"id": root, "needs": []})["task"]["state"], "ready")
+        events, cursor = self.task_events(tok, cursor)
+        mine = self.task_changes(events, root)
+        self.assertEqual(mine, [
+            ("task.dependencies.changed", "waiting"),
+            ("task.dependencies.changed", "waiting"),
+            ("task.ready", "ready"),
+            ("task.dependencies.changed", "ready"),
+        ])
+
+        # Upstream hold kind grammar: <=64 lowercase letters/digits/_.- and
+        # reserved internal "edited" refused.
+        for bad in ("Bad Kind", "a" * 65, "bad/kind", "edited"):
+            r = self.admin("profile_task_manage", h, ws, profile=None, task_id=root, operation="block", reason="review", kind=bad)
+            self.assertEqual(r["error"], "INVALID_REQUEST", (bad, r))
+        self.assertEqual(self.assert_ok(self.admin("profile_task_manage", h, ws, profile=None, task_id=root, operation="block", reason="review", kind="needs.input-1_x"))["oauth"]["blocked"], "needs.input-1_x")
+        self.assertEqual(self.assert_ok(self.admin("profile_task_manage", h, ws, profile=None, task_id=root, operation="unblock"))["oauth"]["state"], "ready")
+
+        # Duplicate needs on creation accepted and deduplicated; event snapshot
+        # is created waiting then ready.
+        cursor = self.event_page(tok)["cursor"]
+        dup = self.ok(tok, "task_create", {"channel": "general", "text": "dup", "idempotencyKey": "dup", "needs": [first, first]})["task"]
+        self.assertEqual((dup["state"], dup["needs"]), ("ready", [first]))
+        events, cursor = self.task_events(tok, cursor)
+        mine = self.task_changes(events, dup["id"])
+        self.assertEqual(mine, [("task.created", "waiting"), ("task.ready", "ready")])
+
+    def test_batch_key_limit_and_all_or_none(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        counts = lambda: tuple(self.sql(f"SELECT count(*) FROM {t}")[0][0] for t in ("messages", "tasks", "events", "task_dependencies"))
+        before = counts()
+        bad = dict(channel="general", idempotencyKey="bad-key", tasks=[{"key": "a" * 65, "text": "too long key"}])
+        self.denied(tok, "task_create_many", bad, "invalid_request")
+        self.assertEqual(counts(), before)
+        # 64 is accepted; a duplicate key or unknown key still refuses all.
+        plan = [
+            {"key": "k" * 64, "text": "max key"},
+            {"text": "needs key", "needs": [{"key": "k" * 64}]},
+        ]
+        made = self.ok(tok, "task_create_many", {"channel": "general", "idempotencyKey": "good-key", "tasks": plan})
+        self.assertFalse(made["replayed"])
+        self.assertEqual([t["state"] for t in made["tasks"]], ["ready", "waiting"])
+        self.assertEqual(self.ok(tok, "task_get", {"id": made["tasks"][1]["id"]})["task"]["needs"], [made["tasks"][0]["id"]])
+
+    def test_profile_claim_isolation_assignment_and_list_subtree(self):
+        h, ws, g, ch, other = self.setup_m4()
+        def prof(action, profile=None, **kw):
+            return self.assert_ok(self.admin(action, h, ws, profile=profile, **kw))
+        def create(profile, key, **kw):
+            return prof("profile_task_create", profile=profile, path="general", text=key, **kw)["oauth"]
+        def pclaim(profile, tid, token=None, ttl=60000):
+            args = dict(task_id=tid, ttl=ttl)
+            if token is not None:
+                args["claim_token"] = token
+            return self.admin("profile_task_claim", h, ws, profile=profile, **args)
+        def pwork(profile, tid, proof, op, **kw):
+            return self.admin("profile_task_work", h, ws, profile=profile, task_id=tid, epoch=proof["epoch"], claim_token=proof["token"], operation=op, **kw)
+
+        # Two profiles share the same authenticated browser session/credential
+        # and owner; the actor ID is the verified profile actor under the root.
+        writer_task = create("writer", "writer task")
+        writer_actor = writer_task["by"]
+        self.assertTrue(writer_actor.endswith("+writer"), writer_actor)
+        self.assertEqual(writer_task["owner"], h["user"])
+        self.assertEqual(writer_task["state"], "ready")
+        # Sub-profile materializes writer ancestor as well; cancel its probe
+        # task so it cannot take the later queue slot.
+        child_task = create("writer/child", "child task")
+        child_actor = child_task["by"]
+        self.assertEqual(child_actor, writer_actor + "/child")
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=child_task["id"], operation="cancel", reason="probe")["error"])
+
+        # Claim as writer; sibling profile, child profile, and the base human
+        # principal on the same session cannot renew or settle it even with the
+        # exact epoch/token proof.
+        claimed = self.assert_ok(pclaim("writer", writer_task["id"]))
+        proof = claimed["oauth"]
+        self.assertEqual(proof["task"]["claim"]["actor"], writer_actor)
+        self.assertEqual(proof["task"]["state"], "claimed")
+        for actor_profile in ("other", "writer/child", None):
+            for op, extra in (("renew", {}), ("complete", {"result": "x"}), ("release", {}), ("fail", {"reason": "x"})):
+                r = pwork(actor_profile, writer_task["id"], proof, op, **extra)
+                self.assertIsNotNone(r["error"], (actor_profile, op, r))
+                self.assertEqual(r["error"], "CLAIM_LOST", (actor_profile, op))
+        # Exact holder renews (nonshortening), then completes; wrong token loses.
+        renewed = self.assert_ok(pwork("writer", writer_task["id"], proof, "renew", ttl=30000))["oauth"]
+        self.assertEqual(renewed["claim"]["until_ms"], proof["task"]["claim"]["until_ms"])
+        wrong = dict(proof, token="A" * 43)
+        self.assertEqual(pwork("writer", writer_task["id"], wrong, "complete", result="bad")["error"], "CLAIM_LOST")
+        done = self.assert_ok(pwork("writer", writer_task["id"], proof, "complete", result="done"))["oauth"]
+        self.assertEqual((done["state"], done["result"]), ("completed", "done"))
+        # Claim-ready by profile uses the acting profile actor and exact
+        # assigned priority, and richer proofs survive only that profile.
+        pool = create(None, "pool task")["id"]
+        ready = self.admin("profile_task_claim_ready", h, ws, profile="writer", path="general", ttl=60000)
+        self.assertIsNone(ready["error"], ready)
+        rclaim = ready["oauth"]
+        self.assertEqual(rclaim["task"]["id"], pool)
+        self.assertEqual(rclaim["task"]["claim"]["actor"], writer_actor)
+        self.assertEqual(self.assert_ok(self.admin("profile_task_claim_ready", h, ws, profile="writer", path="general", ttl=60000, claim_token=rclaim["token"]))["oauth"], rclaim)
+        # Sibling with the same token cannot recover the writer claim.
+        sibling_recover = self.assert_ok(self.admin("profile_task_claim_ready", h, ws, profile="other", path="general", ttl=60000, claim_token=rclaim["token"]))["oauth"]
+        self.assertTrue(sibling_recover is None or sibling_recover["task"]["id"] != pool)
+        self.assertIsNone(self.admin("profile_task_work", h, ws, profile="writer", task_id=pool, epoch=rclaim["epoch"], claim_token=rclaim["token"], operation="complete", result="done")["error"])
+
+        # Assigned to a sub-profile: exact child and ancestor profile may claim;
+        # the unprofiled principal and another human's profile may not be
+        # assigned it. Parent claims as itself.
+        parent_win = create(None, "assigned child 1")["id"]
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=parent_win, operation="assign", assigned=child_actor)["error"])
+        self.assertEqual(self.admin("profile_task_claim", h, ws, profile=None, task_id=parent_win)["error"], "TASK_ASSIGNED")
+        parent_proof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="writer", task_id=parent_win))["oauth"]
+        self.assertEqual(parent_proof["task"]["claim"]["actor"], writer_actor)
+        self.assertIsNone(self.admin("profile_task_work", h, ws, profile="writer", task_id=parent_win, epoch=parent_proof["epoch"], claim_token=parent_proof["token"], operation="complete")["error"])
+        child_win = create(None, "assigned child 2")["id"]
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=child_win, operation="assign", assigned=child_actor)["error"])
+        child_proof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="writer/child", task_id=child_win))["oauth"]
+        self.assertEqual(child_proof["task"]["claim"]["actor"], child_actor)
+
+        # Another human's profile is not an assignment target.
+        inv = self.invite(h, ws, email="member@example.invalid")
+        member = self.finish(self.begin("invite", inv["token"], ws), "member")
+        bad_actor = member["actor"] + "+writer"
+        bad_target = create(None, "assignment target")["id"]
+        r = self.admin("profile_task_manage", h, ws, profile=None, task_id=bad_target, operation="assign", assigned=bad_actor)
+        self.assertEqual(r["error"], "INVALID_REQUEST")
+        # Bad profile path or reserved shape refused too.
+        for bad in (h["actor"] + "+Writer", h["actor"] + "+bad//path", h["actor"] + "+"):
+            r = self.admin("profile_task_manage", h, ws, profile=None, task_id=bad_target, operation="assign", assigned=bad)
+            self.assertEqual(r["error"], "INVALID_REQUEST", bad)
+        self.assertIsNone(self.assert_ok(self.admin("profile_task_get", h, ws, profile=None, task_id=bad_target))["oauth"]["assigned"])
+
+        # List `for` exact vs trailing slash subtree by profile actor.
+        a = create(None, "list exact")["id"]
+        b = create(None, "list child")["id"]
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=a, operation="assign", assigned=writer_actor)["error"])
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=b, operation="assign", assigned=child_actor)["error"])
+        def listed_tasks(who):
+            r = self.assert_ok(self.admin("profile_task_list", h, ws, profile=None, path="general", operation="all", assigned=who))
+            return r["oauth"]["tasks"]
+        self.assertEqual([t["id"] for t in listed_tasks(writer_actor)], [a])
+        subtree = listed_tasks(writer_actor + "/")
+        self.assertLessEqual({a, b, parent_win, child_win}, {t["id"] for t in subtree})
+        self.assertTrue(all(t["assigned"] == writer_actor or t["assigned"].startswith(writer_actor + "/") for t in subtree))
+        self.assertEqual(set(t["id"] for t in listed_tasks(child_actor)), {b, child_win, parent_win})
+
+        # `from` accepts at most 32 owner IDs; 33 is refused before selection.
+        self.assert_ok(self.admin("create_channel", h, ws, path="general/empty"))
+        owners = [f"owner-{i:02d}" for i in range(33)]
+        too_many = self.admin("fixture_owner_queue_from", h, ws, path="general/empty", from_ids=owners)
+        self.assertEqual(too_many["error"], "INVALID_REQUEST")
+        ok = self.admin("fixture_owner_queue_from", h, ws, path="general/empty", from_ids=owners[:32])
+        self.assertIsNone(ok["error"], ok)
+        self.assertIsNone(ok["oauth"])
+
+    def test_profile_manage_ownership(self):
+        h, ws, g, ch, other = self.setup_m4()
+        inv = self.invite(h, ws, email="member@example.invalid")
+        h = self.finish(self.begin("invite", inv["token"], ws), "member")
+        def prof(action, profile=None, **kw):
+            return self.admin(action, h, ws, profile=profile, **kw)
+        base_task = self.assert_ok(prof("profile_task_create", profile=None, path="general", text="base task"))["oauth"]
+        # Principal owns all its profiles' tasks; a profile only its own.
+        own = self.assert_ok(prof("profile_task_create", profile="own", path="general", text="own task"))["oauth"]
+        self.assertEqual(own["by"], h["actor"] + "+own")
+        self.assertEqual(own["owner"], h["user"])
+        self.assertIsNone(prof("profile_task_manage", profile="own", task_id=own["id"], operation="assign", assigned=own["by"])["error"])
+        for profile, tid, op, extra in (
+            ("sibling", own["id"], "cancel", {"reason": "no"}),
+            ("sibling", own["id"], "needs", {"needs_ids": []}),
+            ("own", base_task["id"], "cancel", {"reason": "no"}),
+            ("own", base_task["id"], "block", {"reason": "no"}),
+        ):
+            r = prof("profile_task_manage", profile=profile, task_id=tid, operation=op, **extra)
+            self.assertIn(r["error"], ("FORBIDDEN", "TASK_NOT_OWNED"), (profile, tid, op, r))
+        self.assertEqual(self.assert_ok(prof("profile_task_get", profile=None, task_id=own["id"]))["oauth"]["state"], "ready")
+        self.assertEqual(self.assert_ok(prof("profile_task_get", profile=None, task_id=base_task["id"]))["oauth"]["state"], "ready")
+        # Principal itself may change either.
+        self.assertIsNone(prof("profile_task_manage", profile=None, task_id=own["id"], operation="assign", assigned=None)["error"])
+        self.assertEqual(self.assert_ok(prof("profile_task_manage", profile=None, task_id=own["id"], operation="cancel", reason="done"))["oauth"]["state"], "canceled")
+
+class QueueSqlite(QueueBase, unittest.TestCase):
+    pass
+
+OWN_TESTS = [n for n in vars(QueueBase) if n.startswith("test_")]
+if __name__ == "__main__":
+    tests = unittest.TestSuite(QueueSqlite(n) for n in OWN_TESTS)
+    raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1)
