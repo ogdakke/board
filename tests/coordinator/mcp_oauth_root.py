@@ -287,8 +287,8 @@ def main():
      return form('/oauth/token',data)
     def renew(token,tag):
      old=refresh_by_access[token]
-     s,b,h=renew_form(old);v=json.loads(b);new=v.get('access_token');rt=v.get('refresh_token');hdr={k.lower():v for k,v in h}
-     observe(tag+' real HTTP refresh rotation',s==200 and isinstance(new,str) and new!=token and isinstance(rt,str) and rt!=old and 0<v.get('expires_in',0)<=3600 and 'no-store' in hdr.get('cache-control',''),status=s)
+     s,b,h=renew_form(old,redirect_uri=REDIRECT);v=json.loads(b);new=v.get('access_token');rt=v.get('refresh_token');hdr={k.lower():v for k,v in h}
+     observe(tag+' real HTTP refresh rotation with unrecognized redirect_uri',s==200 and isinstance(new,str) and new!=token and isinstance(rt,str) and rt!=old and 0<v.get('expires_in',0)<=3600 and 'no-store' in hdr.get('cache-control','') and 'location' not in hdr,status=s)
      refresh_by_access[new]=rt
      return new
     counter=0
