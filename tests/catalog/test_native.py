@@ -348,6 +348,10 @@ def check_legacy_transfer(browser,port,base,root,pg,ws,env):
         st,body,_=put(ticket(tid,'seed.bin','application/octet-stream',len(data),hashlib.sha256(data).hexdigest()),data)
         assert st==200,(st,body[:300]); return tid
     old_name='legacy\u202e.txt'; old_media='IMAGE/PNG'
+    bad_id=secrets.token_urlsafe(20)
+    st,body,_=put(ticket(bad_id,'../x','application/octet-stream',4,hashlib.sha256(b'bad!').hexdigest()),b'bad!')
+    assert st==400 and json.loads(body)['error']['code']=='invalid_attachment',(st,body)
+    assert sql_query(root,pg,'SELECT count(*) FROM attachments WHERE attachment_id=?',(bad_id,))[0][0]==0
     data=b'legacy staged transfer proof'; seed_id=seed(data)
     legacy_id='-LegacyId-'+secrets.token_urlsafe(20)
     sql_query(root,pg,'UPDATE attachments SET attachment_id=?,name=?,media_type=? WHERE workspace_id=? AND attachment_id=?',(legacy_id,old_name,old_media,ws,seed_id))

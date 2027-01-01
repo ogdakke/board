@@ -289,13 +289,15 @@ pub fn new_attachment_id()->str needs {plasma.auth.trust.Native} fails {plasma.a
     }
 }
 pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    upload_as(p,rid,ws,new_attachment_id()?,path,name,media,data,access,limit,deadline,cancelled)?
-}
-// The caller picks the ID so one transfer can never create two files.
-priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    if data.len==0u64 {fail Error.InvalidRequest}
     let name=upload_name(name)?
     let media=normalize_media(media)
+    upload_as(p,rid,ws,new_attachment_id()?,path,name,media,data,access,limit,deadline,cancelled)?
+}
+// The caller picks the ID so one transfer can never create two files. Ticket
+// fields are already normalized; raw Board names are normalized at ingress.
+priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if data.len==0u64 {fail Error.InvalidRequest}
+    if upload_name(name)? != name || normalize_media(media) != media {fail Error.InvalidAttachment}
     if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?

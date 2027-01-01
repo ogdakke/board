@@ -38,8 +38,12 @@ names and media types:
   - Stored legacy dotfile metadata remains readable for authorization checks,
     but its download header still uses the safe fallback `filename*=UTF-8''download`
     (a divergence outside upstream write parity because new dotfiles are refused).
-- Legacy staged/pending transfer rows from schema-10 retain their old IDs,
-  names and media types through retry/reconcile; new IDs use 22 chars.
+- Raw Board upload names/media are normalized at ingress (`upload`/`mint`).
+  Sealed transfer ticket fields must already be normalized when redeeming a
+  new upload; `../x` or unnormalized media returns 400 `invalid_attachment`.
+  Legacy staged/pending rows keep their old IDs, names and media types
+  through retry/reconcile (including old leading-`-` IDs and legacy invisible
+  names/uppercase media readable by `view_of`); new IDs use 22 chars.
 
 Existing `tests/s3/test_native.py` expectations were updated for stored type,
 safe inline disposition, normalized names and empty-file refusal.
