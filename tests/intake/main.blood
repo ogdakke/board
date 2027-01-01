@@ -43,7 +43,7 @@ priv fn dispatch(input:Input,args:Vec<str>,conf:plasma.api.admin.Config)->Output
             Output {status:200u16,headers:"",body:proof.token}
         },
         _=>{
-            provide {Probe(plasma.api.plasma.Config{admin:conf,cursor_key:input.cursor_key.clone()})} {
+            provide {Probe(plasma.api.plasma.Config{admin:conf.clone(),cursor_key:input.cursor_key.clone()})} {
                 let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
                 let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
                 let body=match r.body {.Text(s)=>s.clone(),_=>""}
