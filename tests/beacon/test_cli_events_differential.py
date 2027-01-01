@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 repo = pathlib.Path(__file__).resolve().parents[2] if "__file__" in globals() and pathlib.Path(__file__).resolve().parents[2].joinpath("src").is_dir() else pathlib.Path("/")
@@ -120,6 +121,91 @@ class LineProc:
     def interrupt(self, timeout=8.0):
         self.p.send_signal(signal.SIGINT)
         return self.finish(timeout)
+
+
+class Proxy:
+    """Minimal loopback HTTP proxy that rewrites Host to the Board server and can drop connections."""
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(64)
+        self.port = self.sock.getsockname()[1]
+        self.active = []
+        self.lock = threading.Lock()
+        self.conns = 0
+        self.running = True
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while self.running:
+            try:
+                client, _ = self.sock.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
+
+    def _handle(self, client):
+        upstream = None
+        try:
+            client.settimeout(10)
+            data = b""
+            while b"\r\n\r\n" not in data and len(data) < 131072:
+                chunk = client.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            if b"\r\n\r\n" not in data:
+                return
+            head, rest = data.split(b"\r\n\r\n", 1)
+            lines = head.split(b"\r\n")
+            kept = [lines[0]]
+            for line in lines[1:]:
+                low = line.lower()
+                if low.startswith(b"host:") or low.startswith(b"connection:"):
+                    continue
+                kept.append(line)
+            kept.append(f"Host: 127.0.0.1:{self.target_port}".encode())
+            kept.append(b"Connection: close")
+            upstream = socket.create_connection(("127.0.0.1", self.target_port), timeout=10)
+            with self.lock:
+                self.active.extend([client, upstream])
+                self.conns += 1
+            upstream.sendall(b"\r\n".join(kept) + b"\r\n\r\n" + rest)
+            upstream.settimeout(None)
+            client.settimeout(None)
+            while self.running:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    break
+                client.sendall(chunk)
+        except Exception:
+            pass
+        finally:
+            with self.lock:
+                for x in (client, upstream):
+                    if x is not None:
+                        try: x.close()
+                        except Exception: pass
+                        if x in self.active:
+                            self.active.remove(x)
+
+    def drop_all(self):
+        with self.lock:
+            conns = list(self.active)
+            self.active.clear()
+        for x in conns:
+            try: x.shutdown(socket.SHUT_RDWR)
+            except Exception: pass
+            try: x.close()
+            except Exception: pass
+
+    def close(self):
+        self.running = False
+        self.drop_all()
+        try: self.sock.close()
+        except Exception: pass
 
 
 class Harness:
@@ -314,8 +400,8 @@ class Harness:
     def normalized_plasma(self, res):
         return {"rc": res["rc"], "stdout": self.norm("plasma", res["stdout"]), "stderr": self.norm("plasma", res["stderr"])}
 
-    def tail_start(self, side, args):
-        return LineProc(self.argv(side) + list(args), str(self.home), self.env())
+    def tail_start(self, side, args, env=None):
+        return LineProc(self.argv(side) + list(args), str(self.home), env or self.env())
 
     def tail_last_lines(self, side, args, idle=1.5):
         lp = self.tail_start(side, args)
@@ -415,6 +501,41 @@ def main():
             out[side] = {"rc": p.returncode, "stdout": o, "stderr": e}
         h.compare("wait-sigint", out)
         assert out["ref"]["rc"] == 130 and out["plasma"]["rc"] == 130, ("wait-sigint", out)
+
+        # tail reconnect through a loopback proxy that drops live connections:
+        # both CLIs must reconnect and print the next event.
+        from urllib.parse import urlsplit as _urlsplit
+        sp = _urlsplit(h.url)
+        proxy = Proxy(sp.port)
+        try:
+            penv = h.env()
+            penv["BOARD_URL"] = f"http://127.0.0.1:{proxy.port}{sp.path}"
+            live_procs = {}
+            initial = {}
+            for side in ("ref", "plasma"):
+                lp = h.tail_start(side, ["tail", "dev", "--last", "1"], env=penv)
+                live_procs[side] = lp
+                line = lp.line(12)
+                assert line is not None, ("reconnect tail initial missing", side)
+                initial[side] = [line]
+            time.sleep(0.3)
+            before = proxy.conns
+            proxy.drop_all()
+            time.sleep(0.4)
+            h.ref_post("dev", "after reconnect")
+            res = {}
+            for side in ("ref", "plasma"):
+                line = live_procs[side].line(20)
+                assert line is not None, ("reconnect tail did not receive live event", side)
+                r = live_procs[side].interrupt()
+                rest = [x for x in r["stdout"].splitlines() if x]
+                r["stdout"] = "\n".join(initial[side] + [line] + rest)
+                res[side] = r
+            h.compare("tail-reconnect", res)
+            assert proxy.conns >= before + 2, ("clients did not reconnect through proxy", before, proxy.conns)
+            assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-reconnect", res)
+        finally:
+            proxy.close()
 
         diffs = [r["name"] for r in h.rows if not r["same"]]
         report = {"referenceCli": str(a.reference_cli), "plasmaBinary": h.plasma,
