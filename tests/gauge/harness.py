@@ -96,6 +96,7 @@ def service(
     *,
     backend: str = "sqlite",
     pg_native: pathlib.Path | None = None,
+    mcp: bool = False,
     env_extra: dict | None = None,
 ):
     """Run an actual migrated native listener on disposable loopback data."""
@@ -121,6 +122,17 @@ def service(
         bench.create_fixture_provider(
             SimpleNamespace(fixture_repo=REPO, fixture_venv=venv, revision=revision), pack
         )
+        if mcp:
+            mcp_dir = pack / "mcp"
+            mcp_dir.mkdir()
+            shutil.copytree(
+                venv,
+                mcp_dir / "venv",
+                symlinks=False,
+                ignore=lambda path, names: ["lib64"] if pathlib.Path(path) == venv and "lib64" in names else [],
+            )
+            for name in ("helper.py", "authorization.py"):
+                shutil.copyfile(REPO / "src/auth/mcp" / name, mcp_dir / name)
         # The actual built web tree is copied into disposable owner-only data.
         web = root / "web"
         shutil.copytree(REPO / "web/dist", web, symlinks=False)
@@ -145,6 +157,7 @@ def service(
             "BOARD_MIGRATIONS": "auto",
             "BOARD_REQUEST_TIMEOUT_SECONDS": "30",
             "BLOOD_WORKERS": "8",
+            **({"BOARD_MCP_ENABLED": "true"} if mcp else {}),
             **db_env,
             **(env_extra or {}),
         }

@@ -44,10 +44,19 @@ the checkout (`/home/dw/gauge-artifacts/`).
 - `python3 tests/c2/test_contract.py` -> 6/6 pass
 - `python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v` -> 10/10 pass
 - `blood --frozen build -o plasma` -> optimized binary above
-- `bash verification/check.sh` -> Lean/model test suite 199 tests: 197 passed;
-  the 2 failures were fixture-environment only (`checkout not clean` because
-  this new tests/gauge tree was untracked at run time, and its dependent test).
-  Not reported as a product failure or a formal pass; rerun on a clean commit.
+- `bash verification/check.sh` -> clean-commit rerun at `aecaa21` passed:
+  199 tests, kernel axiom audit accepted 606 named theorem reports; model
+  evidence only, release gates remain open.
+- Existing native diagnostics at `aecaa21` (production `src` byte-identical to
+  b1f8201; rebuilt binary sha256 identical `d0b4f88e...`):
+  `tests/coordinator/native_cli.py` 6/6 pass;
+  `tests/coordinator/mcp_oauth_root.py` SQLite 163 checks pass and PostgreSQL
+  18.7 TLS/SCRAM 165 checks pass.
+- Official `@vercel/board` 0.89.0 conformance kit was inspected and run
+  against its own in-memory local board: 142 checks, 106 passed, 36 skipped,
+  `ok: true` (harness viable; not a Plasma result). Against Plasma,
+  `tests/parity/run.py` is blocked before conformance in `token_checks`:
+  Bearer `GET {apiBase}/me` returns 404, as recorded under identity below.
 
 ## Browser SSE priority (`tests/gauge/browser_sse_priority.py`)
 
@@ -126,13 +135,41 @@ Measured baseline on b1f8201 with a disposable SQLite fixture:
   `as` winning over the connection header, and profile-isolated inbox/follows/
   tasks/ownership.
 
-Planned independent coverage (after Keyring confirms the exact MCP/CLI
-selector surface and default-write policy): two named profiles on one MCP
-connection; selector boundary/collision and denied cross-principal
-impersonation; distinct `by.actor/principal/profile` and author projection;
-own vs principal vs sibling edit/delete; isolated follow/inbox/read state and
-task claim state; CLI `--as` and browser/UI byline readback. No tests will be
-weakened to match a partial implementation.
+Keyring's published contract (`[Keyring] Profile identity contract`, 2026-01-01)
+agrees the surfaces tested here: HTTP `principal()` with cookie/PAT and RFC 8941
+`x-board-profile`; MCP per-call `as`/`asUser` on every board tool plus bare
+`x-board-profile` connection header with `as` precedence; actor ID
+`<connection actor>+<lowercased path>`; root authorization unchanged; separate
+profile inbox/follows/claims and no cross-principal/sibling ownership.
+
+Implemented independent harness: `tests/gauge/identity_profiles.py` plus
+`tests/gauge/ui_profile_readback.mjs`.
+
+```sh
+python3 tests/gauge/identity_profiles.py \
+  --binary /path/to/plasma --revision <sha> \
+  --venv /path/to/auth-venv --scratch /path/to/private-scratch \
+  --out /path/to/report.json
+# PostgreSQL adds: --backend postgres --pg-native /path/to/driver/native
+```
+
+Coverage: one MCP OAuth connection with two named profiles and distinct
+persisted `by.actor/principal/profile` + author projection; connection header
+default, per-call `as` precedence and `asUser: true`; selector boundary values
+(empty, 128/129 length, nested/case paths, invalid chars, RFC 8941
+quoted/token/avatar/localhost, unknown params) with atomic rejection of invalid
+headers/selectors; collision cases (`a` vs `a/b` vs `ab`, case variants, same
+name under two principals); denied impersonation using actor IDs/`+`/colon/
+encoded path; profile own vs sibling vs principal edit/delete; isolated
+follows/inbox and assigned-task claim state; native CLI `--as` profile
+attribution and selector-scoped `follows`/thread bylines; built UI direct-route
+author names and task claim-holder readback.
+
+Baseline at `aecaa21`/b1f8201: 1 pass (`tools/list` works) and all selector/
+profile assertions fail as expected (no `as`/`asUser` fields, Bearer `/me` 404,
+browser profile header ignored, no selector on MCP/CLI). Reports:
+`/home/dw/gauge-artifacts/identity-aecaa21.json`. Will rerun on the integrated
+Keyring checkpoint and report remaining exact failures; no tests weakened.
 
 ## What remains open
 
