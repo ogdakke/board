@@ -2,7 +2,25 @@ name: Plasma checks
 on:
   push:
     branches: [main, swarm/integration]
+    paths-ignore:
+      - 'docs/*.md'
+      - 'docs/**/*.md'
+      - 'README.md'
+      - 'parity.md'
+      - 'swarm.md'
+      - 'verification.md'
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
   pull_request:
+    paths-ignore:
+      - 'docs/*.md'
+      - 'docs/**/*.md'
+      - 'README.md'
+      - 'parity.md'
+      - 'swarm.md'
+      - 'verification.md'
+      - 'AGENTS.md'
+      - 'CONTRIBUTING.md'
   workflow_dispatch:
     inputs:
       formal_release_gate:
@@ -39,6 +57,7 @@ jobs:
       changed_count: ${{ steps.plan.outputs.changed_count }}
       native_input_hash: ${{ steps.plan.outputs.native_input_hash }}
       web_input_hash: ${{ steps.plan.outputs.web_input_hash }}
+      target_schema: ${{ steps.schema.outputs.schema_target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +70,12 @@ jobs:
         run: |
           python3 .github/scripts/ci_plan.py --out "$RUNNER_TEMP/ci-plan.json" > "$RUNNER_TEMP/ci-plan.out"
           cat "$RUNNER_TEMP/ci-plan.out" >> "$GITHUB_OUTPUT"
+      - name: Check target schema approval
+        id: schema
+        run: python3 .github/scripts/schema_gate.py
       - name: Publish fast plan for audit and metrics
+        env:
+          TARGET_SCHEMA: ${{ steps.schema.outputs.schema_target }}
         run: |
           python3 - "$RUNNER_TEMP/ci-plan.json" <<'PY'
           import json, os, sys
@@ -67,6 +91,7 @@ jobs:
               f"- high-risk: `{plan['highRisk']}`; full outer recommended: `{plan['fullOuterRecommended']}`",
               f"- native input hash: `{plan['nativeInputHash']}`",
               f"- web input hash: `{plan['webInputHash']}`",
+              f"- target schema version: `{os.environ.get('TARGET_SCHEMA', 'unknown')}`",
               f"- rules: `{plan['rules']}`",
           ]
           if summary:
@@ -98,6 +123,7 @@ jobs:
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       bundle-sha256: ${{ steps.pack.outputs.bundle-sha256 }}
       cache-blood: ${{ steps.blood-cache.outputs.cache-hit }}
+      binary-sha256: ${{ steps.build.outputs.binary-sha256 }}
       native-input-hash: ${{ needs.plan.outputs.native_input_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,7 +185,7 @@ jobs:
           key: plasma-blood-pkgs-v1-${{ runner.os }}-${{ needs.plan.outputs.native_input_hash }}
   fresh-browser-build:
     needs: plan
-    if: needs.plan.outputs.run_build == 'true'
+    if: needs.plan.outputs.run_build == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -213,7 +239,7 @@ jobs:
           key: plasma-playwright-v1-${{ runner.os }}-1.66.1-chromium-161.0.8219.4-rev1260
   fresh-oci-build:
     needs: [plan, native-root-build, fresh-browser-build]
-    if: needs.plan.outputs.run_build == 'true' && needs.native-root-build.result == 'success' && needs.fresh-browser-build.result == 'success'
+    if: needs.plan.outputs.run_build == 'true' && github.ref == 'refs/heads/main' && needs.native-root-build.result == 'success' && needs.fresh-browser-build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -334,7 +360,7 @@ jobs:
           key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
   fast-risk:
     needs: [plan, native-root-build, fresh-browser-build]
-    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true'
+    if: always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' && needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -391,7 +417,7 @@ jobs:
           binary="$RUNNER_TEMP/root-artifact/plasma"
           "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$binary" --revision "$GITHUB_SHA" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native /bin/false --weed /bin/false --scratch "$RUNNER_TEMP/service-smoke" --only sqlite-local
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
         with:
           artifact-ids: ${{ needs.fresh-browser-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/browser-download
@@ -405,7 +431,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
           package-manager-cache: false
       - name: Verify downloaded browser fragment provenance
-        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
         run: |
           python3 - "$RUNNER_TEMP/browser-download/browser-products.json" "$RUNNER_TEMP/browser-download/web.tar" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
           import hashlib, json, sys
@@ -419,15 +445,25 @@ jobs:
           assert product["sha256"] == digest, "browser archive SHA mismatch"
           print("browser fragment exact same-run provenance and archive SHA verified")
           PY
-      - name: Targeted web/data-safety actual browser behavior
-        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+      - name: Extract verified main browser artifact for risk UI test
+        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
         run: |
           mkdir -p web/dist
           tar -xf "$RUNNER_TEMP/browser-download/web.tar" -C web/dist
           cd web
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
-          cd ..
+      - name: Build branch web app for risk UI test
+        if: github.ref != 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
+        run: |
+          cd web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Targeted web/data-safety actual browser behavior
+        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+        run: |
           python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$GITHUB_SHA" "$RUNNER_TEMP/service-smoke"
       - name: Targeted CLI behavior
         if: needs.plan.outputs.risk_cli == 'true'
@@ -455,6 +491,12 @@ jobs:
           PLAN_FULL_OUTER: ${{ needs.plan.outputs.full_outer_recommended }}
           PLAN_NATIVE_HASH: ${{ needs.plan.outputs.native_input_hash }}
           PLAN_WEB_HASH: ${{ needs.plan.outputs.web_input_hash }}
+          PLAN_TARGET_SCHEMA: ${{ needs.plan.outputs.target_schema }}
+          MAIN_REF: ${{ github.ref == 'refs/heads/main' }}
+          BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
+          ROOT_ARTIFACT_ID: ${{ needs.native-root-build.outputs.artifact-id }}
+          ROOT_ARTIFACT_DIGEST: ${{ needs.native-root-build.outputs.artifact-digest }}
+          ROOT_BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
           NEEDS_JSON: ${{ toJSON(needs) }}
           BLOOD_CACHE: ${{ needs.native-root-build.outputs.cache-blood }}
           PLAYWRIGHT_CACHE: ${{ needs.fresh-browser-build.outputs.cache-playwright }}
@@ -465,7 +507,8 @@ jobs:
           needs = json.loads(os.environ["NEEDS_JSON"])
           run_build = os.environ["PLAN_RUN_BUILD"]
           docs_only = os.environ["PLAN_DOCS_ONLY"]
-          required = ["native-root-build", "fresh-browser-build", "fresh-oci-build", "fast-smoke"]
+          main_ref = os.environ.get("MAIN_REF") == "true"
+          required = ["native-root-build", "fresh-browser-build", "fresh-oci-build", "fast-smoke"] if main_ref else ["native-root-build", "fast-smoke"]
           plan_result = needs.get("plan", {}).get("result")
           errors = []
           if plan_result != "success":
@@ -475,16 +518,16 @@ jobs:
                   result = needs.get(name, {}).get("result")
                   if result != "success":
                       errors.append(f"{name}={result}")
+              if not main_ref:
+                  for name in ("fresh-browser-build", "fresh-oci-build"):
+                      result = needs.get(name, {}).get("result")
+                      if result != "skipped":
+                          errors.append(f"non-main expected {name}=skipped, got {result}")
               risk = needs.get("fast-risk", {}).get("result")
               if risk not in ("success", "skipped"):
                   errors.append(f"fast-risk={risk}")
-          elif docs_only == "true":
-              for name in required + ["fast-risk"]:
-                  result = needs.get(name, {}).get("result")
-                  if result != "skipped":
-                      errors.append(f"docs-only expected {name}=skipped, got {result}")
           else:
-              errors.append("plan did not authorize build and was not docs-only")
+              errors.append("plan did not authorize build")
           metrics = {
               "schemaVersion": 1,
               "workflow": os.environ["GITHUB_WORKFLOW"],
@@ -495,6 +538,12 @@ jobs:
               "sha": os.environ["GITHUB_SHA"],
               "runBuild": run_build == "true",
               "docsOnly": docs_only == "true",
+              "mainRef": main_ref,
+              "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
+              "binarySha256": os.environ.get("BINARY_SHA") or None,
+              "rootArtifactId": os.environ.get("ROOT_ARTIFACT_ID") or None,
+              "rootArtifactDigest": os.environ.get("ROOT_ARTIFACT_DIGEST") or None,
+              "rootBundleSha256": os.environ.get("ROOT_BUNDLE_SHA") or None,
               "fallback": os.environ.get("PLAN_FALLBACK") == "true",
               "baseline": os.environ.get("PLAN_BASELINE") or None,
               "changedCount": int(os.environ.get("PLAN_CHANGED") or 0),
@@ -519,7 +568,9 @@ jobs:
           if summary:
               lines = [
                   "## Fast CI result",
-                  f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}`",
+                  f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
+                  f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
+                  f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
                   f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
                   f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
               ]

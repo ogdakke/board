@@ -10,7 +10,11 @@ or change production state unless explicitly authorized.
 - **Fast path (`ci.yml`, workflow name `Plasma checks`)** runs on push to
   `main`/`swarm/integration`, pull requests and `workflow_dispatch` on any
   branch. It is the routine exact-revision build, targeted-risk test,
-  provenance artifact and readiness path.
+  provenance artifact and readiness path. On `main` it always produces and
+  uploads `plasma-oci-products-<runId>-<attempt>` for the exact commit; on
+  non-main worker branches it produces the exact native root artifact,
+  targeted tests and readiness evidence without attempting main-only formal
+  OCI/browser fragments (the summary prints artifact and binary SHA-256).
 - **Outer path (`outer.yml`, workflow name `Plasma outer checks`)** runs hourly
   on the newest default branch (`17 * * * *`, offset from `:00` because GitHub
   may delay/drop schedules near the hour) and on deliberate
@@ -30,11 +34,19 @@ or change production state unless explicitly authorized.
   compares the candidate with the newest successful main `ci.yml` run whose
   SHA is an ancestor of the candidate. This retains earlier unverified changes
   when later pushes cancel their runs. Missing token/API/history or a
-  unavailable ancestor falls back to build + all risk flags. Only explicit
-  markdown documentation paths (`docs/**/*.md` and named root docs) can skip
-  all build/test work; skills, JSON fixtures, source pins, workflow/toolchain
-  files, generated assets, tests and comment-only source changes are never
-  skipped by suffix heuristics.
+  unavailable ancestor falls back to build + all risk flags. Documentation-only
+  changes (`docs/*.md`, `docs/**/*.md` and named root docs) are excluded by an
+  explicit workflow `paths-ignore` allowlist, so such a commit creates no
+  green run without an image; any workflow run that is triggered always builds
+  and uploads the exact candidate artifact. Skills, JSON fixtures, source
+  pins, workflow/toolchain files, generated assets, tests and comment-only
+  source changes are never skipped by suffix heuristics.
+- **Schema approval gate.** The plan job prints the target SQLite/PostgreSQL
+  schema version and compares it with the production baseline schema 10. A
+  different target fails the fast run unless an exact repository approval
+  marker `deploy/schema-approval.json` names `targetSchemaVersion`,
+  `approvedBy` and `reason`; the target version is printed in the run summary.
+  Fast deploy still backs up before any migration and never invents approval.
 - **Exact artifact provenance and dependency caches.** Production/native and
   browser bytes are rebuilt for the exact candidate rather than relabeling an
   old binary. Dependency caches are content/dependency-addressed only: pinned

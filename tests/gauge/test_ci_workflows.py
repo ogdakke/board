@@ -31,6 +31,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("plasma-browser-products-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertIn("plasma-ci-fast-metrics-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertEqual(ci.count("  fast-result:"), 1)
+        # Docs-only commits are excluded at the trigger; any triggered run builds/uploads an image.
+        trigger = ci.split("permissions:", 1)[0]
+        self.assertIn("paths-ignore:", trigger)
+        for line in ("docs/*.md", "docs/**/*.md", "AGENTS.md"):
+            self.assertIn(f"'{line}'", trigger)
+        for forbidden in ("'skills/", "'src/", "'tests/", "'.github/", "'*.json'", "'verification/"):
+            self.assertNotIn(forbidden, trigger)
+        self.assertIn("schema_gate.py", ci)
+        self.assertIn("target schema version", ci)
+        self.assertIn("if: github.ref == 'refs/heads/main'", ci)
 
     def test_no_heavy_outer_matrix_remains_on_fast_push(self):
         ci = self.text("ci.yml")

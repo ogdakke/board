@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 import subprocess
 import tempfile
@@ -71,12 +72,14 @@ class CiPlanTests(unittest.TestCase):
         self.assertTrue(plan["riskAuth"])
         self.assertTrue(plan["fullOuterRecommended"])
 
-    def test_true_docs_only_skips_build_only_with_trusted_baseline(self):
+    def test_docs_only_plan_never_skips_image_and_trigger_filter_is_explicit(self):
         commit(self.root, {"docs/guide.md": "only docs\n"}, "docs only")
         head = ci_plan.run_git(self.root, "rev-parse", "HEAD")
         plan = ci_plan.build_plan(self.root, head, self.base)
         self.assertTrue(plan["docsOnly"])
-        self.assertFalse(plan["runBuild"])
+        # Any run that reaches the fast workflow builds/uploads the exact image.
+        # Docs-only commits are filtered out at the workflow trigger instead.
+        self.assertTrue(plan["runBuild"])
         self.assertFalse(plan["riskAuth"] or plan["riskMigration"] or plan["riskProtocol"] or plan["riskWeb"] or plan["riskCli"] or plan["riskData"])
 
     def test_missing_baseline_falls_back_conservatively(self):
@@ -141,6 +144,74 @@ class CiPlanTests(unittest.TestCase):
         self.assertIn("branch=main", calls[0])
         self.assertIn("status=success", calls[0])
 
+
+
+class SchemaGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        for rel, version in (("src/db/migrate/migrate.blood", 10), ("src/db/migrate/postgres/runner.blood", 10)):
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(f"Migration {{ version: {v}, checksum: \"x\" }}" for v in range(1, version + 1)))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_gate(self):
+        spec = importlib.util.spec_from_file_location("schema_gate", ROOT / ".github/scripts/schema_gate.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        summary = self.root / "summary.md"
+        import os
+        old = os.environ.get("GITHUB_STEP_SUMMARY")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        try:
+            try:
+                rc = mod.main(["--root", str(self.root)])
+            except SystemExit as error:
+                rc = error.code if isinstance(error.code, int) else 1
+        finally:
+            if old is None:
+                os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            else:
+                os.environ["GITHUB_STEP_SUMMARY"] = old
+        return rc, summary.read_text()
+
+    def test_schema_10_matches_approved_production_baseline(self):
+        rc, summary = self.run_gate()
+        self.assertEqual(rc, 0)
+        self.assertIn("target schema version: `10`", summary)
+
+    def test_schema_change_without_repository_marker_fails_closed(self):
+        for rel in ("src/db/migrate/migrate.blood", "src/db/migrate/postgres/runner.blood"):
+            path = self.root / rel
+            path.write_text(path.read_text() + "\nMigration { version: 11, checksum: \"x\" }")
+        rc, summary = self.run_gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("target schema version: `11`", summary)
+        self.assertIn("approved: `False`", summary)
+
+    def test_schema_change_with_exact_repository_marker_passes(self):
+        for rel in ("src/db/migrate/migrate.blood", "src/db/migrate/postgres/runner.blood"):
+            path = self.root / rel
+            path.write_text(path.read_text() + "\nMigration { version: 11, checksum: \"x\" }")
+        marker = self.root / "deploy/schema-approval.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(json.dumps({"targetSchemaVersion": 11, "approvedBy": "sol", "reason": "reviewed migration"}))
+        rc, summary = self.run_gate()
+        self.assertEqual(rc, 0)
+        self.assertIn("approved: `True`", summary)
+        marker.write_text(json.dumps({"targetSchemaVersion": 12, "approvedBy": "sol", "reason": "wrong target"}))
+        rc, _ = self.run_gate()
+        self.assertEqual(rc, 1)
+
+    def test_sqlite_postgres_target_disagreement_fails(self):
+        path = self.root / "src/db/migrate/postgres/runner.blood"
+        path.write_text(path.read_text() + "\nMigration { version: 11, checksum: \"x\" }")
+        rc, summary = self.run_gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("refused", summary)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
