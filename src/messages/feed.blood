@@ -173,7 +173,7 @@ priv fn feed_event(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal
         }
     }
     let kind=wire_kind(e.kind,removed) ?? return .None
-    let actor:Option<ActorView>=if plasma.db.sqlite.auth_actor(scope,e.actor_id)? is .Some(a) {.Some(actor_view(a))} else {.None}
+    let actor:Option<ActorView>=if plasma.db.sqlite.auth_actor(scope,e.actor_id)? is .Some(a) {.Some(actor_view(scope,a)?)} else {.None}
     .Some(FeedEvent{seq:e.seq,kind,at_ms:e.occurred_ms,actor,message:shown,set,unset,emoji})
 }
 // Up to 100 events, and where to read on from. A read that stopped short of

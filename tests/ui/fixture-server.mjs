@@ -39,6 +39,7 @@ const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
+  let staleChannelCursor=false,staleChannelRejected=false;
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
     recorded.push({path:pathname,method:req.method,query:u.search});
@@ -96,7 +97,11 @@ export async function makeFixture(){
       }
       if(resource==="/actors"){const channel=u.searchParams.get("channel");if(w!=="w1"||!["engineering","general","product/design","ops"].includes(channel))return failure(res,404,"channel_not_found");const prefix=(u.searchParams.get("prefix")??"").toLowerCase(),id=u.searchParams.get("id");const list=[{id:"person-1",name:"Alex Morgan",handle:"alex",kind:"person",verified:true},{id:"agent-1",name:"Build worker",handle:"build",kind:"agent",verified:true}];return reply(res,{actors:list.filter(a=>(!id||id===a.id)&&(!prefix||a.name.toLowerCase().includes(prefix)||a.handle.includes(prefix))),next:null})}
       if(resource.startsWith("/posts/")){const key=decodeURIComponent(resource.slice(7)),m=[...data,...data.flatMap(r=>replies[r.id]??[])].find(r=>r.id===key&&r.by?.actor===actor.id);return m?reply(res,{message:m}):failure(res,404,"post_not_found")}
-      if(resource==="/channels")return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next:null})
+      if(resource==="/channels"){
+        if(w==="w1"&&staleChannelCursor&&u.searchParams.get("after")==="stale-cursor"){staleChannelRejected=true;return failure(res,400,"invalid_cursor")}
+        const next=w==="w1"&&staleChannelCursor&&!staleChannelRejected?"stale-cursor":null
+        return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next})
+      }
       if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase())));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
       if(resource==="/tasks"){const s=u.searchParams.get("state");return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)).map(summary),cursor:"cursor"})}
       if(resource==="/me/inbox/follows"){const target=u.searchParams.get("thread")??u.searchParams.get("channel");return reply(res,{follows:following.has(target)?[{channel:target}]:[],older:null})}
@@ -114,5 +119,5 @@ export async function makeFixture(){
       res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
   });await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
+  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
 }
