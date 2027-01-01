@@ -25,9 +25,9 @@ sys.path.insert(0, str(ROOT / "tests/d2"))
 from fixture import cluster
 
 argv = sys.argv.copy()
-spec = __import__("importlib.util", fromlist=["util"]).util.spec_from_file_location(
+spec = importlib.util.spec_from_file_location(
     "h1_sqlite_tests", Path(__file__).with_name("test_native.py"))
-base = __import__("importlib.util", fromlist=["util"]).util.module_from_spec(spec)
+base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 sys.argv = argv.copy()
 
