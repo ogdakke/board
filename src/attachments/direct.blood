@@ -1,0 +1,69 @@
+namespace plasma.attachments
+
+// Direct uploads are signed store PUTs. The sealed ticket is schema-free; the
+// quarantine metadata and linkage live in the schema-13 direct_uploads table.
+pub const DIRECT_UPLOAD_TTL_MS:i64=1800000i64
+pub const DIRECT_LINK_MS:i64=900000i64
+pub struct DirectUploadTicket {pub id:str,pub url:str,pub content_type:str,pub token:str,pub expires_ms:i64}
+@derive(std.Json)
+pub struct DirectTicket {pub upload_id:str,pub workspace:str,pub key:str,pub media:str,pub size:u64,pub expires_ms:i64}
+
+// Same operator secret as cursors, separate derived key.
+priv fn direct_key(master:str)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let raw=[0u8;32]
+    let hex=plasma.auth.trust.sha256("plasma direct upload v1\n${master}")?
+    let n=try {std.enc.hex_decode(hex,mut raw)?} catch {_=>fail plasma.auth.trust.Error.Unavailable}
+    if n!=32u64 {fail plasma.auth.trust.Error.Unavailable}
+    std.enc.base64_str(raw,.UrlNoPad)
+}
+priv fn seal_direct(master:str,t:DirectTicket)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    plasma.auth.trust.seal_cursor(direct_key(master)?,std.json.encode(t))?
+}
+pub fn open_direct_ticket(master:str,raw:str)->Option<DirectTicket> needs {plasma.auth.trust.Native} {
+    let result:Result<DirectTicket,plasma.auth.trust.Error>=try {
+        let bytes=plasma.auth.trust.open_cursor(direct_key(master)?,raw)?
+        let t:DirectTicket=try {std.json.decode_bytes<DirectTicket>(bytes.view_of())?} catch {_=>fail plasma.auth.trust.Error.InvalidInput}
+        if t.upload_id=="" || t.workspace=="" || t.size==0u64 || t.size>MAX_FILE || t.expires_ms<=0i64 || !plasma.storage.local.valid_key(t.key) || !media_ok(t.media) {
+            fail plasma.auth.trust.Error.InvalidInput
+        }
+        t
+    }
+    match result {.Ok(t)=>.Some(t),.Err(_)=>.None}
+}
+pub fn direct_ticket_live(t:DirectTicket,now_ms:u64)->bool {
+    t.expires_ms>0i64 && now_ms<t.expires_ms.to_u64()
+}
+test "direct upload ticket expiry is strict" {
+    let t=DirectTicket{upload_id:"u",workspace:"w",key:"k",media:"application/octet-stream",size:1u64,expires_ms:1000i64}
+    assert direct_ticket_live(t,0u64)
+    assert direct_ticket_live(t,999u64)
+    assert !direct_ticket_live(t,1000u64)
+    assert !direct_ticket_live(DirectTicket{upload_id:"u",workspace:"w",key:"k",media:"application/octet-stream",size:1u64,expires_ms:0i64},0u64)
+}
+test "direct upload ticket round trips and rejects wrong key or invalid fields" {
+    let key="objects/v1/ab/ab000000000000000000000000000000"
+    let master="test master"
+    let t=DirectTicket{upload_id:"upload-1",workspace:"workspace-1",key:key.clone(),media:"application/octet-stream",size:16u64,expires_ms:1000i64}
+    provide { plasma.auth.trust.Native } {
+        let sealed=seal_direct(master.clone(),t)?
+        match open_direct_ticket(master.clone(),sealed.clone()) {
+            .Some(v)=>{
+                assert v.upload_id=="upload-1"
+                assert v.workspace=="workspace-1"
+                assert v.key==key
+                assert v.media=="application/octet-stream"
+                assert v.size==16u64
+                assert v.expires_ms==1000i64
+            },
+            .None=>fail plasma.auth.trust.Error.InvalidInput,
+        }
+        assert open_direct_ticket("other master",sealed.clone()) is .None
+        assert open_direct_ticket(master.clone(),"${sealed}x") is .None
+        let bad=DirectTicket{upload_id:"upload-1",workspace:"workspace-1",key:key.clone(),media:"application/octet-stream",size:0u64,expires_ms:1000i64}
+        assert open_direct_ticket(master.clone(),seal_direct(master.clone(),bad)?) is .None
+        let badkey=DirectTicket{upload_id:"upload-1",workspace:"workspace-1",key:"not-a-key",media:"application/octet-stream",size:1u64,expires_ms:1000i64}
+        assert open_direct_ticket(master.clone(),seal_direct(master.clone(),badkey)?) is .None
+        let badmedia=DirectTicket{upload_id:"upload-1",workspace:"workspace-1",key:key.clone(),media:"not a type",size:1u64,expires_ms:1000i64}
+        assert open_direct_ticket(master.clone(),seal_direct(master.clone(),badmedia)?) is .None
+    }
+}
