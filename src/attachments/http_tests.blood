@@ -1,0 +1,21 @@
+namespace plasma.attachments.http
+
+// Pinned Board byte-range.ts: unreadable forms mean the whole file.
+test "attachment Range parser mirrors Board whole-file fallbacks" {
+    assert parse_range(.None) is .Full
+    assert parse_range(.Some("bytes=0-1,4-5")) is .Full
+    assert parse_range(.Some("lines=0-1")) is .Full
+    assert parse_range(.Some("bytes=5-2")) is .Full
+    assert parse_range(.Some("bytes=-")) is .Full
+    assert parse_range(.Some("bytes=x")) is .Full
+    assert parse_range(.Some("bytes=0-1")) is .From{start:0u64,end:.Some(1u64)}
+    assert parse_range(.Some("BYTES=5-")) is .From{start:5u64,end:.None}
+    assert parse_range(.Some("bytes=-3")) is .Suffix(3u64)
+}
+test "attachment response marks only safe types inline" {
+    assert inline_type("image/png")
+    assert inline_type("text/plain")
+    assert inline_type("video/mp4")
+    assert !inline_type("image/svg+xml")
+    assert !inline_type("text/html")
+}
