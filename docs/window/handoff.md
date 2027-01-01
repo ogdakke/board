@@ -82,7 +82,7 @@ CHROMIUM_PATH=... node tests/ui/mutations.mjs
 CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
 ```
 
-On checkpoints `552c1fe`, `c2d7d5b`, `f185786`, `371be3e`, `40d6e6d` and `c55be44`:
+On checkpoints `552c1fe` through `c55be44` (main Window branch) and `a639fe5` (isolated SSE-only branch):
 
 - `npm run check` and `npm run build`: pass.
 - All five `tests/ui/*.mjs` suites: pass. The new browser block in
@@ -100,11 +100,21 @@ On checkpoints `552c1fe`, `c2d7d5b`, `f185786`, `371be3e`, `40d6e6d` and `c55be4
 - `tests/window/native_thread_live.mjs` against current main: signs in two
   independent browser sessions through local auth, creates a disposable
   channel/thread, opens the direct `/board/thread?workspace=..&root=..` route
-  in session 2, then fails exactly at the expected gap: the native
-  `/workspaces/{ws}/events/stream` response is `404`. The test then covers
-  live reply, edit, reaction, label, task claim, inbox add/remove and service
-  restart reconnect with no document reload. It is the acceptance repro for
-  Beacon's native SSE route; it passes once that route is present.
+  in session 2 plus a second active tab in the same browser session, then
+  fails exactly at the expected gap on main: the native
+  `/workspaces/{ws}/events/stream` response is `404`. Once that route exists
+  the test covers live reply, edit, reaction, label, task claim, inbox
+  add/remove and service restart reconnect with no document reload for both
+  tabs. A failed initial stream handshake now triggers one refresh after
+  recovery.
+- Isolated SSE-only browser branch `t3/window-sse-browser-wiring` commit
+  `a639fe56bc372e308681006b30afcc1c5b522899` (base `b1f8201`) carries only
+  the opaque-channelId + failed-handshake recovery in `web/src/lib/live.ts`,
+  the opaque-channelId fixture regression in `tests/ui/browser.mjs`, and
+  `tests/window/native_thread_live.mjs` (including same-actor two-tab and
+  reconnect coverage). Its web check/build and full `tests/ui/browser.mjs`
+  pass. Main Window branch `c55be44` carries the same fixes alongside the
+  grants/labels/follows/profile/typing work.
 
 ## Open gaps / coordination
 
