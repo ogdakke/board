@@ -49,6 +49,14 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const chan=useView("channels",s=>api.can("channels")?api.channels(s):Promise.resolve({channels:[],next:null}),onSessionEnd)
   const [extra,setExtra]=useState<Channels["channels"]>([]),[next,setNext]=useState<string|null|undefined>()
   const pagination=useAction(onSessionEnd)
+  // A cursor issued by an older process is invalid after the upgrade. Re-read
+  // the first channel page instead of retrying the same stale cursor forever.
+  useEffect(()=>{
+    if(pagination.error instanceof ApiError&&pagination.error.code==="invalid_cursor"){
+      pagination.clear()
+      chan.reload()
+    }
+  },[pagination.error])
   const signout=useAction(onSessionEnd)
   // One stream per open workspace. Remounting on workspace change or sign-out closes it.
   useLiveStream(workspace.apiBase,onSessionEnd)

@@ -485,3 +485,5 @@ await import("./channel-empty.mjs");
     console.log("PASS: browser labels (existing message and composer), channel/queue filters, task lifecycle management, follows list/unfollow, and workspace grants create/edit/explain/revoke in settings.");
   } finally {await hb?.close();await human.close()}
 }
+
+await import("./stale-cursor.mjs");

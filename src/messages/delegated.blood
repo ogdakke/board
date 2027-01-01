@@ -188,6 +188,10 @@ pub fn delete_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,revis
         let m=find_message(scope,id)?
         let _=delegated_allow(scope,ctx,m,"message.read")?
         let a=delegated_allow(scope,ctx,m,"message.delete_self")?
+        if m.deleted {
+            if m.revision!=revision {fail Error.RevisionConflict}
+            return DelegatedChange{message_id:m.message_id.clone(),changed:false,revision:m.revision,version:m.version}
+        }
         let r=revision_check(m,.Some(revision))?
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
         try {plasma.tasks.before_root_delete(scope,id,a.actor_id)?} catch {
