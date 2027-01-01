@@ -46,8 +46,12 @@ class H1(unittest.TestCase):
             self.assertIn("Cache-Control: private, no-store",r["headers"])
             self.assertNotIn("Access-Control-Allow-Origin",r["headers"])
         return r
-    def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertIn(r["status"],(200,201),r["body"][:250]);return json.loads(r["body"])
+    def req(self,target,body=None,status=None,**kwargs):
+        if status is None:
+            # Pinned Board CREATED includes post and createChannel: message and
+            # new-channel writes answer 201; reads and other actions answer 200.
+            status=201 if body is not None and (target.endswith("/messages") or target.endswith("/channels")) else 200
+        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);return json.loads(r["body"])
     def error(self,target,status,code,body=None,**kwargs):
         r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);self.assertEqual(json.loads(r["body"])["error"]["code"],code)
     def route(self,path):return self.base+path

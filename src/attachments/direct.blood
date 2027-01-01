@@ -154,7 +154,7 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         let ctx=context(scope,p,rid)?
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let .Some(a)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.UploadNotFound}
-        if !same_uploader(a.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
+        if !plasma.auth.profile.same_principal(a.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
         let .Some(ch)=plasma.db.sqlite.direct_channel(scope)? else {fail Error.UploadNotFound}
         if a.channel_id!=ch.channel_id {fail Error.UploadNotFound}
         a
@@ -177,7 +177,7 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         let ctx=context(scope,p,rid)?
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
         let .Some(d)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.UploadNotFound}
-        if !same_uploader(d.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
+        if !plasma.auth.profile.same_principal(d.owner_actor_id,actor_id(p)) {fail Error.UploadNotFound}
         if d.status=="staged" || d.status=="attached" {return view_of(d)?}
         if d.status!="pending" || d.expires_ms<=plasma.db.sqlite.clock_ms(scope) {fail Error.UploadNotFound}
         let .Some(ch)=plasma.db.sqlite.direct_channel(scope)? else {fail Error.UploadNotFound}
