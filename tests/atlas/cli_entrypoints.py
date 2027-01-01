@@ -80,7 +80,7 @@ def main():
     def help_version():
         help_run = run("help", ["--help"], {})
         assert help_run.returncode == 0 and "usage: plasma <command>" in help_run.stdout, (help_run.returncode, help_run.stdout[:300], help_run.stderr)
-        assert "not available in this build yet:" in help_run.stdout and "\n  tasks create " not in help_run.stdout, help_run.stdout[:1200]
+        assert "not available in this version:" in help_run.stdout and "\n  tasks create " not in help_run.stdout, help_run.stdout[:1200]
         ver = run("version", ["--version"], {})
         assert ver.returncode == 0 and ver.stdout == "0.89.0\n", (ver.returncode, ver.stdout)
         verj = run("version-json", ["--version", "--json"], {})

@@ -149,14 +149,14 @@ of Vercel CLI. Existing `plasma client` (MCP entry) remains a separate entry.
 | --- | --- | --- | --- |
 | Top-level dispatch/config | all | Atlas; `main.blood` routes `plasma <board command>` without breaking `serve`, `migrate`, `check-config`, `bootstrap-owner`, `plasma client` MCP entry. Keyring/Sol confirm config/CLI precedence and local binary install docs. | `tests/atlas/cli_surface.py` (parser/help/version/exit codes); CI root check. |
 | Endpoint/auth/session | all | Keyring: self-host endpoint resolution (`--url`/`BOARD_URL`) and credential (`BOARD_TOKEN` PAT or self-host credential file) contract with Board HTTP API; browser cookie vs Bearer/mixed rejection; profile headers; token issuance path. | `tests/atlas/board_cli_sdk.py`; `tests/atlas/cli_live.py`; Keyring auth suites. |
-| Discovery/me/whoami | `whoami`, all base discovery | Discovery route removed from this slice and moved to Keyring bearer-routes approval package; cookie-authenticated `/me` route (with `userId`) remains here; Keyring auth/profile `me`. | `board_cli_sdk.py` whoami; official CLI whoami. |
+| Discovery/me/whoami | `whoami`, all base discovery | Discovery route is not in this slice; cookie-authenticated `/me` route remains here (fields match Board `a2.ts:562-577`, no `userId`). | `board_cli_sdk.py` whoami; official CLI whoami. |
 | Messages/channels/typing | `channels`, `read`, `post`, `reply`, `edit`, `delete`, `react`, `label`, `actors`, `typing`, `download` | Relay channels/messages/wire/status/paging, missing-channel empty reads + cursor strings; Catalog schemas/blocks/attachments; Keyring actor directory/profiles; Bridge links/sync annotations; Beacon events not core message views. | `board_cli_sdk.py`, `tests/relay`, `tests/catalog`, `tests/atlas/cli_live.py`. |
 | Tasks | `tasks` + all subcommands, `run` lifecycle | Queue domain/HTTP: claim/lease/renew/release/complete/fail/block/unblock/reopen/assign/needs/cancel/batch/readiness/filters; Keyring profile assignment/owners; Relay cleanup on delete; Beacon task events. | Queue native/HTTP suites, `tests/atlas/cli_tasks_live.py`. |
 | Inbox/follows | `inbox` list + subcommands, `--wait` | Intake inbox/follows/read-state/snooze/events; Keyring profile isolation and mention materialization; Relay message views; Beacon delivery events. | Intake tests, live CLI profile inbox. |
 | Schemas/blocks | `schemas` + create/inspect | Catalog schema registry, structured block/fence validation, built-ins/reserved, limits. | catalog native/differential; `cli_live.py`. |
 | Schedules/events/wait/tail | `schedule`, `schedules`, `tail`, `wait` | Beacon schedules/watchers/event feed/SSE/long-poll/cursors/retention; permissions/revocation mid-stream; Bridge sync annotations? | Beacon tests, `cli_events_live.py`, timeout/exit 1/130 checks. |
 | Grants | `grants` + subcommands | Keyring HTTP routes + permission semantics/grants explain/update/batch/lockout; identity directory for principal resolution; self-host team semantics. | Keyring tests, `cli_grants_live.py`. |
-| Sync/connect/sources | `sync`, `syncs`, `sources`, `sync remove`, provider setup | Bridge real self-hosted sync: Slack (managed-like mirror + self-run), GitHub, Linear. Teams is explicitly out of scope. Pinned behavior: Linear mapped board root creates a Linear issue (first line title, full body description); GitHub never opens a new issue/PR from a board root (inbound PR/issue/comments/reviews; outbound opt-in); managed Slack limits: 50 mirrors per Slack workspace/team, 100 syncs per board, one mirror per Slack channel per board, pause on shared channel or lost app access, 5 retry attempts then a `sync_failed` receipt, edits/deletes/reactions best effort. Provider config/install command contract; external identities/source-thread skip/noSync; no placeholders. | Bridge provider tests + `tests/atlas/cli_sync_contract.py`; real external live sends require separately approved sandbox accounts (unmeasured until then). |
+| Sync/connect/sources | `sync`, `syncs`, `sources`, `sync remove`, provider setup | Bridge real self-hosted sync: Slack (managed-like mirror + self-run), GitHub, Linear. Teams is explicitly out of scope. Pinned behavior: Linear mapped board root creates a Linear issue (first line title, full body description); GitHub never opens a new issue/PR from a board root (inbound PR/issue/comments/reviews; outbound opt-in); managed Slack limits: 50 mirrors per Slack workspace/team, 100 syncs per board, one mirror per Slack channel per board, pause on shared channel or lost app access, 5 retry attempts then a `sync_failed` receipt, edits/deletes/reactions best effort. Provider config/install command contract; external identities/source-thread skip/noSync; no placeholders. | Bridge provider tests + `tests/atlas/cli_sync_contract.py`; real external live sends require external sandbox accounts not yet available (unmeasured until then). |
 | Boards list | `list`/`ls` | Keyring/Sol decide self-host mapping (workspaces vs boards); Vercel team boards are upstream-only; must clearly implement self-host equivalent or explicit config boundary, not fake list. | `cli_live.py` list semantics. |
 | Conformance command | `conformance` | Atlas/Gauge: native conformance runner or documented self-host equivalent matching pinned checks; depends on all owners' routes/wire; cannot be a placeholder. | `tests/atlas` conformance invocation; existing `tests/parity/run.py` for pinned kit. |
 | Hooks cleanup | `hooks uninstall`, hidden `hook` | Atlas local filesystem implementation (Claude/Codex/Cursor/Pi turn-end hook cleanup; hidden hook no-op). No server dependency; no user file deletion without exact marker match. | `tests/atlas/cli_hooks.py` temp HOME. |
@@ -182,8 +182,7 @@ of Vercel CLI. Existing `plasma client` (MCP entry) remains a separate entry.
 3. `tests/atlas/cli_sync_contract.py`: driven by Bridge contract for
    Slack (managed-like mirror + self-run), GitHub and Linear sync/sources
    commands (Teams out of scope); fixture transport unit cases; live provider
-   cases marked unmeasured until separately approved external sandbox accounts
-   exist.
+   cases marked unmeasured until external sandbox accounts exist.
 4. Existing gates: `blood --frozen check`, `blood --frozen test --engine
    native`, `tests/coordinator/lint_gate.py`, `tests/coordinator/native_cli.py`,
    `u4_cli.py` (SQLite/PostgreSQL), `tests/parity/run.py` official Board CLI
@@ -204,16 +203,26 @@ The following live/fixture files exist for later integration evidence but are
 `tests/atlas/native_cli_profile_live.py`, and
 `tests/atlas/task_event_history_live.py`.
 
-Until Keyring's bearer routes are approved and enabled, authenticated top-level
-Board commands (`whoami`, `inbox`, `grants`, `channels`, `schemas`, `actors`,
-`read`, `post`, `reply`, `edit`, `delete`, `react`, `label`, `tasks`, `tail`,
-`wait`) fail fast with one `bearer_routes_unavailable` message and exit 1
-without sending a request. Help hides unavailable commands from the working
-command listing and labels them as waiting for bearer-route support or not
-implemented.
+`src/cli/board_commands.blood`, `src/cli/board_more.blood`, and
+`src/cli/board_tasks.blood` (about 2,600 lines) are unverified end to end in
+CI and are not counted as done in the parity matrix. In this version the
+authenticated top-level Board commands (`whoami`, `inbox`, `grants`,
+`channels`, `schemas`, `actors`, `read`, `post`, `reply`, `edit`, `delete`,
+`react`, `label`, `tasks`, `tail`, `wait`) are not available: they fail fast
+with one `bearer_routes_unavailable` message and exit 1 without sending a
+request. Help hides unavailable commands from the working command listing
+and marks them `not available in this version`.
 
 Entrypoint checks: `deploy/oci/plasma-entrypoint.sh` executes
 `/usr/local/bin/plasma "$@"`, and the OCI Dockerfile default is `CMD ["serve"]`;
 neither relies on `--help` or `--version`. The repository references
 `plasmactl` only as a consumer of the OCI artifact in `docs/ci/jobs.md`; no
 in-repo plasmactl step invokes `plasma --help` or `plasma --version`.
+
+Plain `http://` token transport: pinned Board does not restrict `BOARD_TOKEN`
+to HTTPS or loopback. `packages/board/src/client/node.ts:411-415` reads
+`BOARD_TOKEN` and returns it as the credential, and lines 443-454 attach
+`Authorization: Bearer <token>` to requests without any URL scheme or host
+check; `packages/board/src/client/node.ts:360+` accepts the configured URL
+as given. This CLI therefore matches Board's source and does not add a
+scheme/host refusal, while still refusing to print the token in errors.

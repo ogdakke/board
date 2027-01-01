@@ -48,11 +48,28 @@ def tools(selector=False):
         tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True, selector),
         tool("board_schemas_list", [], [], ["schemas"], True, selector),
         tool("board_schema_get", ["id"], ["id"], ["schema"], True, selector),
+        tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False, selector),
+        tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False, selector),
     ]
 
 
 TOOLS = tools(False)
 TOOLS_SELECTOR = tools(True)
+IDENTITY_TOOL = {
+    "name": "board_identity_get",
+    "description": "Show the actor this call writes as.",
+    "annotations": {"readOnlyHint": True},
+    "inputSchema": {
+        "type": "object", "additionalProperties": False,
+        "properties": {"as": {"type": "string"}, "asUser": {"type": "boolean"}},
+        "required": [],
+    },
+    "outputSchema": {
+        "type": "object", "additionalProperties": False,
+        "properties": dict.fromkeys(("actor", "principal", "profile", "handle", "name", "avatar"), {}),
+        "required": ["actor", "principal", "profile", "handle", "name", "avatar"],
+    },
+}
 
 WORKSPACE = {"id": "ws", "slug": "team", "name": "Team", "created_ms": 1}
 
@@ -110,16 +127,34 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "server/discover":
             result.update(cacheScope="private", ttlMs=0, supportedVersions=[VERSION], capabilities={"tools": {}})
         elif method == "tools/list":
-            result.update(cacheScope="private", ttlMs=0, tools=TOOLS_SELECTOR if self.server.selector_fields else TOOLS)
+            listed = list(TOOLS_SELECTOR if self.server.selector_fields else TOOLS)
+            if self.server.identity_tool:
+                listed.append(IDENTITY_TOOL)
+            result.update(cacheScope="private", ttlMs=0, tools=listed)
         elif method == "tools/call":
             name = message["params"]["name"]
             if mode in ("tool_invalid_profile", "tool_invalid_scope"):
                 code = mode.rsplit("_", 1)[-1]
                 result.update(isError=True, content=[{"type": "text", "text": "invalid_" + code}])
             else:
-                structured = {
-                    "board_workspace_get": {"workspace": WORKSPACE},
-                }[name]
+                if name == "board_identity_get":
+                    requested = self.headers.get("x-board-profile", "").split(";")[0].lower()
+                    profile = self.server.identity_profile if self.server.identity_profile is not None else requested
+                    profile = profile or None
+                    structured = {
+                        "actor": "root+" + profile if profile else "root",
+                        "principal": "root",
+                        "profile": profile,
+                        "handle": "root/" + profile if profile else "root",
+                        "name": profile.split("/")[0] if profile else "Root",
+                        "avatar": None,
+                    }
+                else:
+                    structured = {
+                        "board_workspace_get": {"workspace": WORKSPACE},
+                        "board_post": {"message_id": "m", "replayed": False},
+                        "board_reply": {"message_id": "m2", "replayed": False},
+                    }[name]
                 result.update(
                     isError=False,
                     content=[{"type": "text", "text": "redacted"}],
@@ -143,6 +178,8 @@ class CliProfileTest(unittest.TestCase):
         self.server.requests = []
         self.server.error_mode = ""
         self.server.selector_fields = False
+        self.server.identity_tool = True
+        self.server.identity_profile = None
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.stack.callback(thread.join)
@@ -199,6 +236,28 @@ class CliProfileTest(unittest.TestCase):
             self.assertEqual(self.credential.read_bytes(), before, "profile flags must not rewrite the credential")
         return payload
 
+    def client(self, *args, code=0, error=None, env=None):
+        before = self.credential.read_bytes() if self.credential.exists() else None
+        argv = [
+            str(self.binary), "client", *args, "--credential-file", str(self.credential),
+            "--server", self.server.origin, "--local-development", "--json",
+        ]
+        run_env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(self.root),
+            "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""),
+        }
+        if env:
+            run_env.update(env)
+        result = subprocess.run(argv, cwd=self.root, env=run_env, capture_output=True, text=True, timeout=20)
+        self.assertNotIn(BEARER, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        if error is not None:
+            self.assertEqual(payload.get("error", {}).get("code"), error)
+        self.assertEqual(self.credential.read_bytes(), before, "profile flags must not rewrite the credential")
+        return payload
+
     def headers(self):
         return [request["headers"] for request in self.server.requests]
 
@@ -211,7 +270,7 @@ class CliProfileTest(unittest.TestCase):
         result = self.cli("--as", "fixer")
         self.assertEqual(result["workspace"]["id"], "ws")
         methods = [request["method"] for request in self.server.requests]
-        self.assertEqual(methods, ["server/discover", "tools/list", "tools/call"])
+        self.assertEqual(methods, ["server/discover", "tools/list", "tools/call", "tools/call", "tools/call"])
         self.assertEqual({h.get("x-board-profile") for h in self.headers()}, {"fixer"})
 
     def test_as_avatar_header_rfc8941(self):
@@ -266,7 +325,30 @@ class CliProfileTest(unittest.TestCase):
         self.server.requests.clear()
         self.server.error_mode = ""
         self.cli("--as", "fixer")
-        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(len(self.server.requests), 5)
+
+    def test_profile_without_identity_tool_refuses_before_writes(self):
+        self.server.identity_tool = False
+        self.server.requests.clear()
+        self.client("post", "--channel", "public", "--text", "hello", "--as", "Fixer",
+                    code=69, error="profile_unsupported")
+        self.assertEqual([r["method"] for r in self.server.requests], ["server/discover", "tools/list"])
+        self.assertEqual([r for r in self.server.requests if r["method"] == "tools/call"], [])
+        self.assertTrue(all(h.get("x-board-profile") for h in self.headers()))
+
+    def test_profile_identity_verified_before_write(self):
+        self.server.requests.clear()
+        result = self.client("post", "--channel", "public", "--text", "hello", "--id", "retry1", "--as", "Fixer")
+        self.assertEqual(result, {"message_id": "m", "replayed": False})
+        calls = [r["name"] for r in self.server.requests if r["method"] == "tools/call"]
+        self.assertEqual(calls, ["board_identity_get", "board_post"])
+        self.assertTrue(all(h.get("x-board-profile") == "Fixer" for h in self.headers()))
+        self.server.requests.clear()
+        self.server.identity_profile = "someone-else"
+        self.client("post", "--channel", "public", "--text", "hello", "--id", "retry2", "--as", "Fixer",
+                    code=69, error="profile_mismatch")
+        self.assertEqual([r["name"] for r in self.server.requests if r["method"] == "tools/call"],
+                         ["board_identity_get"])
 
 
 if __name__ == "__main__":

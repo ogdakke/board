@@ -4,7 +4,6 @@ priv fn me(p:plasma.auth.accounts.Principal,rid:str,ws:str)->http.Response needs
     let who=plasma.workspaces.identity(p,rid,ws)?
     let w=std.json.Writer.new()
     w.begin_object()
-    w.field_str("userId",p.user_id)
     if p.profile is .Some(a) {
         w.field_str("actor",a.actor_id);w.field_str("principal",who.actor.actor_id)
         w.field_str("kind","agent");w.field_str("handle",a.handle);w.field_str("name",a.name)

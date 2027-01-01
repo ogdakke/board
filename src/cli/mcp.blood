@@ -79,6 +79,14 @@ priv fn private_result(v:std.json.Value)->bool {
     member(v,"cacheScope")=="private" && get(v,"ttlMs").as_i64()==.Some(0i64)
 }
 
+priv fn profile_path(profile:str)->str {
+    let at=(try std.text.find(profile,";")).ok()
+    let raw=if at is .Some(n) {
+        let bs:[u8]=profile
+        std.text.from_utf8_slice(bs[..n])??""
+    } else { profile.clone() }
+    std.text.lower(raw)
+}
 priv fn connect(origin:str,token:str,profile:str)->Connection needs {Native} fails {Failure} {
     let c=Connection{origin:origin.clone(),token:token.clone(),profile:profile.clone(),tools:[],deadline:Native.millis(0)+35_000u64}
     let discover=rpc(c,"server/discover","",object([]))?
@@ -105,6 +113,17 @@ priv fn connect(origin:str,token:str,profile:str)->Connection needs {Native} fai
             for name in work {if has(c.tools,name) {count+=1u64}}
             if has(c.tools,"board_post")!=has(c.tools,"board_reply") ||
                 (count!=0u64 && (count!=6u64 || !has(c.tools,"board_task_get"))) {fail protocol()}
+            if c.profile!="" {
+                if !has(c.tools,"board_identity_get") {
+                    fail Failure{status:69u8,code:"profile_unsupported",message:"This server does not support profiles; nothing was sent under X-Board-Profile."}
+                }
+                let identity=call(c,"board_identity_get",object([]))?
+                let wanted=profile_path(c.profile)
+                let got=member(identity,"profile")
+                if got!=wanted {
+                    fail Failure{status:69u8,code:"profile_mismatch",message:"The server selected profile ${got}, not ${wanted}."}
+                }
+            }
             return c
         }
         cursor=next.as_str()??""
@@ -116,7 +135,9 @@ priv fn connect(origin:str,token:str,profile:str)->Connection needs {Native} fai
 
 priv fn call(c:Connection,name:str,args:std.json.Value)->std.json.Value needs {Native} fails {Failure} {
     if !has(c.tools,name) {fail denied()}
-    if !plasma.mcp.tools.client_arguments(name,args) {fail usage()}
+    if name=="board_identity_get" {
+        if !args.is_object() || args.len()!=0u64 {fail usage()}
+    } else if !plasma.mcp.tools.client_arguments(name,args) {fail usage()}
     let r=rpc(c,"tools/call",name,object([("name",text(name)),("arguments",args.clone())]))?
     let content=get(r,"content")
     let entry=at(content,0u64)
@@ -125,7 +146,9 @@ priv fn call(c:Connection,name:str,args:std.json.Value)->std.json.Value needs {N
     let is_error=get(r,"isError").as_bool()??fail protocol()
     if is_error {fail tool_error(statement)}
     let result=get(r,"structuredContent")
-    if !plasma.mcp.tools.client_result(name,result) {fail protocol()}
+    if name=="board_identity_get" {
+        if !result.is_object() {fail protocol()}
+    } else if !plasma.mcp.tools.client_result(name,result) {fail protocol()}
     validate_output(name,result)?
     result
 }

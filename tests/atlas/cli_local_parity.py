@@ -3,7 +3,7 @@
 
 These checks need no bearer-authenticated Board HTTP route, so they run
 against today's server while the authenticated command surface waits on
-Keyring's bearer-route candidate and other lanes. They cover version/help,
+other lanes. They cover version/help,
 grouped short flags, option typos and recovery hints, `--` JSON selection,
 profile/avatar validation, bare `--mentions` warnings, and local task-run
 argument validation. No network or hosted credentials are used.
@@ -50,15 +50,15 @@ def main():
     def help_tree():
         r = run("root-help", ["help"], expect=0)
         assert "usage: plasma <command>" in r.stdout, r.stdout[:400]
-        assert "not available in this build yet:" in r.stdout, r.stdout[:600]
-        assert "bearer routes not approved:" in r.stdout and "not implemented:" in r.stdout, r.stdout[:900]
+        assert "not available in this version:" in r.stdout, r.stdout[:600]
+        assert "bearer commands:" in r.stdout and "unimplemented commands:" in r.stdout, r.stdout[:900]
         assert "\n  tasks create " not in r.stdout and "\n  grants create " not in r.stdout and "\n  sync " not in r.stdout, r.stdout[:900]
         tasks = run("tasks-help", ["help", "tasks"], expect=0).stdout
         assert "tasks run" in tasks and "tasks claim" in tasks and "--state" in tasks, tasks[:500]
-        assert "not available in this build yet: authenticated Board commands need bearer-route support" in tasks, tasks[-300:]
+        assert "not available in this version." in tasks, tasks[-300:]
         grants = run("grants-help", ["help", "grants", "create"], expect=0).stdout
         assert "--user" in grants and "--can" in grants and "--lock-me-out" in grants, grants[:500]
-        assert "not available in this build yet: authenticated Board commands need bearer-route support" in grants, grants[-300:]
+        assert "not available in this version." in grants, grants[-300:]
     check("root, tasks and grants help pages", help_tree)
 
     def parse_recovery():
@@ -104,11 +104,11 @@ def main():
             doc = json.loads(r.stderr.strip())
             assert doc["reason"] == "bearer_routes_unavailable", (label, doc)
             msg = doc["message"].lower()
-            assert "bearer-route support" in msg and "nothing was sent" in msg, (label, doc)
+            assert "not available in this version" in msg and "nothing was sent" in msg, (label, doc)
             for bad in ("login", "credential", "unauthorized", "accept your"):
                 assert bad not in msg, (label, bad, doc)
         human = run("bearer-gate-human", ["whoami"], env=env, expect=1)
-        assert human.stderr.strip().startswith("error: Board bearer commands aren't available"), human.stderr
+        assert human.stderr.strip().startswith("error: Board bearer commands are not available in this version"), human.stderr
         assert "login" not in human.stderr.lower() and "credential" not in human.stderr.lower(), human.stderr
     check("authenticated commands fail fast with one clear bearer-route message", bearer_gate)
 
