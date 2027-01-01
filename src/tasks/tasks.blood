@@ -1134,9 +1134,15 @@ pub fn manage_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,actio
         manage_current(scope,ctx,id,action,false)?
     })?
 }
-pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
+pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[],initial:Option<InitialClaim>=.None) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     let deps=normalized_needs(needs_ids)?
-    let fields:Vec<str>=["agent.task.create",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned)]
+    let requested_claim=if initial is .Some(i) {
+        if i.lease_ms<30000 || i.lease_ms>3600000 {fail Error.InvalidRequest}
+        let d=if i.caller_token is .Some(t) {plasma.auth.trust.token_digest(t)?} else {""}
+        let claim_fields:Vec<str>=[std.json.encode(i.lease_ms),d]
+        std.json.encode(claim_fields)
+    } else {""}
+    let fields:Vec<str>=["agent.task.create",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned),requested_claim.clone()]
     if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
     let idem=plasma.events.log.IdempotencyKey{key:key.clone(),digest:plasma.auth.trust.sha256(std.json.encode(fields))?}
     plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> CreateResult {
@@ -1154,6 +1160,12 @@ pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,
         plasma.db.sqlite.set_assigned_by(scope,id,a.actor_id.clone())?
         let _=set_edges(scope,id,deps,a.actor_id)?
         finish_creation(scope,id,a.actor_id,false)?
+        if initial is .Some(i) {
+            let token=i.caller_token.clone()??plasma.auth.trust.new_token()?
+            let digest=plasma.auth.trust.token_digest(token)?
+            let proof=prepare_claim(scope,ctx,id,token,digest,i.lease_ms)?
+            return CreateResult{task:proof.task.clone(),replayed:false,claim:.Some(proof)}
+        }
         CreateResult{task:view(scope,ctx,id)?,replayed:false,claim:.None}
     })?
 }

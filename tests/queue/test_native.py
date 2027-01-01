@@ -476,6 +476,27 @@ class QueueBase(base):
         self.assertIsNone(prof("profile_task_manage", profile=None, task_id=own["id"], operation="assign", assigned=None)["error"])
         self.assertEqual(self.assert_ok(prof("profile_task_manage", profile=None, task_id=own["id"], operation="cancel", reason="done"))["oauth"]["state"], "canceled")
 
+    def test_mcp_create_claim_and_claim_ready_from_schema(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        made = self.ok(tok, "task_create", {"channel": "general", "text": "claimed on create", "idempotencyKey": "create-claim", "claim": True, "lease": 45, "token": "A" * 43})
+        self.assertEqual((made["task"]["state"], made["task"]["claim"]["actor"]), ("claimed", self.agent))
+        proof = made["claim"]
+        self.assertEqual((proof["epoch"], proof["token"], proof["task"]["id"]), (made["task"]["epoch"], "A" * 43, made["task"]["id"]))
+        done = self.ok(tok, "task_complete", {"id": made["task"]["id"], "epoch": proof["epoch"], "token": proof["token"], "result": "done"})
+        self.assertEqual((done["task"]["state"], done["task"]["result"]), ("completed", "done"))
+        plain = self.ok(tok, "task_create", {"channel": "general", "text": "not claimed", "idempotencyKey": "create-plain"})
+        self.assertIsNone(plain["claim"])
+        self.assertEqual(self.ok(tok, "task_cancel", {"id": plain["task"]["id"], "reason": "done checking"})["task"]["state"], "canceled")
+        bad_lease = self.rpc(tok, "tools/call", name="board_task_create", arguments={"channel": "general", "text": "bad lease", "idempotencyKey": "create-bad-lease", "claim": True, "lease": 5})
+        self.assertEqual(bad_lease["error"]["code"], -32602)
+        self.denied(tok, "task_create", {"channel": "general", "text": "lease without claim", "idempotencyKey": "create-lease-no-claim", "lease": 60}, "invalid_request")
+        # The MCP schema admits up to 32 owner IDs in from while needs stays 20.
+        owners = [f"owner-{i:02d}" for i in range(32)]
+        self.assertIsNone(self.ok(tok, "task_claim_ready", {"channel": "general", "from": owners})["claim"])
+        too_many = self.rpc(tok, "tools/call", name="board_task_claim_ready", arguments={"channel": "general", "from": owners + ["owner-32"]})
+        self.assertEqual(too_many["error"]["code"], -32602)
+
 class QueueSqlite(QueueBase, unittest.TestCase):
     pass
 
