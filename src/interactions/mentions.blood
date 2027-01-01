@@ -147,12 +147,29 @@ pub fn inbox_reasons(old:Vec<str>,more:Vec<str>)->Vec<str> fails {MentionError} 
     out
 }
 
+// The same future-reader rule applies to a principal, whether direct or
+// reached through a profile: an active human member of the workspace, or an
+// active workspace app actor. Deactivated actors/users/memberships and
+// disabled app clients are excluded.
+priv fn pending_principal_rule(scope:plasma.db.sqlite.Scope,principal:str,a:plasma.db.sqlite.Actor) -> bool needs {sql.Db} fails {sql.Error} {
+    if !a.active {return false}
+    if a.kind=="human" {
+        let .Some(uid)=a.user_id else {return false}
+        if !plasma.db.sqlite.auth_user_active(scope,uid.clone())? {return false}
+        let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {return false}
+        return m.active
+    }
+    if a.kind=="agent" || a.kind=="service" {
+        return plasma.db.sqlite.pending_app_bound(scope,principal)
+    }
+    false
+}
+
 // Whether an actor could become an inbox reader later even though this
-// channel is hidden now: an active human member of the workspace (or a
-// profile of one), or an active workspace app actor/OAuth app profile. Used
-// only to park a hidden arrival until the reader's next request; visibility
-// is rechecked then. Deactivated actors/users/memberships and disabled app
-// clients are excluded.
+// channel is hidden now: an active human member of the workspace, an active
+// workspace app actor, or a profile of either (resolved through its stored
+// principal/path pair). Used only to park a hidden arrival until the reader's
+// next request; visibility is rechecked then.
 priv fn pending_recipient(scope:plasma.db.sqlite.Scope,actor:str) -> bool needs {sql.Db} fails {sql.Error} {
     let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor.clone())? else {return false}
     if !a.active {return false}
@@ -162,19 +179,9 @@ priv fn pending_recipient(scope:plasma.db.sqlite.Scope,actor:str) -> bool needs 
         if principal==actor || plasma.auth.accounts.profile_path(principal.clone()) is .Some(_) ||
            plasma.auth.profile.actor_id(principal.clone(),canonical)!=actor {return false}
         let .Some(p)=plasma.db.sqlite.auth_actor(scope,principal.clone())? else {return false}
-        if !p.active || (p.kind!="agent" && p.kind!="service") {return false}
-        return plasma.db.sqlite.pending_app_bound(scope,principal)
+        return pending_principal_rule(scope,principal,p)
     }
-    if a.kind=="human" {
-        let .Some(uid)=a.user_id else {return false}
-        if !plasma.db.sqlite.auth_user_active(scope,uid.clone())? {return false}
-        let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {return false}
-        return m.active
-    }
-    if a.kind=="agent" || a.kind=="service" {
-        return plasma.db.sqlite.pending_app_bound(scope,actor)
-    }
-    false
+    pending_principal_rule(scope,actor,a)
 }
 
 // Park a hidden arrival in a synthetic old-binary-invisible row (reasons
