@@ -385,9 +385,13 @@ class Intake(unittest.TestCase):
         root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] snooze me"})["message"]["id"]
         self.switch(member)
         self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
-        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        until_dt = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).replace(microsecond=123000)
+        until = until_dt.strftime("%Y-%m-%dT%H:%M:%S.123Z")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
         self.assertEqual(sn["snoozed"], until)
+        whole = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1101)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        whole_sn = self.req(inbox + "/snooze", {"id": root, "until": whole})["item"]
+        self.assertEqual(whole_sn["snoozed"], whole[:-1] + ".000Z")
         self.assertEqual(self.req(inbox)["items"], [])
         self.assertEqual(self.req(inbox)["unread"], 0)
         self.assertIsNone(self.req(inbox + "/snooze", {"id": root, "until": None})["item"]["snoozed"])
