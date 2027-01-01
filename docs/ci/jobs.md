@@ -26,11 +26,24 @@ Jobs:
    artifact and targeted tests without main-only formal OCI/browser fragments.
 5. `fast-smoke`: exact artifact restore, native CLI/config/migrate readiness,
    and actual native listener persistence/authorization smoke.
-6. `fast-risk`: runs SQLite commands selected from `.github/ci/suites.json`;
-   prepares web/Playwright only when the `live-web` suite is selected.
-7. `fast-risk-postgres` (parallel): runs PostgreSQL commands from selected
-   suites on a disposable native PostgreSQL 18 fixture.
-8. `fast-result`: verifies required results, writes metrics/artifact summary
+6. `fixture-queue` / `fixture-intake` (parallel with the native build): when
+   the plan's selected suites need a native test fixture, each active fixture
+   is built once (with `BLOOD_JOBS=4`), packed with its helper and SHA-256
+   manifest, and uploaded as a same-run immutable artifact. Both backend risk
+   jobs download the exact artifact ID with `digest-mismatch: error` and verify
+   the manifest candidate and file hashes. Fixtures are skipped when not
+   selected.
+7. `fast-risk`: runs only SQLite commands selected from
+   `.github/ci/suites.json`; prepares web/Playwright only when the `live-web`
+   suite is selected. Queue runs its seven SQLite test IDs, Intake its five
+   SQLite test IDs and H1 its seven SQLite test IDs once in this lane.
+8. `fast-risk-postgres` (parallel): runs only PostgreSQL commands from
+   selected suites on a disposable native PostgreSQL 18 fixture. Queue runs
+   its seven PG test IDs and Intake its five PG test IDs; it does not repeat
+   SQLite classes or build fixtures. All 31 distinct test IDs remain covered
+   across the two lanes: 19 SQLite IDs run only in the SQLite lane and 12 PG
+   IDs run only in the PostgreSQL lane; the old PG job re-ran 19 SQLite tests.
+9. `fast-result`: verifies required results, writes metrics/artifact summary
    (target schema, suites, cache hit/miss, artifact hashes) and on `main`
    publishes an assigned `[ci-triage]` issue on failure. Non-main failures are
    summary-only.
@@ -46,7 +59,60 @@ source/release flags, peak RSS from child rusage): default RAM/cgroup workers
 all three produced byte-identical binary SHA-256
 `0c97a73eb5b257824fbda37281f0f39cd69add5f22c765ee85ec39ad302292a5`.
 The fast build job therefore uses the compiler default with >8 GiB headroom;
-`BLOOD_JOBS=1` is retained elsewhere where unmeasured. Release flags unchanged.
+unit tests now also use the default (probe run 53160357944: 56s job / 56 tests
+passed vs 71-102s with one worker). Risk fixture scripts default to one worker
+when unset, so fixture builds pass `BLOOD_JOBS=4` explicitly: probe run
+53160357944 cut SQLite Queue fixture+suite 111.3s -> 60.4s and PostgreSQL job
+296-313s -> 207s with identical coverage. Release flags unchanged; outer jobs
+retain one worker until separately measured.
+
+Before the fixture split, main `dcc463f` run 53161408455 ran both fixtures in
+both risk jobs: fast-risk 306s and fast-risk-postgres 388s (job wall), with
+the PG lane repeating Queue/Intake/H1 SQLite classes and recompiling both
+binaries. Test IDs are the same method names before and after:
+Queue SQLite/PG `test_task_lifecycle_event_snapshots_and_hold_kind`,
+`test_batch_key_limit_and_all_or_none`,
+`test_profile_claim_isolation_assignment_and_list_subtree`,
+`test_swarm_profile_targets_implicit_channel_and_plan`,
+`test_needs_input_block_lease_fence_reclaim_and_crash_expiry`,
+`test_profile_materialization_denied_atomic_and_preserves_metadata`,
+`test_profile_manage_ownership`; Intake SQLite/PG
+`test_follow_provenance_post_mention_and_paths`,
+`test_legacy_channel_id_follows_convert_and_unfollow`,
+`test_rename_with_legacy_and_path_follow_rows`,
+`test_follows_page_channels_first_then_threads`,
+`test_filters_combinations_and_event_coalescing`; H1 SQLite
+`test_native_first_post_and_replay`,
+`test_membership_visibility_and_actor_bound_cursor`,
+`test_actor_autocomplete_reactions_and_mentions`,
+`test_native_task_routes_projection_and_fencing`,
+`test_inbox_follow_and_snooze_routes`, `test_label_and_batch_routes`,
+`test_strict_scope_and_cursor`. SQLite lane keeps all 19 SQLite IDs; PG lane
+keeps all 12 PG IDs and no longer repeats the 19 SQLite IDs. Providers
+`sqlite-local` stays in fast-risk and `pg-local` stays in fast-risk-postgres.
+Sharding providers/Queue/Intake into separately booted jobs was measured not
+faster because each job repeats checkout, Blood cache restore, libpq and the
+disposable PostgreSQL/venv setup; building the two fixtures in parallel jobs
+and reusing them removes the repeated compile while keeping one PostgreSQL
+setup.
+
+Measured after implementation on candidate `739f6e7`, run
+[53164856592](https://github.com/ogdakke/plasma/actions/runs/53164856592)
+(green): `fixture-queue` 83s and `fixture-intake` 78s ran in parallel with
+`native-root-build` 82s, so fixture creation added no critical-path time;
+risk jobs started at 16:20:33Z. `fast-risk` finished in 138s (down from 306s)
+and `fast-risk-postgres` in 179s (down from 388s on main `dcc463f` run
+53161408455). Those after-run walls include an extra `cli-u4` suite (55s) and
+`ci-workflow` suite (1s) selected by the candidate diff that the before-run did
+not have. Within them the Queue/Intake core-domain portion fell from 261s to
+55s on SQLite and from 337s to 52s on PostgreSQL; Queue PG tests took 27.7s,
+Intake PG 16.8s, providers PG 5.2s. Both fixture artifacts were reused with
+verified candidate/SHA manifests and no rebuild inside either risk job. Total
+branch run was 288s (16:18:52Z–16:23:40Z); main-only browser/OCI work runs in
+parallel and previously completed 60s after root (short of the 179s risk
+window), so the main push→verified critical path should be bounded by the risk
+job rather than the old 514s run. Final main measurement will be recorded after
+this branch merges and a main push produces the exact OCI artifact.
 
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;
@@ -100,8 +166,20 @@ Old `ci.yml` jobs that leave the push/PR fast path remain in `outer.yml`
 | `frontend-feasibility`, `s3-feasibility` | `outer.yml` only |
 | `fresh-browser-build`, `fresh-oci-build` | Fast exact products on main in `ci.yml`; full outer fragments in `outer.yml` |
 | `native-comparator-fixture` | `outer.yml` aggregate; `native-comparator-fixture.yml` dispatch-only |
-| `formal-release-gate` | `outer.yml` explicit dispatch, fail-closed, currently visibly red with missing F12/F13/F14/replay evidence |
+| `formal-release-gate` | `outer.yml` hourly on `main` and explicit dispatch, fail-closed, currently visibly red with missing F12/F13/F14/replay, partial product QA and unsupported capture-handler evidence; see [formal-gate.md](formal-gate.md). Triage updates the known-missing issue in place and opens a separate signal for any other failure or changed missing-slot set. |
 | `recovered-native.yml` matrix | Hourly `43 * * * *` + dispatch only |
+
+## Formal gate status (2027-01-01)
+
+`formal-release-gate` on `main` is expected to stay red until required
+same-revision evidence exists. The complete slot-by-slot cause, the 58
+blockers seen on run `53160293791`, what `verification/Replay` already
+implements, what runs in which workflow, the product QA coverage gap and what
+would supply the missing evidence are documented in
+[formal-gate.md](formal-gate.md). The gate never lowers its requirements; the
+outer workflow stays hourly and separate from fast CI/deploys. Outer triage
+distinguishes the known-missing baseline from regressions and updates the open
+known-missing issue instead of opening an hourly duplicate.
 
 ## Measurement
 

@@ -61,6 +61,8 @@ jobs:
       unmapped_count: ${{ steps.plan.outputs.unmapped_count }}
       unmapped_fallback: ${{ steps.plan.outputs.unmapped_fallback }}
       has_postgres_suites: ${{ steps.plan.outputs.has_postgres_suites }}
+      has_fixtures: ${{ steps.plan.outputs.has_fixtures }}
+      fixtures: ${{ steps.plan.outputs.fixtures }}
       plan_artifact_id: ${{ steps.upload-plan.outputs.artifact-id }}
       target_schema: ${{ steps.schema.outputs.schema_target }}
     steps:
@@ -95,6 +97,7 @@ jobs:
               f"- risks: auth={plan['riskAuth']} migration={plan['riskMigration']} protocol={plan['riskProtocol']} web={plan['riskWeb']} cli={plan['riskCli']} data={plan['riskData']}",
               f"- high-risk: `{plan['highRisk']}`; full outer recommended: `{plan['fullOuterRecommended']}`",
               f"- selected suites: `{', '.join(plan['selectedSuites'])}`",
+              f"- active fixtures: `{', '.join(plan.get('fixtures', [])) or 'none'}`",
               f"- unmapped source fallback: `{plan['unmappedFallback']}`; unmapped files: `{', '.join(plan['unmapped'][:20])}`",
               f"- native input hash: `{plan['nativeInputHash']}`",
               f"- web input hash: `{plan['webInputHash']}`",
@@ -113,6 +116,122 @@ jobs:
           path: ${{ runner.temp }}/ci-plan.json
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
+  fixture-queue:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',queue,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "4"
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Build Queue fixture once for both backend lanes
+        run: |
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture queue --out "$RUNNER_TEMP/fixture-queue"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: plasma-fixture-queue-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-queue
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  fixture-intake:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',intake,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "4"
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Build Intake fixture once for both backend lanes
+        run: |
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture intake --out "$RUNNER_TEMP/fixture-intake"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: plasma-fixture-intake-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-intake
+          if-no-files-found: error
+          retention-days: 1
           compression-level: 0
   native-root-build:
     needs: plan
@@ -204,7 +323,6 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -412,8 +530,12 @@ jobs:
           path: ~/.cache/pip
           key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
   fast-risk:
-    needs: [plan, native-root-build, fresh-browser-build]
-    if: always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' && needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true'
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    if: |
+      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true' &&
+      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -421,7 +543,7 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
+      BLOOD_JOBS: "4"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -471,6 +593,20 @@ jobs:
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(format(',{0},', needs.plan.outputs.fixtures), ',queue,')
+        with:
+          artifact-ids: ${{ needs.fixture-queue.outputs.artifact-id }}
+          path: ${{ runner.temp }}/fixture-queue
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(format(',{0},', needs.plan.outputs.fixtures), ',intake,')
+        with:
+          artifact-ids: ${{ needs.fixture-intake.outputs.artifact-id }}
+          path: ${{ runner.temp }}/fixture-intake
+          digest-mismatch: error
+          merge-multiple: true
       - name: Restore dependency-addressed Python wheel cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
         continue-on-error: true
@@ -531,11 +667,19 @@ jobs:
       - name: Run path-selected behavior suites on SQLite
         env:
           BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
+          FIXTURES: ${{ needs.plan.outputs.fixtures }}
         run: |
-          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend sqlite --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native /bin/false --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA"
+          EXTRA=()
+          case ",$FIXTURES," in *",queue,"*) EXTRA+=(--fixtures-root "$RUNNER_TEMP/fixture-queue");; esac
+          case ",$FIXTURES," in *",intake,"*) EXTRA+=(--fixtures-root "$RUNNER_TEMP/fixture-intake");; esac
+          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend sqlite --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native /bin/false --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA" "${EXTRA[@]}"
   fast-risk-postgres:
-    needs: [plan, native-root-build]
-    if: always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' && needs.plan.outputs.run_build == 'true' && needs.plan.outputs.has_postgres_suites == 'true'
+    needs: [plan, native-root-build, fixture-queue, fixture-intake]
+    if: |
+      always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.has_postgres_suites == 'true' &&
+      (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -543,7 +687,7 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
+      BLOOD_JOBS: "4"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -593,6 +737,20 @@ jobs:
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(format(',{0},', needs.plan.outputs.fixtures), ',queue,')
+        with:
+          artifact-ids: ${{ needs.fixture-queue.outputs.artifact-id }}
+          path: ${{ runner.temp }}/fixture-queue
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(format(',{0},', needs.plan.outputs.fixtures), ',intake,')
+        with:
+          artifact-ids: ${{ needs.fixture-intake.outputs.artifact-id }}
+          path: ${{ runner.temp }}/fixture-intake
+          digest-mismatch: error
+          merge-multiple: true
       - name: Restore dependency-addressed Python wheel cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
         continue-on-error: true
@@ -614,10 +772,14 @@ jobs:
       - name: Run path-selected behavior suites on PostgreSQL
         env:
           BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
+          FIXTURES: ${{ needs.plan.outputs.fixtures }}
         run: |
-          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend postgres --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native "$D2_PG_NATIVE" --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA"
+          EXTRA=()
+          case ",$FIXTURES," in *",queue,"*) EXTRA+=(--fixtures-root "$RUNNER_TEMP/fixture-queue");; esac
+          case ",$FIXTURES," in *",intake,"*) EXTRA+=(--fixtures-root "$RUNNER_TEMP/fixture-intake");; esac
+          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend postgres --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native "$D2_PG_NATIVE" --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA" "${EXTRA[@]}"
   fast-result:
-    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk, fast-risk-postgres]
+    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk, fast-risk-postgres, fixture-queue, fixture-intake]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -644,6 +806,8 @@ jobs:
           PLAN_RISK_ANY: ${{ needs.plan.outputs.risk_any }}
           PLAN_UNMAPPED_FALLBACK: ${{ needs.plan.outputs.unmapped_fallback }}
           PLAN_HAS_POSTGRES: ${{ needs.plan.outputs.has_postgres_suites }}
+          PLAN_HAS_FIXTURES: ${{ needs.plan.outputs.has_fixtures }}
+          PLAN_FIXTURES: ${{ needs.plan.outputs.fixtures }}
           ALLOW_ISSUES: ${{ github.ref == 'refs/heads/main' }}
           PLAN_TARGET_SCHEMA: ${{ needs.plan.outputs.target_schema }}
           MAIN_REF: ${{ github.ref == 'refs/heads/main' }}
