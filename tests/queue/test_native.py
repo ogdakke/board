@@ -167,7 +167,7 @@ class QueueBase(base):
         writer_task = create("writer", "writer task")
         writer_actor = writer_task["by"]
         self.assertTrue(writer_actor.endswith("+writer"), writer_actor)
-        self.assertEqual(writer_task["owner"], h["user"])
+        self.assertEqual(writer_task["owner"], h["actor"])
         self.assertEqual(writer_task["state"], "ready")
         # Sub-profile materializes writer ancestor as well; cancel its probe
         # task so it cannot take the later queue slot.
@@ -460,7 +460,7 @@ class QueueBase(base):
         # Principal owns all its profiles' tasks; a profile only its own.
         own = self.assert_ok(prof("profile_task_create", profile="own", path="general", text="own task"))["oauth"]
         self.assertEqual(own["by"], h["actor"] + "+own")
-        self.assertEqual(own["owner"], h["user"])
+        self.assertEqual(own["owner"], h["actor"])
         self.assertIsNone(prof("profile_task_manage", profile="own", task_id=own["id"], operation="assign", assigned=own["by"])["error"])
         for profile, tid, op, extra in (
             ("sibling", own["id"], "cancel", {"reason": "no"}),

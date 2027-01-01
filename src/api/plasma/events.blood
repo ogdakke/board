@@ -108,7 +108,7 @@ priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPo
     let ws=path_arg(req,0u64,128u64)?
     let p=principal(c,req,ws,false)?
     let rid=plasma.auth.trust.new_token()?
-    let qs=if req.route_id==INBOX_EVENTS_ROUTE {query(req,["after","wait"],[])?} else {query(req,["channel","re","by","mentions","label","from","text","after","wait","all","last"],[])?}
+    let qs=if req.route_id==INBOX_EVENTS_ROUTE {query(req,["after","wait"],[])?} else {query(req,["channel","re","by","mentions","label","from","text","after","wait","all","last"],[],["label"])?}
     if req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
     if req.route_id==INBOX_EVENTS_ROUTE {return poll_inbox(c,p,rid,ws,qs,from,over)?}
     let filter=feed_filter(qs)?
