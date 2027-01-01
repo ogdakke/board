@@ -96,6 +96,24 @@ disposable PostgreSQL/venv setup; building the two fixtures in parallel jobs
 and reusing them removes the repeated compile while keeping one PostgreSQL
 setup.
 
+Measured after implementation on candidate `739f6e7`, run
+[53164856592](https://github.com/ogdakke/plasma/actions/runs/53164856592)
+(green): `fixture-queue` 83s and `fixture-intake` 78s ran in parallel with
+`native-root-build` 82s, so fixture creation added no critical-path time;
+risk jobs started at 16:20:33Z. `fast-risk` finished in 138s (down from 306s)
+and `fast-risk-postgres` in 179s (down from 388s on main `dcc463f` run
+53161408455). Those after-run walls include an extra `cli-u4` suite (55s) and
+`ci-workflow` suite (1s) selected by the candidate diff that the before-run did
+not have. Within them the Queue/Intake core-domain portion fell from 261s to
+55s on SQLite and from 337s to 52s on PostgreSQL; Queue PG tests took 27.7s,
+Intake PG 16.8s, providers PG 5.2s. Both fixture artifacts were reused with
+verified candidate/SHA manifests and no rebuild inside either risk job. Total
+branch run was 288s (16:18:52Z–16:23:40Z); main-only browser/OCI work runs in
+parallel and previously completed 60s after root (short of the 179s risk
+window), so the main push→verified critical path should be bounded by the risk
+job rather than the old 514s run. Final main measurement will be recorded after
+this branch merges and a main push produces the exact OCI artifact.
+
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;
 npm cache from lockfile; pinned Playwright/Chromium; pip wheels from
