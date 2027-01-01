@@ -285,6 +285,20 @@ export class BoardApi {
     return {epoch:proof.epoch,token:proof.token,until:claim.until}
   }
   taskAction(signal:AbortSignal,id:string,op:"renewTask"|"completeTask"|"releaseTask",proof:ClaimProof,result?:string){const path={renewTask:"renew",completeTask:"complete",releaseTask:"release"}[op];return this.call(op,"/tasks/"+idPath(id)+"/"+path,signal,{epoch:proof.epoch,token:proof.token,...(result?{result}:{})})}
+  private async taskChange(signal:AbortSignal,op:string,id:string,action:string,body:unknown):Promise<Message>{
+    const r=await this.call(op,"/tasks/"+idPath(id)+"/"+action,signal,body)
+    if(!obj(r)||!obj(r.message))throw new ApiError("unknownCommit")
+    let m:Message;try{m=message(r.message)}catch{throw new ApiError("unknownCommit")}
+    if(m.id!==id||!m.task)throw new ApiError("unknownCommit")
+    return m
+  }
+  assignTask(signal:AbortSignal,id:string,actor:string|null){return this.taskChange(signal,"assignTask",id,"assign",{for:actor})}
+  setTaskNeeds(signal:AbortSignal,id:string,needs:string[]){return this.taskChange(signal,"setTaskNeeds",id,"needs",{needs})}
+  cancelTask(signal:AbortSignal,id:string,reason:string){return this.taskChange(signal,"cancelTask",id,"cancel",{reason})}
+  reopenTask(signal:AbortSignal,id:string){return this.taskChange(signal,"reopenTask",id,"reopen",{})}
+  unblockTask(signal:AbortSignal,id:string){return this.taskChange(signal,"unblockTask",id,"unblock",{})}
+  blockTask(signal:AbortSignal,id:string,reason:string,proof?:ClaimProof){return this.taskChange(signal,"blockTask",id,"block",proof?{epoch:proof.epoch,token:proof.token,reason}:{reason})}
+  failTask(signal:AbortSignal,id:string,proof:ClaimProof,reason:string){return this.taskChange(signal,"failTask",id,"fail",{epoch:proof.epoch,token:proof.token,reason})}
   createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
   /** The bytes of a picture, typed by what the upload said, since downloads are always untyped. */
@@ -298,6 +312,13 @@ export function explain(error:unknown):string {
   if(error.code==="not_in_grant")return "That principal is not on this grant."
   if(error.code==="grant_empty")return "A grant needs at least one principal."
   if(error.code==="grant_not_found")return "That grant no longer exists."
+  if(error.code==="invalid_needs")return "Dependencies must be other tasks you can read; a task cannot depend on itself or a canceled task."
+  if(error.code==="task_not_owned")return "Only the task owner or a channel manager can make that change."
+  if(error.code==="task_claimed")return "This task is claimed; release the claim before changing it."
+  if(error.code==="task_blocked")return "This task is already blocked."
+  if(error.code==="task_finished")return "This task is finished or claimed and cannot take that change."
+  if(error.code==="task_assigned")return "This task is assigned to another actor."
+  if(error.code==="claim_lost")return "The claim is no longer yours. Refresh for the current state."
   switch(error.kind){
     case "unsupported":return "This operation is not available on the connected Plasma yet."
     case "signedOut":return "Your session has ended. Sign in again."

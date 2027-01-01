@@ -37,6 +37,7 @@ export function TasksView({ctx,state="open",channels}:{ctx:Context;state?:string
   <ViewState view={view} retry={reload}>{d=>{const rows=[...d.tasks,...extra.filter(e=>!d.tasks.some(x=>x.message.id===e.message.id))];const next=cursor??(d.tasks.length>=30?d.cursor:undefined);return <><div className="section-head list-heading"><h2>Work queue</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} compact/>:<Empty title={filter==="open"&&!labels.length&&!channelFilter&&!owner&&!assigned?"No open tasks":"No tasks match these filters"} description="Tasks will appear when created or when their state changes." icon={<IconListCheck size={24} aria-hidden="true"/>}/>}
   {next&&d.tasks.length>0&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.tasks(s,{...query,after:next}),r=>{setExtra(e=>[...e.filter(x=>!r.tasks.some(y=>y.message.id===x.message.id)),...r.tasks]);setCursor(r.tasks.length>=30?r.cursor:"")})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState></>
 }
+function parseTaskNeeds(value:string){return [...new Set(value.split(/[\s,]+/).map(v=>v.trim()).filter(Boolean))]}
 export function TaskView({ctx,id}:{ctx:Context;id:string}){
   const {view,reload,refresh:quiet,accept}=useView("task:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
   const taskChannel=view.kind==="value"?view.data.message.channel:undefined
@@ -44,11 +45,15 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
   // Claims are secret and scoped to the live mounted detail. A refresh/navigation
   // intentionally loses proof rather than attempting to retrieve it from a read.
   const [proof,setProof]=useState<ClaimProof|null>(null),[result,setResult]=useState(""),[now,setNow]=useState(Date.now)
+  const [failReason,setFailReason]=useState(""),[cancelReason,setCancelReason]=useState(""),[blockReason,setBlockReason]=useState(""),[assignee,setAssignee]=useState(""),[needsText,setNeedsText]=useState("")
   const action=useAction(ctx.onSessionEnd)
   useReconcile(action.error,quiet)
   function refresh(){quiet()}
   useEffect(()=>{const t=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(t)},[])
   const task=view.kind==="value"?view.data.message.task:undefined
+  const taskFor=task?.for??"",needsKey=task?.needs.join(" ")??""
+  useEffect(()=>{setAssignee(taskFor)},[taskFor])
+  useEffect(()=>{setNeedsText(needsKey)},[needsKey])
   useEffect(()=>{
     if(!proof||view.kind==="loading")return
     if(!task||task.state!=="claimed"||task.epoch!==proof.epoch||task.claim?.actor!==ctx.actorId||Date.parse(proof.until)<=now||Date.parse(task.claim?.until??"")<=now)setProof(null)
@@ -59,6 +64,16 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
     if(!t)return <Empty title="Task unavailable" description="This thread is no longer an available task."/>
     const owned=!!proof&&t.state==="claimed"&&t.epoch===proof.epoch&&t.claim?.actor===ctx.actorId&&Date.parse(proof.until)>now&&Date.parse(t.claim.until)>now
     const expired=t.state==="claimed"&&!!t.claim&&Date.parse(t.claim.until)<=now
+    const parsedNeeds=parseTaskNeeds(needsText)
+    const needsUnchanged=parsedNeeds.length===t.needs.length&&parsedNeeds.every((v,i)=>v===t.needs[i])
+    const canAssign=ctx.api.canWrite("assignTask")&&["waiting","ready","claimed","blocked"].includes(t.state)
+    const canNeeds=ctx.api.canWrite("setTaskNeeds")&&["waiting","ready","blocked"].includes(t.state)
+    const canBlock=ctx.api.canWrite("blockTask")&&(t.state==="ready"||t.state==="waiting")
+    const canCancel=ctx.api.canWrite("cancelTask")&&t.state!=="completed"&&t.state!=="canceled"
+    const canReopen=ctx.api.canWrite("reopenTask")&&t.state==="failed"
+    const canUnblock=ctx.api.canWrite("unblockTask")&&t.state==="blocked"
+    const managing=canAssign||canNeeds||canBlock||canCancel||canReopen||canUnblock
+    function manage(run:(signal:AbortSignal)=>Promise<unknown>,done?:()=>void){if(action.busy)return;action.run(run,()=>{done?.();reload()})}
     function perform(op:"renewTask"|"completeTask"|"releaseTask"){
       if(!owned||!proof||action.busy)return
       const current=proof
@@ -67,14 +82,22 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
     }
     return <><header className="page-header"><div><RouteLink className="breadcrumb-back" to={{page:"tasks",workspace:ctx.api.workspace.id,state:"open"}}><IconArrowLeft size={12} aria-hidden="true"/> Tasks</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1><p>#{data.message.channel}</p></div><Button variant="ghost" aria-label="Refresh task" onClick={refresh}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     <div className="task-detail-layout"><section className="task-panel" aria-label="Task status"><div className="task-panel-top"><h2>Status</h2><StateBadge state={t.state}/></div>
-      <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
+      <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?t.needs.join(", "):"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
       {t.reason&&<p className="task-reason">{t.reason}</p>}{t.result&&<p className="task-reason">{t.result}</p>}
       {expired&&<div className="notice"><IconCircleClock aria-hidden="true"/> Lease may have expired. Refresh for the authoritative state.</div>}
       {t.state==="claimed"&&t.claim?.actor===ctx.actorId&&!owned&&!expired&&<p className="muted">Claimed by this actor; proof unavailable in this tab.</p>}
       {t.state==="ready"&&ctx.api.canWrite("claimTask")&&<Button className="claim-button" disabled={action.busy} onClick={()=>{if(action.busy)return;action.run(s=>ctx.api.claim(s,id),p=>{setProof(p);reload()})}}>Claim task<IconArrowRight aria-hidden="true"/></Button>}
-      {owned&&<><label htmlFor="task-result" className="muted text-sm">Completion note (optional)</label><Input id="task-result" maxLength={1000} value={result} onChange={e=>setResult(e.target.value)}/><div className="task-actions">{ctx.api.canWrite("completeTask")&&<Button disabled={action.busy} onClick={()=>perform("completeTask")}>Complete task</Button>}{ctx.api.canWrite("renewTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("renewTask")}>Renew lease</Button>}{ctx.api.canWrite("releaseTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("releaseTask")}>Release claim</Button>}</div></>}
+      {owned&&<><label htmlFor="task-result" className="muted text-sm">Completion note (optional)</label><Input id="task-result" maxLength={1000} value={result} onChange={e=>setResult(e.target.value)}/><div className="task-actions">{ctx.api.canWrite("completeTask")&&<Button disabled={action.busy} onClick={()=>perform("completeTask")}>Complete task</Button>}{ctx.api.canWrite("renewTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("renewTask")}>Renew lease</Button>}{ctx.api.canWrite("releaseTask")&&<Button variant="outline" disabled={action.busy} onClick={()=>perform("releaseTask")}>Release claim</Button>}</div>
+        {ctx.api.canWrite("failTask")&&<><label htmlFor="task-fail-reason" className="muted text-sm">Failure reason</label><Input id="task-fail-reason" maxLength={1000} value={failReason} onChange={e=>setFailReason(e.target.value)}/><div className="task-actions"><Button variant="outline" disabled={action.busy||!failReason.trim()} onClick={()=>{if(!owned||!proof||action.busy||!failReason.trim())return;const current=proof;action.run(s=>ctx.api.failTask(s,id,current,failReason.trim()),()=>{setProof(null);setFailReason("");reload()})}}>Fail task</Button></div></>}
+      </>}
+      {managing&&<div className="task-manage" role="group" aria-label="Task management">
+        {canAssign&&<form className="task-manage-form" onSubmit={e=>{e.preventDefault();const next=assignee.trim();if(!next||action.busy)return;manage(s=>ctx.api.assignTask(s,id,next))}}><label htmlFor="task-assignee">Assignee actor ID</label><Input id="task-assignee" maxLength={256} value={assignee} onChange={e=>setAssignee(e.target.value)} placeholder="Actor ID"/><div className="task-actions"><Button type="submit" variant="outline" disabled={action.busy||!assignee.trim()||assignee.trim()===t.for}>Assign task</Button>{t.for&&<Button type="button" variant="outline" disabled={action.busy} onClick={()=>manage(s=>ctx.api.assignTask(s,id,null))}>Unassign</Button>}</div></form>}
+        {canNeeds&&<form className="task-manage-form" onSubmit={e=>{e.preventDefault();if(action.busy||needsUnchanged)return;manage(s=>ctx.api.setTaskNeeds(s,id,parseTaskNeeds(needsText)))}}><label htmlFor="task-needs">Dependencies</label><Input id="task-needs" maxLength={2048} value={needsText} onChange={e=>setNeedsText(e.target.value)} placeholder="Task IDs separated by spaces"/><div className="task-actions"><Button type="submit" variant="outline" disabled={action.busy||needsUnchanged}>Save dependencies</Button></div></form>}
+        {canBlock&&<form className="task-manage-form" onSubmit={e=>{e.preventDefault();const reason=blockReason.trim();if(!reason||action.busy)return;manage(s=>ctx.api.blockTask(s,id,reason),()=>setBlockReason(""))}}><label htmlFor="task-block-reason">Block reason</label><Input id="task-block-reason" maxLength={1000} value={blockReason} onChange={e=>setBlockReason(e.target.value)}/><div className="task-actions"><Button type="submit" variant="outline" disabled={action.busy||!blockReason.trim()}>Block task</Button></div></form>}
+        {(canReopen||canUnblock)&&<div className="task-actions">{canUnblock&&<Button variant="outline" disabled={action.busy} onClick={()=>manage(s=>ctx.api.unblockTask(s,id))}>Unblock task</Button>}{canReopen&&<Button variant="outline" disabled={action.busy} onClick={()=>manage(s=>ctx.api.reopenTask(s,id))}>Reopen task</Button>}</div>}
+        {canCancel&&<form className="task-manage-form" onSubmit={e=>{e.preventDefault();const reason=cancelReason.trim();if(!reason||action.busy)return;manage(s=>ctx.api.cancelTask(s,id,reason),()=>{setCancelReason("");setProof(null)})}}><label htmlFor="task-cancel-reason">Cancel reason</label><Input id="task-cancel-reason" maxLength={1000} value={cancelReason} onChange={e=>setCancelReason(e.target.value)}/><div className="task-actions"><Button type="submit" variant="outline" disabled={action.busy||!cancelReason.trim()}>Cancel task</Button></div></form>}
+      </div>}
       {!!action.error&&<ErrorNote error={action.error}/>}
-      
     </section><div className="task-conversation"><ThreadConversation ctx={ctx} data={data} reload={quiet}/></div></div></>
   }}</ViewState>
 }

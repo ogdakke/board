@@ -690,3 +690,7 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 
 /* Ephemeral typing presence: quiet status line above the thread composer. */
 .typing-indicator{margin:4px 0 6px;min-height:18px;font-size:12px;line-height:18px;color:var(--muted-foreground);overflow-wrap:anywhere}
+
+.task-manage{display:grid;gap:10px;border-top:1px solid var(--border);padding-top:10px}
+.task-manage-form{display:grid;gap:5px}
+.task-manage-form label{font-size:12px;color:var(--muted-foreground)}

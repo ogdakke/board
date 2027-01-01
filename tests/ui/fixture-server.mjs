@@ -22,7 +22,7 @@ const replies={r1:[
 const longReplies=Array.from({length:130},(_,i)=>msg("long-"+(i+1),"engineering","Long reply "+(i+1),{re:"long-thread",thread:"long-thread",author:agent,by:{actor:"agent-1"}}));
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
-const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
+const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
 let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
@@ -124,13 +124,56 @@ export async function makeFixture(){
         if(resource==="/tasks"){
           const created=msg(body.id,body.channel,body.text,{task:{state:"ready",epoch:0,owner:actor.id,for:null,needs:[],claim:null}});data.push(created);return reply(res,{message:created})
         }
-        const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release)$/)
+        const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release|fail|block|assign|needs|cancel|reopen|unblock)$/)
         if(taskMatch){const root=data.find(r=>r.id===taskMatch[1]);if(!root?.task)return failure(res,404,"not_found");const action=taskMatch[2];
+          const changed=()=>reply(res,{task:root,message:root});
           if(action==="claim"){const until=new Date(Date.now()+900000).toISOString();root.task={...root.task,state:"claimed",epoch:root.task.epoch+1,claim:{actor:actor.id,until}};return reply(res,{claim:{epoch:root.task.epoch,token:"fixture-secret-claim-proof",until}})}
+          if(action==="assign"){
+            if(!Object.prototype.hasOwnProperty.call(body??{},"for"))return failure(res,400,"invalid_request");
+            if(body.for!==null&&(typeof body.for!=="string"||!body.for.trim()))return failure(res,400,"invalid_request");
+            if(!["waiting","ready","claimed","blocked"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,for:body.for??null};return changed();
+          }
+          if(action==="needs"){
+            if(!Array.isArray(body?.needs)||!body.needs.every(x=>typeof x==="string"&&x.trim()))return failure(res,400,"invalid_request");
+            if(root.task.state==="claimed")return failure(res,409,"task_claimed");
+            if(!["waiting","ready","blocked"].includes(root.task.state))return failure(res,409,"task_finished");
+            const waiting=body.needs.some(dep=>data.find(r=>r.id===dep)?.task?.state!=="completed");
+            root.task={...root.task,needs:[...new Set(body.needs)],...(root.task.state==="blocked"?{}:{state:waiting?"waiting":"ready"})};return changed();
+          }
+          if(action==="cancel"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            if(["completed","canceled"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,state:"canceled",reason:body.reason,claim:null};return changed();
+          }
+          if(action==="reopen"){
+            if(root.task.state!=="failed")return failure(res,409,"task_finished");
+            root.task={...root.task,state:"ready",reason:null,claim:null};return changed();
+          }
+          if(action==="unblock"){
+            if(root.task.state!=="blocked")return failure(res,409,"task_finished");
+            root.task={...root.task,state:root.task.needs?.length?"waiting":"ready",reason:null,blocked:null};return changed();
+          }
+          if(action==="block"&&(body?.epoch===undefined&&body?.token===undefined)){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            if(root.task.state==="claimed")return failure(res,409,"task_claimed");
+            if(root.task.state==="blocked")return failure(res,409,"task_blocked");
+            if(!["waiting","ready"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,state:"blocked",reason:body.reason,claim:null,blocked:{kind:body.kind??null}};return changed();
+          }
+          if(action!=="renew"&&action!=="complete"&&action!=="release"&&action!=="fail"&&action!=="block")return failure(res,400,"invalid_request");
           if(body.token!=="fixture-secret-claim-proof"||body.epoch!==root.task.epoch)return failure(res,409,"claim_lost");
           if(action==="renew")root.task={...root.task,claim:{...root.task.claim,until:new Date(Date.parse(root.task.claim.until)+900000).toISOString()}};
           if(action==="complete"||action==="release")root.task={...root.task,state:action==="complete"?"completed":"ready",claim:null,result:body.result??null};
-          return reply(res,{message:root})
+          if(action==="fail"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            root.task={...root.task,state:"failed",reason:body.reason,claim:null};
+          }
+          if(action==="block"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            root.task={...root.task,state:"blocked",reason:body.reason,claim:null,blocked:{kind:body.kind??null}};
+          }
+          return changed();
         }
         return failure(res,501,"unsupported_feature")
       }
