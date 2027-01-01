@@ -138,6 +138,10 @@ def main(argv=None) -> int:
                 if expected_hash and sha256_file(path) != expected_hash:
                     print(f"fixture {field} digest mismatch for {fixture_id}: {path}", file=sys.stderr)
                     return 1
+                if field == "binary":
+                    # Artifact extraction does not preserve the POSIX execute bit.
+                    # Bytes were just independently checked against the manifest.
+                    path.chmod(path.stat().st_mode | 0o100)
                 mapping[f"fixture_{fixture_id}_{suffix}"] = str(path.resolve())
             if entry.get("binarySha256"):
                 mapping[f"fixture_{fixture_id}_sha256"] = entry["binarySha256"]

@@ -190,7 +190,7 @@ class FastResultAndRunnerTests(unittest.TestCase):
             binary = fixture_dir / "queue" / "queue"
             helper = fixture_dir / "queue" / "helper_fixture.py"
             binary.write_text("bin")
-            binary.chmod(0o755)
+            binary.chmod(0o644)
             helper.write_text("helper")
             import hashlib, json
             manifest = {
@@ -238,6 +238,7 @@ class FastResultAndRunnerTests(unittest.TestCase):
             row = json.loads([l for l in res.stdout.splitlines() if l.startswith("{")][-1])
             self.assertEqual(row["LANE_BIN"], str(binary.resolve()))
             self.assertEqual(row["LANE_HELPER"], str(helper.resolve()))
+            self.assertTrue(binary.stat().st_mode & 0o100)
             bad = list(base)
             bad[bad.index(str(fixture_dir))] = str(root / "missing")
             res = subprocess.run(bad, text=True, capture_output=True)
