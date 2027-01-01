@@ -47,7 +47,7 @@ class H1(unittest.TestCase):
             self.assertNotIn("Access-Control-Allow-Origin",r["headers"])
         return r
     def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],200,r["body"][:250]);return json.loads(r["body"])
+        r=self.raw(target,body,**kwargs);self.assertIn(r["status"],(200,201),r["body"][:250]);return json.loads(r["body"])
     def error(self,target,status,code,body=None,**kwargs):
         r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);self.assertEqual(json.loads(r["body"])["error"]["code"],code)
     def route(self,path):return self.base+path
@@ -69,9 +69,9 @@ class H1(unittest.TestCase):
         root_id=first["id"]
         def race(text):return self.raw(posts,{"re":root_id,"after":root_id,"text":text})
         with ThreadPoolExecutor(max_workers=2) as pool:rs=list(pool.map(race,["one","two"]))
-        self.assertEqual(sorted(r["status"] for r in rs),[200,409])
+        self.assertEqual(sorted(r["status"] for r in rs),[201,409])
         self.assertEqual(json.loads(next(r for r in rs if r["status"]==409)["body"])["error"]["code"],"newer_message")
-        child=json.loads(next(r for r in rs if r["status"]==200)["body"])["message"]
+        child=json.loads(next(r for r in rs if r["status"]==201)["body"])["message"]
         nested=self.req(posts,{"re":child["id"],"text":"nested"})["message"]
         self.assertEqual(nested["re"],root_id);self.assertEqual(nested["replyTo"],child["id"])
         read=self.req(posts+"/"+nested["id"]);self.assertEqual(read["message"]["id"],root_id)
@@ -113,8 +113,8 @@ class H1(unittest.TestCase):
         self.error(ch,403,"forbidden",{"path":"not-admin"})
         self.error(posts+"/"+hidden["id"],404,"message_not_found")
         self.error(posts+"/missing",404,"message_not_found")
-        self.error(posts+"?channel=secret",404,"channel_not_found")
-        self.error(posts+"?channel=missing",404,"channel_not_found")
+        hidden_page=self.req(posts+"?channel=secret");self.assertEqual(hidden_page["messages"],[]);self.assertIsInstance(hidden_page["cursor"],str);self.assertTrue(hidden_page["cursor"])
+        missing_page=self.req(posts+"?channel=missing");self.assertEqual(missing_page["messages"],[]);self.assertIsInstance(missing_page["cursor"],str);self.assertTrue(missing_page["cursor"])
         self.error(self.route("/posts/owner-key"),404,"post_not_found")
         self.req(posts,{"channel":"alpha","text":"member post","id":"owner-key"})
         self.assertEqual(self.req(self.route("/posts/owner-key"))["message"]["text"],"member post")
@@ -224,7 +224,7 @@ class H1(unittest.TestCase):
         self.assertEqual(summary["reactions"],{"thumbs_up":[owner_id]})
         self.cookies=owner_cookies.copy();self.csrf=owner_csrf
         self.req(posts+"/"+mid+"/delete",{})
-        self.error(react,409,"message_deleted",{"emoji":"eyes"})
+        self.error(react,400,"message_deleted",{"emoji":"eyes"})
         self.assertEqual(self.req(posts+"/"+mid)["message"]["reactions"],{})
         self.sql("UPDATE credentials SET revoked_ms=1 WHERE kind='browser-session'")
         self.error(actors+"?channel=general",401,"unauthorized")

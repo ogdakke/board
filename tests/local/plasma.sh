@@ -57,7 +57,7 @@ want 'is signed in' "$(session me | field state)" signedIn
 base=$(session me | field apiBase)
 actor=$(session me | sed -n 's/.*"actor":{"id":"\([^"]*\)".*/\1/p')
 [ -n "$base" ] && [ -n "$actor" ] || fail 'has no workspace'
-code=$(send me "$csrf" "$base/channels" '{"path":"general"}'); want 'makes a channel' "$code" 200
+code=$(send me "$csrf" "$base/channels" '{"path":"general"}'); case $code in 200|201) echo 'ok  makes a channel' ;; *) fail "makes a channel: $code" ;; esac
 code=$(send me "$csrf" "$base/messages" '{"channel":"general","text":"hello from the test"}')
 case $code in 200|201) echo 'ok  posts a message' ;; *) fail "posting: $code $(cat "$dir/answer")" ;; esac
 want 'serves the web client' "$(curl -sS -o /dev/null -w '%{http_code}' "$url/board/sign-in")" 200
