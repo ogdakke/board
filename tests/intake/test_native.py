@@ -23,7 +23,8 @@ class Intake(unittest.TestCase):
         self.csrf=me["csrf"];self.ws=me["workspaces"][0]["id"];self.base=me["workspaces"][0]["apiBase"]
         self.owner=(self.cookies.copy(),self.csrf,me["actor"]["id"])
     def call(self,action="http",**kwargs):
-        p=subprocess.run([BIN,str(self.db),PYTHON,HELPER],input=json.dumps({"config":CONFIG,"cursor_key":base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("="),"action":action,**kwargs}),capture_output=True,text=True,timeout=70)
+        binary=getattr(self,"binary",BIN)
+        p=subprocess.run([binary,str(self.db),PYTHON,HELPER],input=json.dumps({"config":CONFIG,"cursor_key":base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("="),"action":action,**kwargs}),capture_output=True,text=True,timeout=70)
         self.assertEqual(p.returncode,0,"native process failed: "+str(p.returncode))
         self.assertNotIn(CONFIG["clientSecret"],p.stdout+p.stderr)
         return json.loads(p.stdout)
@@ -375,4 +376,576 @@ class Intake(unittest.TestCase):
         self.assertIsNone(self.req(inbox + "/snooze", {"id": root, "until": None})["item"]["snoozed"])
 
 
+
+    def test_board_inbox_parked_restore_then_other_post(self):
+        # A parked hidden reply must not break another writer's later post, and
+        # both the hidden reply and the restored post arrive with the item.
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.req(channels, {"path": "secret"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, owner[2]))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(owner)
+        root = self.req(posts, {"channel": "secret", "text": "root"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual(self.req(inbox + "/follow", {"thread": root})["follow"]["by"], "asked")
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch, mid))
+        self.switch(owner)
+        hidden = self.req(posts, {"re": root, "text": f"hidden @[{mid}]"})["message"]["id"]
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        after = self.req(posts, {"re": root, "text": "after restore"})["message"]["id"]
+        # Rollback compatibility: parked rows keep reasons_json valid inactive
+        # JSON ('[]'), never a P:-prefixed string old binaries would fail to decode.
+        parked = self.sql("SELECT reasons_json FROM inbox WHERE workspace_id=? AND actor_id=? AND root_id=? AND reasons_json='[]'", (self.ws, mid, root))
+        self.assertEqual(parked, [("[]",)])
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((got["reasons"], got["unread"], got["unreadFrom"], got["last"]["id"]), (["mention", "thread"], 2, hidden, after))
+
+    def test_board_inbox_parked_restore_then_task_news(self):
+        # Task news on the same root after access returns must not fail on a
+        # parked row and must preserve the parked arrival and task badge.
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); tasks = self.route("/tasks")
+        self.req(channels, {"path": "secret"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, owner[2]))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(owner)
+        root = self.req(posts, {"channel": "secret", "text": "root"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox + "/follow", {"thread": root})
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch, mid))
+        self.switch(owner)
+        hidden = self.req(posts, {"re": root, "text": f"hidden @[{mid}]"})["message"]["id"]
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.req(tasks, {"re": root, "for": mid})
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((got["reasons"], got["unread"], got["unreadFrom"], got["unreadTask"], got["first"]["task"]["state"]), (["mention", "task", "thread"], 1, hidden, "assigned", "ready"))
+
+    def test_board_inbox_parked_restore_then_manual_add(self):
+        # Manual add of the same root after access returns must not decode-fail
+        # on a parked row; it preserves the pending arrival and adds its reason.
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.req(channels, {"path": "secret"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, owner[2]))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(owner)
+        root = self.req(posts, {"channel": "secret", "text": "root"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox + "/follow", {"thread": root})
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch, mid))
+        self.switch(owner)
+        hidden = self.req(posts, {"re": root, "text": f"hidden @[{mid}]"})["message"]["id"]
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(member)
+        added = self.req(inbox, {"id": root})["item"]
+        self.assertEqual((added["reasons"], added["unread"], added["unreadFrom"]), (["mention", "thread", "added"], 1, hidden))
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((got["reasons"], got["unread"], got["last"]["id"]), (["mention", "thread", "added"], 1, hidden))
+
+    def test_board_inbox_parked_lost_arrival_on_existing_item(self):
+        # A hidden reply to a thread that already has a delivered item is
+        # counted when access returns before the reader looks (inbox.test.ts:204).
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.req(channels, {"path": "secret"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, owner[2]))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(owner)
+        root = self.req(posts, {"channel": "secret", "text": f"@[{mid}] root"})["message"]["id"]
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((got["reasons"], got["unread"]), (["mention"], 1))
+        self.req(inbox + "/read", {"id": root})
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch, mid))
+        self.switch(owner)
+        hidden = self.req(posts, {"re": root, "text": "while out"})["message"]["id"]
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((got["reasons"], got["unread"], got["unreadFrom"], got["last"]["id"]), (["mention", "thread"], 1, hidden, hidden))
+
+    def board_glance(self, who=None, query=""):
+        if who is not None:
+            self.switch(who)
+        page = self.req(self.route("/me/inbox") + query)
+        return [(i["thread"], i["message"], i["reasons"], i["unread"], i.get("unreadTask")) for i in page["items"]]
+
+    def test_board_inbox_mentions_follows_and_nonarrivals(self):
+        # inbox.test.ts:31,41,59,68,79,107,136,441,475,486,529
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        for path in ["dev", "www", "www/prod", "www-next", "ops"]:
+            self.req(channels, {"path": path})
+        member = self.member(); mid = member[2]; owner = self.owner
+        # A mention adds its thread, with the thread and arriving message.
+        self.switch(owner)
+        root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] can you look?"})["message"]["id"]
+        reply = self.req(posts, {"re": root, "text": "before"})["message"]["id"]
+        self.switch(member)
+        items = self.req(inbox)["items"]
+        self.assertEqual((items[0]["thread"], items[0]["message"], items[0]["reasons"], items[0]["unread"], items[0]["unreadFrom"]), (root, None, ["mention", "thread"], 2, root))
+        self.assertEqual([(i["id"], i["text"]) for i in (items[0]["first"], items[0]["last"])], [(root, f"@[{mid}] can you look?"), (reply, "before")])
+        self.assertEqual([(f["thread"], f["by"]) for f in self.req(inbox + "/follows")["follows"]], [(root, "mentioned")])
+        # Asking to follow what a mention followed keeps how it is; unfollow
+        # stops new replies, and a later mention follows it again.
+        self.assertEqual(self.req(inbox + "/follow", {"thread": root})["follow"]["by"], "mentioned")
+        self.assertEqual(self.req(inbox + "/unfollow", {"thread": root}), {"unfollowed": True})
+        self.assertEqual(self.req(inbox + "/unfollow", {"thread": root}), {"unfollowed": False})
+        self.switch(owner)
+        self.req(posts, {"re": root, "text": "for nobody now"})
+        self.switch(member)
+        self.assertEqual(self.req(inbox)["items"][0]["unread"], 2)
+        self.assertEqual(self.req(inbox + "/follows")["follows"], [])
+        self.switch(owner)
+        self.req(posts, {"re": root, "text": f"@[{mid}] actually yes"})
+        self.req(posts, {"re": root, "text": "thanks"})
+        self.switch(member)
+        self.assertEqual(self.req(inbox)["items"][0]["unread"], 4)
+        # Own post follows thread as posted and reads own item up to it.
+        self.req(posts, {"re": root, "text": "on it"})
+        self.assertEqual([(f["thread"], f["by"]) for f in self.req(inbox + "/follows")["follows"]], [(root, "posted")])
+        self.assertEqual(self.req(inbox)["items"][0]["unread"], 0)
+        # Followed channel and subtree: one item per thread, nothing beside;
+        # the channel's pre-existing thread replies arrive too.
+        self.req(inbox + "/follow", {"channel": "www/"})
+        self.switch(owner)
+        top = self.req(posts, {"channel": "www", "text": "top"})["message"]["id"]
+        self.req(posts, {"re": top, "text": "channel reply"})
+        under = self.req(posts, {"channel": "www/prod", "text": "under"})["message"]["id"]
+        self.req(posts, {"channel": "www-next", "text": "beside"})
+        self.switch(member)
+        got = {x[0]: x for x in self.board_glance(member)}
+        self.assertIn(top, got); self.assertIn(under, got); self.assertNotIn("www-next", str(got))
+        self.assertEqual(got[top][3], 2)
+        # Own writes never reach the writer, even in a followed channel or
+        # mentioning themselves; a deleted mention/edit/reaction/label adds nothing.
+        self.req(inbox + "/follow", {"channel": "ops"})
+        mine = self.req(posts, {"channel": "ops", "text": f"mine @[{mid}]"})["message"]["id"]
+        self.req(posts, {"re": mine, "text": "reply to myself"})
+        self.switch(owner)
+        touched = self.req(posts, {"channel": "dev", "text": "the fix is up"})["message"]["id"]
+        self.req(posts + "/" + touched + "/reactions", {"emoji": "thumbs_up"})
+        self.req(posts + "/" + touched + "/labels", {"set": {"state": "seen"}})
+        edited = self.req(posts, {"channel": "dev", "text": "mine"})["message"]["id"]
+        self.req(posts + "/" + edited + "/edit", {"text": f"now @[{mid}]"})
+        self.req(posts + "/" + edited + "/delete", {})
+        self.switch(member)
+        self.assertEqual([x[0] for x in self.board_glance(member) if x[0] in (mine, edited)], [])
+        # Invalid mention names do not stop later delivery; a note still arrives.
+        self.switch(owner)
+        self.req(posts, {"channel": "dev", "text": "@[__proto__] @[constructor] @[x" + "x" * 300 + "]"})
+        note = self.req(posts, {"channel": "www", "text": f"notes @[{mid}]"})["message"]["id"]
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == note)
+        self.assertIn("mention", got["reasons"])
+
+    def test_board_inbox_left_thread_and_subtree(self):
+        # inbox.test.ts:107,136
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        for path in ["www", "www/production", "dev"]:
+            self.req(channels, {"path": path})
+        member = self.member(); self.switch(member)
+        self.req(inbox + "/follow", {"channel": "www/"})
+        self.switch(self.owner)
+        root = self.req(posts, {"channel": "www/production", "text": "the build is red"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual(len(self.board_glance(member)), 1)
+        self.assertEqual(self.req(inbox + "/unfollow", {"thread": root}), {"unfollowed": True})
+        self.switch(self.owner)
+        self.req(posts, {"re": root, "text": "green again"})
+        self.switch(member)
+        self.assertEqual(self.req(inbox)["items"][0]["unread"], 1)
+        # Thread left before its channel is followed stays quiet; asking is a way back in.
+        self.switch(self.owner)
+        early = self.req(posts, {"channel": "dev", "text": "early"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual(self.req(inbox + "/unfollow", {"thread": early}), {"unfollowed": True})
+        self.req(inbox + "/follow", {"channel": "dev"})
+        self.switch(self.owner)
+        self.req(posts, {"re": early, "text": "anyone?"})
+        self.switch(member)
+        self.assertEqual([x[0] for x in self.board_glance(member)], [root])
+        self.assertEqual(self.req(inbox + "/follow", {"thread": early})["follow"]["by"], "asked")
+        self.switch(self.owner)
+        self.req(posts, {"re": early, "text": "still nobody?"})
+        self.switch(member)
+        self.assertEqual(self.board_glance(member)[0][2:4], (["thread", "channel"], 1))
+
+    def test_board_inbox_unreadable_restore_and_pass_over(self):
+        # inbox.test.ts:157,178,204,413,538; restricted-channel equivalent of
+        # the read-time grant cases, plus no delivery for posts while out.
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        for path in ["secret", "secret2"]:
+            self.req(channels, {"path": path})
+        member = self.member(); mid = member[2]; owner = self.owner
+        ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, owner[2]))
+        # First inbox read while inaccessible sees nothing and passes over the hidden mention.
+        self.switch(member); self.assertEqual(self.req(inbox)["items"], [])
+        self.switch(owner)
+        hidden = self.req(posts, {"channel": "secret", "text": f"@[{mid}] one"})["message"]["id"]
+        self.req(posts, {"re": hidden, "text": "two"})
+        self.switch(member)
+        self.assertEqual(self.req(inbox)["items"], [])
+        self.assertEqual(self.req(inbox + "/follows")["follows"], [])
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch, mid))
+        self.assertEqual(self.req(inbox)["items"], [])
+        self.assertEqual(self.req(inbox + "/follows")["follows"], [])
+        self.switch(owner)
+        four = self.req(posts, {"re": hidden, "text": f"@[{mid}] four"})["message"]["id"]
+        five = self.req(posts, {"re": hidden, "text": "five"})["message"]["id"]
+        self.switch(member)
+        items = self.req(inbox)["items"]
+        self.assertEqual((items[0]["thread"], items[0]["reasons"], items[0]["unread"], items[0]["last"]["id"]), (hidden, ["mention", "thread"], 2, five))
+        self.assertEqual([(f["thread"], f["by"]) for f in self.req(inbox + "/follows")["follows"]], [(hidden, "mentioned")])
+        # A followed thread hidden while out: read while out passes the reply
+        # over and keeps the follow; restore lets later posts arrive again.
+        ch2 = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret2"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch2))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch2, owner[2]))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch2, mid))
+        self.switch(owner)
+        root2 = self.req(posts, {"channel": "secret2", "text": "a thread"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox + "/follow", {"thread": root2})
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch2, mid))
+        self.switch(owner)
+        self.req(posts, {"re": root2, "text": "while out"})
+        self.switch(member)
+        self.assertNotIn(root2, [i["thread"] for i in self.req(inbox)["items"]])
+        self.assertNotIn(root2, [f.get("thread") for f in self.req(inbox + "/follows")["follows"]])
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch2, mid))
+        self.assertNotIn(root2, [i["thread"] for i in self.req(inbox)["items"]])
+        self.assertIn((root2, "asked"), [(f.get("thread"), f["by"]) for f in self.req(inbox + "/follows")["follows"]])
+        self.switch(owner)
+        self.req(posts, {"re": root2, "text": f"@[{mid}] back"})
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root2)
+        self.assertEqual((got["reasons"], got["unread"]), (["mention", "thread"], 1))
+        # Kept out and let back in between two requests misses nothing: a
+        # thread followed before access was lost is still followed, and its
+        # unseen reply arrives with the next request after access returns.
+        self.switch(owner)
+        root3 = self.req(posts, {"channel": "secret2", "text": "another thread"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox + "/follow", {"thread": root3})
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (self.ws, ch2, mid))
+        self.switch(owner)
+        self.req(posts, {"re": root3, "text": "written while out, never looked at"})
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (self.ws, ch2, mid))
+        self.switch(member)
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == root3)
+        self.assertEqual((got["reasons"], got["unread"]), (["thread"], 1))
+
+    def test_board_inbox_snooze_read_unread_and_events(self):
+        # inbox.test.ts:1074,1096,1108,1124,1187,1209,1255,1280,1318,1336,1461,1478
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); events = inbox + "/events"
+        self.req(channels, {"path": "dev"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        self.switch(owner)
+        root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] one"})["message"]["id"]
+        two = self.req(posts, {"re": root, "text": "two"})["message"]["id"]
+        three = self.req(posts, {"re": root, "text": f"three @[{mid}]"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual(self.board_glance(member), [(root, None, ["mention", "thread"], 3, None)])
+        self.assertEqual(self.req(inbox)["unread"], 1)
+        # Mark whole item read; unread/read filters and contradictory flags.
+        marked = self.req(inbox + "/read", {"id": root})["item"]
+        self.assertEqual(marked["unread"], 0)
+        self.assertEqual(self.board_glance(member, "?unread=true"), [])
+        self.assertEqual([x[0] for x in self.board_glance(member, "?read=true")], [root])
+        self.error(inbox + "?read=true&unread=true", 400, "invalid_request")
+        # Unread from a message on: what others wrote from there; read up to a message.
+        marked = self.req(inbox + "/read", {"id": two, "unread": True})["item"]
+        self.assertEqual((marked["unread"], marked["unreadFrom"]), (2, two))
+        marked = self.req(inbox + "/read", {"id": two})["item"]
+        self.assertEqual((marked["unread"], marked["unreadFrom"]), (1, three))
+        # A removal is not an unfollow: the next reply brings the item back.
+        self.assertEqual(self.req(inbox + "/remove", {"id": root}), {"removed": True})
+        self.assertEqual(self.req(inbox + "/remove", {"id": root}), {"removed": False})
+        self.switch(owner)
+        self.req(posts, {"re": root, "text": "one more thing"})
+        self.switch(member)
+        self.assertEqual(self.board_glance(member)[0][2:4], (["thread"], 1))
+        # Snooze hides out of list and count; arrival wakes; far future accepted; past refused.
+        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
+        self.assertEqual(sn["snoozed"], until)
+        self.assertEqual(self.req(inbox)["items"], [])
+        self.assertEqual(self.req(inbox)["unread"], 0)
+        self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
+        self.switch(owner)
+        self.req(posts, {"re": root, "text": f"@[{mid}] wakes it"})
+        self.switch(member)
+        awake = self.req(inbox)["items"][0]
+        self.assertEqual((awake["snoozed"], awake["unread"]), (None, 2))
+        # Events: arrival survives a read; removal reported with version; added says added.
+        start = self.req(inbox)["cursor"]
+        self.switch(owner)
+        other = self.req(posts, {"channel": "dev", "text": f"@[{mid}] another"})["message"]["id"]
+        self.switch(member)
+        arrived = self.req(events + "?after=" + quote(start))
+        self.assertEqual(len(arrived["events"]), 1)
+        self.assertEqual((arrived["events"][0]["change"], arrived["events"][0]["item"]["thread"], arrived["events"][0]["item"]["unread"]), ("arrived", other, 1))
+        self.req(inbox + "/read", {"id": other})
+        after_read = self.req(events + "?after=" + quote(start))["events"][0]
+        self.assertEqual((after_read["change"], after_read["item"]["thread"], after_read["item"]["unread"]), ("arrived", other, 0))
+        after = self.req(events + "?after=" + quote(arrived["cursor"]))
+        self.assertEqual((after["events"][0]["change"], after["events"][0]["item"]["version"]), ("read", self.req(inbox)["items"][0]["version"]))
+        before_add = self.req(inbox)["cursor"]
+        plain = None
+        self.switch(owner)
+        plain = self.req(posts, {"channel": "dev", "text": "not in inbox"})["message"]["id"]
+        self.switch(member)
+        added = self.req(inbox, {"id": plain})["item"]
+        self.assertEqual((added["reasons"], added["unread"], added["last"]["id"]), (["added"], 1, plain))
+        added_events = self.req(events + "?after=" + quote(before_add))["events"]
+        self.assertEqual([e["change"] for e in added_events], ["added"])
+        removed_cursor = self.req(inbox)["cursor"]
+        self.assertEqual(self.req(inbox + "/remove", {"id": plain}), {"removed": True})
+        gone = self.req(events + "?after=" + quote(removed_cursor))["events"][0]
+        self.assertEqual((gone["type"], gone["thread"]), ("inbox.removed", plain))
+        self.assertGreater(gone["version"], added["version"])
+        # An explicit add of a reply is its own item, last = that reply; adding
+        # the thread is a second item; adding follows nothing.
+        self.switch(owner)
+        thread = self.req(posts, {"channel": "dev", "text": "manual thread"})["message"]["id"]
+        rep = self.req(posts, {"re": thread, "text": "its reply"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual(self.req(inbox, {"id": thread})["item"]["last"]["id"], rep)
+        alone = self.req(inbox, {"id": rep})["item"]
+        self.assertEqual((alone["thread"], alone["message"], alone["last"]["id"]), (thread, rep, rep))
+        self.assertEqual(len([i for i in self.req(inbox)["items"] if i["thread"] == thread]), 2)
+        self.assertNotIn(thread, [f.get("thread") for f in self.req(inbox + "/follows")["follows"]])
+        self.req(inbox + "/remove", {"id": rep})
+        self.assertEqual([i["message"] for i in self.req(inbox)["items"] if i["thread"] == thread], [None])
+        # Label filter on the root and multiple labels AND.
+        self.switch(owner)
+        a = self.req(posts, {"channel": "dev", "text": f"@[{mid}] labelled", "labels": {"kind": "bug", "area": "ui"}})["message"]["id"]
+        b = self.req(posts, {"channel": "dev", "text": f"@[{mid}] other", "labels": {"kind": "bug", "area": "api"}})["message"]["id"]
+        self.switch(member)
+        self.assertEqual({i["thread"] for i in self.req(inbox + "?label=kind%3Dbug")["items"]}, {a, b})
+        self.assertEqual([i["thread"] for i in self.req(inbox + "?label=kind%3Dbug&label=area%3Dui")["items"]], [a])
+        # Page order: latest changed first, older cursor steps back.
+        first = self.req(inbox + "?limit=2")
+        self.assertEqual(len(first["items"]), 2); self.assertTrue(first["older"])
+        second = self.req(inbox + "?limit=2&before=" + quote(first["older"]))
+        self.assertEqual(len(second["items"]), 2)
+        # Naming an item: a reply names its thread's item, absent message 404.
+        self.assertEqual(self.req(inbox + "/read", {"id": two})["item"]["thread"], root)
+        self.error(inbox + "/read", 404, "not_in_inbox", {"id": plain})
+        self.assertEqual(self.req(inbox + "/remove", {"id": plain}), {"removed": False})
+        self.error(inbox + "/read", 404, "message_not_found", {"id": "999"})
+
+    def test_board_inbox_follows_and_rename(self):
+        # inbox.test.ts:1124,1388,1421,1453,1658,1667,1679,1691
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        for path in ["dev", "ops", "www", "ada/notes"]:
+            self.req(channels, {"path": path})
+        member = self.member(); mid = member[2]; self.switch(member)
+        for bad in ["*", "Dev"]:
+            self.error(inbox + "/follow", 400, "invalid_request", {"channel": bad})
+        self.req(inbox + "/follow", {"channel": "www/"})
+        self.req(inbox + "/follow", {"channel": "ops"})
+        self.switch(self.owner)
+        posted = self.req(posts, {"channel": "dev", "text": "posted in"})["message"]["id"]
+        asked = self.req(posts, {"channel": "dev", "text": "asked"})["message"]["id"]
+        left = self.req(posts, {"channel": "dev", "text": "left"})["message"]["id"]
+        self.switch(member)
+        self.req(posts, {"re": posted, "text": "here"})
+        self.req(inbox + "/follow", {"thread": asked})
+        self.req(posts, {"re": left, "text": "here too"})
+        self.req(inbox + "/unfollow", {"thread": left})
+        self.switch(self.owner)
+        named = self.req(posts, {"channel": "dev", "text": f"named @[{mid}]"})["message"]["id"]
+        self.req(posts, {"re": asked, "text": "for whoever follows"})
+        self.req(posts, {"re": left, "text": "for nobody"})
+        self.switch(member)
+        self.assertEqual(self.req(inbox + "/follow", {"thread": posted})["follow"]["by"], "posted")
+        self.assertEqual(self.req(inbox + "/follow", {"channel": "ops"})["follow"]["by"], "asked")
+        follows = self.req(inbox + "/follows")["follows"]
+        self.assertEqual([(f.get("channel"), f.get("thread"), f["by"]) for f in follows], [
+            ("ops", None, "asked"), ("www/", None, "asked"), (None, named, "mentioned"), (None, asked, "asked"), (None, posted, "posted")])
+        self.assertEqual([(f.get("channel"), f.get("thread")) for f in self.req(inbox + "/follows?channel=ops")["follows"]], [("ops", None)])
+        got = {x[0]: x for x in self.board_glance(member)}
+        self.assertEqual(got[asked][2:4], (["thread"], 1))
+        self.assertEqual(got[named][2:4], (["mention"], 1))
+        self.assertNotIn(left, got)
+        # Unfollowing a channel stops it but leaves threads posted in.
+        self.switch(self.owner)
+        work = self.req(posts, {"channel": "ops", "text": "work thread"})["message"]["id"]
+        self.switch(member)
+        self.req(posts, {"re": work, "text": "mine"})
+        self.assertEqual(self.req(inbox + "/unfollow", {"channel": "ops"}), {"unfollowed": True})
+        self.assertEqual(self.req(inbox + "/unfollow", {"channel": "ops"}), {"unfollowed": False})
+        self.switch(self.owner)
+        outside = self.req(posts, {"channel": "ops", "text": "after channel unfollow"})["message"]["id"]
+        self.req(posts, {"re": work, "text": "thread still followed"})
+        self.switch(member)
+        got = {x[0]: x for x in self.board_glance(member)}
+        self.assertIn(work, got); self.assertNotIn(outside, got)
+        # Renaming a channel keeps items under its new path; a mention written
+        # before the rename reads under the new path; channel follow stays on
+        # the path name, not the renamed channel.
+        self.req(inbox + "/follow", {"channel": "ada/notes"})
+        self.switch(self.owner)
+        before = self.req(posts, {"channel": "ada/notes", "text": f"@[{mid}] the plan"})["message"]["id"]
+        self.req(channels + "/rename", {"from": "ada/notes", "to": "channels/notes"})
+        self.req(posts, {"channel": "channels/notes", "text": "in renamed"})
+        new_at_old = self.req(posts, {"channel": "ada/notes", "text": "new at old path"})["message"]["id"]
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == before)
+        self.assertEqual((item["first"]["channel"], item["last"]["channel"]), ("channels/notes", "channels/notes"))
+        threads = [i["thread"] for i in self.req(inbox)["items"]]
+        self.assertIn(new_at_old, threads)
+        self.assertIn("ada/notes", [f.get("channel") for f in self.req(inbox + "/follows")["follows"]])
+
+    def test_board_inbox_task_news_adapted_recipient(self):
+        # inbox.test.ts:590,604,622,648,656,681,697,727,762,783,795 (recipient
+        # actor is the invited member instead of a profile, and assignment uses /tasks).
+        channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); tasks = self.route("/tasks")
+        self.req(channels, {"path": "work"})
+        member = self.member(); mid = member[2]; owner = self.owner
+        self.switch(owner)
+        made = self.req(tasks, {"channel": "work", "text": "fix CVE-123", "for": mid})
+        tid = made["task"]["id"]
+        self.switch(member)
+        page = self.req(inbox)
+        self.assertEqual(page["unread"], 1)
+        item = page["items"][0]
+        self.assertEqual((item["thread"], item["reasons"], item["unread"], item["unreadFrom"], item["unreadTask"]), (tid, ["task"], 0, None, "assigned"))
+        self.assertEqual(item["first"]["task"]["for"], mid)
+        self.assertEqual([i["thread"] for i in self.req(inbox + "?unread=true")["items"]], [tid])
+        self.assertEqual(self.req(inbox + "?read=true")["items"], [])
+        self.switch(owner)
+        page = self.req(inbox); self.assertEqual(page["items"], [])
+        # A thread that was there can be made a task for the recipient, with nothing posted.
+        root = self.req(posts, {"channel": "work", "text": "existing thread"})["message"]["id"]
+        self.req(tasks, {"re": root, "for": mid})
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == root)
+        self.assertEqual((item["reasons"], item["unreadTask"], item["unreadFrom"]), (["task"], "assigned", None))
+        self.req(inbox + "/read", {"id": root})
+        # Self-assignment is silent.
+        self.switch(member)
+        own = self.req(tasks, {"channel": "work", "text": "self task", "for": mid})["task"]["id"]
+        # member role may not create task? if ok, own task adds no news.
+        self.assertNotIn(own, [i["thread"] for i in self.req(inbox)["items"] if i["unreadTask"]])
+        # A second task assigned later arrives; back to pool keeps unread news.
+        self.switch(owner)
+        later = self.req(tasks, {"channel": "work", "text": "later task"})["task"]["id"]
+        self.req(tasks + "/" + later + "/assign", {"for": mid})
+        self.switch(member)
+        self.assertIn(later, [i["thread"] for i in self.req(inbox)["items"] if i["unreadTask"] == "assigned"])
+        self.switch(owner)
+        self.req(tasks + "/" + later + "/assign", {"for": None})
+        self.switch(member)
+        self.assertIn(later, [i["thread"] for i in self.req(inbox)["items"] if i["unreadTask"] == "assigned"])
+        # Waiting task turns ready on another's completion: assignee and maker follower hear ready.
+        self.switch(owner)
+        fix = self.req(tasks, {"channel": "work", "text": "dependency only"})["task"]["id"]
+        review = self.req(tasks, {"channel": "work", "text": "review the fix", "needs": [fix], "for": mid})["task"]["id"]
+        self.switch(member)
+        self.req(inbox + "/read", {"id": review})
+        self.switch(owner)
+        claim = self.req(tasks + "/" + fix + "/claim", {"lease": 60})
+        self.req(tasks + "/" + fix + "/complete", {"epoch": claim["claim"]["epoch"], "token": claim["claim"]["token"]})
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == review)
+        self.assertEqual((item["unreadTask"], item["first"]["task"]["state"]), ("ready", "ready"))
+        # Maker follows its posted root and also hears ready.
+        self.switch(owner)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == review)
+        self.assertEqual((item["reasons"], item["unreadTask"]), (["thread"], "ready"))
+        # Read as its item is: mark reply in task thread updates n/read; own reply clears news.
+        self.switch(owner)
+        rep = self.req(posts, {"re": review, "text": "which branch?"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox + "/read", {"id": review})
+        self.switch(owner)
+        self.req(tasks + "/" + review + "/assign", {"for": None})
+        self.req(tasks + "/" + review + "/assign", {"for": mid})
+        self.switch(member)
+        item = self.req(inbox + "/read", {"id": rep})["item"]
+        self.assertEqual((item["unread"], item["unreadTask"]), (0, "assigned"))
+        item = self.req(inbox + "/read", {"id": review})["item"]
+        self.assertEqual(item["unreadTask"], None)
+        # Own reply clears the task news with the item.
+        self.req(posts, {"re": review, "text": "on it"})
+        got = next(i for i in self.req(inbox)["items"] if i["thread"] == review)
+        self.assertEqual((got["unread"], got["unreadTask"]), (0, None))
+        # Label filters find items by their thread root's board.task label.
+        self.switch(owner)
+        held_task = self.req(tasks, {"channel": "work", "text": "held task", "for": mid})["task"]
+        self.req(tasks + "/" + held_task["id"] + "/block", {"reason": "which branch?"})
+        self.switch(member)
+        got = [i["thread"] for i in self.req(inbox + "?label=board.task%3Dblocked")["items"]]
+        self.assertEqual(got, [held_task["id"]])
+        self.req(inbox + "/read", {"id": held_task["id"]})
+        self.req(inbox + "/remove", {"id": held_task["id"]})
+        # Snoozed and removed task news return when ready arrives.
+        self.switch(owner)
+        fix2 = self.req(tasks, {"channel": "work", "text": "another dependency"})["task"]["id"]
+        review2 = self.req(tasks, {"channel": "work", "text": "review again", "needs": [fix2], "for": mid})["task"]["id"]
+        self.switch(member)
+        hist = self.req(inbox)["items"]
+        self.assertIn(review2, [i["thread"] for i in hist])
+        future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.req(inbox + "/snooze", {"id": review2, "until": future})
+        self.assertEqual(self.req(inbox + "/remove", {"id": review2}), {"removed": True})
+        self.switch(owner)
+        claim2 = self.req(tasks + "/" + fix2 + "/claim", {"lease": 60})
+        self.req(tasks + "/" + fix2 + "/complete", {"epoch": claim2["claim"]["epoch"], "token": claim2["claim"]["token"]})
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == review2)
+        self.assertEqual((item["unreadTask"], item["snoozed"]), ("ready", None))
+        # Ready news is evaluated for who it was assigned to when it turned
+        # ready even if it is back in the pool before the reader looks.
+        self.switch(owner)
+        fix3 = self.req(tasks, {"channel": "work", "text": "dep 3"})["task"]["id"]
+        review3 = self.req(tasks, {"channel": "work", "text": "review 3", "needs": [fix3], "for": mid})["task"]["id"]
+        self.switch(member)
+        self.req(inbox + "/read", {"id": review3})
+        self.switch(owner)
+        claim3 = self.req(tasks + "/" + fix3 + "/claim", {"lease": 60})
+        self.req(tasks + "/" + fix3 + "/complete", {"epoch": claim3["claim"]["epoch"], "token": claim3["claim"]["token"]})
+        self.req(tasks + "/" + review3 + "/assign", {"for": None})
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == review3)
+        self.assertEqual(item["unreadTask"], "ready")
+        self.req(inbox + "/read", {"id": review3})
+        # A thread its reader left stays quiet when ready, though its channel is followed.
+        self.switch(member)
+        self.req(inbox + "/follow", {"channel": "work"})
+        self.switch(owner)
+        fix4 = self.req(tasks, {"channel": "work", "text": "dep 4"})["task"]["id"]
+        review4 = self.req(tasks, {"channel": "work", "text": "review 4", "needs": [fix4]})["task"]["id"]
+        self.switch(member)
+        self.assertIn(review4, [i["thread"] for i in self.req(inbox)["items"]])
+        self.req(inbox + "/read", {"id": review4})
+        self.assertEqual(self.req(inbox + "/unfollow", {"thread": review4}), {"unfollowed": True})
+        self.switch(owner)
+        claim4 = self.req(tasks + "/" + fix4 + "/claim", {"lease": 60})
+        self.req(tasks + "/" + fix4 + "/complete", {"epoch": claim4["claim"]["epoch"], "token": claim4["claim"]["token"]})
+        self.switch(member)
+        item = next(i for i in self.req(inbox)["items"] if i["thread"] == review4)
+        self.assertIsNone(item["unreadTask"])
+        # A task that is already ready in the write that made it tells its maker nothing.
+        self.switch(owner)
+        done = self.req(tasks, {"channel": "work", "text": "already done"})["task"]["id"]
+        close = self.req(tasks + "/" + done + "/claim", {"lease": 60})
+        self.req(tasks + "/" + done + "/complete", {"epoch": close["claim"]["epoch"], "token": close["claim"]["token"]})
+        made_ready = self.req(tasks, {"channel": "work", "text": "made ready", "needs": [done]})["task"]["id"]
+        self.assertNotIn(made_ready, [i["thread"] for i in self.req(inbox)["items"]])
 if __name__=="__main__":unittest.main(verbosity=2)

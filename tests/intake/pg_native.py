@@ -36,7 +36,8 @@ class PgIntake(base.Intake):
         super().setUp()
     def call(self,action="http",**kwargs):
         payload=json.dumps({"config":base.CONFIG,"cursor_key":base.base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("="),"action":action,"pg":self.pg,**kwargs})
-        p=subprocess.run([base.BIN,str(self.db),base.PYTHON,base.HELPER],input=payload,capture_output=True,text=True,timeout=70)
+        binary=getattr(self,"binary",base.BIN)
+        p=subprocess.run([binary,str(self.db),base.PYTHON,base.HELPER],input=payload,capture_output=True,text=True,timeout=70)
         for secret in (self.pg["password"],self.cfg["password"],base.CONFIG["clientSecret"],base.CONFIG["sessionKey"]):
             self.assertNotIn(secret,p.stdout+p.stderr)
         self.assertEqual(p.returncode,0,"native PG process failed (no credential output shown)")

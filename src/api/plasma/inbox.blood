@@ -106,6 +106,8 @@ priv fn batch_task(v:std.json.Value) -> plasma.tasks.BatchTask fails {Error} {
 priv fn handle_inbox(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.events.log.Error,plasma.auth.trust.Error,plasma.db.sqlite.Error,sql.Error} {
     let who=plasma.events.delivery.Access.Browser(p.clone())
     let w=std.json.Writer.new()
+    let inbox_route=req.route_id==LIST_INBOX || req.route_id==ADD_INBOX_ITEM || req.route_id==REMOVE_INBOX_ITEM || req.route_id==MARK_INBOX_ITEM || req.route_id==SNOOZE_INBOX_ITEM || req.route_id==FOLLOW || req.route_id==UNFOLLOW || req.route_id==LIST_FOLLOWS
+    if inbox_route {plasma.messages.inbox_prepare(who.clone(),rid.clone(),ws.clone())?}
     if req.route_id!=CREATE_TASK_BATCH && req.route_id!=LIST_INBOX && req.route_id!=LIST_FOLLOWS {
         if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
     }

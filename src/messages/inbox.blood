@@ -182,6 +182,102 @@ priv fn root_matches_labels(scope:plasma.db.sqlite.Scope,root:str,wants:Vec<plas
     true
 }
 
+// Decode the reasons parked on an old-binary-invisible shadow row.
+priv fn pending_reasons(row:plasma.db.sqlite.InboxItem) -> Vec<str> fails {Error} {
+    if row.reasons_json!="[]" || row.reply_id is .Some(_) || row.unread_count<1 || row.version<1 {fail Error.Corrupt}
+    if row.snoozed_until_ms is .Some(ms) {if ms!=plasma.db.sqlite.PENDING_SNORE_MS {fail Error.Corrupt}} else {fail Error.Corrupt}
+    let marker=row.unread_task ?? fail Error.Corrupt
+    let encoded=std.text.strip_prefix(marker,plasma.db.sqlite.PENDING_REASONS_PREFIX) ?? fail Error.Corrupt
+    let raw=try {std.json.decode<Vec<str>>(encoded)?} catch {_=>fail Error.Corrupt}
+    let reasons=try {plasma.interactions.inbox_reasons(raw,[])?} catch {_=>fail Error.Corrupt}
+    if reasons.len()==0u64 {fail Error.Corrupt}
+    reasons
+}
+
+// Merge one parked shadow row into the visible item for its root, or create
+// the visible item when no delivered row exists yet. Arrival events are
+// emitted only here, when the reader can see the channel again.
+priv fn promote_pending_row(s:plasma.db.sqlite.Scope,r:Reader,shadow:plasma.db.sqlite.InboxItem,root:plasma.db.sqlite.Message) -> bool needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let reasons=pending_reasons(shadow.clone())?
+    if shadow.actor_id!=r.actor || shadow.root_id!=root.message_id {fail Error.Corrupt}
+    let actor=shadow.actor_id.clone()
+    let root_id=root.message_id.clone()
+    let old=plasma.db.sqlite.inbox_item(s,actor.clone(),root_id.clone())?
+    let new_version=1i64
+    if old is .Some(item) {
+        if item.root_id!=root_id || item.reply_id is .Some(_) || item.unread_count<0 || item.unread_count==9223372036854775807 || item.version>=9223372036854775807 {fail Error.Corrupt}
+        let previous:Vec<str>=if item.reasons_json=="[]" {[]} else {
+            let stored=try {std.json.decode<Vec<str>>(item.reasons_json)?} catch {_=>fail Error.Corrupt}
+            try {plasma.interactions.inbox_reasons(stored,[])?} catch {_=>fail Error.Corrupt}
+        }
+        let merged=try {plasma.interactions.inbox_reasons(previous,reasons.clone())?} catch {_=>fail Error.Corrupt}
+        let next=item.clone()
+        next.reasons_json=std.json.encode(merged)
+        if shadow.unread_count<1 || item.unread_count+shadow.unread_count>9223372036854775807 {fail Error.Corrupt}
+        next.unread_count=item.unread_count+shadow.unread_count
+        if item.unread_count==0i64 {next.unread_from=shadow.unread_from.clone()} else {
+            let .Some(a)=item.unread_from else {fail Error.Corrupt}
+            let .Some(b)=shadow.unread_from else {fail Error.Corrupt}
+            if a==b {next.unread_from=.Some(a)} else {
+                let ma=plasma.db.sqlite.message(s,a)? ?? fail Error.Corrupt
+                let mb=plasma.db.sqlite.message(s,b)? ?? fail Error.Corrupt
+                if mb.created_ms<=ma.created_ms {next.unread_from=.Some(mb.message_id)} else {next.unread_from=.Some(ma.message_id)}
+            }
+        }
+        if shadow.at_ms>next.at_ms {next.at_ms=shadow.at_ms}
+        next.snoozed_until_ms=.None
+        if !plasma.db.sqlite.update_inbox(s,next)? {fail Error.Corrupt}
+        new_version=item.version+1i64
+        if !plasma.db.sqlite.delete_inbox(s,actor.clone(),shadow.item_id.clone(),shadow.version)? {fail Error.Corrupt}
+    } else {
+        let item=plasma.db.sqlite.InboxItem{
+            actor_id:actor.clone(),item_id:root_id.clone(),root_id:root_id.clone(),reply_id:.None,
+            reasons_json:std.json.encode(reasons.clone()),unread_from:shadow.unread_from.clone(),unread_count:shadow.unread_count,
+            unread_task:.None,snoozed_until_ms:.None,at_ms:shadow.at_ms,version:1i64,
+        }
+        plasma.db.sqlite.insert_inbox(s,item)?
+        if !plasma.db.sqlite.delete_inbox(s,actor.clone(),shadow.item_id.clone(),shadow.version)? {fail Error.Corrupt}
+    }
+    let _=plasma.events.log.append_inbox_change(s,actor.clone(),root_id,new_version,"arrived",root.actor_id.clone(),plasma.auth.trust.new_token()?)?
+    let mentioned=false
+    for why in reasons {if why=="mention" {mentioned=true}}
+    if mentioned {let _=plasma.db.sqlite.set_follow(s,actor,"thread",root.thread_id.clone(),false,"mentioned")?}
+    true
+}
+
+// Check the read path first: most inbox looks have no parked rows and must
+// not open a write transaction or take auth write locks. Only when parked
+// rows exist does this write-promote (readable) or drop (still hidden) them.
+pub fn inbox_prepare(who:plasma.events.delivery.Access,rid:str,ws:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    own_workspace(who.clone(),ws)?
+    let parked=plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> bool {
+        let r=reader(s,who.clone(),rid.clone())?
+        own_inbox(s,r,"inbox.read_self")?
+        plasma.db.sqlite.inbox_pending(s,r.actor,1i64)?.len()>0u64
+    })?
+    if !parked {return}
+    let _=plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who.clone()),true,|s:plasma.db.sqlite.Scope| -> bool {
+        let r=reader(s,who.clone(),rid.clone())?
+        own_inbox(s,r,"inbox.read_self")?
+        let actor=r.actor.clone()
+        let rows=plasma.db.sqlite.inbox_pending(s,actor,500i64)?
+        let changed=false
+        for row in rows {
+            let .Some(root)=plasma.db.sqlite.message(s,row.root_id.clone())? else {
+                let _=plasma.db.sqlite.delete_inbox(s,actor,row.item_id.clone(),row.version)?
+                continue
+            }
+            let readable=if root.deleted {false} else {plasma.auth.agents.inbox_recipient(s,root.channel_id.clone(),actor)?}
+            if readable {
+                if promote_pending_row(s,r,row,root)? {changed=true}
+            } else {
+                let _=plasma.db.sqlite.delete_inbox(s,actor,row.item_id.clone(),row.version)?
+            }
+        }
+        changed
+    })?;
+}
+
 // The browser page also carries what it draws: the thread's first and last
 // message, or the one message that was added by itself.
 pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -319,6 +415,8 @@ pub fn inbox_add(who:plasma.events.delivery.Access,rid:str,ws:str,id:str)->Notif
         if m.deleted {fail Error.MessageDeleted}
         let root=root_of(s,m)?
         if root.deleted {fail Error.MessageDeleted}
+        let parked=plasma.db.sqlite.inbox_item(s,r.actor.clone(),plasma.db.sqlite.pending_item_id(root.message_id.clone()))?
+        if parked is .Some(shadow) {let _=promote_pending_row(s,r,shadow,root.clone())?}
         let old=plasma.db.sqlite.inbox_item(s,r.actor,id)?
         if old is .Some(x) {if !plasma.db.sqlite.inbox_removed(x) {
             let current=notification(s,r,x,"inbox.read_self")?

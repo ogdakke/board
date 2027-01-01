@@ -65,3 +65,42 @@ message wire `noSync` and task wire author fields (`src/api/plasma/plasma.blood`
 
 Parked hidden delivery is split to `swarm/candidate-intake-2b` and is not part
 of this branch.
+
+# Intake candidate 2b — parked hidden delivery
+
+Branch `swarm/candidate-intake-2b` is stacked on `swarm/candidate-intake-2a`
+(`75e7d39`, with Relay's main merged before push). It adds only parked hidden
+delivery and the review fixes; the page window and snooze limit stay in 2a.
+
+Design (no schema migration):
+
+- A hidden arrival for a reader who may later be let in is parked in a
+  synthetic inbox shadow row (`item_id="@pending:<root>"`), version `1`.
+  Its `reasons_json` is valid inactive JSON `'[]'`, its
+  `snoozed_until_ms` is the negative sentinel `-1`, and its reasons are
+  encoded in `unread_task` until promotion. Main `92712d8` therefore ignores
+  the row in every read/list/mark path and never fails decoding it.
+- `pending_notify` parks or coalesces hidden arrivals without touching an
+  already delivered item, so a hidden reply added to an existing thread is
+  counted when access returns before the reader looks (Board
+  `inbox.test.ts:204`).
+- `inbox_prepare` first does a read-only pending check; only if parked rows
+  exist does it open a write transaction. It promotes readable shadows into
+  the visible item (merging reasons/count/unreadFrom, emitting arrived, and
+  restoring mention follow) and deletes still-hidden shadows so hidden posts
+  are passed over permanently. `inbox_add` promotes a shadow before applying
+  manual add; task news on the root is preserved through the same merge.
+- Browser/MCP inbox, follow, add and events routes call `inbox_prepare`.
+- Comment/code agreement: parked rows are version `1`, not `0`.
+
+Added probes/evidence:
+
+- `tests/intake/test_native.py` adds parked-restore post, task-news, manual
+  add, and lost-arrival-on-existing-item tests (both DBs), alongside the
+  Board inbox parity cases and ledger `docs/intake/board-inbox-ledger.md`.
+- `tests/intake/rollback_probe.py` drives a main `92712d8` fixture on the
+  same SQLite/PostgreSQL database after the new binary writes parked rows,
+  proving the old binary posts, lists and marks without decode failure.
+- `tests/intake/prepare_cost.py` measures inbox throughput with concurrent
+  posting and request latency against a held write lock; results are recorded
+  below.
