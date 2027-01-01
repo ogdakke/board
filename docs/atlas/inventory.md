@@ -152,7 +152,8 @@ python3 tests/parity/run.py --binary /tmp/plasma-candidate \
 # Atlas independent black-box checks (see tests/atlas/).
 python3 tests/atlas/board_cli_sdk.py --binary /tmp/plasma-candidate \
   --revision "$(git rev-parse HEAD)" --venv /path/to/fixture-venv \
-  --scratch /home/dw/atlas-scratch --report /tmp/atlas.json
+  --scratch /home/dw/atlas-scratch --report /tmp/atlas.json \
+  --vercel-cli /path/to/vercel@69.2.0/node_modules/vercel/dist/vc.js
 
 # Native CLI profile/header tests (fake MCP fixture; independent of server).
 python3 tests/atlas/native_cli_profile.py --binary /tmp/plasma-candidate \

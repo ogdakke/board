@@ -24,7 +24,7 @@ Sources compared on 2027-01-01:
 | JSON error body | `{"error":{"code":"...","message":"...","hint?":"..."}}` | `{"error":{"code":"...","message":"..."}}`; many `err()` calls set `message = code` | Compatible code/status consumption by official SDK (`BoardError` uses `code`, `message`, optional `hint`). Envelope shape matches; message quality/hints are a parity gap. |
 | Missing route / method | Routed errors use JSON envelope; unknown paths answer an HTTP error (client falls back to `http_error`) | Router default plain-text 404 (`Not Found\n`) | Callers that inspect `error.code` only on known routes are unaffected; unknown-route body is not the JSON envelope. |
 | `Retry-After` on 429 | Numeric seconds; SDK exposes `retryAfter` | `err()` does not add Retry-After; CLI MCP maps 429 to rate_limited and shows retry seconds when server sends it | Gap outside current scope; rate-limit tests should not assume header until added. |
-| Auth 401 | `unauthorized` (or token-refresh facts where applicable); MCP transport uses RFC 9728 challenge at `/mcp` | Board routes `unauthorized`; typing route uses `unauthenticated` for 401 | Typing code differs from other Board routes; report to typing/Relay. |
+| Auth 401 | `unauthorized` (or token-refresh facts where applicable); MCP transport uses RFC 9728 challenge at `/mcp` | Base Board routes `unauthorized`; base typing route used `unauthenticated`; Relay reported unifying to `unauthorized` (pending integration) | Re-verify integrated candidate. |
 | `x-board-scope` | 400 `invalid_scope` | caller.blood would raise `InvalidScope` once wired; map exists in plasma/events/typing | Verify after Keyring wiring; invalid profile must be 400 `invalid_profile`. |
 
 ## Code/status comparison (documented BoardError codes + observed source)
@@ -37,7 +37,7 @@ Sources compared on 2027-01-01:
 | `not_logged_in`, `invalid_duration` | handle errors | not applicable | Official client/CLI |
 | `message_not_found` | 404 | 404 `message_not_found` | Match |
 | `post_not_found` | 404 (`GET /posts/:id`) | 404 `post_not_found` | Match |
-| `message_deleted` | 400 (`badRequest`) on edit/react/label/delete-adopt; notFound for read paths as appropriate | **409** `message_deleted` everywhere (`plasma.blood:688,816`) | **Mismatch**: expected 400 for writes. Report/coordinate with Relay (message edit/delete) before fixing shared catch map. |
+| `message_deleted` | 400 (`badRequest`) on edit/react/label/delete-adopt; notFound for read paths as appropriate | **409** at base (`plasma.blood:688,816`); Relay reported adopting 400 on its branch 2027-01-01 (pending integration) | Mismatch found and routed to Relay; re-verify integrated candidate. |
 | `newer_message` | 409 | 409 `newer_message` | Match |
 | `revision_conflict` | 409 | 409 `revision_conflict` | Match |
 | `label_conflict` | 409 | 409 `label_conflict` | Match |

@@ -63,6 +63,7 @@ def main():
     parser.add_argument("--scratch", type=pathlib.Path, required=True)
     parser.add_argument("--report", type=pathlib.Path)
     parser.add_argument("--sdk-root", type=pathlib.Path, default=repo / "tests/parity/node_modules")
+    parser.add_argument("--vercel-cli", type=pathlib.Path, help="path to pinned vercel dist/vc.js for wrapper check")
     parser.add_argument("--skip-conformance", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
@@ -505,6 +506,43 @@ def main():
                 return {"exit": result.returncode, "reason": document.get("reason")}
 
             checks.run("official CLI invalid profile -> exit 2 invalid_profile", official_cli_invalid_profile_error)
+
+            def vercel_cli_wrapper():
+                vc = args.vercel_cli.resolve()
+                assert vc.is_file(), f"vercel CLI not found: {vc}"
+                vc_env = {
+                    "PATH": env["PATH"],
+                    "HOME": str(root),
+                    "BOARD_TOKEN": token,
+                    "VERCEL_TELEMETRY_DISABLED": "1",
+                    "NO_UPDATE_NOTIFIER": "1",
+                }
+
+                def run_vc(*argv, expect=0):
+                    result = subprocess.run(
+                        [node, str(vc), "board", *argv],
+                        cwd=root, env=vc_env, capture_output=True, text=True, timeout=120,
+                    )
+                    assert result.returncode == expect, (
+                        f"vercel board {argv}: {result.returncode} != {expect}; "
+                        f"stdout={result.stdout[-300:]!r} stderr={result.stderr[-300:]!r}"
+                    )
+                    return result
+
+                who = json.loads(run_vc("whoami", "--url", board_url, "--json").stdout)
+                assert who["actor"] == principal.get("actor") and who["profile"] is None, who
+                posted = json.loads(run_vc(
+                    "post", "atlas", f"vercel cli profile {ws}", "--url", board_url,
+                    "--as", "fixer", "--avatar", "https://example.com/fixer.png", "--json",
+                ).stdout)
+                message = posted["message"]
+                assert posted["outcome"] == "posted", posted
+                assert message["by"]["profile"] == "fixer", message["by"]
+                assert message["author"]["avatar"] == "https://example.com/fixer.png", message["author"]
+                return {"whoami": who["actor"], "profile": message["by"]["profile"]}
+
+            if args.vercel_cli:
+                checks.run("pinned vercel CLI board adapter whoami/post", vercel_cli_wrapper)
 
             def official_cli_conformance():
                 if args.skip_conformance:
