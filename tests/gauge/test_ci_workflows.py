@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -637,10 +638,68 @@ class FastResultAndRunnerTests(unittest.TestCase):
             self.assertEqual(evidence["failure"]["suite"], "first")
             self.assertEqual(evidence["failure"]["exitCode"], 3)
             self.assertIn("error: deliberate failure", evidence["failure"]["lastErrorLines"])
+            self.assertIn("error: deliberate failure", parallel.stdout)
+            self.assertIn("FAIL suite=first exit=3", parallel.stdout)
             self.assertEqual(
                 [line for line in serial.stdout.splitlines() if line.startswith("- ")],
                 [line for line in parallel.stdout.splitlines() if line.startswith("- ")],
             )
+
+    def test_runner_signal_kills_child_process_groups_without_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pidfile = root / "child.pid"
+            ready = root / "child.ready"
+            server = root / "spawn_child.py"
+            server.write_text(
+                "import pathlib, subprocess, sys, time\n"
+                "pidfile, ready = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "pidfile.write_text(str(child.pid))\n"
+                "ready.write_text('ready')\n"
+                "time.sleep(60)\n"
+            )
+            table = {"suites": [{
+                "id": "holder",
+                "sqlite": [[sys.executable, str(server), str(pidfile), str(ready)]],
+                "postgres": [],
+            }]}
+            base, _ = self.runner_fixture(root, server, table)
+            runner = subprocess.Popen(
+                base + ["--jobs", "2"], text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists():
+                    if runner.poll() is not None:
+                        out, _ = runner.communicate()
+                        self.fail(f"runner exited before child started: {out}")
+                    if time.monotonic() > deadline:
+                        self.fail("child process did not start")
+                    time.sleep(0.05)
+                child_pid = int(pidfile.read_text())
+                os.kill(child_pid, 0)
+                runner.terminate()
+                out, _ = runner.communicate(timeout=10)
+                self.assertNotEqual(runner.returncode, 0)
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        os.kill(child_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() > deadline:
+                        try:
+                            os.kill(child_pid, 9)
+                        except ProcessLookupError:
+                            pass
+                        self.fail(f"orphan child process {child_pid} survived: {out}")
+                    time.sleep(0.05)
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+                    runner.wait(timeout=5)
 
     def test_port_reservation_is_disjoint_across_parallel_processes(self):
         with tempfile.TemporaryDirectory() as tmp:

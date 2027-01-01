@@ -9,9 +9,11 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 
@@ -48,6 +50,40 @@ def write_evidence(path: str | pathlib.Path, evidence: dict) -> None:
     target.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+_ACTIVE_PROCESSES: set[subprocess.Popen] = set()
+_ACTIVE_PROCESSES_LOCK = threading.Lock()
+
+
+def _signal_process_group(pgid: int, signum: int) -> None:
+    try:
+        os.killpg(pgid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _terminate_process(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    if proc.poll() is None:
+        _signal_process_group(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+    # Kill any remaining descendants in the command's own process group.
+    _signal_process_group(proc.pid, signal.SIGKILL)
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _terminate_active_processes() -> None:
+    with _ACTIVE_PROCESSES_LOCK:
+        active = list(_ACTIVE_PROCESSES)
+    for proc in active:
+        _terminate_process(proc)
+
+
 def run_captured(argv: list[str], cwd: pathlib.Path, env: dict[str, str]) -> tuple[int, list[str]]:
     """Run a suite command while streaming output and keeping a bounded tail."""
     rc, tail, output_lines = run_captured_capture(argv, cwd, env)
@@ -65,7 +101,10 @@ def run_captured_capture(argv: list[str], cwd: pathlib.Path,
     proc = subprocess.Popen(
         [str(v) for v in argv], cwd=str(cwd), env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        start_new_session=True,
     )
+    with _ACTIVE_PROCESSES_LOCK:
+        _ACTIVE_PROCESSES.add(proc)
     assert proc.stdout is not None
     try:
         for line in proc.stdout:
@@ -73,9 +112,14 @@ def run_captured_capture(argv: list[str], cwd: pathlib.Path,
             tail.append(line.rstrip("\r\n")[:1000])
         return proc.wait(), list(tail), output_lines
     finally:
+        with _ACTIVE_PROCESSES_LOCK:
+            _ACTIVE_PROCESSES.discard(proc)
         if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+            _terminate_process(proc)
+        else:
+            _signal_process_group(proc.pid, signal.SIGKILL)
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 def substitute(value, mapping):
@@ -344,6 +388,13 @@ def main(argv=None) -> int:
     def execute_task(event: dict) -> dict:
         rc, tail, output_lines = run_captured_capture(event["argv"], root, event["env"])
         return {"rc": rc, "tail": tail, "output": output_lines}
+
+    def handle_signal(signum, _frame):
+        _terminate_active_processes()
+        raise SystemExit(128 + signum)
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, handle_signal)
 
     executed: dict[int, dict] = {}
     if args.jobs == 1:
