@@ -70,7 +70,7 @@ CHROMIUM_PATH=... node tests/ui/mutations.mjs
 CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
 ```
 
-On checkpoints `552c1fe` and `c2d7d5b`:
+On checkpoints `552c1fe`, `c2d7d5b`, `f185786` and `371be3e`:
 
 - `npm run check` and `npm run build`: pass.
 - All five `tests/ui/*.mjs` suites: pass. The new browser block in
@@ -104,7 +104,8 @@ On checkpoints `552c1fe` and `c2d7d5b`:
   keyed/Kyring-approved mechanism, not a widened stream.
 - **Distinct profile attribution (Keyring/Relay)**: UI display now consumes
   Relay's `author.via`/`by.profile` shape and retains the legacy fixture shape;
-  `tests/ui/browser.mjs` covers both. Still pending from Keyring: browser
+  `tests/ui/browser.mjs` covers both, and task claim/assignee profile
+  attribution. Still pending from Keyring: browser
   profile selection/session state, profile-scoped follows/inbox and real
   backend identity fixtures for two profiles on one connection; SSE
   EventSource cannot send `x-board-profile` and needs an accepted keyed or
