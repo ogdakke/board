@@ -9,15 +9,18 @@ export type Session = { state:"signedOut"; providers?:IdentityProvider[]; signIn
 export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
 export type Task = {state:TaskState;epoch:number;owner?:string;for?:string|null;needs:string[];claim?:{actor:string;until:string}|null;reason?:string|null;result?:string|null;blocked?:unknown}
 export type Attachment = {id:string;name:string;type:string;size:number}
-export type Message = {id:string;channel:string;text:string;re:string|null;replyTo:string|null;thread?:string;author?:{name?:string|null;handle?:string|null;kind?:string;verified?:boolean}|null;by?:unknown;createdAt?:string;editedAt?:string|null;deleted:boolean;revision:number;version:number;attachments:Attachment[];labels?:Record<string,string>;task?:Task;reactions?:Record<string,string[]>}
+export type MessageAuthor={id?:string;name?:string|null;handle?:string|null;kind?:string;verified?:boolean;avatar?:string|null;via?:{name:string;environment?:string|null};platform?:string}
+export type MessageBy={actor:string;principal?:string|null;profile?:string|null}|unknown
+export type Message = {id:string;channel:string;text:string;re:string|null;replyTo:string|null;thread?:string;author?:MessageAuthor|null;by?:MessageBy;createdAt?:string;editedAt?:string|null;deleted:boolean;revision:number;version:number;attachments:Attachment[];labels?:Record<string,string>;task?:Task;reactions?:Record<string,string[]>}
 export type Summary = {message:Message;replies:number;last:Message|null}
 export type Channels = {channels:{path:string;id?:string;name?:string}[];next?:string|null}
 export type Threads = {threads:Summary[];cursor?:string;older?:string|null;scanned?:number}
 export type Thread = {message:Message;replies:Message[];cursor?:string;older?:string|null}
 export type Tasks = {tasks:Summary[];cursor?:string}
 export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];snoozed?:string|null;at?:string}[];unread:number;older?:string|null}
-export type InboxState = "all"|"unread"|"snoozed"
+export type InboxState = "all"|"unread"|"read"|"snoozed"
 export type FollowTarget = {channel:string}|{thread:string}
+export type FollowEntry={kind?:string;channel?:string;thread?:string|null;by?:string;at?:string}
 export type ClaimProof = {epoch:number;token:string;until:string}
 export class ApiError extends Error {
   constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string) { super(kind) }
@@ -141,7 +144,7 @@ function message(x:unknown):Message {
 }
 function summary(x:unknown):Summary {if(!obj(x)||!integer(x.replies))return bad();return {message:message(x.message),replies:x.replies,last:x.last===null?null:message(x.last)}}
 function list<T>(x:unknown, key:string, parse:(a:unknown)=>T) {if(!obj(x)||!Array.isArray(x[key]))return bad();return {list:x[key].map(parse),raw:x}}
-function query(args:Record<string,string|number|undefined>){const q=new URLSearchParams();for(const [k,v] of Object.entries(args))if(v!==undefined&&v!=="")q.set(k,String(v));return q.size?"?"+q.toString():""}
+function query(args:Record<string,string|number|boolean|string[]|undefined>){const q=new URLSearchParams();for(const [k,v] of Object.entries(args)){if(v===undefined||v==="")continue;if(Array.isArray(v)){for(const one of v)if(one!=="")q.append(k,one)}else q.set(k,String(v))}return q.size?"?"+q.toString():""}
 /** Authorization is checked by the actual server per request. Capability hints only gate UI. */
 export class BoardApi {
   constructor(readonly workspace:Workspace,private readonly csrf?:string){}
@@ -154,12 +157,12 @@ export class BoardApi {
   async channels(signal:AbortSignal,next?:string,prefix?:string):Promise<Channels>{const r=list(await this.call("channels","/channels"+query({limit:100,after:next,prefix}),signal),"channels",x=>{if(!obj(x)||!nonempty(x.path))return bad();return x as Channels["channels"][number]});return {channels:r.list,next:typeof r.raw.next==="string"?r.raw.next:null}}
   async createChannel(signal:AbortSignal,path:string){const r=await this.call("createChannel","/channels",signal,{path});if(!obj(r)||!obj(r.channel)||r.channel.path!==path)throw new ApiError("unknownCommit");return path}
   async react(signal:AbortSignal,id:string,emoji:string,remove:boolean){const r=await this.call("react","/messages/"+idPath(id)+"/reactions",signal,{emoji,remove});if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
-  async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({...opts,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string;labels?:string[]}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({channel:opts.channel,text:opts.text,before:opts.before,label:opts.labels,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
   async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined,older:typeof x.older==="string"?x.older:null}}
   // Replies older than the page already shown; `before` is the cursor the previous page returned.
   async threadBefore(signal:AbortSignal,id:string,before:string):Promise<{replies:Message[];older:string|null}>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100,before}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {replies,older:typeof x.older==="string"?x.older:null}}
-  async tasks(signal:AbortSignal,state:string,after?:string):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state,after,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
-  async inbox(signal:AbortSignal,state:InboxState="all",before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  async tasks(signal:AbortSignal,opts:{state?:string;after?:string;labels?:string[];channel?:string;owner?:string;by?:string;for?:string;needs?:string;latest?:boolean}):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state:opts.state??"open",after:opts.after,label:opts.labels,channel:opts.channel,owner:opts.owner,by:opts.by,for:opts.for,needs:opts.needs,latest:opts.latest,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async inbox(signal:AbortSignal,state:InboxState="all",before?:string,label?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,label,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
   async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
     // The server rejects id combined with prefix, limit or after.
     const r=await this.call("actors","/actors"+(id===undefined?query({channel,prefix,limit:20}):query({channel,id})),signal)
@@ -174,13 +177,15 @@ export class BoardApi {
     let r:unknown;try{r=await this.call("posted","/posts/"+idPath(key),signal)}catch(e){if(e instanceof ApiError&&e.kind==="missing")return null;throw e}
     if(!obj(r))return bad();return message(r.message)
   }
-  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[]}){return this.call("post","/messages",signal,body)}
+  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[];labels?:Record<string,string>}){return this.call("post","/messages",signal,body)}
+  async writeLabels(signal:AbortSignal,id:string,set:Record<string,string>,unset:string[],expect?:Record<string,string|null>){const body:Record<string,unknown>={set,unset};if(expect&&Object.keys(expect).length)body.if=expect;const r=await this.call("label","/messages/"+idPath(id)+"/labels",signal,body);if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
   markInbox(signal:AbortSignal,id:string,unread=false){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread})}
   snoozeInbox(signal:AbortSignal,id:string,until:string|null){return this.call("snoozeInboxItem","/me/inbox/snooze",signal,{id,until})}
   removeInbox(signal:AbortSignal,id:string){return this.call("removeInboxItem","/me/inbox/remove",signal,{id})}
   async following(signal:AbortSignal,what:FollowTarget):Promise<boolean>{return list(await this.call("follows","/me/inbox/follows"+query(what),signal),"follows",x=>obj(x)?x:bad()).list.length>0}
+  async follows(signal:AbortSignal,after?:string,limit=50):Promise<{follows:FollowEntry[];older:string|null}>{const raw=await this.call("follows","/me/inbox/follows"+query({before:after,limit}),signal);const r=list(raw,"follows",x=>{if(!obj(x))return bad();if(typeof x.channel!=="string"&&typeof x.thread!=="string")return bad();return x as FollowEntry});return {follows:r.list,older:typeof r.raw.older==="string"?r.raw.older:null}}
   follow(signal:AbortSignal,what:FollowTarget,on:boolean){const op=on?"follow":"unfollow";return this.call(op,"/me/inbox/"+op,signal,what)}
   /** Sends one file's bytes. Until a post links it, it is private and expires, so a failed upload is safe to repeat. */
   async upload(signal:AbortSignal,channel:string,file:File):Promise<Attachment>{

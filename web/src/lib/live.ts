@@ -53,9 +53,11 @@ function absorb(raw:string){
   if(!event||typeof event!=="object")return
   const e=event as Record<string,unknown>
   const kind=typeof e.kind==="string"?e.kind:""
-  const channel=typeof e.channelId==="string"&&e.channelId!==""?e.channelId:"*"
   queue(b=>{
-    if(kind.startsWith("message.")||kind.startsWith("task."))b.channels.add(channel)
+    // A channelId is an opaque policy target, not its path. One workspace
+    // stream serves the single open channel/thread view, so any message or
+    // task event in this workspace refreshes it; the refetch reauthorizes.
+    if(kind.startsWith("message.")||kind.startsWith("task."))b.channels.add("*")
     // A deleted message can leave the inbox, so the inbox must be read again.
     if(kind==="message.deleted")b.inbox=true
     if(kind.startsWith("task."))b.tasks=true

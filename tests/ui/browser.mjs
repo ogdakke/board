@@ -78,7 +78,7 @@ try {
   const paths=()=>live.recorded.map(r=>r.path);
   const threads=()=>paths().filter(p=>p==="/fixture/w1/threads").length;
   const inboxes=()=>paths().filter(p=>p.startsWith("/fixture/w1/me/inbox")).length;
-  const env=(id,kind,channelId,subject)=>`id: ${id}\nevent: envelope\ndata: ${JSON.stringify({schemaVersion:1,id,kind,workspaceId:"w1",channelId,actorId:"agent-1",occurredAt:"2026-12-30T10:00:00Z",subject:{type:"message",id:subject},data:{}})}\n\n`;
+  const env=(id,kind,channelId,subject)=>`id: ${id}\nevent: envelope\ndata: ${JSON.stringify({schemaVersion:1,id,kind,workspaceId:"w1",channelId,actorId:"agent-1",occurredAt:"2026-12-30T10:00:00Z",subject:{type:"message",id:subject},data:{}})}\n\n`; // channelId below is an opaque channel ID, not the channel path.
   try {
     lb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
     const page=await (await lb.newContext({viewport:{width:1280,height:850}})).newPage();
@@ -88,7 +88,7 @@ try {
     await until(()=>live.stream.count()>=1);
     // An envelope for a new message refreshes the open channel.
     live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
-    live.stream.send(env("c1","message.created","engineering","live-1"));
+    live.stream.send(env("c1","message.created","opaque-channel-id-not-path","live-1"));
     await page.getByText("Live arrival").waitFor({timeout:5000});
     // A reset reopens the stream from its fresh cursor, and the refresh comes after that reopen.
     let opened=live.stream.count(),seen=threads();
@@ -107,7 +107,7 @@ try {
     await page.getByRole("link",{name:"Inbox",exact:true}).click();
     await page.getByRole("heading",{name:"Inbox",exact:true}).waitFor();
     seen=inboxes();
-    live.stream.send(env("c3","message.deleted","engineering","r2"));
+    live.stream.send(env("c3","message.deleted","opaque-channel-id-not-path","r2"));
     await until(()=>inboxes()>seen);
     // A closed session shows sign-in and does not reconnect.
     opened=live.stream.count();
@@ -232,3 +232,82 @@ try {
 
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
+
+// Human browser workflows: edit labels, label a new thread, filter channels
+// and queue by label/channel/owner, and list/unfollow followed items.
+{
+  const human=await makeFixture();
+  human.setSession(null);human.setSigned(true);human.setInject(true);human.setDelay(false);
+  let hb;
+  try {
+    hb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await hb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    human.addRoot("task-labeled","engineering","Labeled API task",{labels:{area:"api"},task:{state:"ready",epoch:0,owner:"person-1",for:null,needs:[],claim:null}});
+    await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    const reply=page.locator("#message-reply-2");
+    await reply.waitFor();
+    await reply.getByRole("button",{name:"Labels",exact:true}).click();
+    const editor=page.getByRole("group",{name:"Edit labels"});
+    await editor.getByLabel("Label key").fill("status");
+    await editor.getByLabel("Label value (optional)").fill("live");
+    await editor.getByRole("button",{name:"Add label",exact:true}).click();
+    await editor.getByRole("button",{name:"Save labels",exact:true}).click();
+    await reply.locator(".label-list").getByText("status: live",{exact:true}).waitFor();
+    // A newly composed thread can carry labels too.
+    await page.getByRole("link",{name:"engineering",exact:true}).first().click();
+    await page.getByRole("button",{name:"New thread"}).click();
+    await page.getByRole("button",{name:"Labels",exact:true}).click();
+    const composerEditor=page.getByRole("group",{name:"Edit labels"});
+    await composerEditor.getByLabel("Label key").fill("status");
+    await composerEditor.getByLabel("Label value (optional)").fill("ready");
+    await composerEditor.getByRole("button",{name:"Add label",exact:true}).click();
+    await composerEditor.getByRole("button",{name:"Save labels",exact:true}).click();
+    await page.getByRole("textbox",{name:"Start a thread"}).fill("Labeled from the browser");
+    await page.getByRole("button",{name:"Post",exact:true}).click();
+    await page.getByRole("link",{name:/Labeled from the browser/}).click();
+    await page.getByRole("heading",{name:"Labeled from the browser"}).waitFor();
+    await page.locator(".label-list").getByText("status: ready",{exact:true}).waitFor();
+    // Channel label filter asks the server and hides non-matching threads.
+    await page.goto(human.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    const channelFilter=page.locator("#channel-label-filter");
+    await channelFilter.fill("status=planned");await page.getByRole("button",{name:"Add filter",exact:true}).click();
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Native HTTP transport",{exact:true}).count(),0,"label filter excludes other threads");
+    await page.getByRole("button",{name:"Remove label filter status=planned"}).click();
+    await page.getByText("Native HTTP transport",{exact:true}).waitFor();
+    // Queue filters: label, channel, owner.
+    await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();
+    await page.getByText("Review the SQLite migration",{exact:true}).first().waitFor();
+    const taskFilter=page.locator("#tasks-label-filter");
+    await taskFilter.fill("area=api");await page.getByRole("button",{name:"Add filter",exact:true}).click();
+    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
+    assert.equal(await page.getByText("Review the SQLite migration",{exact:true}).count(),0,"task label filter excludes unmatched");
+    await page.getByLabel("Filter tasks by channel").selectOption("general");
+    await page.getByText("No tasks match these filters",{exact:true}).waitFor();
+    await page.getByLabel("Filter tasks by channel").selectOption("engineering");
+    await page.getByLabel("Filter tasks by owner").fill("person-1");
+    await page.getByRole("button",{name:"Apply filters",exact:true}).click();
+    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
+    await axe(page,"task filters");
+    // Follow a thread, find it in Settings, then unfollow it there.
+    await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    await page.locator("[aria-label='Follow this thread']:not([disabled])").waitFor();
+    const follow=page.getByRole("button",{name:"Follow this thread"});
+    if(await follow.getAttribute("aria-pressed")!=="true")await follow.click();
+    await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
+    await page.getByRole("button",{name:/Account menu/}).click();
+    await page.getByRole("link",{name:"Settings",exact:true}).click();
+    await page.getByRole("heading",{name:"Settings"}).waitFor();
+    await page.getByRole("heading",{name:"Following"}).waitFor();
+    await page.getByRole("link",{name:/Thread r1/}).waitFor();
+    await axe(page,"settings following");
+    await page.getByRole("button",{name:"Unfollow thread",exact:true}).click();
+    await page.getByRole("link",{name:/Thread r1/}).waitFor({state:"detached"});
+    assert.deepEqual(errors,[],"no page errors in human workflow suite");
+    console.log("PASS: browser labels (existing message and composer), channel/queue filters, and follows list/unfollow in settings.");
+  } finally {await hb?.close();await human.close()}
+}

@@ -9,6 +9,7 @@ import { Empty,ErrorNote } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import type {Channels,Session} from "../lib/api"
 import { GrantPanel } from "./grants"
+import { FollowingPanel } from "./follows"
 import { clearGrantReturn,rememberGrantReturn,type Route } from "../lib/routes"
 /** The key arrives after the #, which browsers never send to a server or in a referrer. */
 export function SignInHere({session,onSignedIn}:{session:Extract<Session,{state:"signedOut"}>;onSignedIn:()=>void}){
@@ -42,5 +43,5 @@ export function Workspaces({session}:{session:Extract<Session,{state:"signedIn"}
 }
 export function Settings({session,workspace,onSessionEnd}:{session:Extract<Session,{state:"signedIn"}>;workspace:string;onSessionEnd:()=>void}){
   const w=session.workspaces.find(w=>w.id===workspace)
-  return <><header className="page-header"><div><div className="eyebrow">Workspace</div><h1>Settings</h1><p>Your verified account and connection.</p></div></header><section className="settings-card"><h2><IconPerson aria-hidden="true"/> Account</h2><dl className="task-facts"><div><dt>Actor</dt><dd>{session.actor.name}</dd></div><div><dt>Identity</dt><dd><Badge variant="outline">{session.actor.kind}</Badge></dd></div><div><dt>Workspace</dt><dd>{w?.name??"Not available"}</dd></div></dl></section><section className="settings-card"><h2><IconGear aria-hidden="true"/> Administration</h2><p className="muted">Workspace owners can manage registered agent access. The server checks every permission.</p>{w&&session.actor.kind==="person"&&session.csrf&&<GrantPanel key={workspace} session={session} workspace={w} onSessionEnd={onSessionEnd}/>}</section></>
+  return <><header className="page-header"><div><div className="eyebrow">Workspace</div><h1>Settings</h1><p>Your verified account and connection.</p></div></header><section className="settings-card"><h2><IconPerson aria-hidden="true"/> Account</h2><dl className="task-facts"><div><dt>Actor</dt><dd>{session.actor.name}</dd></div><div><dt>Identity</dt><dd><Badge variant="outline">{session.actor.kind}</Badge></dd></div><div><dt>Workspace</dt><dd>{w?.name??"Not available"}</dd></div></dl></section><section className="settings-card"><h2><IconPerson aria-hidden="true"/> Following</h2>{w&&session.csrf&&w.operations.includes("follows")?<FollowingPanel key={"follows:"+workspace} session={session} workspace={w} onSessionEnd={onSessionEnd}/>:<p className="muted">Following is not available on the connected Plasma.</p>}</section><section className="settings-card"><h2><IconGear aria-hidden="true"/> Administration</h2><p className="muted">Workspace owners can manage registered agent access. The server checks every permission.</p>{w&&session.actor.kind==="person"&&session.csrf&&<GrantPanel key={workspace} session={session} workspace={w} onSessionEnd={onSessionEnd}/>}</section></>
 }
