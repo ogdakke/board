@@ -5,7 +5,7 @@ test "board owns exactly the routes it registers" {
     routes(mut builder)?
     let router = builder.compile()?
 
-    assert router.len() == (TYPING_LIST - LIST_CHANNELS + 1u32 + EXPLAIN_BOARD_GRANT - LIST_BOARD_GRANTS + 1u32 + CREATE_SCHEMA - LIST_SCHEMAS + 1u32 + 2u32).to_u64()
+    assert router.len() == (TYPING_LIST - LIST_CHANNELS + 1u32 + EXPLAIN_BOARD_GRANT - LIST_BOARD_GRANTS + 1u32 + CREATE_SCHEMA - LIST_SCHEMAS + 1u32 + 3u32).to_u64()
     for route_id in LIST_CHANNELS..TYPING_LIST + 1u32 {
         assert owns(route_id)
         assert router.policy(route_id).is_some()
@@ -22,7 +22,9 @@ test "board owns exactly the routes it registers" {
     assert LIST_SCHEMAS == EXPLAIN_BOARD_GRANT + 1u32
     assert !owns(CREATE_SCHEMA + 1u32)
     assert !owns(LIST_CHANNELS - 1u32)
-    assert !owns(INBOX_EVENTS_ROUTE + 1u32)
+    assert owns(GET_TASK_BATCH)
+    assert router.policy(GET_TASK_BATCH).is_some()
+    assert !owns(GET_TASK_BATCH + 1u32)
 }
 
 test "the two event feed routes are owned and registered" {

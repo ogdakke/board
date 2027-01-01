@@ -291,7 +291,11 @@ priv fn view(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:
         if until>plasma.db.sqlite.clock_ms(scope) {.Some(ClaimView {actor:actor.clone(),until_ms:until})} else {.None}
     } else {.None}
     let set=plasma.db.sqlite.task_setters(scope,id)?
-    TaskView {id:id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),owner:t.owner_user_id.clone(),by:t.by_actor_id.clone(),assigned:t.assigned_actor_id.clone(),assigned_by:if set is .Some(x) {x.assigned_by.clone()} else {.None},needs_by:if set is .Some(x) {x.needs_by.clone()} else {.None},needs:deps,
+    let owner_actor = match plasma.db.sqlite.delegated_human_actor(scope,t.owner_user_id.clone())? {
+        .Some(a)=>a.actor_id.clone(),
+        .None=>t.owner_user_id.clone(),
+    }
+    TaskView {id:id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),owner:owner_actor,by:t.by_actor_id.clone(),assigned:t.assigned_actor_id.clone(),assigned_by:if set is .Some(x) {x.assigned_by.clone()} else {.None},needs_by:if set is .Some(x) {x.needs_by.clone()} else {.None},needs:deps,
         state:if t.state=="claimed" && claim.is_none() {"ready"} else {t.state.clone()},epoch:t.epoch,claim,blocked:t.blocked_kind.clone(),result:t.result.clone(),reason:t.reason.clone(),
         version:m.version,revision:m.revision,created_ms:m.created_ms,text:m.text.clone()}
 }
@@ -363,10 +367,11 @@ priv fn tell_ready(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,assig
 priv fn emit(scope:plasma.db.sqlite.Scope,op:plasma.events.log.TaskOp,id:str,actor:str,touch:bool,ready_news:Option<bool>=.None) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error} {
     let m=message(scope,id)?
     let t=task(scope,id)?
+    let before=plasma.events.log.label_states(scope,m)?
     let _=plasma.db.sqlite.set_label(scope,id,"board.task",t.state)?
     if touch {if !plasma.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}}
     let seq=plasma.events.log.append_task(scope,op,id,actor,plasma.auth.trust.new_token()?)?
-    plasma.events.log.record_state(scope,seq,id,[],.None,false)?
+    plasma.events.log.record_state(scope,seq,id,before,.None,false)?
     if op==.Created || op==.Assigned {
         if t.assigned_actor_id is .Some(recipient) {
             if recipient!=actor {task_badge(scope,id,recipient,actor,"assigned",["task"])?}
@@ -422,12 +427,50 @@ priv fn materialize_owned_profile(scope:plasma.db.sqlite.Scope,root_actor:str,as
     })?
 }
 
+priv fn validate_initial_labels(labels:Vec<plasma.messages.LabelView>) fails {Error,plasma.messages.Error} {
+    if labels.len()>64u64 {fail plasma.messages.Error.TooManyLabels}
+    let seen:Vec<str>=[]
+    for i in 0u64..labels.len() {
+        let l=labels[i].clone()
+        if !plasma.messages.valid_label_key(l.key) || !plasma.messages.valid_label_value(l.value) {fail plasma.messages.Error.InvalidRequest}
+        for old in seen.view_of() {if old==l.key {fail plasma.messages.Error.InvalidRequest}}
+        seen.push(l.key.clone())
+        if std.text.starts_with(l.key,"board.") && !std.text.starts_with(l.key,"board.author.") {fail plasma.messages.Error.ReservedLabel}
+    }
+}
+priv fn apply_initial_labels(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:str,labels:Vec<plasma.messages.LabelView>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    for i in 0u64..labels.len() {
+        let l=labels[i].clone()
+        let m=message(scope,id)?
+        let tgt=target(scope,ctx,m)?
+        tgt.object_id=.Some(id.clone())
+        tgt.label_kind=.Some(if std.text.starts_with(l.key,"board.author.") {plasma.auth.policy.LabelKind.AuthorOnly} else {plasma.auth.policy.LabelKind.Ordinary})
+        let _=plasma.workspaces.consume(ctx,"label.write",tgt)?
+        let _=plasma.db.sqlite.set_label(scope,id,l.key,l.value)?
+    }
+}
+
+priv fn replay_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:str,token:Option<str>,actor_id:str) -> Option<ClaimResult> needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error} {
+    let .Some(sent_view)=token else {return .None}
+    let sent=sent_view.clone()
+    let digest=plasma.auth.trust.token_digest(sent.clone())?
+    let .Some(proof)=plasma.db.sqlite.lease_proof(scope,id)? else {return .None}
+    if proof.state!="claimed" || proof.claim_actor_id!=.Some(actor_id.clone()) {return .None}
+    let .Some(until)=proof.claim_until_ms else {return .None}
+    if until<=plasma.db.sqlite.clock_ms(scope) {return .None}
+    if !plasma.auth.trust.same_digest(proof.claim_token_digest??"",digest) {return .None}
+    let task=view(scope,ctx,id)?
+    let epoch=task.epoch
+    .Some(ClaimResult{task,token:sent,epoch})
+}
+
 pub fn create(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     create_with_claim(p,request_id,ws,which,needs_ids,assigned,key,.None)?
 }
 
-pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
-    if attachments.len()>0u64 && which is .Existing(_) {fail Error.InvalidRequest}
+pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,which:CreateTarget,needs_ids:Vec<str>,assigned:Option<str>,key:Option<str>,initial:Option<InitialClaim>,attachments:Vec<str>=[],labels:Vec<plasma.messages.LabelView>=[],no_sync:bool=false) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
+    if (attachments.len()>0u64 || labels.len()>0u64 || no_sync) && which is .Existing(_) {fail Error.InvalidRequest}
+    validate_initial_labels(labels)?
     let profiles=own_profile_target(p.actor_id.clone(),assigned.clone())
     let deps=normalized_needs(needs_ids)?
     let id=match which {.New{channel:_,text:_}=>plasma.auth.trust.new_token()?,.Existing(old)=>old.clone()}
@@ -447,6 +490,11 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
     // Keep an old empty-attachment request's idempotency digest stable;
     // a distinct attachment list is part of a new request's identity.
     if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
+    if labels.len()>0u64 {
+        fields.push("labels/v1")
+        for i in 0u64..labels.len() {fields.push(labels[i].key.clone());fields.push(labels[i].value.clone())}
+    }
+    if no_sync {fields.push("noSync/v1")}
     let idem:Option<plasma.events.log.IdempotencyKey>=match key {
         .Some(k)=>.Some(plasma.events.log.IdempotencyKey {key:k.clone(),digest:plasma.auth.trust.sha256(std.json.encode(fields))?}),
         .None=>.None,
@@ -460,7 +508,9 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         if idem is .Some(k) {
             if plasma.db.sqlite.idempotency(scope,a.actor_id,"post.create",k.key)? is .Some(old) {
                 if old.request_digest!=k.digest {fail plasma.events.log.Error.DuplicateId}
-                return CreateResult {task:view(scope,ctx,old.result_ref)?,replayed:true,claim:.None}
+                let replay_id=old.result_ref.clone()
+                let claim=replay_claim(scope,ctx,replay_id.clone(),if initial is .Some(i) {i.caller_token.clone()} else {.None},a.actor_id.clone())?
+                return CreateResult {task:view(scope,ctx,replay_id)?,replayed:true,claim:claim}
             }
         }
         confirm_dependencies(scope,ctx,id,deps)?
@@ -475,7 +525,9 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 validate_text(resolved.text)?
                 plasma.messages.validate_structured(scope,resolved.text)?
                 plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
+                if no_sync {plasma.db.sqlite.insert_unsynced(scope,id)?}
                 plasma.messages.attach_new_task_root(scope,p,request_id,id,ch.actor.clone(),attachments)?
+                if labels.len()>0u64 {apply_initial_labels(scope,ctx,id,labels.clone())?}
                 plasma.db.sqlite.put_search(scope,id)?
                 let changes=plasma.interactions.apply_mentions(scope,p,request_id,id,resolved)?
                 let _=plasma.events.log.finish_message(scope,plan,true,plasma.auth.trust.new_token()?)?
@@ -501,6 +553,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         check_assignment(scope,m,p.user_id,assigned)?
         if profiles {materialize_owned_profile(scope,p.actor_id.clone(),assigned.clone())?}
         plasma.db.sqlite.insert_task(scope,id,p.user_id,a.actor_id,"waiting",assigned)?
+        plasma.db.sqlite.set_assigned_by(scope,id,a.actor_id.clone())?
         let _=set_edges(scope,id,deps,a.actor_id)?
         finish_creation(scope,id,a.actor_id,which is .Existing(_))?
         if initial is .Some(i) {
@@ -686,7 +739,10 @@ priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthC
     let t=task(scope,id)?
     let _=read_access(scope,ctx,m,t)?
     let op=match action {.Assign(_)=>"task.assign",.Needs(_)=>"task.dependency.edit",.Cancel(_)=>"task.cancel",.Block{reason:_,kind:_}=>"task.block",.Unblock=>"task.unblock",.Reopen=>"task.reopen"}
-    let a=plasma.workspaces.consume(ctx,op,task_target(scope,ctx,m,t,false)?)?
+    let a=try {plasma.workspaces.consume(ctx,op,task_target(scope,ctx,m,t,false)?)?} catch {
+        plasma.auth.policy.AuthError.Forbidden=>fail Error.NotOwner,
+        _=>?,
+    }
     let _=expire_if_needed(scope,id)?
     let t=task(scope,id)?
     match action {
@@ -699,6 +755,7 @@ priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthC
             }
             if t.assigned_actor_id!=assigned {
                 if !plasma.db.sqlite.assign_task(scope,id,t.epoch,t.assigned_actor_id,assigned)? {fail Error.Corrupt}
+                plasma.db.sqlite.set_assigned_by(scope,id,a.actor_id.clone())?
                 emit(scope,.Assigned,id,a.actor_id,true)?
             }
         },
@@ -809,11 +866,20 @@ priv fn validate_list(filter:Filter,after:Option<TaskCursor>,limit:i64,max:i64) 
     if limit<1||limit>max||filter.labels.len()>32u64|| (filter.latest && after.is_some()) || (filter.state!="all" && filter.state!="open" && !open(filter.state) && filter.state!="completed" && filter.state!="failed" && filter.state!="canceled") {fail Error.InvalidRequest}
     if filter.needs is .Some(id) {if !valid_id(id) {fail Error.InvalidRequest}}
 }
-priv fn list_selection(filter:Filter,ch:str,subtree:str,after:Option<TaskCursor>,limit:i64)->plasma.db.sqlite.TaskSelection {
+// Task views name the owner's principal actor ID; the task row stores its
+// user ID. Accept either form from callers and old clients.
+priv fn owner_user(scope:plasma.db.sqlite.Scope,value:str) -> str needs {sql.Db} fails {sql.Error} {
+    match plasma.db.sqlite.auth_actor(scope,value)? {
+        .Some(a)=>if a.kind=="human" {match a.user_id {.Some(uid)=>uid.clone(),.None=>value.clone()}} else {value.clone()},
+        .None=>value.clone(),
+    }
+}
+priv fn list_selection(scope:plasma.db.sqlite.Scope,filter:Filter,ch:str,subtree:str,after:Option<TaskCursor>,limit:i64)->plasma.db.sqlite.TaskSelection needs {sql.Db} fails {sql.Error} {
     let cursor=after??TaskCursor{ms:-1,id:""}
     let assigned=filter.assigned.clone()??""
     let (assignee,assignee_below)=if assigned=="" {("",false)} else {plasma.auth.accounts.under(assigned)}
-    plasma.db.sqlite.TaskSelection{channel_id:ch.clone(),subtree:subtree.clone(),state:filter.state.clone(),owner:filter.owner.clone()??"",by:filter.by.clone()??"",assigned:assignee,assigned_below:assignee_below,needs:filter.needs.clone()??"",labels:filter.labels.clone(),latest:filter.latest,after:plasma.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit}
+    let owner=match filter.owner {.Some(value)=>owner_user(scope,value.clone())?,.None=>""}
+    plasma.db.sqlite.TaskSelection{channel_id:ch.clone(),subtree:subtree.clone(),state:filter.state.clone(),owner:owner,by:filter.by.clone()??"",assigned:assignee,assigned_below:assignee_below,needs:filter.needs.clone()??"",labels:filter.labels.clone(),latest:filter.latest,after:plasma.db.sqlite.TimelineKey{ms:cursor.ms,id:cursor.id.clone()},limit}
 }
 priv fn reverse_tasks(tasks:Vec<TaskView>)->Vec<TaskView> {
     let out:Vec<TaskView>=[]
@@ -828,7 +894,7 @@ pub fn list_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principa
     let subtree=queue_subtree(filter.channel)?
     let channel=if filter.channel is .Some(path) {if subtree=="" {plasma.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?.channel.channel_id.clone()} else {""}} else {""}
     if !visible_needed(scope,ctx,filter.needs)? {return TaskPage{tasks:[],next_after:.None}}
-    let rows=plasma.db.sqlite.task_list_rows(scope,.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:plasma.workspaces.reach(p)},list_selection(filter,channel,subtree,after,limit))?
+    let rows=plasma.db.sqlite.task_list_rows(scope,.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:plasma.workspaces.reach(p)},list_selection(scope,filter,channel,subtree,after,limit)?)?
     let tasks:Vec<TaskView>=[]
     let next:Option<TaskCursor>=.None
     for row in rows {
@@ -850,7 +916,7 @@ pub fn list(p:plasma.auth.accounts.Principal,request_id:str,ws:str,filter:Filter
 // Explicit owners are opaque IDs as shown by TaskView.owner. No lookup of
 // an owner outside the already-authorized candidate set; a nonexistent or
 // inaccessible owner yields no work, not an identity oracle.
-priv fn queue_owners(ctx:plasma.auth.policy.AuthContext,from:Vec<str>)->(str,Vec<str>) fails {Error} {
+priv fn queue_owners(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,from:Vec<str>)->(str,Vec<str>) needs {sql.Db} fails {Error,sql.Error} {
     let own=if ctx.user is .Some(u) {u.id.clone()} else {""}
     if from.len()>32u64 {fail Error.InvalidRequest}
     let owners:Vec<str>=[own.clone()]
@@ -858,9 +924,10 @@ priv fn queue_owners(ctx:plasma.auth.policy.AuthContext,from:Vec<str>)->(str,Vec
         let bytes:[u8]=id
         if id.len()==0u64||id.len()>128u64 {fail Error.InvalidRequest}
         for b in bytes {if !((b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8||b==95u8||b==46u8||b==126u8) {fail Error.InvalidRequest}}
+        let owner=owner_user(scope,id.clone())?
         let found=false
-        for existing in owners.view_of() {if existing==id {found=true;break}}
-        if !found {owners.push(id.clone())}
+        for existing in owners.view_of() {if existing==owner {found=true;break}}
+        if !found {owners.push(owner)}
     }
     (own,owners)
 }
@@ -877,7 +944,7 @@ priv fn queue_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
     let .Some(p)=ctx.principal else {fail Error.Corrupt}
     // Claims belong to the acting profile, never the shared base credential.
     let acting=p.acts_as ?? p.actor_id.clone()
-    let (own,owners)=queue_owners(ctx,from)?
+    let (own,owners)=queue_owners(scope,ctx,from)?
     if recover {
         let after=plasma.db.sqlite.TimelineKey{ms:-1,id:""}
         let found:Option<str>=.None
@@ -939,15 +1006,30 @@ pub fn before_root_delete(scope:plasma.db.sqlite.Scope,id:str,actor:str) needs {
 }
 pub fn after_root_edit(scope:plasma.db.sqlite.Scope,id:str,actor:str,user_id:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error} {
     if plasma.db.sqlite.task(scope,id)? is .Some(t) {
-        if open(t.state) && t.owner_user_id!=user_id {
-            if t.state=="claimed" {
-                let .Some(old)=plasma.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
-                if !plasma.db.sqlite.fence_claim(scope,id,old,"blocked",.Some("root_edited"))? {fail Error.ClaimLost}
-                if !plasma.db.sqlite.set_task_blocked_kind(scope,id,.Some("edited"))? {fail Error.Corrupt}
-            } else {
-                if !plasma.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"blocked",.Some("root_edited"),.Some("edited"))? {fail Error.Corrupt}
+        if open(t.state) {
+            let owned=false
+            let actor_kind=match plasma.db.sqlite.auth_actor(scope,actor.clone())? {.Some(a)=>a.kind.clone(),.None=>""}
+            let owner_actor=match plasma.db.sqlite.delegated_human_actor(scope,t.owner_user_id.clone())? {.Some(a)=>a.actor_id.clone(),.None=>""}
+            if actor_kind!="external" && user_id==t.owner_user_id {
+                if actor==t.by_actor_id {owned=true}
+                else if owner_actor!="" && plasma.auth.accounts.principal_id(actor.clone())==owner_actor {
+                    if actor==owner_actor {owned=true}
+                    else if plasma.auth.accounts.profile_path(actor.clone()) is .Some(_) {
+                        let by=t.by_actor_id.clone()
+                        if by!=owner_actor && std.text.starts_with(by,"${actor}/") {owned=true}
+                    }
+                }
             }
-            emit(scope,.Blocked,id,actor,true)?
+            if !owned {
+                if t.state=="claimed" {
+                    let .Some(old)=plasma.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
+                    if !plasma.db.sqlite.fence_claim(scope,id,old,"blocked",.Some("root_edited"))? {fail Error.ClaimLost}
+                    if !plasma.db.sqlite.set_task_blocked_kind(scope,id,.Some("edited"))? {fail Error.Corrupt}
+                } else {
+                    if !plasma.db.sqlite.set_task_state(scope,id,t.state,t.epoch,"blocked",.Some("root_edited"),.Some("edited"))? {fail Error.Corrupt}
+                }
+                emit(scope,.Blocked,id,actor,true)?
+            }
         }
     }
 }
@@ -1019,7 +1101,7 @@ pub fn list_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,filter:Filter,
         require_task_scope(ctx,"task:read",false)?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
         if !visible_needed(s,ctx,filter.needs)? {return TaskPage{tasks:[],next_after:.None}}
-        let rows=plasma.db.sqlite.task_list_rows(s,.Grant(g.id.clone()),list_selection(filter,ch,subtree,after,if filter.latest {limit} else {limit+1i64}))?
+        let rows=plasma.db.sqlite.task_list_rows(s,.Grant(g.id.clone()),list_selection(s,filter,ch,subtree,after,if filter.latest {limit} else {limit+1i64})?)?
         let tasks:Vec<TaskView>=[]
         let next:Option<TaskCursor>=.None
         let bytes=0u64
@@ -1078,9 +1160,15 @@ pub fn manage_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,actio
         manage_current(scope,ctx,id,action,false)?
     })?
 }
-pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[]) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
+pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,text:str,needs_ids:Vec<str>,assigned:Option<str>,key:str,attachments:Vec<str>=[],initial:Option<InitialClaim>=.None) -> CreateResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     let deps=normalized_needs(needs_ids)?
     let fields:Vec<str>=["agent.task.create",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned)]
+    if initial is .Some(i) {
+        if i.lease_ms<30000 || i.lease_ms>3600000 {fail Error.InvalidRequest}
+        let d=if i.caller_token is .Some(t) {plasma.auth.trust.token_digest(t)?} else {""}
+        let claim_fields:Vec<str>=[std.json.encode(i.lease_ms),d]
+        fields.push(std.json.encode(claim_fields))
+    }
     if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
     let idem=plasma.events.log.IdempotencyKey{key:key.clone(),digest:plasma.auth.trust.sha256(std.json.encode(fields))?}
     plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> CreateResult {
@@ -1091,12 +1179,22 @@ pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,
         let m=message(scope,id)?
         let a=plasma.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
         let .Some(owner)=a.on_behalf_of_user_id else {fail plasma.auth.policy.AuthError.Forbidden}
-        if post.replayed {return CreateResult{task:view(scope,ctx,id)?,replayed:true,claim:.None}}
+        if post.replayed {
+            let claim=replay_claim(scope,ctx,id,if initial is .Some(i) {i.caller_token.clone()} else {.None},a.actor_id.clone())?
+            return CreateResult{task:view(scope,ctx,id)?,replayed:true,claim:claim}
+        }
         confirm_dependencies(scope,ctx,id,deps)?
         check_assignment(scope,m,owner.clone(),assigned)?
         plasma.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",assigned)?
+        plasma.db.sqlite.set_assigned_by(scope,id,a.actor_id.clone())?
         let _=set_edges(scope,id,deps,a.actor_id)?
         finish_creation(scope,id,a.actor_id,false)?
+        if initial is .Some(i) {
+            let token=i.caller_token.clone()??plasma.auth.trust.new_token()?
+            let digest=plasma.auth.trust.token_digest(token)?
+            let proof=prepare_claim(scope,ctx,id,token,digest,i.lease_ms)?
+            return CreateResult{task:proof.task.clone(),replayed:false,claim:.Some(proof)}
+        }
         CreateResult{task:view(scope,ctx,id)?,replayed:false,claim:.None}
     })?
 }

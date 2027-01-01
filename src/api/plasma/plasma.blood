@@ -286,9 +286,12 @@ priv fn task_fields(mut w:std.json.Writer,t:plasma.tasks.TaskView) fails {Error}
     if t.epoch<0i64 || t.epoch>9007199254740991i64 {fail Error.Internal}
     w.begin_object();w.field_str("state",t.state);w.field_i64("epoch",t.epoch)
     w.field_str("owner",t.owner);w.field_str("by",t.by);w.field("for",t.assigned)
-    w.field("needs",t.needs);w.field("reason",t.reason);w.field("result",t.result)
+    w.key("assignedBy");named_by(mut w,t.assigned_by)
+    w.field("needs",t.needs)
+    w.key("needsBy");named_by(mut w,t.needs_by)
+    w.field("reason",t.reason);w.field("result",t.result)
     w.key("blocked")
-    if t.blocked is .Some(k) {w.begin_object();w.field_str("kind",k);w.end_object()} else {w.null()}
+    if t.state=="blocked" {w.begin_object();w.key("kind");if t.blocked is .Some(k) {w.str(k)} else {w.null()};w.key("reason");w.str(t.reason??"");w.end_object()} else {w.null()}
     w.key("claim")
     if t.claim is .Some(c) {w.begin_object();w.field_str("actor",c.actor);w.field_str("until",timestamp(c.until_ms)?);w.end_object()} else {w.null()}
     w.end_object()
@@ -618,7 +621,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         CREATE_TASK=>{
-            let v=body(req,["channel","text","re","id","needs","for","claim","lease","token","attachments"],["labels","noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","id","needs","for","claim","lease","token","attachments","labels","noSync"],["blocks","schema"],131072u64)?
             let idem_key=idem(req,v)?
             let target:plasma.tasks.CreateTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"text")?) {
                 (.Some(channel),.None,.Some(text))=>.New{channel:channel.clone(),text:text.clone()},
@@ -630,15 +633,36 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
                 if v.get_view("lease").is_some() || v.get_view("token").is_some() {fail Error.InvalidRequest}
                 .None
             }
-            let r=plasma.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial,attachment_ids(v)?)?
+            let extra=extras(v)?
+            let r=plasma.tasks.create_with_claim(p,rid,ws,target,task_needs(v,false)?,task_assignment(v,false)?,idem_key,initial,extra.attachments,extra.labels,extra.no_sync)?
             task_response(plasma.messages.read_message(p,rid,ws,r.task.id)?,r.claim,false)?
+        },
+        GET_TASK_BATCH=>{
+            let qs=query(req,["request"],[])?
+            let id=path_arg(req,1u64,200u64)?
+            let r=try {plasma.tasks.created_batch(p,rid,ws,id,q(qs,"request"))?} catch {
+                plasma.tasks.Error.NotFound=>return err(404u16,"batch_not_found"),
+                plasma.events.log.Error.DuplicateId=>return err(409u16,"duplicate_id"),
+                _=>?,
+            }
+            w.begin_object();w.key("tasks");w.begin_array()
+            for t in r.tasks {
+                let m=plasma.messages.read_message(p,rid,ws,t.id)?
+                message(mut w,m)?
+            }
+            w.end_array();w.end_object()
+            reply(200u16,w.finish())
         },
         CLAIM_READY_TASK | CLAIM_TASK=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token","label","from"]} else {["lease","token"]},["wait"],8192u64)?
+            let v=body(req,if req.route_id==CLAIM_READY_TASK {["channel","lease","token","label","from","wait"]} else {["lease","token"]},[],8192u64)?
             let result:Option<plasma.tasks.ClaimResult>=if req.route_id==CLAIM_READY_TASK {
                 plasma.tasks.claim_ready(p,rid,ws,.Some(required(v,"channel")?),lease_ms(v)?,optional(v,"token")?,claim_from(v)?,claim_labels(v)?)?
-            } else {.Some(plasma.tasks.claim(p,rid,ws,path_arg(req,1u64,128u64)?,lease_ms(v)?,optional(v,"token")?)?)}
+            } else {
+                let id=path_arg(req,1u64,128u64)?
+                names_task(p,rid,ws,id)?
+                .Some(plasma.tasks.claim(p,rid,ws,id,lease_ms(v)?,optional(v,"token")?)?)
+            }
             let .Some(r)=result else {return reply(200u16,"{\"task\":null}")}
             task_response(plasma.messages.read_message(p,rid,ws,r.task.id)?,.Some(r),false)?
         },
