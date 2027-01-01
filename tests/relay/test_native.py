@@ -6,7 +6,7 @@ fixture only. No production writes or credentials. Covers channels, message
 writes/idempotency, tombstones, reactions, labels, pagination, typing and wire
 projection gaps found against vercel/board 4909290067f3c647939959e795be4f6fce93d401.
 """
-import argparse, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, json, os, secrets, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,6 +59,23 @@ def suite(owner, base, port, connection):
     with connection() as (db, mark):
         db.execute(f"UPDATE actors SET handle={mark} WHERE actor_id={mark}", ("alice", owner_id))
         db.execute(f"UPDATE actors SET handle={mark} WHERE actor_id={mark}", ("bob", member_id))
+
+    def typing_actor(actor_id):
+        with connection() as (db, mark):
+            row = db.execute(f"SELECT handle,display_name,avatar FROM actors WHERE actor_id={mark}", (actor_id,)).fetchone()
+        return {"id": actor_id, "kind": "person", "handle": row[0], "name": row[1], "avatar": row[2]}
+
+    def typing_page(browser, channel=None, **query):
+        params = {}
+        if channel is not None:
+            params["channel"] = channel
+        params.update(query)
+        return browser.json_call(base + "/typing" + ("?" + urlencode(params) if params else ""))
+
+    def timed_typing(browser, query):
+        t0 = time.monotonic()
+        body = browser.json_call(base + "/typing?" + urlencode(query))
+        return time.monotonic() - t0, body
 
     # Channels: 201/created true, idempotent ensure 200/created false, cursor,
     # rename same path 400, rename preserves ID/path and rejects collision.
@@ -226,6 +243,38 @@ def suite(owner, base, port, connection):
     fresh2 = owner.json_call(posts, "POST", {"channel": "alpha", "text": "never edited", "id": "never-edited"})["message"]
     gone2 = owner.json_call(posts + "/" + fresh2["id"] + "/delete", "POST", {"revision": fresh2["revision"]})["message"]
     assert gone2["deleted"] and gone2["editedAt"] is None
+    # Board allows a delete with no body and no JSON content-type.
+    bare = owner.json_call(posts, "POST", {"channel": "alpha", "text": "bodyless delete", "id": "bodyless-delete"})["message"]
+    bare_headers = owner.headers(True)
+    bare_headers.pop("Content-Type", None)
+    st, raw, _ = bench.request(port, posts + "/" + bare["id"] + "/delete", "POST", None, bare_headers, 30)
+    assert st == 200 and json.loads(raw)["ok"] is True and json.loads(raw)["message"]["deleted"] is True, (st, raw[:200])
+    # Bodyless delete must keep every origin/CSRF/header check it has with a body.
+    guard = owner.json_call(posts, "POST", {"channel": "alpha", "text": "delete guards"})["message"]
+    def raw_delete(headers, body=None):
+        status, raw, _ = bench.request(port, posts + "/" + guard["id"] + "/delete", "POST", body, headers, 30)
+        return status, raw
+    def assert_still_live():
+        assert owner.json_call(posts + "/" + guard["id"])["message"]["deleted"] is False
+    full_headers = owner.headers(True)
+    bodyless_headers = {k: v for k, v in full_headers.items() if k.lower() != "content-type"}
+    def without(headers, name):
+        return {k: v for k, v in headers.items() if k.lower() != name.lower()}
+    guard_cases = [
+        ("missing csrf", without(bodyless_headers, "X-Board-CSRF"), without(full_headers, "X-Board-CSRF"), 400, "invalid_request"),
+        ("wrong csrf", {**bodyless_headers, "X-Board-CSRF": "A" * 43}, {**full_headers, "X-Board-CSRF": "A" * 43}, 403, "forbidden"),
+        ("foreign origin", {**bodyless_headers, "Origin": "https://evil.example"}, {**full_headers, "Origin": "https://evil.example"}, 403, "forbidden"),
+        ("unexpected content-type", {**full_headers, "Content-Type": "text/plain"}, {**full_headers, "Content-Type": "text/plain"}, 400, "invalid_request"),
+        ("content-encoding", {**full_headers, "Content-Encoding": "gzip"}, {**full_headers, "Content-Encoding": "gzip"}, 400, "invalid_request"),
+    ]
+    for label, h_none, h_body, want_status, want_code in guard_cases:
+        bodyless_answer = raw_delete(h_none, None)
+        assert_still_live()
+        with_body_answer = raw_delete(h_body, b"{}")
+        assert_still_live()
+        assert bodyless_answer == with_body_answer, (label, bodyless_answer, with_body_answer)
+        assert bodyless_answer[0] == want_status, (label, bodyless_answer)
+        assert json.loads(bodyless_answer[1])["error"]["code"] == want_code, (label, bodyless_answer)
     # Repeat delete with no revision is a no-op; stale observed revision conflicts; no new event.
     ev_before_repeat = events()
     repeat = owner.json_call(posts + "/" + reply["id"] + "/delete", "POST", {})["message"]
@@ -304,6 +353,109 @@ def suite(owner, base, port, connection):
     assert events() == tev + 2  # typed_post create + delete; no durable typing events
     error(tint, 400, "invalid_request", "POST", {"lease": 0})
     error(tint, 400, "invalid_request", "POST", {"status": " "})
+
+    # Translated Board test/typing.test.ts (pinned 4909290) HTTP cases, plus
+    # Board server/a2.ts:953-955: a tombstoned target is 404 message_not_found.
+    owner_actor = typing_actor(owner_id)
+    member_actor = typing_actor(member_id)
+    def typing_root(channel, text):
+        return owner.json_call(posts, "POST", {"channel": channel, "text": text})["message"]
+    def start_typing(browser, mid, body=None):
+        return browser.json_call(posts + "/" + mid + "/typing", "POST", body or {})
+
+    # Exact actor shape, start order, last status, lease expiry, own post clears.
+    t_root = typing_root("typing-work", "who takes the flaky test?")
+    t_reply = member.json_call(posts, "POST", {"re": t_root["id"], "text": "looking"})["message"]
+    initial = typing_page(owner, "typing-work")
+    assert initial["typing"] == [] and isinstance(initial["cursor"], str) and initial["cursor"]
+    assert owner.json_call(posts + "/" + t_reply["id"] + "/typing", "POST", {"status": "  reading the logs…  ", "lease": 30}) == {"targets": []}
+    page = typing_page(owner, "typing-work")
+    assert page["typing"] == [{"thread": t_root["id"], "channel": "typing-work", "actor": owner_actor, "status": "reading the logs…"}], page
+    assert start_typing(member, t_root["id"], {"lease": 1}) == {"targets": []}
+    assert start_typing(owner, t_root["id"], {"lease": 30}) == {"targets": []}
+    both = typing_page(member, "typing-work")["typing"]
+    assert [(one["actor"]["id"], one.get("status")) for one in both] == [(owner_id, None), (member_id, None)], both
+    for one in both:
+        assert set(one["actor"]) == {"id", "kind", "handle", "name", "avatar"}, one["actor"]
+    time.sleep(1.1)
+    assert [one["actor"]["id"] for one in typing_page(owner, "typing-work")["typing"]] == [owner_id]
+    member.json_call(posts, "POST", {"re": t_root["id"], "text": "it was the cache"})
+    assert len(typing_page(owner, "typing-work")["typing"]) == 1
+    owner.json_call(posts, "POST", {"re": t_root["id"], "text": "thanks"})
+    assert typing_page(owner, "typing-work")["typing"] == []
+
+    # Lease is 1..120 whole seconds; missing and tombstoned targets are 404.
+    limits_root = typing_root("typing-limits", "typing limits")
+    for lease in (0, 121, 1.5, "30"):
+        st, raw, _ = owner.call(posts + "/" + limits_root["id"] + "/typing", "POST", {"lease": lease})
+        assert st == 400, (lease, st, raw[:200])
+    assert start_typing(owner, limits_root["id"], {"lease": 120}) == {"targets": []}
+    error(posts + "/999/typing", 404, "message_not_found", "POST", {})
+    del_root = typing_root("typing-deleted", "deleted typing root")
+    del_reply = member.json_call(posts, "POST", {"re": del_root["id"], "text": "reply then deleted"})["message"]
+    member.json_call(posts + "/" + del_reply["id"] + "/delete", "POST", {"revision": del_reply["revision"]})
+    error(posts + "/" + del_reply["id"] + "/typing", 404, "message_not_found", "POST", {})
+    gone_root = typing_root("typing-deleted", "gone root")
+    owner.json_call(posts + "/" + gone_root["id"] + "/delete", "POST", {"revision": gone_root["revision"]})
+    error(posts + "/" + gone_root["id"] + "/typing", 404, "message_not_found", "POST", {})
+
+    # A held read waits for another list; renewals/expiry/cursors behave.
+    wait_root = typing_root("typing-wait", "wait fixture")
+    empty = typing_page(owner, "typing-wait")["cursor"]
+    took, body = timed_typing(owner, {"channel": "typing-wait", "after": empty, "wait": 0.4})
+    assert took >= 0.35 and body == {"typing": [], "cursor": empty}, (took, body)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(timed_typing, owner, {"channel": "typing-wait", "after": empty, "wait": 10})
+        time.sleep(0.15)
+        member.json_call(posts + "/" + wait_root["id"] + "/typing", "POST", {"status": "writing a fix", "lease": 2})
+        took, started = fut.result(timeout=10)
+    assert took < 2.0 and started["typing"][0]["thread"] == wait_root["id"] and started["typing"][0]["actor"] == member_actor and started["typing"][0]["status"] == "writing a fix", (took, started)
+    writing = started["cursor"]
+    assert writing != empty
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(timed_typing, owner, {"channel": "typing-wait", "after": writing, "wait": 0.4})
+        time.sleep(0.05)
+        member.json_call(posts + "/" + wait_root["id"] + "/typing", "POST", {"status": "writing a fix", "lease": 2})
+        took, _ = fut.result(timeout=10)
+    assert took >= 0.35, took
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(timed_typing, owner, {"channel": "typing-wait", "after": writing, "wait": 10})
+        time.sleep(0.05)
+        member.json_call(posts + "/" + wait_root["id"] + "/typing", "POST", {"status": "running the tests", "lease": 1})
+        took, said = fut.result(timeout=10)
+    assert took < 2.0 and said["typing"][0]["status"] == "running the tests", (took, said)
+    took, ended = timed_typing(owner, {"channel": "typing-wait", "after": said["cursor"], "wait": 10})
+    assert 0.6 <= took < 3.0 and ended == {"typing": [], "cursor": empty}, (took, ended)
+    took, _ = timed_typing(owner, {"channel": "typing-wait", "after": writing, "wait": 10})
+    assert took < 0.5, took
+    took, _ = timed_typing(owner, {"channel": "typing-wait", "wait": 10})
+    assert took < 0.5, took
+
+    # Same status said again with a shorter lease wakes at the new end.
+    short_root = typing_root("typing-wait2", "shorter lease fixture")
+    empty2 = typing_page(owner, "typing-wait2")["cursor"]
+    member.json_call(posts + "/" + short_root["id"] + "/typing", "POST", {"status": "reading", "lease": 30})
+    current2 = typing_page(owner, "typing-wait2")["cursor"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(timed_typing, owner, {"channel": "typing-wait2", "after": current2, "wait": 10})
+        time.sleep(0.1)
+        member.json_call(posts + "/" + short_root["id"] + "/typing", "POST", {"status": "reading", "lease": 1})
+        took, cut = fut.result(timeout=10)
+    assert 0.9 <= took < 4.0 and cut == {"typing": [], "cursor": empty2}, (took, cut)
+
+    # A channel filters to itself; a trailing slash includes its subtree.
+    sub_root = typing_root("typing-tree", "tree root")
+    under_root = typing_root("typing-tree/infra", "runner is slow")
+    apart_root = typing_root("typing-spread", "slides")
+    for mid in (sub_root["id"], under_root["id"], apart_root["id"]):
+        assert start_typing(owner, mid, {"lease": 30}) == {"targets": []}
+    assert [one["channel"] for one in typing_page(owner, "typing-tree")["typing"]] == ["typing-tree"]
+    assert [one["channel"] for one in typing_page(owner, "typing-tree/")["typing"]] == ["typing-tree", "typing-tree/infra"]
+    assert typing_page(owner, "typing-tree-nowhere")["typing"] == []
+    st, raw, _ = owner.call(base + "/typing?channel=" + quote("Not A Channel"), "GET")
+    assert st == 400 and json.loads(raw)["error"]["code"] == "invalid_request", (st, raw[:200])
+    st, raw, _ = owner.call(base + "/typing?channel=", "GET")
+    assert st == 400 and json.loads(raw)["error"]["code"] == "invalid_request", (st, raw[:200])
 
     # Pinned Board (a2.ts channelMessages cursor, backend-vercel.ts missing
     # channel t:0) uses a monotonic position cursor, not a workspace wall-clock
