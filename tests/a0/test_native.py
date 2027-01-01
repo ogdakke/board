@@ -36,6 +36,7 @@ class Native(unittest.TestCase):
         t = [run("random") for _ in range(64)]
         self.assertEqual(len(set(t)), len(t))
         for x in t:
+            self.assertNotEqual(x[0], "-")
             self.assertEqual(len(dec(x)), 32)
             self.assertEqual(enc(dec(x)), x)
     def test_equal(self):

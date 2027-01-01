@@ -167,7 +167,7 @@ priv fn transfer(c:Connection,seal:std.json.Value,method:str,data:[u8],limit:u64
     let headers="Cache-Control: no-store\nX-Board-Transfer: ${ticket}"
     if method=="PUT" {headers.push("\nContent-Type: application/octet-stream")}
     let response=request(url,method,headers,data,limit,300_000u64)?
-    http_error(response,true)?
+    http_error(response,true,false)?
     response
 }
 priv fn transfer_file(c:Connection,a:Arguments,op:str,target:str)->std.json.Value needs {Native,std.sys.Fs,plasma.auth.trust.Native} fails {Failure} {

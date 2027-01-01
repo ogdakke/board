@@ -75,6 +75,11 @@ pub fn can_gives(c:Can,permission:str,path:str) -> bool {
     for r in c.rules {if covers(r,path) {return has(r.gives,permission)}}
     false
 }
+// Board's Access.anywhere: some narrowed rule gives the permission somewhere.
+pub fn can_anywhere(c:Can,permission:str)->bool {
+    for r in c.rules {if has(r.gives,permission) {return true}}
+    false
+}
 // In every channel, those not made yet included.
 priv fn can_everywhere(c:Can,permission:str) -> bool {
     let star=false
@@ -115,22 +120,44 @@ pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
 
 // The operation's permission in Vercel Board's words. An operation this does
 // not know is refused to a narrowed caller, never let through.
-priv enum Needs {Nothing,Read,One(str),Owned,Everywhere,Root(str)}
+priv enum Needs {Nothing,Read,TaskList,One(str),ReadAndOne(str),Owned,Everywhere,Root(str),Unknown,AnywherePost}
 priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
         // decided where it is read.
-        "workspace.list" | "workspace.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
+        "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
         "skills.read" | "inbox.read_self" | "inbox.update_self" | "session.revoke_self" => .Nothing,
         "grant.list" => .Root("manage"),
-        "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" => .Read,
+        "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" | "inbox.follow_read" => .Read,
+        // Board tasks.ts:618-631 lists the caller's readable tasks; an exact channel needs read.
+        "task.list" => .TaskList,
         "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
         "attachment.upload" | "attachment.delete_self" => .One("post"),
+        // Board a2.ts:950-955: typing needs a readable channel and post there.
+        "typing.write" => .ReadAndOne("post"),
+        "attachment.upload_anywhere" => .AnywherePost,
         "reaction.write" => .One("react"),
         "label.write" | "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" => .One("label"),
         "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" => .Owned,
         "message.moderate" | "channel.create" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
-        _ => .Everywhere,
+        // Plasma's conservative workspace-wide admin gate. Board differs for
+        // grant writes: routes.ts:1582 and trust.ts:478/510/578 with
+        // access.ts:518-528 require manage at the changed grant's patterns,
+        // not manage everywhere. credential.issue has no Board route.
+        "credential.issue" => .Everywhere,
+        "grant.create" | "grant.revoke" | "workspace.update" => .Everywhere,
+        // Board schemas.ts:63 requires manage at `*` to register one; the
+        // other membership and workspace lifecycle operations have no Board
+        // server route.
+        "schema.create" | "membership.list" | "invite.create" | "invite.revoke" |
+        "membership.change_role" | "membership.remove" | "workspace.create" | "workspace.delete" | "workspace.transfer_owner" => .Everywhere,
+        _ => .Unknown,
+    }
+}
+priv fn needs_explicit(op:str) -> bool {
+    match needs(op) {
+        .Unknown=>false,
+        _=>true,
     }
 }
 priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
@@ -141,8 +168,20 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
     for r in t.references {if r.channel is .Some(ch) {if !can_gives(c,"read",ch.path) {return .Some(.NotFound)}}}
     match needs(op) {
         .Nothing=>.None,
+        .Unknown=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
         .Everywhere=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
         .Root(p)=>if can_gives(c,p,"") {.None} else {.Some(.Forbidden)},
+        .TaskList=>{
+            if at=="" {return .None}
+            if can_gives(c,"read",at) {.None} else {.Some(.NotFound)}
+        },
+        .ReadAndOne(p)=>{
+            if at=="" {return .Some(.Forbidden)}
+            if !can_gives(c,"read",at) {return .Some(.NotFound)}
+            if !can_gives(c,p,at) {return .Some(.Forbidden)}
+            .None
+        },
+        .AnywherePost=>if can_anywhere(c,"post") || can_anywhere(c,"sync") {.None} else {.Some(.Forbidden)},
         _=>{
             if at=="" {return .Some(.Forbidden)}
             let reads=can_gives(c,"read",at)
@@ -161,14 +200,14 @@ priv fn may_manage(ctx:AuthContext,t:Target) -> bool {
 }
 
 // Who a permit is given to: the principal, or the profile it acts as.
-priv fn acting(p:Principal) -> str {(p.acts_as ?? p.actor_id).clone()}
+pub fn acting(p:Principal) -> str {(p.acts_as ?? p.actor_id).clone()}
 pub fn owned(ctx:AuthContext,actor:str) -> bool {if ctx.principal is .Some(p) {owns(p,.Some(actor.clone()))} else {false}}
 // Whether `actor` is the caller's own. A principal's profiles are all its own;
 // a profile's are itself and the profiles under it.
 priv fn owns(p:Principal,actor:Option<str>) -> bool {
     let .Some(a)=actor else {return false}
-    let me=acting(p)
-    a==me || std.text.starts_with(a,if p.acts_as is .Some(_) {"$me/"} else {"$me+"})
+    let caller_profile:Option<str>=if p.acts_as is .Some(id) {plasma.auth.accounts.profile_path(id)} else {.None}
+    plasma.auth.profile.owns(p.actor_id.clone(),caller_profile,a)
 }
 // Whether the caller has the permission in the channel, or for `x/` anywhere
 // in the subtree.

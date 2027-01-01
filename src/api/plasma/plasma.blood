@@ -272,7 +272,7 @@ priv fn seal_actor(c:Config,b:str,key:Option<plasma.interactions.ActorCursor>) -
 }
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
-    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    plasma.schemas.rfc3339_ms(ms)
 }
 priv fn channel(mut w:std.json.Writer,ch:plasma.db.sqlite.Channel) fails {Error} {
     w.begin_object()
@@ -438,11 +438,15 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let ws=path_arg(req,0u64,128u64)?
-    let p=claim_can(req,plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?)?
+    let p=principal(c,req,ws,unsafe_verb)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    if req.route_id==ME_ROUTE {
+        let _=query(req,[],[])?
+        return me(p,rid,ws)?
+    }
     match req.route_id {
         LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT|BATCH_BOARD_GRANTS=>board_grants_response(p,ws,rid,req)?,
@@ -527,7 +531,16 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=body(req,["revision"],[],8192u64)?
+            let empty=req.body_bytes().len()==0u64
+            if empty {
+                match header(req,"content-type") {
+                    .Missing=>(),
+                    .Invalid=>fail Error.InvalidRequest,
+                    .Value{value}=>{if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}},
+                }
+            }
+            if !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
+            let v=if empty {std.json.object().finish()} else {body(req,["revision"],[],8192u64)?}
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
             let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
             let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;out.end_object()
@@ -793,7 +806,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
 
 // Ported from the pending board module (merge): helpers the pending event and claim paths use.
 priv fn principal(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
-    as_claimed(req,ws,unsafe_verb,signed_in(c,req,ws,unsafe_verb)?)?
+    as_claimed(req,ws,signed_in(c,req,ws,unsafe_verb)?)?
 }
 
 priv fn signed_in(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {

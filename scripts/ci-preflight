@@ -1,0 +1,1233 @@
+#!/usr/bin/env python3
+"""Exact-commit local preflight for Plasma candidate runs, through heavy.
+
+Runs ci_plan.py for the current clean checkout, type/lint/build, native unit
+tests, every selected behavior suite on both databases that apply, and writes
+a small green/red record keyed by commit and tree. Heavy build steps run in the
+pinned plasma-agent-build container; behavior suites run on the host against
+the exact binary produced by that build. Existing exact-commit build output and
+fixtures are reused; no second build is made.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+ERROR_RE = re.compile(
+    r"(?i)(fail:|^fail\b|assertionerror|traceback|##\[error\]|error:|err!|fatal:|"
+    r"panic:|exception|mismatch|not found|exit code [1-9]|failed)"
+)
+GENERIC_STEP_ERROR = re.compile(r"##\[error\]Process completed with exit code", re.I)
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git(*args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
+
+
+def sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def derive_lane(branch: str) -> str:
+    match = re.fullmatch(r"swarm/candidate-([a-z0-9-]+)", branch)
+    base = f"candidate-{match.group(1)}" if match else ROOT.name
+    value = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")
+    return value or "candidate"
+
+
+def clean_line(line: str) -> str:
+    value = ANSI_RE.sub("", line).rstrip("\r\n")
+    value = re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s+", "", value)
+    return value.strip()
+
+
+def first_error_line(lines: list[str]) -> str:
+    cleaned = [clean_line(line) for line in lines]
+    cleaned = [line for line in cleaned if line]
+    preferred = []
+    for line in cleaned:
+        if GENERIC_STEP_ERROR.search(line):
+            continue
+        if ERROR_RE.search(line):
+            preferred.append(line)
+            break
+    if preferred:
+        return preferred[0][:500]
+    for line in cleaned:
+        if GENERIC_STEP_ERROR.search(line):
+            return line[:500]
+    for line in reversed(cleaned):
+        if not line.startswith("##[group]") and not line.startswith("##[endgroup]"):
+            return line[:500]
+    return "no error line captured"
+
+
+def write_json_atomic(path: pathlib.Path, value, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def under_heavy_parent() -> bool:
+    try:
+        raw = pathlib.Path(f"/proc/{os.getppid()}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return b"plasma-build/heavy" in raw or b"/heavy\x00" in raw
+
+
+def gh_token() -> str | None:
+    gh = shutil.which("gh")
+    if not gh:
+        return None
+    try:
+        result = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = result.stdout.strip()
+    return token if result.returncode == 0 and token else None
+
+
+def repo_slug() -> str:
+    if os.environ.get("GITHUB_REPOSITORY"):
+        return os.environ["GITHUB_REPOSITORY"]
+    try:
+        url = git("remote", "get-url", "origin")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    match = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url)
+    return match.group(1) if match else ""
+
+
+def toolchain_version() -> str:
+    for line in (ROOT / "toolchain/blood.lock").read_text(encoding="utf-8").splitlines():
+        if line.startswith("version="):
+            return line.split("=", 1)[1].strip()
+    raise RuntimeError("toolchain/blood.lock has no version")
+
+
+def fixture_reusable(path: pathlib.Path, commit: str) -> bool:
+    manifest_path = path / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if manifest.get("schemaVersion") != 1 or manifest.get("candidate") != commit:
+        return False
+    fixtures = manifest.get("fixtures")
+    if not isinstance(fixtures, dict) or not fixtures:
+        return False
+    for entry in fixtures.values():
+        if not isinstance(entry, dict):
+            return False
+        for field in ("binary", "helper", "provider"):
+            rel = entry.get(field)
+            if not rel:
+                if field == "provider":
+                    continue
+                return False
+            target = path / rel
+            if not target.is_file():
+                return False
+            expected = entry.get(f"{field}Sha256")
+            if not expected or sha256_file(target) != expected:
+                return False
+    return True
+
+
+class StageRunner:
+    def __init__(self, log_dir: pathlib.Path, base_env: dict[str, str]) -> None:
+        self.log_dir = log_dir
+        self.base_env = base_env
+        self.results: list[dict] = []
+
+    def add_result(self, stage: str, status: str, **extra) -> None:
+        row = {"stage": stage, "status": status, **extra}
+        self.results.append(row)
+
+    def reused(self, stage: str, detail: str, **extra) -> None:
+        print(f"==> {stage}: reused {detail}", flush=True)
+        self.add_result(stage, "pass", reused=True, detail=detail, **extra)
+
+    def run(self, stage: str, argv: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None):
+        start = time.monotonic()
+        log_path = self.log_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', stage)}.log"
+        shown = " ".join(str(part) for part in argv[:8])
+        if len(argv) > 8:
+            shown += " ..."
+        print(f"==> {stage}: {shown}", flush=True)
+        output: list[str] = []
+        rc = 127
+        try:
+            with log_path.open("w", encoding="utf-8") as log:
+                proc = subprocess.Popen(
+                    [str(part) for part in argv],
+                    cwd=str(cwd),
+                    env=env or self.base_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                    log.write(line)
+                    output.append(line)
+                rc = proc.wait()
+        except OSError as exc:
+            line = f"could not start {stage}: {type(exc).__name__}: {exc}\n"
+            sys.stderr.write(line)
+            output.append(line)
+            log_path.write_text("".join(output), encoding="utf-8")
+        duration = round(time.monotonic() - start, 3)
+        error = first_error_line(output) if rc != 0 else ""
+        row = {
+            "stage": stage,
+            "status": "pass" if rc == 0 else "fail",
+            "exitCode": rc,
+            "durationSeconds": duration,
+            "log": str(log_path),
+        }
+        if error:
+            row["firstError"] = error
+        self.results.append(row)
+        if rc != 0:
+            print(f"FAIL {stage}: exit={rc} first error: {error}", file=sys.stderr, flush=True)
+        return rc, "".join(output), error
+
+
+def maybe_reexec_heavy(args, lane: str, admitted: bool) -> bool:
+    if admitted or os.environ.get("PLASMA_PREFLIGHT_ADMITTED") == "1" or under_heavy_parent():
+        return True
+    if args.no_heavy:
+        return False
+    heavy = args.heavy_root / "heavy"
+    if not heavy.is_file() or not os.access(heavy, os.X_OK):
+        print("ci-preflight: warning: shared heavy wrapper not found; running without admission", file=sys.stderr)
+        return False
+    env = os.environ.copy()
+    env["PLASMA_PREFLIGHT_ADMITTED"] = "1"
+    env["HEAVY_ROOT"] = str(args.heavy_root)
+    os.chdir(ROOT)
+    command = [
+        str(heavy), "--lane", f"preflight-{lane}", "--mem", "4096m",
+        "--priority", str(args.priority), "--",
+        sys.executable, str(pathlib.Path(__file__).resolve()), *sys.argv[1:],
+    ]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execve(str(heavy), command, env)
+
+
+def ensure_venv(args, runner: StageRunner, base_env: dict[str, str], record: dict) -> pathlib.Path | None:
+    candidates = []
+    if args.venv:
+        candidates.append(args.venv)
+    if os.environ.get("PLASMA_PREFLIGHT_VENV"):
+        candidates.append(pathlib.Path(os.environ["PLASMA_PREFLIGHT_VENV"]))
+    candidates.append(pathlib.Path("/home/dw/gauge-artifacts/service-auth"))
+    default = args.heavy_root / "out" / record["lane"] / "preflight" / "venv"
+    candidates.append(default)
+    check = "import cryptography, psycopg, requests, boto3"
+    for candidate in candidates:
+        python = pathlib.Path(candidate) / "bin" / "python"
+        if not python.is_file():
+            continue
+        probe = subprocess.run([str(python), "-c", check], capture_output=True, text=True)
+        if probe.returncode == 0:
+            return pathlib.Path(candidate).resolve()
+    venv = default.resolve()
+    rc, _, _ = runner.run(
+        "preflight-venv",
+        [sys.executable, "-m", "venv", str(venv)],
+        ROOT,
+        base_env,
+    )
+    if rc == 0:
+        pip = venv / "bin" / "pip"
+        rc, _, _ = runner.run(
+            "preflight-pip",
+            [
+                str(pip), "install",
+                "-r", str(ROOT / "src/auth/google/requirements.txt"),
+                "-r", str(ROOT / "tests/c5/requirements-s3.txt"),
+                "psycopg[binary]==3.2.13",
+            ],
+            ROOT,
+            base_env,
+        )
+    if rc != 0:
+        return None
+    return venv
+
+
+def resolve_pg_native(explicit: pathlib.Path | None) -> pathlib.Path | None:
+    candidates = []
+    if explicit:
+        candidates.append(explicit)
+    for key in ("PLASMA_PREFLIGHT_PG_NATIVE", "PLASMA_PG_NATIVE"):
+        if os.environ.get(key):
+            candidates.append(pathlib.Path(os.environ[key]))
+    candidates.extend([
+        pathlib.Path("/home/dw/gauge-artifacts/pg-fixture/package/native"),
+        pathlib.Path("/home/dw/plasma-build/pg-native"),
+        pathlib.Path("/usr/lib/postgresql/18"),
+    ])
+    for candidate in candidates:
+        if (candidate / "bin" / "postgres").is_file():
+            return candidate.resolve()
+    return None
+
+
+def resolve_chromium(explicit: pathlib.Path | None) -> pathlib.Path | None:
+    if explicit and explicit.is_file():
+        return explicit.resolve()
+    if os.environ.get("CHROMIUM_PATH") and pathlib.Path(os.environ["CHROMIUM_PATH"]).is_file():
+        return pathlib.Path(os.environ["CHROMIUM_PATH"]).resolve()
+    candidates = [
+        pathlib.Path("/home/dw/.local/share/chromium-headless-1243/chrome-headless-shell-linux64/chrome-headless-shell"),
+        pathlib.Path("/home/dw/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"),
+        pathlib.Path("/home/dw/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def parse_suite_summary(output: str) -> dict:
+    totals = re.search(r"- totals: ran=(\d+) skipped=(\d+) failed=(\d+)", output)
+    failed = re.findall(r"- FAIL `([^`]+)`", output)
+    row = {
+        "ran": int(totals.group(1)) if totals else 0,
+        "skipped": int(totals.group(2)) if totals else 0,
+        "failed": int(totals.group(3)) if totals else 0,
+        "failedSuites": sorted(set(failed)),
+    }
+    return row
+
+
+TOOL_TIMEOUT = 10.0
+DEFAULT_PRIORITY = 5.0
+VENV_IMPORT_CHECK = "import cryptography, psycopg, requests, boto3"
+PRODUCT_PREFIXES = ("src/", "toolchain/", "skills/")
+
+
+def probe_command(argv, timeout: float = TOOL_TIMEOUT):
+    try:
+        result = subprocess.run(
+            [str(part) for part in argv], capture_output=True, text=True, timeout=timeout,
+        )
+        return result.returncode, result.stdout or "", result.stderr or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, "", f"{type(exc).__name__}: {exc}"
+
+
+def candidate_venv_paths(args, build_dir: pathlib.Path) -> list[pathlib.Path]:
+    candidates = []
+    if getattr(args, "venv", None):
+        candidates.append(pathlib.Path(args.venv))
+    if os.environ.get("PLASMA_PREFLIGHT_VENV"):
+        candidates.append(pathlib.Path(os.environ["PLASMA_PREFLIGHT_VENV"]))
+    candidates.append(pathlib.Path("/home/dw/gauge-artifacts/service-auth"))
+    candidates.append(build_dir / "preflight" / "venv")
+    return candidates
+
+
+def find_usable_venv(candidates, run_cmd=None) -> pathlib.Path | None:
+    run_cmd = run_cmd or probe_command
+    for candidate in candidates:
+        candidate = pathlib.Path(candidate)
+        python = candidate / "bin" / "python"
+        if not python.is_file():
+            continue
+        rc, _, _ = run_cmd([python, "-c", VENV_IMPORT_CHECK])
+        if rc == 0:
+            return candidate.resolve()
+    return None
+
+
+def check_required_tools(args, build_dir: pathlib.Path, which=None, run_cmd=None,
+                         expected_blood: str | None = None,
+                         venv_candidates=None) -> tuple[list[str], dict]:
+    """Validate every host tool before any build or suite command starts."""
+    which = which or shutil.which
+    run_cmd = run_cmd or probe_command
+    errors: list[str] = []
+    info: dict = {}
+    docker = which("docker")
+    if not docker:
+        errors.append("missing required host tool 'docker' on PATH (needed for pinned build containers)")
+    else:
+        rc, out, err = run_cmd([docker, "version", "--format", "{{.Server.Version}}"])
+        if rc != 0 or not out.strip():
+            errors.append("docker is installed but not ready: " + first_error_line([err or out or "daemon unavailable"]))
+        else:
+            rc, out, err = run_cmd([docker, "image", "inspect", "--format", "{{.Id}}", "plasma-agent-build"])
+            image_id = out.strip()
+            if rc != 0 or not image_id:
+                errors.append("missing required Docker image 'plasma-agent-build' (docker image inspect failed)")
+            else:
+                info["docker"] = docker
+                info["toolchainImageId"] = image_id
+    blood = which("blood")
+    if not blood:
+        errors.append(
+            "missing required host tool 'blood' on PATH (install the pinned release "
+            "with toolchain/install.sh and add it to PATH, or use the hosted job PATH)"
+        )
+    else:
+        try:
+            expected = expected_blood if expected_blood is not None else toolchain_version()
+        except Exception:
+            expected = ""
+        rc, out, err = run_cmd([blood, "--version"])
+        if rc != 0:
+            errors.append("host blood is not runnable: " + first_error_line([err or out or "version check failed"]))
+        elif expected and f"blood {expected} " not in out:
+            errors.append(
+                f"host blood version mismatch: expected blood {expected}, got {clean_line(out)[:120] or 'no output'}"
+            )
+        else:
+            info["blood"] = blood
+            info["bloodVersion"] = clean_line(out)
+    node = which("node")
+    if not node:
+        errors.append("missing required host tool 'node' on PATH (needed by browser suites)")
+    else:
+        rc, out, err = run_cmd([node, "--version"])
+        if rc != 0 or not out.strip():
+            errors.append("host node is not runnable: " + first_error_line([err or out or "version check failed"]))
+        else:
+            info["node"] = node
+            info["nodeVersion"] = out.strip()
+    candidates = list(venv_candidates) if venv_candidates is not None else candidate_venv_paths(args, build_dir)
+    venv = find_usable_venv(candidates, run_cmd=run_cmd)
+    if venv is None:
+        shown = ", ".join(str(path) for path in candidates) or "none"
+        errors.append(
+            "no usable Python preflight venv found (need cryptography, psycopg, requests, boto3; "
+            f"tried: {shown}); create/pass --venv or set PLASMA_PREFLIGHT_VENV"
+        )
+    else:
+        info["venv"] = venv
+    return errors, info
+
+
+def native_build_key(native_input_hash: str, toolchain_image_id: str) -> str:
+    payload = json.dumps({
+        "schemaVersion": 1,
+        "nativeInputHash": native_input_hash,
+        "toolchainImageId": toolchain_image_id,
+    }, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def build_reusable(meta: dict, binary_sha256: str, native_input_hash: str,
+                   toolchain_image_id: str, build_key: str) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    return (
+        meta.get("schemaVersion") == 2
+        and meta.get("nativeInputHash") == native_input_hash
+        and meta.get("toolchainImageId") == toolchain_image_id
+        and meta.get("nativeBuildKey") == build_key
+        and meta.get("binarySha256") == binary_sha256
+    )
+
+
+def product_source_changed(plan: dict) -> bool:
+    for path in plan.get("changedFiles") or []:
+        if path.startswith(PRODUCT_PREFIXES) or path in ("package.blood", "package.lock"):
+            return True
+    return False
+
+
+def git_tracked_blobs(root: pathlib.Path = ROOT) -> list[tuple[str, str]]:
+    raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-s", "-z"])
+    rows = []
+    for chunk in raw.split(b"\0"):
+        if not chunk:
+            continue
+        try:
+            header, path_bytes = chunk.split(b"\t", 1)
+            parts = header.decode("ascii").split()
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if len(parts) < 2:
+            continue
+        rows.append((path_bytes.decode("utf-8", "surrogateescape"), parts[1]))
+    rows.sort()
+    return rows
+
+
+PROVABLY_DOCS_PATHS = frozenset({
+    "README.md", "parity.md", "swarm.md", "verification.md",
+    "AGENTS.md", "CONTRIBUTING.md",
+})
+DOCS_MD_RE = re.compile(r"^docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md$")
+
+
+def is_provably_docs_path(path: str) -> bool:
+    return path in PROVABLY_DOCS_PATHS or DOCS_MD_RE.fullmatch(path) is not None
+
+
+def path_fingerprint(path) -> str:
+    path = pathlib.Path(path)
+    h = hashlib.sha256()
+
+    def add(rel: str, item: pathlib.Path):
+        try:
+            st = item.lstat()
+        except OSError:
+            return
+        h.update(rel.encode("utf-8", "surrogateescape"))
+        h.update(b"\0")
+        h.update(str(st.st_mode).encode())
+        h.update(b"\0")
+        h.update(str(st.st_size).encode())
+        h.update(b"\0")
+        h.update(str(st.st_mtime_ns).encode())
+        h.update(b"\0")
+        if item.is_symlink():
+            try:
+                h.update(os.readlink(item).encode("utf-8", "surrogateescape"))
+            except OSError:
+                pass
+        h.update(b"\n")
+
+    try:
+        if path.is_symlink() or path.is_file():
+            add(".", path)
+        elif path.is_dir():
+            for root, dirs, files in os.walk(path):
+                dirs.sort()
+                files.sort()
+                base = pathlib.Path(root)
+                try:
+                    rel_root = base.relative_to(path).as_posix()
+                except ValueError:
+                    rel_root = "."
+                add("D:" + rel_root, base)
+                for name in files:
+                    item = base / name
+                    add(item.relative_to(path).as_posix(), item)
+    except OSError:
+        pass
+    return h.hexdigest()
+
+
+def venv_fingerprint(venv, run_cmd=None) -> str:
+    venv = pathlib.Path(venv)
+    run_cmd = run_cmd or probe_command
+    h = hashlib.sha256()
+    h.update(str(venv.resolve()).encode("utf-8", "surrogateescape"))
+    h.update(b"\0")
+    h.update(path_fingerprint(venv).encode())
+    python = venv / "bin" / "python"
+    probe = (
+        "import json,sys,importlib.metadata as m;"
+        "print(json.dumps({'python':sys.version,"
+        "'packages':sorted(f\"{d.metadata['Name']}=={d.version}\" for d in m.distributions() "
+        "if d.metadata.get('Name'))},sort_keys=True))"
+    )
+    rc, out, _ = run_cmd([python, "-c", probe])
+    h.update(b"\0")
+    h.update(f"{rc}:{clean_line(out)}".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def preflight_environment_fingerprint(tool_info: dict, pg_native, chromium) -> str:
+    pg_path = pathlib.Path(pg_native) if pg_native else None
+    chromium_path = pathlib.Path(chromium) if chromium else None
+    blood = pathlib.Path(tool_info["blood"]) if tool_info.get("blood") else None
+    node = pathlib.Path(tool_info["node"]) if tool_info.get("node") else None
+    payload = {
+        "schemaVersion": 1,
+        "toolchainImageId": tool_info.get("toolchainImageId"),
+        "venv": venv_fingerprint(tool_info["venv"]) if tool_info.get("venv") else "none",
+        "blood": {
+            "path": str(blood.resolve()) if blood else None,
+            "version": tool_info.get("bloodVersion"),
+            "fingerprint": path_fingerprint(blood) if blood else None,
+        },
+        "node": {
+            "path": str(node.resolve()) if node else None,
+            "version": tool_info.get("nodeVersion"),
+            "fingerprint": path_fingerprint(node) if node else None,
+        },
+        "pgNative": {
+            "path": str(pg_path.resolve()) if pg_path else None,
+            "fingerprint": path_fingerprint(pg_path) if pg_path else None,
+        },
+        "chromium": {
+            "path": str(chromium_path.resolve()) if chromium_path else None,
+            "fingerprint": path_fingerprint(chromium_path) if chromium_path else None,
+        },
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def suite_input_hash(suite_id: str, suite: dict, build_key: str,
+                     tracked_blobs: list[tuple[str, str]], binary_sha256: str,
+                     environment_fingerprint: str = "") -> str:
+    patterns = []
+    for pattern in suite.get("paths") or []:
+        try:
+            patterns.append(re.compile(pattern))
+        except re.error:
+            continue
+    matched = [
+        [path, blob] for path, blob in tracked_blobs
+        if any(rx.search(path) for rx in patterns)
+    ]
+    payload = {
+        "schemaVersion": 1,
+        "suite": suite_id,
+        "suiteDefinition": suite,
+        "nativeBuildKey": build_key,
+        "binarySha256": binary_sha256,
+        "environmentFingerprint": environment_fingerprint,
+        "files": matched,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def unmatched_changed_file_forces_all(changed_files: list[str] | None,
+                                      by_id: dict) -> bool:
+    patterns = []
+    for suite in by_id.values():
+        if not isinstance(suite, dict):
+            continue
+        for pattern in suite.get("paths") or []:
+            try:
+                patterns.append(re.compile(pattern))
+            except re.error:
+                continue
+    for path in changed_files or []:
+        if is_provably_docs_path(path):
+            continue
+        if not any(rx.search(path) for rx in patterns):
+            return True
+    return False
+
+
+def suite_cache_path(build_dir: pathlib.Path, backend: str, suite_id: str) -> pathlib.Path:
+    return build_dir / "preflight" / "suite-cache" / backend / f"{suite_id}.json"
+
+
+def load_suite_cache(path: pathlib.Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def save_suite_cache(path: pathlib.Path, entry: dict) -> None:
+    write_json_atomic(path, entry, mode=0o600)
+
+
+def clear_suite_cache(path: pathlib.Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def suite_cache_matches(entry: dict | None, *, backend: str, suite_id: str,
+                        binary_sha256: str, build_key: str, input_hash: str,
+                        strict_commit: str | None = None,
+                        environment_fingerprint: str = "") -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if (entry.get("schemaVersion") != 1 or entry.get("status") != "pass"
+            or entry.get("backend") != backend or entry.get("suite") != suite_id
+            or entry.get("binarySha256") != binary_sha256
+            or entry.get("nativeBuildKey") != build_key
+            or entry.get("environmentFingerprint") != environment_fingerprint
+            or entry.get("suiteInputHash") != input_hash):
+        return False
+    if strict_commit is not None and entry.get("commit") != strict_commit:
+        return False
+    return True
+
+
+def suites_to_run(selected: list[str], by_id: dict, backend: str,
+                  build_dir: pathlib.Path, *, commit: str, tree: str,
+                  binary_sha256: str, build_key: str,
+                  tracked_blobs: list[tuple[str, str]],
+                  from_suite: str | None = None, force_all: bool = False,
+                  environment_fingerprint: str = "",
+                  changed_files: list[str] | None = None):
+    """Partition selected suites into cached passes and suites to execute."""
+    if unmatched_changed_file_forces_all(changed_files, by_id):
+        force_all = True
+    targets = [
+        suite_id for suite_id in selected
+        if isinstance(by_id.get(suite_id), dict) and by_id[suite_id].get(backend)
+    ]
+    input_hashes: dict[str, str] = {}
+    to_run: list[str] = []
+    reused: list[str] = []
+    for suite_id in targets:
+        suite = by_id[suite_id]
+        digest = suite_input_hash(
+            suite_id, suite, build_key, tracked_blobs, binary_sha256,
+            environment_fingerprint,
+        )
+        input_hashes[suite_id] = digest
+        cache_path = suite_cache_path(build_dir, backend, suite_id)
+        cached = False
+        if not force_all:
+            cached = suite_cache_matches(
+                load_suite_cache(cache_path),
+                backend=backend, suite_id=suite_id,
+                binary_sha256=binary_sha256, build_key=build_key,
+                input_hash=digest,
+                strict_commit=commit if from_suite else None,
+                environment_fingerprint=environment_fingerprint,
+            )
+        if cached:
+            reused.append(suite_id)
+        else:
+            to_run.append(suite_id)
+    return to_run, reused, input_hashes
+
+
+def parse_suite_results(output: str) -> tuple[set[str], set[str], set[str]]:
+    passed = set(re.findall(r"^- PASS `([^`]+)` ", output, re.M))
+    deduped = set(re.findall(r"^- dedupe `([^`]+)` ", output, re.M))
+    failed = set(re.findall(r"^- FAIL `([^`]+)` ", output, re.M))
+    failed |= set(re.findall(r"^- BLOCKED unknown suite id `([^`]+)`", output, re.M))
+    return passed | deduped, failed, passed | deduped | failed
+
+
+def validate_from_suite(selected: list[str], by_id: dict, name: str | None) -> str | None:
+    if not name:
+        return None
+    suite = by_id.get(name)
+    if name not in selected or not isinstance(suite, dict) or not (
+        suite.get("sqlite") or suite.get("postgres")
+    ):
+        return (
+            f"--from-suite {name!r} is not a selected suite with a behavior command "
+            f"(selected: {', '.join(selected) or 'none'})"
+        )
+    return None
+
+
+def update_suite_cache(build_dir: pathlib.Path, backend: str, target_suites: list[str],
+                       input_hashes: dict[str, str], output: str, *, commit: str,
+                       tree: str, binary_sha256: str, build_key: str,
+                       environment_fingerprint: str = "") -> dict:
+    passed, failed, _seen = parse_suite_results(output)
+    updated = {"passed": [], "failed": [], "unrecorded": []}
+    for suite_id in target_suites:
+        path = suite_cache_path(build_dir, backend, suite_id)
+        if suite_id in failed:
+            clear_suite_cache(path)
+            updated["failed"].append(suite_id)
+            continue
+        if suite_id not in passed:
+            clear_suite_cache(path)
+            updated["unrecorded"].append(suite_id)
+            continue
+        save_suite_cache(path, {
+            "schemaVersion": 1,
+            "status": "pass",
+            "suite": suite_id,
+            "backend": backend,
+            "commit": commit,
+            "tree": tree,
+            "binarySha256": binary_sha256,
+            "nativeBuildKey": build_key,
+            "environmentFingerprint": environment_fingerprint,
+            "suiteInputHash": input_hashes.get(suite_id),
+            "passedAt": now_iso(),
+        })
+        updated["passed"].append(suite_id)
+    return updated
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lane", help="heavy/build lane key (default derived from candidate branch)")
+    parser.add_argument("--revision", help="require HEAD to equal this full commit")
+    parser.add_argument("--heavy-root", type=pathlib.Path, default=pathlib.Path(os.environ.get("HEAVY_ROOT", "/home/dw/plasma-build")))
+    parser.add_argument("--build-dir", type=pathlib.Path)
+    parser.add_argument("--record-dir", type=pathlib.Path)
+    parser.add_argument("--venv", type=pathlib.Path)
+    parser.add_argument("--pg-native", type=pathlib.Path)
+    parser.add_argument("--chromium", type=pathlib.Path)
+    parser.add_argument("--blood-cache", type=pathlib.Path, default=pathlib.Path.home() / ".cache/blood")
+    parser.add_argument("--npm-cache", type=pathlib.Path, default=pathlib.Path.home() / ".npm")
+    parser.add_argument("--priority", type=float, default=DEFAULT_PRIORITY,
+                        help="shared heavy queue priority (default 5; 10 only for the named release lane)")
+    parser.add_argument("--from-suite", "--resume-from", dest="from_suite",
+                        help="resume from a named selected suite; only cached passes from the same commit and binary hash are reused")
+    parser.add_argument("--no-heavy", action="store_true", help="skip shared heavy admission (unit tests only)")
+    parser.add_argument("--admitted", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    os.umask(0o022)
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    lane = args.lane or derive_lane(branch)
+    build_dir = (args.build_dir or (args.heavy_root / "out" / lane)).resolve()
+    tool_errors, tool_info = check_required_tools(args, build_dir)
+    if tool_errors:
+        for error in tool_errors:
+            print(f"ci-preflight refused: {error}", file=sys.stderr)
+        print("ci-preflight refused: required host tool check failed before any build or suite ran", file=sys.stderr)
+        return 1
+    admitted = maybe_reexec_heavy(args, lane, args.admitted)
+
+    status = git("status", "--porcelain")
+    if status.strip():
+        print(f"ci-preflight refused: dirty tree at {ROOT}", file=sys.stderr)
+        for line in status.splitlines()[:20]:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    commit = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    if args.revision and args.revision != commit:
+        print(f"ci-preflight refused: HEAD {commit} does not equal requested revision {args.revision}", file=sys.stderr)
+        return 1
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        print("ci-preflight refused: HEAD is not a full commit", file=sys.stderr)
+        return 1
+
+    record_dir = (args.record_dir or (build_dir / "preflight" / "records")).resolve()
+    run_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"-{os.getpid()}"
+    run_dir = build_dir / "preflight" / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(run_dir, 0o700)
+    # SQLite migration and provider trust checks reject group/other-writable
+    # ancestors. The shared out/ and /tmp trees are not private enough, so the
+    # test scratch lives under the owner-only heavy root.
+    scratch_base = args.heavy_root / "preflight-scratch"
+    scratch_base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(scratch_base, 0o700)
+    scratch_root = pathlib.Path(tempfile.mkdtemp(prefix=f"{commit[:12]}-", dir=scratch_base))
+    os.chmod(scratch_root, 0o700)
+    home_lane = args.heavy_root / "home" / lane
+    home_lane.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(home_lane, 0o700)
+    except OSError:
+        pass
+
+    base_env = os.environ.copy()
+    base_env.pop("GITHUB_TOKEN", None)
+    base_env.pop("GH_TOKEN", None)
+    base_env["PYTHONUNBUFFERED"] = "1"
+    base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    runner = StageRunner(run_dir, base_env)
+
+    record = {
+        "schemaVersion": 1,
+        "commit": commit,
+        "tree": tree,
+        "branch": branch,
+        "lane": lane,
+        "generatedAt": now_iso(),
+        "status": "red",
+        "heavy": {"admitted": bool(admitted), "lane": f"preflight-{lane}" if admitted else None},
+        "plan": None,
+        "build": None,
+        "results": runner.results,
+    }
+
+    def finish(ok: bool) -> int:
+        record["status"] = "green" if ok else "red"
+        record["completedAt"] = now_iso()
+        record["results"] = runner.results
+        path = record_dir / f"{commit}.json"
+        write_json_atomic(path, record)
+        print(f"preflight record: {path} status={record['status']}", flush=True)
+        shutil.rmtree(scratch_root, ignore_errors=True)
+        return 0 if ok else 1
+
+    plan_path = run_dir / "ci-plan.json"
+    plan_env = dict(base_env)
+    repo = repo_slug()
+    if repo:
+        plan_env["GITHUB_REPOSITORY"] = repo
+    token = os.environ.get("GITHUB_TOKEN") or gh_token()
+    if token:
+        plan_env["GITHUB_TOKEN"] = token
+    rc, plan_out, _ = runner.run(
+        "plan",
+        [sys.executable, str(ROOT / ".github/scripts/ci_plan.py"), "--root", str(ROOT), "--out", str(plan_path)],
+        ROOT,
+        plan_env,
+    )
+    if rc != 0:
+        record["plan"] = {"error": "ci_plan.py failed"}
+        return finish(False)
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if plan.get("candidate") != commit:
+        print(f"ci-preflight refused: plan candidate {plan.get('candidate')} != {commit}", file=sys.stderr)
+        return finish(False)
+    record["plan"] = {
+        "baseline": plan.get("baseline"),
+        "fallback": plan.get("fallback"),
+        "fallbackReason": plan.get("fallbackReason"),
+        "selectedSuites": plan.get("selectedSuites", []),
+        "fixtures": plan.get("fixtures", []),
+        "unmappedFallback": plan.get("unmappedFallback"),
+        "nativeInputHash": plan.get("nativeInputHash"),
+        "webInputHash": plan.get("webInputHash"),
+    }
+    selected = list(plan.get("selectedSuites") or [])
+    table = json.loads((ROOT / ".github/ci/suites.json").read_text(encoding="utf-8"))
+    by_id = {suite["id"]: suite for suite in table.get("suites", [])}
+    from_suite_error = validate_from_suite(selected, by_id, args.from_suite)
+    if from_suite_error:
+        print(f"ci-preflight refused: {from_suite_error}", file=sys.stderr)
+        record["results"].append({"stage": "preflight", "status": "fail", "firstError": from_suite_error})
+        return finish(False)
+    has_postgres = any(by_id.get(suite_id, {}).get("postgres") for suite_id in selected)
+    has_live_web = "live-web" in selected
+
+    pg_native = resolve_pg_native(args.pg_native) if has_postgres else None
+    if has_postgres and pg_native is None:
+        print("ci-preflight refused: PostgreSQL suites selected but no PG native fixture found", file=sys.stderr)
+        record["results"].append({"stage": "preflight", "status": "fail", "firstError": "missing PG native fixture"})
+        return finish(False)
+    chromium = resolve_chromium(args.chromium) if has_live_web else None
+    if has_live_web and chromium is None:
+        print("ci-preflight refused: live-web selected but no Chromium executable found", file=sys.stderr)
+        record["results"].append({"stage": "preflight", "status": "fail", "firstError": "missing Chromium executable"})
+        return finish(False)
+
+    def docker_run(stage: str, container_argv: list[str], extra_env: dict[str, str] | None = None):
+        command = [
+            "docker", "run", "--rm", "--init", "-i", "--network", "bridge",
+            "--cpus", "4", "--memory", "4g", "--shm-size", "1g",
+            "--pids-limit", "2048", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "-u", f"{os.getuid()}:{os.getgid()}",
+            "-v", f"{ROOT}:/src",
+            "-v", f"{build_dir}:/out",
+            "-v", f"{home_lane}:/home/build",
+        ]
+        if args.blood_cache and args.blood_cache.is_dir():
+            command.extend(["-v", f"{args.blood_cache}:/home/build/.cache/blood"])
+        if args.npm_cache and args.npm_cache.is_dir():
+            command.extend(["-v", f"{args.npm_cache}:/home/build/.npm"])
+        container_env = {
+            "HOME": "/home/build",
+            "CI": "1",
+            "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+        }
+        if extra_env:
+            container_env.update(extra_env)
+        for key, value in container_env.items():
+            command.extend(["-e", f"{key}={value}"])
+        command.extend(["-w", "/src", "plasma-agent-build", *container_argv])
+        return runner.run(stage, command, ROOT, base_env)
+
+    rc, version_out, _ = docker_run("toolchain", ["blood", "--version"])
+    expected_version = toolchain_version()
+    if rc != 0 or f"blood {expected_version} " not in version_out:
+        print(f"ci-preflight: container Blood does not match lock version {expected_version}", file=sys.stderr)
+        return finish(False)
+
+    rc, _, _ = docker_run(
+        "libpq-prepare",
+        ["sh", "-c", "if [ ! -f vendor/libpq/lib/libpq.so ] || [ ! -f vendor/libpq/include/postgresql/libpq-fe.h ]; then sh toolchain/prepare-libpq.sh; fi"],
+    )
+    if rc != 0:
+        return finish(False)
+    vendor_include = ROOT / "vendor/libpq/include/postgresql"
+    vendor_so = ROOT / "vendor/libpq/lib/libpq.so"
+    if not vendor_include.is_dir() or not vendor_so.is_file():
+        print("ci-preflight: prepared vendor/libpq is incomplete", file=sys.stderr)
+        return finish(False)
+
+    for stage, command in (
+        ("pkg-fetch", ["blood", "pkg", "fetch"]),
+        ("typecheck", ["blood", "--frozen", "check"]),
+        ("lint", ["python3", "tests/coordinator/lint_gate.py"]),
+    ):
+        rc, _, _ = docker_run(stage, command)
+        if rc != 0:
+            return finish(False)
+
+    binary = build_dir / "plasma"
+    build_meta_path = build_dir / "build.json"
+    native_hash = plan.get("nativeInputHash")
+    toolchain_image_id = tool_info["toolchainImageId"]
+    build_key = native_build_key(native_hash, toolchain_image_id)
+    build_reused = False
+    meta = {}
+    if build_meta_path.is_file() and binary.is_file():
+        try:
+            meta = json.loads(build_meta_path.read_text(encoding="utf-8"))
+            build_reused = build_reusable(
+                meta, sha256_file(binary), native_hash, toolchain_image_id, build_key,
+            )
+        except Exception:
+            build_reused = False
+            meta = {}
+    if build_reused:
+        runner.reused(
+            "build",
+            f"existing native-input/toolchain-image-matched binary from {meta.get('commit')}",
+            binarySha256=sha256_file(binary),
+            builtFromCommit=meta.get("commit"),
+            nativeBuildKey=build_key,
+            toolchainImageId=toolchain_image_id,
+        )
+    else:
+        staged = build_dir / "plasma.new"
+        if staged.exists():
+            staged.unlink()
+        rc, _, _ = docker_run("build", ["blood", "--frozen", "build", "-o", "/out/plasma.new"])
+        if rc != 0:
+            if staged.exists():
+                staged.unlink()
+            return finish(False)
+        if not staged.is_file():
+            print("ci-preflight: build produced no binary", file=sys.stderr)
+            record["results"].append({"stage": "build", "status": "fail", "firstError": "build produced no binary"})
+            return finish(False)
+        os.chmod(staged, 0o755)
+        os.replace(staged, binary)
+        meta = {
+            "schemaVersion": 2,
+            "commit": commit,
+            "tree": tree,
+            "nativeInputHash": native_hash,
+            "toolchainImageId": toolchain_image_id,
+            "nativeBuildKey": build_key,
+            "binarySha256": sha256_file(binary),
+            "builtAt": now_iso(),
+        }
+        write_json_atomic(build_meta_path, meta, mode=0o600)
+    binary_sha = sha256_file(binary)
+    record["build"] = {
+        "binarySha256": binary_sha,
+        "reused": build_reused,
+        "builtFromCommit": meta.get("commit"),
+        "nativeInputHash": native_hash,
+        "toolchainImageId": toolchain_image_id,
+        "nativeBuildKey": build_key,
+        "path": str(binary),
+    }
+
+    rc, _, _ = docker_run("native-unit-tests", ["blood", "--frozen", "test", "--engine", "native"])
+    if rc != 0:
+        return finish(False)
+
+    if has_live_web:
+        web_meta_path = build_dir / "preflight" / "web.json"
+        web_dist = ROOT / "web/dist"
+        web_reused = False
+        web_meta = {}
+        if web_meta_path.is_file() and (web_dist / "index.html").is_file():
+            try:
+                web_meta = json.loads(web_meta_path.read_text(encoding="utf-8"))
+                web_reused = (
+                    web_meta.get("schemaVersion") == 2
+                    and web_meta.get("webInputHash") == plan.get("webInputHash")
+                    and web_meta.get("toolchainImageId") == toolchain_image_id
+                )
+            except Exception:
+                web_reused = False
+                web_meta = {}
+        if web_reused:
+            runner.reused("web-build", f"existing web-input-matched output from {web_meta.get('commit')}", builtFromCommit=web_meta.get("commit"))
+        else:
+            script = (
+                "set -eu\n"
+                "cd web\n"
+                "lock=$(sha256sum package-lock.json | awk '{print $1}')\n"
+                "if [ ! -f node_modules/.preflight-lock ] || "
+                "[ \"$(cat node_modules/.preflight-lock 2>/dev/null || true)\" != \"$lock\" ] || "
+                "[ ! -d node_modules/@playwright/test ] || [ ! -d node_modules/vite ]; then\n"
+                "  npm ci --ignore-scripts --no-audit --no-fund\n"
+                "  printf '%s\\n' \"$lock\" > node_modules/.preflight-lock\n"
+                "fi\n"
+                "npm run check\n"
+                "npm run build\n"
+            )
+            rc, _, _ = docker_run("web-build", ["sh", "-c", script])
+            if rc != 0 or not (web_dist / "index.html").is_file():
+                print("ci-preflight: web build failed or produced no dist/index.html", file=sys.stderr)
+                return finish(False)
+            write_json_atomic(web_meta_path, {
+                "schemaVersion": 2,
+                "commit": commit,
+                "tree": tree,
+                "webInputHash": plan.get("webInputHash"),
+                "toolchainImageId": toolchain_image_id,
+                "builtAt": now_iso(),
+            }, mode=0o600)
+            runner.add_result("web-build", "pass", reused=False, builtFromCommit=commit)
+        for path in [web_dist, *web_dist.rglob("*")]:
+            try:
+                os.chmod(path, path.stat().st_mode & ~0o022)
+            except OSError:
+                pass
+
+    fixtures = list(plan.get("fixtures") or [])
+    fixtures_root = build_dir / "preflight" / "fixtures" / commit
+    for fixture_id in fixtures:
+        target = fixtures_root / fixture_id
+        if fixture_reusable(target, commit):
+            runner.reused(f"fixture-{fixture_id}", "existing exact-commit fixture", path=str(target))
+            continue
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
+        rc, _, _ = docker_run(
+            f"fixture-{fixture_id}",
+            [
+                "python3", ".github/scripts/ci_build_fixtures.py",
+                "--root", "/src",
+                "--plan", f"/out/preflight/runs/{run_id}/ci-plan.json",
+                "--table", "/src/.github/ci/suites.json",
+                "--fixture", fixture_id,
+                "--out", f"/out/preflight/fixtures/{commit}/{fixture_id}",
+            ],
+            extra_env={
+                "D2_LIBPQ_INCLUDE": "/src/vendor/libpq/include/postgresql",
+                "D2_LIBPQ_SO": "/src/vendor/libpq/lib/libpq.so",
+                "LD_LIBRARY_PATH": "/src/vendor/libpq/lib",
+            },
+        )
+        if rc != 0 or not fixture_reusable(target, commit):
+            print(f"ci-preflight: fixture {fixture_id} build failed", file=sys.stderr)
+            return finish(False)
+
+    venv = tool_info["venv"]
+    tracked_blobs = git_tracked_blobs(ROOT)
+    environment_fingerprint = preflight_environment_fingerprint(tool_info, pg_native, chromium)
+    record["environmentFingerprint"] = environment_fingerprint
+    force_all_suites = bool(
+        plan.get("fallback")
+        or plan.get("unmappedFallback")
+        or plan.get("unmapped")
+        or product_source_changed(plan)
+        or unmatched_changed_file_forces_all(plan.get("changedFiles") or [], by_id)
+    )
+    backends = ["sqlite"]
+    if has_postgres:
+        backends.append("postgres")
+    for backend in backends:
+        scratch = scratch_root / backend
+        scratch.mkdir(parents=True, exist_ok=True)
+        os.chmod(scratch, 0o700)
+        suite_env = dict(base_env)
+        suite_env["LD_LIBRARY_PATH"] = str(vendor_so.parent) + (
+            ":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else ""
+        )
+        suite_env["D2_LIBPQ_INCLUDE"] = str(vendor_include)
+        suite_env["D2_LIBPQ_SO"] = str(vendor_so)
+        if backend == "postgres" and pg_native:
+            suite_env["D2_PG_NATIVE"] = str(pg_native)
+        if chromium:
+            suite_env["CHROMIUM_PATH"] = str(chromium)
+        targets = [
+            suite_id for suite_id in selected
+            if isinstance(by_id.get(suite_id), dict) and by_id[suite_id].get(backend)
+        ]
+        to_run, reused_suites, input_hashes = suites_to_run(
+            selected, by_id, backend, build_dir,
+            commit=commit, tree=tree, binary_sha256=binary_sha,
+            build_key=build_key, tracked_blobs=tracked_blobs,
+            from_suite=args.from_suite, force_all=force_all_suites,
+            environment_fingerprint=environment_fingerprint,
+            changed_files=plan.get("changedFiles") or [],
+        )
+        if not targets:
+            runner.add_result(
+                f"suites:{backend}", "pass",
+                detail="no behavior suites selected for backend",
+                reusedSuites=[],
+            )
+            continue
+        if not to_run:
+            runner.reused(
+                f"suites:{backend}",
+                f"all {len(targets)} selected suites unchanged (cached pass; forceAll={force_all_suites})",
+                reusedSuites=sorted(reused_suites),
+                nativeBuildKey=build_key,
+                binarySha256=binary_sha,
+            )
+            continue
+        filtered_plan_path = run_dir / f"ci-plan-{backend}.json"
+        filtered_plan = dict(plan)
+        filtered_plan["selectedSuites"] = list(to_run)
+        write_json_atomic(filtered_plan_path, filtered_plan, mode=0o600)
+        argv = [
+            sys.executable, ".github/scripts/ci_run_suites.py",
+            "--plan", str(filtered_plan_path),
+            "--table", str(ROOT / ".github/ci/suites.json"),
+            "--backend", backend,
+            "--root", str(ROOT),
+            "--binary", str(binary),
+            "--venv", str(venv),
+            "--scratch", str(scratch),
+            "--pg-native", str(pg_native) if pg_native else "/bin/false",
+            "--weed", "/bin/false",
+            "--libpq-include", str(vendor_include),
+            "--libpq-so", str(vendor_so),
+            "--binary-sha256", binary_sha,
+            "--revision", commit,
+        ]
+        for fixture_id in fixtures:
+            argv.extend(["--fixtures-root", str(fixtures_root / fixture_id)])
+        rc, output, _ = runner.run(f"suites:{backend}", argv, ROOT, suite_env)
+        cache_update = update_suite_cache(
+            build_dir, backend, to_run, input_hashes, output,
+            commit=commit, tree=tree, binary_sha256=binary_sha, build_key=build_key,
+            environment_fingerprint=environment_fingerprint,
+        )
+        if runner.results:
+            runner.results[-1]["summary"] = parse_suite_summary(output)
+            runner.results[-1]["reusedSuites"] = sorted(reused_suites)
+            runner.results[-1]["suiteCache"] = cache_update
+            runner.results[-1]["forceAllSuites"] = force_all_suites
+        if rc != 0:
+            return finish(False)
+
+    return finish(True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

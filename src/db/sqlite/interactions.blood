@@ -154,6 +154,7 @@ pub fn inbox_pending(scope:Scope,actor:str,limit:i64) -> Vec<InboxItem> needs {s
     select<InboxItem>(scope,sql"SELECT actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version FROM inbox WHERE workspace_id=$ws AND actor_id=$actor AND reasons_json='[]' AND snoozed_until_ms<0 AND item_id LIKE '@pending:%' ORDER BY at_ms,item_id LIMIT $limit")?
 }
 
+
 // Legacy single-state entry point retained for existing repository callers.
 // state is all, unread, read or snoozed.
 pub fn inbox_rows(scope:Scope,who:Viewer,actor:str,state:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {

@@ -1,0 +1,29 @@
+namespace plasma.mcp.tools
+
+// Every accepted tool argument must be advertised, so a normal MCP client
+// using the published schema with additionalProperties:false can send it.
+test "every tool advertises exactly its accepted arguments" {
+    for spec in specs() {
+        let schema=input_schema(spec)
+        let .Some(box)=lookup(schema,"properties") else {assert false}
+        let .Object{keys,..}=box else {assert false}
+        let advertised:Vec<str>=[]
+        for i in 0u64..keys.len() {advertised.push(keys.get(i).clone())}
+        let accepted=accepted_keys(spec)
+        assert advertised.len()==accepted.len()
+        for key in advertised {assert has(accepted,key)}
+        for key in accepted {assert has(advertised,key)}
+        assert has(advertised,"as") && has(advertised,"asUser")
+        let as_prop=lookup(box,"as")??.Null
+        assert lookup(as_prop,"maxLength")==.Some(jint(128i64))
+        assert lookup(as_prop,"description").is_some()
+        let as_user=lookup(box,"asUser")??.Null
+        assert lookup(as_user,"type")==.Some(jstr("boolean"))
+        assert lookup(as_user,"description").is_some()
+        if spec.name=="board_task_create" {
+            assert has(advertised,"claim") && has(advertised,"lease") && has(advertised,"token")
+        }
+        let unknown=std.json.object();unknown.push("__not_accepted__",jbool(true))
+        assert !validate_args(spec,unknown.finish())
+    }
+}

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Default-config native capacity check: streams never starve ordinary requests.
 
-Uses the actual default server limits (100 MiB request cap -> 5 request-body
-connections), opens the full allowed stream set, then runs concurrent reads,
-writes and an attachment upload/download while every stream stays open. Also
-proves the over-limit stream answer is 429 with Retry-After. SQLite and
-optional isolated PostgreSQL only; disposable data and fixture auth.
+Uses the actual default server limits (16 ordinary + 16 stream + 8 headroom
+connections and a 512 MiB request-body budget), opens the full allowed stream
+set, then runs concurrent reads, writes and an attachment upload/download
+while every stream stays open. Also proves the over-limit stream answer is 429
+with Retry-After. SQLite and optional isolated PostgreSQL only; disposable
+data and fixture auth.
 """
 import argparse, contextlib, json, os, pathlib, secrets, socket, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -153,7 +154,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
             }
             bench.operator(binary, "migrate", root, env, 60)
             proof = bench.operator(binary, "bootstrap-owner", root, env, 60).decode().strip()
-            with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
+            with bench.serve(binary, root, env, port, 60, grace=25) as (proc, *_, port, origin):
                 finish_memory = peak_memory(proc.pid)
                 owner_tabs = []
                 member_tabs = []
@@ -208,7 +209,9 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                         elif kind == 2:
                             body = json.dumps({"re": root_msg["id"], "text": f"ordinary {i}", "id": f"ordinary-{i}"}).encode()
                             st, raw, _ = bench.request(port, base + "/messages", "POST", body, owner.headers(True), 30)
-                            assert st == 200, ("write message", st, raw[:120])
+                            # Main's CREATE_MESSAGE returns 201 Created (plasma.blood:503),
+                            # matching pinned Board serve.ts CREATED 'post' -> 201.
+                            assert st == 201, ("write message", st, raw[:120])
                         else:
                             st, raw, _ = bench.request(port, base + "/attachments", "POST", payload, up_headers, 30)
                             assert st == 201, ("upload", st, raw[:120])
@@ -275,7 +278,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                   f"stream_connections={STREAM_TOTAL} per_user_streams={STREAM_PER_USER} "
                   f"headroom={HEADROOM} total_connections={REQ_CONNECTIONS + STREAM_TOTAL + HEADROOM} "
                   f"max_request_bytes=104857600 body_budget={BODY_BUDGET_BYTES}; "
-                  f"opened={STREAM_TOTAL} streams + 12 concurrent reads/writes/upload/download all 200; "
+                  f"opened={STREAM_TOTAL} streams + 12 concurrent reads/writes/upload/download all expected; "
                   f"over-limit stream 429 Retry-After; 5 stalled uploads -> next 503 Retry-After "
                   f"and release after deadline; peak_rss={mem['peak_rss_kib']}KiB "
                   f"peak_pss={mem['peak_pss_kib']}KiB")

@@ -1,8 +1,9 @@
 namespace plasma
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host, plasma.auth.trust.Native, plasma.db.migrate.Native, plasma.storage.local.Native, plasma.db.postgres.Native, plasma.cli.Native } {
+    provide { std.sys.Host, std.sys.ProcSys, plasma.auth.trust.Native, plasma.db.migrate.Native, plasma.storage.local.Native, plasma.db.postgres.Native, plasma.cli.Native } {
         if plasma.cli.is_client() {return plasma.cli.run()?}
+        if plasma.cli.is_board_cli() {return plasma.cli.run_board()?}
         match plasma.runtime.config.load_host() {
             .Valid(config) => {
                 if config.server is .Some(server) {
@@ -70,9 +71,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                 } else {
                     let signals=std.sys.Signals.open([std.sys.Signal.Term,std.sys.Signal.Int])?
                     defer {signals.close() ?? ()}
-                    let transfer_key:Option<str>=match config.oidc {.Some(g) if g.mcp_enabled=>.Some(std.Redacted.expose(g.cursor_key).to_owned()),_=>.None}
+                    let (transfer_key, upload_key):(Option<str>,Option<str>)=match config.oidc {
+                        .Some(g)=>{let key=std.Redacted.expose(g.cursor_key).to_owned();(if g.mcp_enabled {.Some(key.clone())} else {.None},.Some(key))},
+                        _=>(.None,.None),
+                    }
                     let upload_limit=match config.uploads {.Some(u)=>u.max_bytes,_=>0u64}
-                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,plasma.runtime.server.Routes(transfer_key,upload_limit)} {
+                    provide {std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.WorkerHandler.None,http.WorkerLane.None,http.Ticker.None,plasma.runtime.server.Routes(transfer_key,upload_key,upload_limit)} {
                         plasma.runtime.server.serve(config)?
                     }
                 }

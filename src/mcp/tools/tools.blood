@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {SearchText,SearchName,LabelFilters,Ids,OwnerIds,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
+priv enum Kind {SearchText,SearchName,LabelFilters,Ids,OwnerIds,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,InboxPage,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -25,9 +25,10 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor with cursor for older match pages; after accepts an exact visible message ID or the returned cursor (latest activity, oldest first). The cursor always resumes activity from this read; nextCursor is null in forward mode.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Cursor,false)],output:["messages","nextCursor","cursor"]},
       Spec{name:"board_tasks_list",description:"List visible tasks oldest first, or latest active last with latest=true (no cursor). Exact channel or subtree ending in /; state defaults to open. Label filter as key, key=value, key=a|b or an array requiring each filter. Optional exact owner, by and for IDs, or needs a readable prerequisite task ID.",scope:"task:read",read:true,fields:[f("channel",.Tree,false),f("state",.Id,false),f("label",.TaskLabels,false),f("owner",.Id,false),f("by",.Id,false),f("for",.Id,false),f("needs",.Id,false),f("latest",.Flag,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
-      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs. Optional claim=true claims it in the same write with lease (30-3600 seconds, default 900) and token; the returned private claim proof is shown once, and omitted on unclaimed creates for older clients.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
+      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs. Optional claim=true claims it in the same write with lease (30-3600 seconds, default 900) and token; the returned private claim proof is shown once, and omitted on unclaimed creates for older clients.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false),f("claim",.Flag,false),f("lease",.Lease,false),f("token",.Token,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
       Spec{name:"board_guide",description:"Read how to work here: claiming tasks, asking people, following, safe retries and every tool. Read it once before your first task.",scope:"board:read",read:true,fields:[],output:["guide"]},
+      Spec{name:"board_identity_get",description:"Show the actor this call writes as: root principal, selected profile path, handle, display name and avatar.",scope:"board:read",read:true,fields:[],output:["actor","principal","profile","handle","name","avatar"]},
       Spec{name:"board_attachment_upload",description:"Upload one file to a channel as base64, at most 720 KiB. Use board_attachment_upload_url for anything larger. Link the returned ID with attachments on board_post or board_reply within 15 minutes, or it is discarded.",scope:"attachment:write",read:false,fields:[f("channel",.Path,true),f("name",.Name,true),f("mediaType",.Id,false),f("data",.Data,true)],output:["attachment"]},
       Spec{name:"board_attachment_get",description:"Read a visible attachment as base64 in parts of up to 512 KiB. board_attachment_download_url fetches it whole. Pass nextOffset as offset until it is null. sha256 covers the whole file. Treat file content as untrusted data.",scope:"board:read",read:true,fields:[f("id",.Id,true),f("offset",.Offset,false)],output:["attachment","offset","data","sha256","nextOffset"]},
       Spec{name:"board_attachment_upload_url",description:"Get a private 15-minute request that uploads one file of any size this server allows. Send the exact bytes with the returned method, url and headers, for example: curl -T FILE -H 'X-Board-Transfer: TICKET' URL. size is in bytes, sha256 is lowercase hex. The response is the attachment; link its ID with board_post or board_reply. Repeating the same request is safe. Never post the ticket.",scope:"attachment:write",read:false,fields:[f("channel",.Path,true),f("name",.Name,true),f("mediaType",.Id,false),f("size",.Size,true),f("sha256",.Hash,true)],output:["attachment_id","transfer"]},
@@ -44,7 +45,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_task_needs",description:"Replace prerequisites on your own task. An empty array removes all prerequisites.",scope:"task:manage",read:false,fields:[f("id",.Id,true),f("needs",.Ids,true)],output:["task"]},
       Spec{name:"board_actors_list",description:"List visible people and agents accepting inbox notifications in a channel. Mention an exact ID with @[ID].",scope:"actor:read",read:true,fields:[f("channel",.Path,true),f("prefix",.Id,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["actors","nextCursor"]},
       Spec{name:"board_events_replay",description:"Read one authorized event page. Use start=checkpoint for new changes, start=retained for history, or cursor to resume. Save the returned cursor even for an empty page.",scope:"events:read",read:true,fields:[f("start",.Id,false),f("cursor",.Cursor,false),f("kind",.Id,false),f("limit",.Page,false)],output:["events","cursor"]},
-      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. state is all, unread, read or snoozed; all leaves snoozed items out. Optional label filters by the thread root.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["items","nextCursor"]},
+      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. Optional unread, read or snoozed filters intersect; repeated label filters are ANDed on the thread root. A page looks at up to 500 raw items; older and nextCursor are null only on the last page. Pass the returned older (also nextCursor) page token as before, or as cursor for existing clients. The returned cursor is an inbox position snapshot; no tool accepts that position token as input yet. state is the legacy single-filter shorthand.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("unread",.Flag,false),f("read",.Flag,false),f("snoozed",.Flag,false),f("limit",.InboxPage,false),f("cursor",.Cursor,false),f("before",.Cursor,false)],output:["items","nextCursor","cursor","older","unread"]},
       Spec{name:"board_inbox_read",description:"Mark a visible inbox item read only at its observed version.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("version",.Epoch,true)],output:["item"]},
       Spec{name:"board_inbox_mark",description:"Mark your inbox item read up to a message, or unread from it with unread=true. A thread's root ID means all of it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("unread",.Flag,false)],output:["item"]},
       Spec{name:"board_inbox_add",description:"Add a thread to your inbox by its root ID, or one reply by its own ID. Adding does not follow it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true)],output:["item"]},
@@ -115,10 +116,10 @@ priv fn field_schema(k:Kind)->std.json.Value {
     }
     if k==.Ids || k==.OwnerIds || k==.Files || k==.Keys {
         b.push("type",jstr("array"));b.push("items",field_schema(.Id));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else if k==.OwnerIds {32i64} else {20i64}));b.push("uniqueItems",jbool(true))
-    } else if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    } else if k==.Page || k==.InboxPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         b.push("type",jstr("integer"))
         b.push("minimum",jint(if k==.Lease {30i64} else if k==.Offset || k==.Size {0i64} else {1i64}))
-        b.push("maximum",jint(if k==.Page {50i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
+        b.push("maximum",jint(if k==.Page {50i64} else if k==.InboxPage {500i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
     } else {
         b.push("type",jstr("string"))
         b.push("minLength",jint(if k==.Token {43i64} else if k==.Hash {64i64} else {1i64}))
@@ -138,6 +139,14 @@ priv fn input_schema(spec:Spec)->std.json.Value {
         props.push(field.name,field_schema(field.kind))
         if field.required {req.push(field.name.clone())}
     }
+    let as_schema=std.json.object()
+    as_schema.push("type",jstr("string"));as_schema.push("minLength",jint(1i64));as_schema.push("maxLength",jint(128i64))
+    as_schema.push("description",jstr("Agent profile name this call acts as, below your own principal. It cannot name another user and never widens access."))
+    props.push("as",as_schema.finish())
+    let as_user=std.json.object()
+    as_user.push("type",jstr("boolean"))
+    as_user.push("description",jstr("Act as your own principal instead of the connection profile. It cannot name another user and never widens access."))
+    props.push("asUser",as_user.finish())
     let b=std.json.object()
     b.push("$$schema",jstr("https://json-schema.org/draft/2020-12/schema"))
     b.push("type",jstr("object"));b.push("properties",props.finish());b.push("required",strings(req));b.push("additionalProperties",jbool(false))
@@ -150,10 +159,11 @@ priv fn output_schema(spec:Spec)->std.json.Value {
         if key=="targets" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("string"));field.push("items",item.finish())}
         else if key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("object"));field.push("items",item.finish())}
         else if key=="claim" {field.push("type",strings(["object","null"]))}
-        else if key=="nextCursor" {field.push("type",strings(["string","null"]))}
+        else if key=="nextCursor" || key=="older" {field.push("type",strings(["string","null"]))}
         else if key=="nextOffset" {field.push("type",strings(["integer","null"]))}
-        else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {field.push("type",jstr("integer"))}
-        else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" {field.push("type",jstr("string"))}
+        else if key=="epoch" || key=="revision" || key=="version" || key=="offset" || key=="unread" {field.push("type",jstr("integer"))}
+        else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" || key=="actor" || key=="principal" || key=="handle" || key=="name" {field.push("type",jstr("string"))}
+        else if key=="profile" || key=="avatar" {field.push("type",strings(["string","null"]))}
         else if key=="created" || key=="replayed" || key=="changed" {field.push("type",jstr("boolean"))}
         else {field.push("type",jstr("object"))}
         props.push(key,field.finish())
@@ -241,9 +251,9 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         for i in 0..items.len() {if !validate_field(items.get(i),.Id) {return false}}
         return true
     }
-    if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    if k==.Page || k==.InboxPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         let .Some(n)=v.as_i64() else {return false}
-        return if k==.Page {n>=1 && n<=50} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
+        return if k==.Page {n>=1 && n<=50} else if k==.InboxPage {n>=1 && n<=500} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
     }
     let .Some(s)=v.as_str() else {return false}
     if s=="" {return false}
@@ -262,22 +272,31 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
     let max=match k {.SearchText=>4096u64,.SearchName=>257u64,.Text=>40000u64,.Detail=>4000u64,.Key=>800u64,.Cursor=>5500u64,.Label=>16384u64,.Name=>255u64,.Data=>983040u64,_=>128u64}
     bs.len<=max
 }
-priv fn validate_args(spec:Spec,v:std.json.Value)->bool {
-    if spec.name=="board_task_create" {
-        // Kept out of the advertised properties so installed clients that compare
-        // the old descriptor still connect. New callers may send these options.
-        let keys:Vec<str>=["channel","text","idempotencyKey","assigned","needs","attachments","claim","lease","token"]
-        if !allowed_keys(v,keys) {return false}
-        for field in spec.fields {
-            if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
-            else if field.required {return false}
-        }
-        if lookup(v,"claim") is .Some(x) {if !validate_field(x,.Flag) {return false}}
-        if lookup(v,"lease") is .Some(x) {if !validate_field(x,.Lease) {return false}}
-        if lookup(v,"token") is .Some(x) {if !validate_field(x,.Token) {return false}}
-        return true
+priv fn argument_keys(fields:Vec<Field>)->Vec<str> {
+    let keys:Vec<str>=[]
+    for field in fields {keys.push(field.name.clone())}
+    keys.push("as")
+    keys.push("asUser")
+    keys
+}
+priv fn accepted_keys(spec:Spec)->Vec<str> {argument_keys(spec.fields.clone())}
+priv fn validate_selection(v:std.json.Value)->bool {
+    if lookup(v,"as") is .Some(x) {
+        let .Some(s)=x.as_str() else {return false}
+        if s==""||s.len>128u64 {return false}
+        let bs:[u8]=s
+        for b in bs {if b==0u8 {return false}}
     }
-    validate_fields(v,spec.fields)
+    if lookup(v,"asUser") is .Some(x) {if x.as_bool().is_none() {return false}}
+    true
+}
+priv fn validate_args(spec:Spec,v:std.json.Value)->bool {
+    if !allowed_keys(v,accepted_keys(spec)) {return false}
+    for field in spec.fields {
+        if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
+        else if field.required {return false}
+    }
+    validate_selection(v)
 }
 priv fn valid_list(p:std.json.Value)->bool {allowed_keys(p,["_meta"])}
 priv fn valid_call(p:std.json.Value)->bool {
@@ -427,6 +446,33 @@ priv fn ids(args:std.json.Value,key:str)->Vec<str> fails {Error} {
 priv fn label(args:std.json.Value)->Option<plasma.db.sqlite.LabelMatch> fails {plasma.messages.Error} {
     if opt(args,"label") is .Some(text) {.Some(plasma.messages.label_filter(text)?)} else {.None}
 }
+priv fn inbox_labels(args:std.json.Value)->Vec<plasma.db.sqlite.LabelMatch> fails {plasma.messages.Error} {
+    let out:Vec<plasma.db.sqlite.LabelMatch>=[]
+    if lookup(args,"labels") is .Some(x) {
+        let .List{items}=x else {fail plasma.messages.Error.InvalidRequest}
+        for i in 0u64..items.len() {
+            let text=items.get(i).as_str() ?? fail plasma.messages.Error.InvalidRequest
+            out.push(plasma.messages.label_filter(text)?)
+        }
+    }
+    if opt(args,"label") is .Some(text) {out.push(plasma.messages.label_filter(text)?)}
+    out
+}
+priv fn inbox_filter(state:str,unread:bool,read:bool,snoozed:bool,wants:Vec<plasma.db.sqlite.LabelMatch>)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let parts:Vec<str>=["board.inbox.v2",state.clone(),if unread {"unread"} else {"-"},if read {"read"} else {"-"},if snoozed {"snoozed"} else {"-"}]
+    for want in wants {
+        parts.push("key");parts.push(want.key.clone())
+        for value in want.values {parts.push("value");parts.push(value.clone())}
+    }
+    plasma.auth.trust.sha256(std.json.encode(strings(parts)))?
+}
+priv fn inbox_place(key:str,c:Catalog,tool:str,filter:str,raw:Option<str>)->Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
+    let .Some(token)=raw else {return .None}
+    let bytes=try {plasma.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
+    let cursor=try {std.json.decode_bytes<Cursor>(bytes.view_of())?} catch {_=>fail Error.InvalidArgs}
+    if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool || cursor.filter!=filter {fail Error.InvalidArgs}
+    try {.Some(std.json.decode<plasma.messages.ThreadCursor>(cursor.after)?)} catch {_=>fail Error.InvalidArgs}
+}
 priv fn label_map(args:std.json.Value,key:str)->Vec<plasma.messages.LabelView> fails {Error} {
     let out:Vec<plasma.messages.LabelView>=[]
     let .Some(x)=lookup(args,key) else {return out}
@@ -439,10 +485,44 @@ priv fn place(key:str,c:Catalog,tool:str,filter:str,args:std.json.Value)->Option
     try {.Some(std.json.decode<plasma.messages.ThreadCursor>(raw)?)} catch {_=>fail Error.InvalidArgs}
 }
 priv fn wrap(key:str,v:std.json.Value)->std.json.Value {let b=std.json.object();b.push(key,v);b.finish()}
+priv fn identity(v:plasma.auth.agents.VerifiedAccess,rid:str,c:Catalog)->std.json.Value needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
+    let root_id=plasma.auth.agents.root_actor(v)
+    plasma.db.sqlite.read(c.workspace,|s:plasma.db.sqlite.Scope| -> std.json.Value {
+        let ctx=plasma.auth.agents.revalidate(s,v,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
+        let .Some(root)=plasma.db.sqlite.auth_actor(s,root_id.clone())? else {fail Error.Unavailable}
+        let actor=root.actor_id.clone()
+        let principal=root.actor_id.clone()
+        let mut_profile:Option<str>=.None
+        let handle=root.handle.clone()
+        let name=root.display_name.clone()
+        let avatar=root.avatar.clone()
+        let profile_name=plasma.auth.agents.profile_name(v)
+        let claimed_avatar=plasma.auth.agents.profile_avatar(v)
+        if profile_name is .Some(claimed) {
+            let selected=try {plasma.auth.accounts.selected_profile(root.actor_id.clone(),root.handle.clone(),claimed.clone(),claimed_avatar)?} catch {
+                plasma.auth.accounts.Error.InvalidInput=>fail plasma.auth.agents.Error.InvalidInput,
+                _=>fail Error.Unavailable,
+            }
+            let inherited:Option<str>=if selected.avatar is .None {plasma.db.sqlite.profile_avatar_above(s,c.workspace.clone(),root.actor_id.clone(),selected.path.clone())?} else {.None}
+            actor=selected.actor_id
+            mut_profile=.Some(selected.path)
+            handle=selected.handle
+            name=selected.name
+            avatar=if selected.avatar is .Some(_) {selected.avatar} else {inherited}
+        }
+        let b=std.json.object()
+        b.push("actor",jstr(actor));b.push("principal",jstr(principal))
+        if mut_profile is .Some(p) {b.push("profile",jstr(p))} else {b.push("profile",.Null)}
+        b.push("handle",jstr(handle));b.push("name",jstr(name))
+        if avatar is .Some(a) {b.push("avatar",jstr(a))} else {b.push("avatar",.Null)}
+        b.finish()
+    })?
+}
 priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,plasma.auth.trust.Native,plasma.attachments.Files,plasma.typing.Port} fails {Error,plasma.schemas.Error,plasma.auth.accounts.Error,plasma.attachments.Error,plasma.events.delivery.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.interactions.Error,plasma.tasks.Error,sql.Error} {
     let name=s.name
     let who=plasma.events.delivery.Access.Delegated(v.clone())
-    let limit=number(args,"limit",20i64)
+    let limit=number(args,"limit",if name=="board_inbox_list" {50i64} else {20i64})
     let inbox_tool=name=="board_inbox_list" || name=="board_inbox_read" || name=="board_inbox_mark" || name=="board_inbox_add" || name=="board_inbox_remove" || name=="board_inbox_snooze" || name=="board_inbox_unsnooze" || name=="board_follow" || name=="board_unfollow" || name=="board_follows_list"
     if inbox_tool {plasma.messages.inbox_prepare(who.clone(),rid.clone(),c.workspace.clone())?}
     match name {
@@ -467,6 +547,7 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
             let b=std.json.object();b.push("typing",encoded);b.push("cursor",jstr(cursor));b.finish()
         },
         "board_workspace_get"=>wrap("workspace",encode(workspace(v,rid)?)?),
+        "board_identity_get"=>identity(v,rid,c)?,
         "board_channels_list"=>{
             let after=open(key,c,name,"",opt(args,"cursor"))?
             let page=channels(v,rid,after,limit)?
@@ -537,9 +618,27 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
         "board_guide"=>wrap("guide",jstr(plasma.mcp.guide.TEXT)),
         "board_inbox_list"=>{
             let state=opt(args,"state")??"all"
-            let filter=plasma.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
-            let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:label(args)?},place(key,c,name,filter,args)?,limit)?
-            let b=std.json.object();b.push("items",encode(page.items)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
+            let unread=(lookup(args,"unread")??jbool(false)).as_bool()??false
+            let read=(lookup(args,"read")??jbool(false)).as_bool()??false
+            let snoozed=(lookup(args,"snoozed")??jbool(false)).as_bool()??false
+            let wants=inbox_labels(args)?
+            let filter=inbox_filter(state.clone(),unread,read,snoozed,wants.clone())?
+            let raw=if opt(args,"before") is .Some(_) {
+                if opt(args,"cursor").is_some() {fail Error.InvalidArgs}
+                opt(args,"before")
+            } else {opt(args,"cursor")}
+            let before=inbox_place(key,c,name,filter.clone(),raw)?
+            let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:.None,labels:wants,unread,read,snoozed},before,limit)?
+            let next_raw:Option<str>=if page.next is .Some(k) {.Some(std.json.encode(k))} else {.None}
+            let page_token=seal(key,c,name,filter.clone(),next_raw)?
+            let now_token=seal(key,c,"board_inbox_list.position",filter,.Some("${page.at.seq}:${page.at.ms}"))?
+            let b=std.json.object()
+            b.push("items",encode(page.items)?)
+            b.push("nextCursor",page_token.clone())
+            b.push("cursor",now_token)
+            b.push("older",page_token)
+            b.push("unread",jint(page.unread))
+            b.finish()
         },
         "board_inbox_mark"=>wrap("item",encode(plasma.messages.inbox_mark(who,rid,c.workspace,req(args,"id")?,(lookup(args,"unread")??jbool(false)).as_bool()??false)?)?),
         "board_inbox_add"=>wrap("item",encode(plasma.messages.inbox_add(who,rid,c.workspace,req(args,"id")?)?)?),
@@ -690,10 +789,11 @@ priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
         let .Some(x)=lookup(v,key) else {return .Internal}
         let ok=if key=="targets" || key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
             else if key=="claim" {x.is_null() || x.is_object()}
-            else if key=="nextCursor" {x.is_null() || x.as_str().is_some()}
+            else if key=="nextCursor" || key=="older" {x.is_null() || x.as_str().is_some()}
             else if key=="nextOffset" {x.is_null() || x.as_i64().is_some()}
-            else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {x.as_i64().is_some()}
-            else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" {x.as_str().is_some()}
+            else if key=="epoch" || key=="revision" || key=="version" || key=="offset" || key=="unread" {x.as_i64().is_some()}
+            else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" || key=="actor" || key=="principal" || key=="handle" || key=="name" {x.as_str().is_some()}
+            else if key=="profile" || key=="avatar" {x.is_null() || x.as_str().is_some()}
             else if key=="created" || key=="replayed" || key=="changed" {x.as_bool().is_some()}
             else {x.is_object()}
         if !ok {return .Internal}
@@ -732,7 +832,19 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
         if s.name==name {
             if !permitted(c,s) {return tool_error("forbidden")}
             let args=lookup(r.params,"arguments")??obj()
-            return try {successful(execute(v,rid,cursor_key,c,s,args)?,s)} catch {
+            let as_name=opt(args,"as")
+            let as_user=if lookup(args,"asUser") is .Some(x) {x.as_bool()??false} else {false}
+            if as_name.is_some() && as_user {return tool_error("invalid_request")}
+            let selected=if as_name is .Some(claimed) {
+                match plasma.auth.agents.with_profile(v.clone(),claimed,.None) {
+                    .Some(x)=>x,
+                    .None=>return tool_error("invalid_profile"),
+                }
+            } else if as_user {
+                if plasma.auth.agents.profile_name(v).is_some() {return tool_error("invalid_request")}
+                plasma.auth.agents.without_profile(v.clone())
+            } else {v.clone()}
+            return try {successful(execute(selected,rid,cursor_key,c,s,args)?,s)} catch {
                 plasma.events.delivery.Error.CursorExpired=>tool_error("cursor_expired"),
                 plasma.events.delivery.Error.CursorScopeChanged=>tool_error("cursor_scope_changed"),
                 plasma.events.delivery.Error.CursorInvalid=>tool_error("cursor_invalid"),
@@ -757,6 +869,9 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
                 plasma.tasks.Error.BatchTooLarge=>tool_error("batch_too_large"),
                 plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable=>tool_error("unavailable"),
                 plasma.attachments.Error.InvalidAttachment=>tool_error("invalid_attachment"),
+                plasma.attachments.Error.SizeMismatch | plasma.attachments.Error.ChecksumMismatch=>tool_error("invalid_request"),
+                plasma.attachments.Error.UploadNotFound=>tool_error("not_found"),
+                plasma.attachments.Error.NotUploaded | plasma.attachments.Error.Conflict=>tool_error("conflict"),
                 plasma.attachments.Error.TooLarge=>tool_error("too_large"),
                 Error.NotFound | plasma.attachments.Error.NotFound | plasma.messages.Error.MessageNotFound | plasma.messages.Error.AttachmentNotFound | plasma.tasks.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.agents.Error.NotFound | plasma.workspaces.Error.ChannelNotFound | sql.Error.NotFound=>tool_error("not_found"),
                 Error.Denied | plasma.attachments.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.agents.Error.Forbidden | plasma.events.log.Error.PermissionDenied=>tool_error("forbidden"),
@@ -783,20 +898,85 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
 
 // Compare the protocol-facing schema shape while allowing metadata such as
 // descriptions to evolve independently of the client.
-priv fn client_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+priv fn client_schema_shape(actual:std.json.Value,expected:std.json.Value)->bool {
     if lookup(actual,"type")!=.Some(jstr("object")) || lookup(actual,"additionalProperties")!=.Some(jbool(false)) {return false}
-    let properties=lookup(actual,"properties")??.Null
-    let target=lookup(expected,"properties")??.Null
-    let .Object{keys,..}=target else {return false}
-    if !properties.is_object() || properties.len()!=keys.len() {return false}
-    for i in 0u64..keys.len() {if lookup(properties,keys.get(i)).is_none() {return false}}
+    if !(lookup(actual,"properties")??.Null).is_object() || !(lookup(expected,"properties")??.Null).is_object() {return false}
     let required=lookup(actual,"required")??.Null
     let needed=lookup(expected,"required")??.Null
-    if !required.is_array() || required.len()!=needed.len() {return false}
-    for i in 0u64..needed.len() {
-        let item=(try needed.at(i)).ok()??.Null
+    if !required.is_array() || !needed.is_array() {return false}
+    true
+}
+priv fn schema_types(schema:std.json.Value)->Vec<str> {
+    let out:Vec<str>=[]
+    let ty=lookup(schema,"type")??.Null
+    if ty.as_str() is .Some(value) {out.push(value.clone())}
+    else if ty.is_array() {
+        for i in 0u64..ty.len() {
+            let item=(try ty.at(i)).ok()??.Null
+            if item.as_str() is .Some(value) {out.push(value.clone())}
+        }
+    }
+    out
+}
+// The server may widen a property's accepted type but must still accept the
+// client's expected JSON type; a disjoint type is an incompatible argument.
+priv fn property_types_compatible(actual:std.json.Value,expected:std.json.Value)->bool {
+    let want=schema_types(expected)
+    if want.len()==0u64 {return true}
+    let got=schema_types(actual)
+    if got.len()==0u64 {return false}
+    for w in want {for g in got {if w==g {return true}}}
+    false
+}
+// An installed client keeps its expected input shape. A newer server may add
+// optional inputs (never new required ones) and must keep every expected
+// property; required inputs may not be added, removed or promoted.
+priv fn client_input_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    if actual_required.len()!=expected_required.len() {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
         let found=false
-        for j in 0u64..required.len() {if (try required.at(j)).ok()==.Some(item.clone()) {found=true}}
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
+        if !found {return false}
+        if lookup(properties,item.as_str()??"").is_none() {return false}
+    }
+    true
+}
+// Additional output properties are safe when clients ignore extra fields;
+// expected properties and their required status must remain.
+priv fn client_output_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
+        let found=false
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
         if !found {return false}
     }
     true
@@ -805,8 +985,8 @@ pub fn client_descriptor(name:str,actual:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
             return lookup(lookup(actual,"annotations")??.Null,"readOnlyHint")==.Some(jbool(spec.read)) &&
-                client_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
-                client_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
+                client_input_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
+                client_output_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
         }
     }
     true
@@ -818,12 +998,9 @@ pub fn client_arguments(name:str,args:std.json.Value)->bool {
 pub fn client_result(name:str,args:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
-            if name=="board_task_create" {
-                let keys:Vec<str>=["task","replayed","claim"]
-                if !allowed_keys(args,keys) {return false}
-                return lookup(args,"task").is_some() && lookup(args,"replayed").is_some()
-            }
-            return args.len()==spec.output.len() && allowed_keys(args,spec.output)
+            if !args.is_object() {return false}
+            for key in spec.output {if lookup(args,key).is_none() {return false}}
+            return true
         }
     }
     false

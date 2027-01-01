@@ -23,7 +23,7 @@ contract, whereas upstream renews from the current instant.
 
 | Pinned task-group cases (order) | Source comparison / remaining work |
 | --- | --- |
-| 1–2 | New and converted roots, idempotency and conflicting IDs implemented. |
+| 1–2 | New and converted roots with channel `label` adoption, idempotency and conflicting IDs implemented. |
 | 3–5 | Exclusive claim CAS and bounded lease, exact actor/epoch/token and expiry fencing; preserve nonshortening renewal. |
 | 6–7 | Dependency completion required; canceled prerequisites refused; failed prerequisites can reopen. |
 | 8–9 | Task list exact channel plus ascending timeline. Subtree, prerequisite and latest-active listing require further work. Queue subtree support does not imply list parity. |

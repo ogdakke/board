@@ -14,9 +14,10 @@ Package {
             "plasma_a0_random_token","plasma_a0_sha256","plasma_a0_token_digest","plasma_a0_same_digest",
             "plasma_a0_seal_cursor","plasma_a0_open_cursor","plasma_a0_verify_file","plasma_a0_verify_tree",
             "plasma_cli_http", "plasma_cli_free", "plasma_cli_copy", "plasma_cli_read", "plasma_cli_store", "plasma_cli_output", "plasma_cli_millis", "plasma_cli_pause",
-            "plasma_d2_open","plasma_d2_close","plasma_d2_begin","plasma_d2_end","plasma_d2_run","plasma_d2_frame_copy","plasma_d2_frame_free"
+            "plasma_d2_open","plasma_d2_close","plasma_d2_begin","plasma_d2_end","plasma_d2_run","plasma_d2_frame_copy","plasma_d2_frame_free",
+            "plasma_sync_hmac_verify"
         ]
-        common: Link { c_sources: ["src/storage/local/posix.c", "src/db/migrate/native.c", "src/auth/trust/native.c", "src/db/postgres/libpq.c", "src/cli/native.c"], include_dirs:["vendor/libpq/include"] }
+        common: Link { c_sources: ["src/storage/local/posix.c", "src/db/migrate/native.c", "src/auth/trust/native.c", "src/db/postgres/libpq.c", "src/cli/native.c", "src/sync/native.c"], include_dirs:["vendor/libpq/include"] }
         macos: Link { libs: ["crypto","pq","curl"], lib_dirs:["vendor/ssl/lib","vendor/libpq/lib"], include_dirs:["vendor/ssl/include"] }
         linux: Link { libs: ["crypto","pq","pthread","curl"], lib_dirs:["vendor/libpq/lib"] }
     }

@@ -320,16 +320,33 @@ priv fn verify_history(id:u64,plan:Vec<Migration>) -> u64 needs { sql.Db,Native 
     if exists!=1 { fail Error.SchemaMismatch }
     let records=try { select<HistoryRow>(id,sql"SELECT version,substr(driver,1,32) AS driver,substr(checksum,1,65) AS checksum,applied_ms FROM schema_migrations ORDER BY version LIMIT 129")? } catch { _=>fail Error.SchemaMismatch }
     // A real v1 commit always writes its marker in the same transaction.
-    if records.len()>plan.len() { fail Error.NewerAt { current: records.len().to_i64(), app: plan.len().to_i64() } }
-    if records.len()==0u64 { fail Error.SchemaMismatch }
-    for i in 0u64..records.len() {
+    let count=records.len()
+    if count==0u64 { fail Error.SchemaMismatch }
+    let matched=if count<plan.len() {count} else {plan.len()}
+    for i in 0u64..matched {
         let r=records[i]
         if r.version!=plan[i].version || r.driver!="sqlite" ||
            r.checksum!=plan[i].checksum || r.applied_ms<0 { fail Error.SchemaMismatch }
     }
-    if catalog_fingerprint(id)?!=plan[records.len()-1].catalog_hash { fail Error.SchemaMismatch }
+    let expected=""
+    if count<=plan.len() {
+        expected=plan[count-1u64].catalog_hash.clone()
+    } else {
+        // Only named additive versions with their exact recorded checksum and
+        // final catalog fingerprint are compatible; never an arbitrary newer.
+        for i in plan.len()..count {
+            let r=records[i]
+            if r.version!=i.to_i64()+1i64 || r.driver!="sqlite" || r.applied_ms<0 { fail Error.SchemaMismatch }
+            let .Some(f)=forward_sqlite(r.version) else { fail Error.NewerAt { current: count.to_i64(), app: forward_max_sqlite() } }
+            if r.checksum!=f.checksum { fail Error.SchemaMismatch }
+        }
+        let last=records[count-1u64]
+        let .Some(f)=forward_sqlite(last.version) else { fail Error.NewerAt { current: count.to_i64(), app: forward_max_sqlite() } }
+        expected=f.catalog_hash.clone()
+    }
+    if catalog_fingerprint(id)?!=expected { fail Error.SchemaMismatch }
     verify_integrity(id)?
-    records.len()
+    count
 }
 
 // Internal test hook. Production can only supply Quiet; tests compile a
@@ -353,31 +370,35 @@ priv fn run_sqlite(lock:view SqliteLock,mode:Mode,plan:Vec<Migration>) -> Result
     verify_connection(id,lock)?
     Observer.phase("verify history")
     let prefix=verify_history(id,plan)?
-    if mode==.Check && prefix!=plan.len() { fail Error.PendingAt { current: prefix.to_i64(), target: plan.len().to_i64() } }
-    for i in prefix..plan.len() {
-        let m=plan[i]
-        let n=0u64
-        for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
-        if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
-        Observer.phase("write marker")
-        let version=m.version
-        let checksum=m.checksum
-        let ms=scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
-        if ms<0 { fail Error.MigrationFailed }
-        if statement(id,sql"INSERT INTO schema_migrations(version,driver,checksum,applied_ms) VALUES($version,'sqlite',$checksum,$ms)")?!=1 { fail Error.MigrationFailed }
-        Observer.phase("catalog")
-        let actual=catalog_fingerprint(id)?
-        Observer.phase("catalog sha256 ${actual}")
-        if actual!=m.catalog_hash { fail Error.SchemaMismatch }
-        Observer.phase("integrity")
-        verify_integrity(id)?
+    if mode==.Check && prefix<plan.len() { fail Error.PendingAt { current: prefix.to_i64(), target: plan.len().to_i64() } }
+    if prefix<plan.len() {
+        for i in prefix..plan.len() {
+            let m=plan[i]
+            let n=0u64
+            for s in m.statements { Observer.phase("statement ${n}"); let _=statement(id,sql"${sql.frag(s)}")?; n+=1 }
+            if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
+            Observer.phase("write marker")
+            let version=m.version
+            let checksum=m.checksum
+            let ms=scalar<i64>(id,sql"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)")?
+            if ms<0 { fail Error.MigrationFailed }
+            if statement(id,sql"INSERT INTO schema_migrations(version,driver,checksum,applied_ms) VALUES($version,'sqlite',$checksum,$ms)")?!=1 { fail Error.MigrationFailed }
+            Observer.phase("catalog")
+            let actual=catalog_fingerprint(id)?
+            Observer.phase("catalog sha256 ${actual}")
+            if actual!=m.catalog_hash { fail Error.SchemaMismatch }
+            Observer.phase("integrity")
+            verify_integrity(id)?
+        }
     }
     // All DDL, data transforms and markers commit together; no guessing a
     // rollback after a COMMIT error or automatic replay of uncertainty.
     Observer.before_commit()
     if (try sql.Db.commit(id)).is_err() { fail Error.CommitUnknown }
     closed=true
-    ResultInfo { previous_version:prefix.to_i64(),current_version:plan.len().to_i64(),applied:(plan.len()-prefix).to_i64() }
+    let applied_base=if prefix<plan.len() {prefix} else {plan.len()}
+    let current=if prefix>plan.len() {prefix} else {plan.len()}
+    ResultInfo { previous_version:prefix.to_i64(),current_version:current.to_i64(),applied:(plan.len()-applied_base).to_i64() }
 }
 
 pub fn apply_sqlite(lock:view SqliteLock,mode:Mode) -> ResultInfo needs { sql.Db,sql.sqlite.Sqlite,Native } fails { Error } {

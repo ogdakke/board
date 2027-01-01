@@ -1,5 +1,5 @@
 """Intake inbox parity: follows/subtrees, filters, provenance and event coalescing (non-profile candidate)."""
-import base64, datetime, json, os, sqlite3, subprocess, sys, tempfile, unittest
+import base64, datetime, hashlib, json, os, secrets, sqlite3, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, quote
 BIN, HELPER, PYTHON = map(os.path.abspath, sys.argv[1:4])
@@ -66,6 +66,39 @@ class Intake(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             for statement, params in statements:
                 db.execute(statement, params)
+    def make_reader(self,kind,owner_user=None,scopes=None):
+        if scopes is None:
+            scopes=["board:read","inbox:read","inbox:write","actor:read","message:write","interaction:write","task:read","task:work","task:manage","attachment:write","events:read"]
+        now_ms=int(time.time()*1000)
+        if kind=="agent":
+            actor="agent_"+secrets.token_urlsafe(24)
+            if owner_user is None: owner_user=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
+            service=None
+            pre=[("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(actor,"agent",None,"ag_"+actor[-10:],"Test Agent",None,True))]
+        else:
+            actor="svc_"+secrets.token_urlsafe(24)
+            owner_user=None;service=actor
+            pre=[("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(actor,"service",None,"sv_"+actor[-10:],"Test Service",None,True)),
+                 ("INSERT INTO service_identities(workspace_id,actor_id,role,active) VALUES(?,?,?,?)",(self.ws,actor,"member",True))]
+        grant="grant_"+secrets.token_urlsafe(24);cid="cred_"+secrets.token_urlsafe(24)
+        token=secrets.token_urlsafe(32);digest=hashlib.sha256(token.encode()).hexdigest();audience="urn:plasma:cli"
+        stmts=pre+[
+            ("INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms,revoked_ms,persistent) VALUES(?,?,?,?,?,?,?,?,?)",(self.ws,grant,actor,owner_user,service,json.dumps(scopes),now_ms+3600000,None,False)),
+            ("INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES(?,?,?,?,?,?,?)",(self.ws,grant,"path","*",None,63,3)),
+            ("INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,digest_or_issuer_ref,workspace_id,grant_id) VALUES(?,?,?,?,?,?,?,?,?,?)",(cid,actor,"local-cli",audience,json.dumps(scopes),now_ms+3600000,None,digest,self.ws,grant)),
+        ]
+        self.bulk_execute(stmts)
+        return {"actor":actor,"grant":grant,"token":token,"owner":owner_user,"service":service,"audience":audience}
+    def seed_reader_item(self,actor,channel_id,author,credential,at_ms,text="item",reply_to=None):
+        root=secrets.token_urlsafe(32);reply=secrets.token_urlsafe(32)
+        msg_sql="INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ibx_sql="INSERT INTO inbox(workspace_id,actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        self.bulk_execute([
+            (msg_sql,(self.ws,root,channel_id,root,None,None,author,credential,None,None,text,at_ms-1,None,False,1,1)),
+            (msg_sql,(self.ws,reply,channel_id,root,root,None,author,credential,None,None,f"reply {text}",at_ms,None,False,1,1)),
+            (ibx_sql,(self.ws,actor,reply,root,reply,'["mention"]',reply,1,None,None,at_ms,1)),
+        ])
+        return root,reply
     def switch(self,who):
         self.cookies,self.csrf,_=who
     def member(self):
@@ -331,6 +364,134 @@ class Intake(unittest.TestCase):
         self.assertEqual(page["events"][0]["item"]["version"],woke["version"])
 
 
+    def test_board_inbox_mcp_page_cost_constant(self):
+        # The MCP/CLI page loads root/reply messages, channels and access in
+        # bounded batches, so limit 50 and limit 500 issue the same statement
+        # count (not one or more queries per notification row).
+        self.channel("dev")
+        posts=self.route("/messages");owner=self.owner
+        template=self.req(posts,{"channel":"dev","text":"seed"})
+        tmpl=self.sql("SELECT message_id,channel_id,credential_id,created_ms FROM messages WHERE workspace_id=? AND message_id=?",(self.ws,template["message"]["id"]))[0]
+        owner_uid=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
+        base_ms=tmpl[3]-20000
+        agent="app_"+secrets.token_urlsafe(24);grant="grant_"+secrets.token_urlsafe(24);cid="cred_"+secrets.token_urlsafe(24)
+        token=secrets.token_urlsafe(32);digest=hashlib.sha256(token.encode()).hexdigest()
+        scopes=["board:read","inbox:read","actor:read","message:write","interaction:write","task:read","task:work","task:manage","attachment:write","events:read"]
+        audience="urn:plasma:cli";now_ms=int(time.time()*1000)
+        stmts=[
+            ("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(agent,"agent",None,"bench_"+agent[-8:],"Bench App",None,True)),
+            ("INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms,revoked_ms,persistent) VALUES(?,?,?,?,?,?,?,?,?)",(self.ws,grant,agent,owner_uid,None,json.dumps(scopes),0,None,True)),
+            ("INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES(?,?,?,?,?,?,?)",(self.ws,grant,"path","*",None,63,3)),
+            ("INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,digest_or_issuer_ref,workspace_id,grant_id) VALUES(?,?,?,?,?,?,?,?,?,?)",(cid,agent,"local-cli",audience,json.dumps(scopes),now_ms+3600000,None,digest,self.ws,grant)),
+        ]
+        msg_sql="INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ibx_sql="INSERT INTO inbox(workspace_id,actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        msgs=[];ibx=[]
+        for i in range(500):
+            root=secrets.token_urlsafe(32);reply=secrets.token_urlsafe(32);ms=base_ms+i*2
+            msgs.append((self.ws,root,tmpl[1],root,None,None,owner[2],tmpl[2],None,None,f"root {i}",ms,None,False,1,1))
+            msgs.append((self.ws,reply,tmpl[1],root,root,None,owner[2],tmpl[2],None,None,f"reply {i}",ms+1,None,False,1,1))
+            ibx.append((self.ws,agent,reply,root,reply,'["mention"]',reply,1,None,None,ms+1,1))
+        self.bulk_execute(stmts)
+        self.bulk_execute([(msg_sql,row) for row in msgs]+[(ibx_sql,row) for row in ibx])
+        def page(limit):
+            raw=self.call("inbox_page",workspace=self.ws,token=token,audience=audience,limit=limit)
+            self.assertEqual(raw["status"],200,raw)
+            return raw,json.loads(raw["body"])
+        raw50,page50=page(50);raw500,page500=page(500)
+        self.assertEqual(len(page50["items"]),50)
+        self.assertEqual(len(page500["items"]),500)
+        roots=[item["root"] for item in page500["items"]];replies=[item["reply"] for item in page500["items"]]
+        self.assertEqual(len(set(roots)),500)
+        self.assertEqual(len(set(replies)),500);self.assertNotIn(None,replies)
+        self.assertIsNotNone(page50["older"]);self.assertIsNotNone(page500["older"])
+        self.assertEqual(raw50["statements"],raw500["statements"],(raw50["statements"],raw500["statements"]))
+    def test_board_inbox_delegated_batch_matches_single_on_restricted_acl(self):
+        # Batch page_target must make the same restricted-channel ACL decision
+        # as the single notification path for an agent's human ACL and a
+        # service's own ACL, including a mixed open+restricted page.
+        self.channel("general");self.channel("secret")
+        general=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"general"))[0][0]
+        secret=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,secret))
+        owner=self.owner;cred=self.sql("SELECT credential_id FROM credentials WHERE kind='browser-session' LIMIT 1")[0][0]
+        base_ms=int(time.time()*1000)-100000
+        for kind in ("agent","service"):
+            reader=self.make_reader(kind)
+            open_root,open_reply=self.seed_reader_item(reader["actor"],general,owner[2],cred,base_ms+10,f"{kind} open")
+            sec_root,sec_reply=self.seed_reader_item(reader["actor"],secret,owner[2],cred,base_ms+20,f"{kind} secret")
+            def page():
+                raw=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50)
+                self.assertEqual(raw["status"],200,raw)
+                return {item["root"]:item for item in json.loads(raw["body"])["items"]}
+            def single(reply):
+                return self.call("inbox_single",workspace=self.ws,token=reader["token"],audience=reader["audience"],item=reply)
+            # Without the relevant ACL row: open remains, restricted is absent,
+            # and the single-item path refuses the restricted item.
+            before=page()
+            self.assertEqual(set(before),{open_root})
+            denied=single(sec_reply);self.assertNotEqual(denied["status"],200,denied)
+            # Add the ACL row: human actor for an agent, service actor for a service.
+            acl_actor=reader["actor"]
+            if kind=="agent":
+                acl_actor=self.sql("SELECT actor_id FROM actors WHERE user_id=?",(reader["owner"],))[0][0]
+            self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,secret,acl_actor))
+            after=page()
+            self.assertEqual(set(after),{open_root,sec_root})
+            for reply,root in ((open_reply,open_root),(sec_reply,sec_root)):
+                one=single(reply)
+                self.assertEqual(one["status"],200,one)
+                self.assertEqual(json.loads(one["body"]),after[root],(kind,root))
+    def test_board_inbox_delegated_batch_matches_single_on_inactive_or_missing_human(self):
+        self.channel("general")
+        general=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"general"))[0][0]
+        owner=self.owner;owner_uid=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
+        cred=self.sql("SELECT credential_id FROM credentials WHERE kind='browser-session' LIMIT 1")[0][0]
+        human=self.sql("SELECT actor_id FROM actors WHERE user_id=? AND kind='human'",(owner_uid,))[0][0]
+        active=self.make_reader("agent",owner_user=owner_uid)
+        self.seed_reader_item(active["actor"],general,owner[2],cred,int(time.time()*1000)-1000,"active")
+        # Deactivated delegating human: both paths fail authentication.
+        self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,human))
+        for action,extra in (("inbox_page",{"limit":50}),("inbox_single",{"item":"missing"})):
+            raw=self.call(action,workspace=self.ws,token=active["token"],audience=active["audience"],**extra)
+            self.assertEqual(raw["status"],401,(action,raw))
+        # Missing human actor for an otherwise active member user.
+        ghost="ghost_"+secrets.token_urlsafe(16)
+        self.bulk_execute([
+            ("INSERT INTO users(user_id,active,display_name) VALUES(?,?,?)",(ghost,True,"Ghost")),
+            ("INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,?,?,?)",(self.ws,ghost,"mem_"+ghost[-12:],"member",True)),
+        ])
+        missing=self.make_reader("agent",owner_user=ghost)
+        self.seed_reader_item(missing["actor"],general,owner[2],cred,int(time.time()*1000)-500,"missing human")
+        for action,extra in (("inbox_page",{"limit":50}),("inbox_single",{"item":"missing"})):
+            raw=self.call(action,workspace=self.ws,token=missing["token"],audience=missing["audience"],**extra)
+            self.assertEqual(raw["status"],401,(action,raw))
+    def test_board_inbox_browser_batch_matches_single_on_narrowed_caller(self):
+        posts=self.route("/messages");inbox=self.route("/me/inbox")
+        self.channel("general");self.channel("secret")
+        owner=self.owner
+        member=self.member();mid=member[2]
+        self.switch(owner)
+        general_root=self.req(posts,{"channel":"general","text":f"@[{mid}] general"})["message"]["id"]
+        secret_root=self.req(posts,{"channel":"secret","text":f"@[{mid}] secret"})["message"]["id"]
+        self.switch(member)
+        general_narrow="x-board-can: general=read\r\n"
+        secret_narrow="x-board-can: secret=read\r\n"
+        page=self.raw(inbox,extra=general_narrow)
+        self.assertEqual(page["status"],200,page["body"][:200])
+        self.assertEqual([i["thread"] for i in json.loads(page["body"])["items"]],[general_root])
+        page_secret=self.raw(inbox,extra=secret_narrow)
+        self.assertEqual(page_secret["status"],200,page_secret["body"][:200])
+        self.assertEqual([i["thread"] for i in json.loads(page_secret["body"])["items"]],[secret_root])
+        # Single-item path hides the narrowed-out channel exactly like a missing item.
+        hidden=self.raw(inbox+"/read",{"id":secret_root},extra=general_narrow)
+        missing=self.raw(inbox+"/read",{"id":"missing-item-id"},extra=general_narrow)
+        self.assertEqual(hidden["status"],404,hidden["body"][:200])
+        self.assertEqual(hidden["status"],missing["status"])
+        self.assertEqual(hidden["body"],missing["body"])
+        visible=self.raw(inbox+"/read",{"id":general_root},extra=general_narrow)
+        self.assertEqual(visible["status"],200,visible["body"][:200])
+        self.assertEqual(json.loads(visible["body"])["item"]["thread"],general_root)
     # ---- Pinned Board 4909290067f3c647939959e795be4f6fce93d401
     # packages/board/test/inbox.test.ts non-parking slice coverage (page
     # window and snooze limit). Upstream lines are cited per case and in
@@ -341,6 +502,7 @@ class Intake(unittest.TestCase):
         # within that window, and still hands back older cursor positions.
         import secrets
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+
         self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
@@ -380,6 +542,7 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:1280: upstream snooze has no upper maximum; 1100 days
         # exceeds the old 730-day (two-year) cap, while past times stay invalid.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
+
         self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
@@ -388,7 +551,7 @@ class Intake(unittest.TestCase):
         self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
         until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
-        self.assertEqual(sn["snoozed"], until)
+        self.assertEqual(sn["snoozed"], until[:-1]+".000Z")
         self.assertEqual(self.req(inbox)["items"], [])
         self.assertEqual(self.req(inbox)["unread"], 0)
         self.assertIsNone(self.req(inbox + "/snooze", {"id": root, "until": None})["item"]["snoozed"])
@@ -966,4 +1129,5 @@ class Intake(unittest.TestCase):
         self.req(tasks + "/" + done + "/complete", {"epoch": close["claim"]["epoch"], "token": close["claim"]["token"]})
         made_ready = self.req(tasks, {"channel": "work", "text": "made ready", "needs": [done]})["task"]["id"]
         self.assertNotIn(made_ready, [i["thread"] for i in self.req(inbox)["items"]])
+
 if __name__=="__main__":unittest.main(verbosity=2)

@@ -9,6 +9,24 @@ priv fn filters(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
     if opt(a,"label") is .Some(s) {args.push("label",text(bounded(s,4096u64)?))}
     if opt(a,"state") is .Some(s) {args.push("state",text(id(s)?))}
 }
+priv fn inbox_selector(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
+    if opt(a,"state") is .Some(s) {args.push("state",text(id(s)?))}
+    for name in ["unread","read","snoozed"] {
+        if opt(a,name) is .Some(_) {args.push(name,flag(true))}
+    }
+    let labels:Vec<str>=[]
+    for value in all(a,"label") {labels.push(bounded(value,4096u64)?)}
+    if labels.len()==1u64 {args.push("label",text(labels[0u64].clone()))}
+    if labels.len()>1u64 {
+        let values:Vec<std.json.Value>=[]
+        for label in labels {values.push(text(label.clone()))}
+        args.push("labels",array(values))
+    }
+    if opt(a,"limit") is .Some(s) {args.push("limit",number(integer(s,1i64,500i64)?))}
+    if opt(a,"cursor").is_some() && opt(a,"before").is_some() {fail usage()}
+    if opt(a,"cursor") is .Some(s) {args.push("cursor",text(bounded(s,5500u64)?))}
+    if opt(a,"before") is .Some(s) {args.push("before",text(bounded(s,5500u64)?))}
+}
 priv fn selectors(values:[str],max:u64,bytes:u64,unique:bool)->std.json.Value fails {Failure} {
     if values.len()>max {fail usage()}
     let result:Vec<std.json.Value>=[]
@@ -57,12 +75,13 @@ priv fn output_file(path:str,content:[u8]) needs {Native} fails {Failure} {
     if status!=0 {fail Failure{status:73u8,code:"output_failed",message:"Output file could not be written."}}
 }
 
-priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.Stdio,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native} fails {Failure} {
+priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.Stdio,std.sys.Net,std.sys.Poll,std.sys.Env,plasma.auth.trust.Native} fails {Failure} {
     let command=std.text.join(a.words," ")
     let first=if a.words.len()>0u64 {a.words[0].clone()} else {fail usage()}
     let second=if a.words.len()>1u64 {a.words[1].clone()} else {""}
     if first=="file" && !has(["get","upload"],second) {fail unsupported()}
     if value(a,"credential-file")=="" {fail config()}
+    let profile=profile_header(a)?
     if command=="login" {return login(a)?}
     if command=="refresh" || command=="logout" {
         options(a,[])?
@@ -74,7 +93,7 @@ priv fn execute(a:Arguments)->std.json.Value needs {Native,std.sys.Fs,std.sys.St
     let session=load_session(a)?
     if session.pending {fail Failure{status:77u8,code:"refresh_unknown",message:"Refresh outcome unknown. Revoke the grant and log in again."}}
     if session.version==2i64 && session.expires<=Native.millis(1).to_i64()+60_000i64 {session=update_session(a,"auto")?}
-    let c=connect(session.origin,session.token)?
+    let c=connect(session.origin,session.token,profile)?
     if opt(a,"workspace") is .Some(ws) {
         if id(ws)?!=member(workspace(c)?,"id") {fail missing()}
     }
@@ -94,7 +113,11 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
             options(a,[])?
             let list:Vec<std.json.Value>=[]
             for name in c.tools {list.push(text(name))}
-            return object([("workspace",workspace(c)?),("tools",array(list))])
+            let fields=std.json.object()
+            fields.push("workspace",workspace(c)?)
+            fields.push("tools",array(list))
+            if has(c.tools,"board_identity_get") {fields.push("identity",call(c,"board_identity_get",object([]))?)}
+            return fields.finish()
         },
         "workspace list"=>{
             options(a,[])?
@@ -127,9 +150,13 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
             "board_actors_list"
         },
         "inbox" | "inbox list"=>{
-            options(a,["state","label","limit","cursor"])?
-            filters(mut args,a)?;page(mut args,a)?
-            "board_inbox_list"
+            options(a,["state","unread","read","snoozed","label","limit","cursor","before"])?
+            inbox_selector(mut args,a)?
+            let result=call(c,"board_inbox_list",args.finish())?
+            if command=="inbox" {
+                return object([("items",get(result,"items")),("cursor",get(result,"cursor")),("older",get(result,"older")),("unread",get(result,"unread"))])
+            }
+            return result
         },
         "follow" | "unfollow"=>{
             options(a,["channel","thread"])?
@@ -277,8 +304,12 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
                         match second {
                             "add" | "remove" | "unsnooze"=>options(a,[])?,
                             "mark"=>{
-                                options(a,["state"])?
+                                options(a,["state","unread"])?
                                 let state=value(a,"state")
+                                if opt(a,"unread") is .Some(_) {
+                                    if state!="" && state!="unread" {fail usage()}
+                                    state="unread"
+                                }
                                 if !has(["read","unread"],state) {fail usage()}
                                 args.push("unread",flag(state=="unread"))
                             },

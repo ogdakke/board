@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs,urlencode,urlsplit
 P=pathlib.Path
 META={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}
-READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url','board_typing_list','board_schemas_list','board_schema_get'}
+READ_TOOLS={'board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_attachment_get','board_attachment_download_url','board_typing_list','board_schemas_list','board_schema_get','board_identity_get'}
 REDIRECT='http://127.0.0.1:38080/callback'
 VERSION='2026-07-28'
 
