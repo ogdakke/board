@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       readiness_url:
-        description: Disposable readiness URL override for a dry-run probe (never printed or stored)
+        description: Use only disposable, non-production URLs; the value is visible in logs
         required: false
         default: ""
         type: string
