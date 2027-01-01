@@ -786,10 +786,10 @@ priv fn bprofile_header(flags: BFlags)->str needs {std.sys.Env} fails {BFailure}
 priv fn bbearer_command(name: str)->bool {
     name=="whoami" || name=="inbox" || name=="grants" || name=="channels" || name=="schemas" || name=="actors" ||
     name=="read" || name=="post" || name=="reply" || name=="edit" || name=="delete" || name=="react" || name=="label" ||
-    name=="tasks" || name=="tail" || name=="wait"
+    name=="tasks" || name=="tail" || name=="wait" || name=="typing"
 }
 priv fn bmissing_command(name: str)->bool {
-    name=="list" || name=="schedule" || name=="schedules" || name=="typing" || name=="sync" || name=="syncs" ||
+    name=="list" || name=="schedule" || name=="schedules" || name=="sync" || name=="syncs" ||
     name=="sources" || name=="download" || name=="conformance"
 }
 priv fn bunavailable_reason(name: str)->str {
@@ -801,9 +801,9 @@ priv fn bbearer_unavailable()->BFailure {
     bf_class("platform","bearer_routes_unavailable","Board bearer commands are not available in this version: whoami, read, post, tasks and other authenticated commands can't run here. Nothing was sent to the board.")
 }
 priv fn bnot_available(cmd: str)->BFailure {
-    bf_class("usage","not_available","plasma ${cmd} isn't implemented in this build yet.")
+    bf_class("usage","not_available","plasma ${cmd} is not available in this version.")
 }
-priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails {BFailure} {
+priv fn bcontext(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails {BFailure} {
     let json=bflag_bool(flags,"json")
     let profile=bprofile_header(flags)?
     let url_flag=bflag(flags,"url")
@@ -841,12 +841,18 @@ priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails
     if !(std.text.starts_with(url2,"http://") || std.text.starts_with(url2,"https://")) {
         fail bf_class("usage", "wrong_url", "${url2} isn't a board's URL: pass its base URL, like http://127.0.0.1:4100/workspaces/<id>.")
     }
-    if token=="" {
+    BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source, warnings:flags.warnings.clone()}
+}
+priv fn bauth(ctx: BCtx)->BCtx fails {BFailure} {
+    if ctx.token=="" {
         fail bf_class("auth", "token_unavailable", "No token to reach the board: set BOARD_TOKEN.")
     }
-    let ctx=BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source, warnings:flags.warnings.clone()}
-    if ctx.token!="" { fail bbearer_unavailable() }
+    fail bbearer_unavailable()
     ctx
+}
+priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails {BFailure} {
+    let ctx=bcontext(typed,flags)?
+    bauth(ctx)?
 }
 
 // ---------- help and failures ----------
@@ -943,7 +949,7 @@ priv fn broot_help(meta: std.json.Value)->Option<str> {
         out.push(line.clone())
     }
     let joined=std.text.trim_end(std.text.join(out,"\n"))
-    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, download, conformance"
+    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, typing, tail, wait\n  unimplemented commands: list, schedule, schedules, sync, syncs, sources, download, conformance"
     .Some("${joined}\n\n${listing}")
 }
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
@@ -994,6 +1000,8 @@ priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags
     if cmd=="schedule" {
         if words.len()>1u64 && words[1]=="cancel" && words.len()==3u64 { return () }
         if words.len()<2u64 { fail bf_usage("Missing the channel or message to schedule a message in.", "missing_arguments") }
+        let sch_first: Option<str>=if words.len()>3u64 { .Some(words[3].clone()) } else { .None }
+        match bfmt_one_text_failure("schedule", words[1].clone(), sch_first, bflag(flags,"schema")) { .Some(f)=>fail f, .None=>{} }
         if bflag(flags,"in").is_none() && bflag(flags,"at").is_none() && bflag(flags,"every").is_none() {
             fail bf_usage("Can't schedule a message without a time: pass --in 1d, --at <time>, or --every 30m.", "missing_arguments")
         }
@@ -1017,6 +1025,8 @@ priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags
         if words.len()<2u64 { fail bf_usage("Missing the attachment to download: the ID `plasma read` shows on a file line.", "missing_arguments") }
         let id=words[1].clone()
         if std.text.contains(id,"/") || std.text.contains(id,".") { fail bf_usage("${id} is a file's name, and download takes the attachment's ID: the last thing on its file line when you read its thread.", "invalid_arguments") }
+    } else if cmd=="list" {
+        if words.len()>1u64 { fail bf_usage("list takes no arguments: ${words[1]} is one too many.", "invalid_arguments") }
     } else if cmd=="conformance" {
         if words.len()>1u64 { fail bf_usage("conformance takes no arguments: pass its channel with --channel.", "invalid_arguments") }
         let named=bflag(flags,"url").is_some() || bflag(flags,"name").is_some() || benv("BOARD_URL")!="" || benv("BOARD_NAME")!=""
@@ -1137,6 +1147,8 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
     if cmd=="grants" { return bcmd_grants(words,typed,flags)? }
     if cmd=="hooks" { return bcmd_hooks(words,typed,flags)? }
     if cmd=="hook" { return 0u8 }
+    if cmd=="typing" { return bcmd_typing(words,typed,flags)? }
+    if cmd=="schedule" && words.len()==3u64 && words.len()>1u64 && words[1]=="cancel" { return bcmd_schedule_cancel(words,typed,flags)? }
     if cmd=="help" { return 0u8 }
     if bmissing_command(cmd) {
         bmissing_usage(cmd.clone(),words.clone(),typed.clone(),flags.clone())?

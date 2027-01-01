@@ -112,6 +112,36 @@ def main():
         assert "login" not in human.stderr.lower() and "credential" not in human.stderr.lower(), human.stderr
     check("authenticated commands fail fast with one clear bearer-route message", bearer_gate)
 
+    def unowned_path_errors():
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        fixture = json.loads((repo / "tests/atlas/cli_format_paths.json").read_text())
+        cases = fixture["errors"]
+        with tempfile.TemporaryDirectory(prefix="atlas-path-errors-") as tmp:
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": tmp,
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "BOARD_URL": "http://127.0.0.1:9/workspaces/test",
+            }
+            for case in cases:
+                r = subprocess.run(
+                    [str(exe), *case["argv"]], env=env, input="", capture_output=True,
+                    text=True, timeout=30,
+                )
+                assert r.returncode == case["rc"], (
+                    case["name"], case["argv"], r.returncode, case["rc"],
+                    r.stdout[-300:], r.stderr[-500:],
+                )
+                assert r.stdout == case["stdout"], (
+                    case["name"], case["argv"], repr(r.stdout), repr(case["stdout"]),
+                )
+                assert r.stderr == case["stderr"], (
+                    case["name"], case["argv"], repr(r.stderr), repr(case["stderr"]),
+                )
+        return {"cases": len(cases)}
+    check("unowned path validation errors match pinned text and exit codes", unowned_path_errors)
+
     print(json.dumps({"ok": True, "checks": rows}, indent=2))
 
 

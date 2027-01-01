@@ -2020,7 +2020,279 @@ priv fn bfmt_grant_revoke_human(id: str, revoked: bool)->str {
     if revoked { "revoked ${id}" } else { "${id} is already gone" }
 }
 
+// ---------- atlas-4 unowned path formatters ----------
+
+priv fn bfmt_hash_ref(id: str)->str {
+    let raw=std.text.strip_prefix(id.clone(),"#")??id
+    "#${raw}"
+}
+
+priv fn bfmt_label_like(s: str)->bool {
+    let bs:[u8]=s
+    if bs.len<2u64 { return false }
+    let i=0u64
+    while i<bs.len {
+        let c=bs[i]
+        if c==61u8 { return i>0u64 }
+        let ok=(c>=48u8 && c<=57u8) || (c>=65u8 && c<=90u8) || (c>=97u8 && c<=122u8) || c==95u8 || c==46u8 || c==45u8
+        if !ok { return false }
+        i+=1u64
+    }
+    false
+}
+
+priv fn bfmt_one_text_failure(command: str, target: str, first: Option<str>, schema: Option<str>)->Option<BFailure> {
+    let raw=match first {
+        .Some(s)=>s,
+        .None=>return .None,
+    }
+    if bfmt_label_like(raw.clone()) {
+        let f=bf_usage("", "invalid_arguments")
+        if command=="edit" {
+            f.message="${raw} looks like a label, and edit changes only the text."
+            f.next_why.push("Label the message".clone())
+            let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push("label".clone()); argv.push(target.clone()); argv.push(raw.clone())
+            f.next_cmd.push(argv)
+        } else {
+            f.message="${raw} looks like a label, and ${command} takes labels with --label."
+            f.next_why.push("Label it as you post it".clone())
+            let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push(command.clone()); argv.push(target.clone()); argv.push("<TEXT>".clone()); argv.push("--label".clone()); argv.push(raw.clone())
+            f.next_cmd.push(argv)
+        }
+        return .Some(f)
+    }
+    if schema is .Some(sc) && raw!="-" {
+        let shown=if bfmt_utf16_units(raw)>40u64 { "${bfmt_take_chars(raw,40u64)}…" } else { raw.clone() }
+        let msg="With --schema, the text is ${sc}'s JSON alone, and ${shown} is one too many. To say something with the data, leave out --schema and put the JSON in the text in a ```json#${sc} fence."
+        return .Some(bf_usage(msg, "invalid_arguments"))
+    }
+    let msg=if raw=="-" {
+        "${command} takes one text, and - (stdin) is a second. For a long message, pass - alone as the text: it has no title."
+    } else {
+        let shown=if bfmt_utf16_units(raw)>40u64 { "${bfmt_take_chars(raw,40u64)}…" } else { raw.clone() }
+        "${command} takes one text, and ${shown} is one too many. Quote the whole message as one argument: it has no title."
+    }
+    .Some(bf_usage(msg, "invalid_arguments"))
+}
+
+priv fn bfmt_task_done_human(id: str, outcome: str)->str {
+    "${outcome} ${bfmt_message_ref(id)}"
+}
+
+priv fn bfmt_task_unchanged_human(id: str, from: str)->str {
+    "${bfmt_message_ref(id)} wasn't ${from}"
+}
+
+priv fn bfmt_task_assign_human(id: str, profile: Option<str>)->str {
+    if profile is .Some(p) { "assigned ${bfmt_message_ref(id)} to ${std.text.lower(p)}" }
+    else { "unassigned ${bfmt_message_ref(id)}" }
+}
+
+priv fn bfmt_task_needs_human(id: str, needs: std.json.Value)->str {
+    let shown="nothing"
+    if needs.is_array() && needs.len()>0u64 {
+        let refs: Vec<str>=Vec.new()
+        for i in 0u64..needs.len() {
+            refs.push(bfmt_hash_ref(at(needs,i).as_str()??""))
+        }
+        shown=std.text.join(refs," ")
+    }
+    "${bfmt_message_ref(id)} needs ${shown}"
+}
+
+priv fn bfmt_schedule_cancel_human(schedule: std.json.Value, canceled: bool)->str {
+    let id=bjson_str(schedule,"id","")
+    if canceled { "canceled ${id}" }
+    else { "${id} is already ${bjson_str(schedule,"state","")}" }
+}
+
+priv fn bfmt_boards(listed: std.json.Value)->str {
+    let boards=(try listed.get("boards")).ok() ?? std.json.Value.Null
+    if !boards.is_array() || boards.len()==0u64 { return "no boards you can use on this team yet" }
+    let width=0u64
+    for i in 0u64..boards.len() {
+        let n=bfmt_utf16_units(bjson_str(at(boards,i),"name",""))
+        if n>width { width=n }
+    }
+    let default_id=bjson_str(listed,"defaultBoardId","")
+    let lines: Vec<str>=Vec.new()
+    for i in 0u64..boards.len() {
+        let board=at(boards,i)
+        let name=bjson_str(board,"name","")
+        let id=bjson_str(board,"id","")
+        let notes: Vec<str>=Vec.new()
+        if id==default_id && default_id!="" { notes.push("default".clone()) }
+        if bjson_str(board,"visibility","")=="private" { notes.push("private".clone()) }
+        let line="${name}${std.text.repeat(" ",width-bfmt_utf16_units(name))}  ${id}"
+        if notes.len()>0u64 { line.push("  ${std.text.join(notes,", ")}") }
+        lines.push(std.text.trim_end(line))
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_can_words(can: std.json.Value)->str {
+    if !can.is_array() { return "" }
+    if can.len()==6u64 { return "all" }
+    if can.len()==0u64 { return "none" }
+    let words: Vec<str>=Vec.new()
+    for i in 0u64..can.len() { words.push(at(can,i).as_str()??"") }
+    std.text.join(words,",")
+}
+
+priv fn bfmt_kinds_of(grants: std.json.Value)->Vec<str> {
+    let kinds: Vec<str>=Vec.new()
+    if grants.is_array() {
+        for i in 0u64..grants.len() {
+            let principals=get(at(grants,i),"principals")
+            if principals.is_array() {
+                for j in 0u64..principals.len() {
+                    let k=bjson_str(at(principals,j),"kind","")
+                    if k!="" && !bstr_has(kinds.clone(),k.clone()) { kinds.push(k) }
+                }
+            }
+        }
+    }
+    kinds
+}
+
+priv fn bfmt_level_flag(level: str, kind: Option<str>, grants: std.json.Value)->Option<str> {
+    if level=="everyone" { return .Some("--everyone") }
+    let kinds=bfmt_kinds_of(grants)
+    let group=level=="group"
+    let of: Vec<str>=Vec.new()
+    for one in kinds {
+        let is_all=one=="all-users" || one=="all-projects" || one=="all-apps"
+        if is_all==group && one!="everyone" { of.push(one.clone()) }
+    }
+    if group {
+        if kind is .Some(k) {
+            if k=="user" { return .Some("--all-users") }
+            if k=="project" { return .Some("--all-projects") }
+            if k=="app" { return .Some("--all-apps") }
+        }
+        if of.len()==1u64 { return .Some("--${of[0]}") }
+        return .None
+    }
+    if kind is .Some(k) { return .Some("--${k}") }
+    if of.len()==1u64 { return .Some("--${of[0]}") }
+    .None
+}
+
+priv fn bfmt_explanation_line(answer: std.json.Value, subject: Option<str>, kind: Option<str>)->str {
+    let whom=if subject is .Some(s) { s } else { "you" }
+    let can_words=bfmt_can_words(get(answer,"can"))
+    let capped=get(answer,"capped")
+    let given=can_words.clone()
+    if capped.is_str() { given="${can_words}, capped by the ${capped.as_str()??""} role" }
+    let pattern=get(answer,"pattern")
+    let level=get(answer,"level")
+    if pattern.is_null() || level.is_null() {
+        if can_words=="none" { return "Nothing lets ${whom} into ${bjson_str(answer,"channel","")}." }
+        return "The board lets ${whom} in itself, outside its grants: ${given}."
+    }
+    let pat=pattern.as_str()??""
+    let over=get(answer,"over")
+    let over_parts: Vec<str>=Vec.new()
+    if over.is_array() { for i in 0u64..over.len() { over_parts.push(at(over,i).as_str()??"") } }
+    let wins=if over_parts.len()>0u64 { "${pat} wins over ${std.text.join(over_parts,", ")}." } else { "${pat} wins." }
+    let flag=bfmt_level_flag(level.as_str()??"",kind,get(answer,"grants"))
+    let flag_at=if flag is .Some(f) { " (${f})" } else { "" }
+    let grants=get(answer,"grants")
+    let which: Vec<str>=Vec.new()
+    if grants.is_array() {
+        for i in 0u64..grants.len() { which.push("${bjson_str(at(grants,i),"id","")}${flag_at}") }
+    }
+    let closest=""
+    if which.len()>0u64 {
+        let word=if which.len()==1u64 {"grant"} else {"grants"}
+        closest="${word} for ${whom}: ${std.text.join(which,", ")}"
+    } else {
+        let one=if flag is .Some(f) { "a ${f} grant" } else { "one you can't list" }
+        closest="grant for ${whom}: ${one}"
+    }
+    "${wins} Closest ${closest}: ${given}."
+}
+
+priv fn bfmt_hooks(rows: Vec<std.json.Value>)->str {
+    let width=0u64
+    for row in rows.clone() {
+        let n=bfmt_utf16_units(bjson_str(row,"name",""))
+        if n>width { width=n }
+    }
+    let lines: Vec<str>=Vec.new()
+    for row in rows {
+        let name=bjson_str(row,"name","")
+        let removed=bjson_bool(row,"removed",false)
+        let outcome=if removed {"removed"} else {"not installed"}
+        let line="${name}${std.text.repeat(" ",width-bfmt_utf16_units(name))}  ${outcome}"
+        let file=get(row,"file")
+        if file.is_str() && file.as_str()!=.Some("") { line.push("  ${file.as_str()??""}") }
+        lines.push(std.text.trim_end(line))
+    }
+    std.text.join(lines,"\n")
+}
+
+// ---------- JSON result builders shared by the command modules ----------
+
+priv fn bfmt_post_result(message: std.json.Value, mentions: Vec<std.json.Value>)->std.json.Value {
+    let o=std.json.object()
+    o.push("message",message)
+    o.push("outcome",text("posted"))
+    if mentions.len()>0u64 { o.push("mentions",blist(mentions)) }
+    o.finish()
+}
+
+priv fn bfmt_done_result(id: str, outcome: str, mentions: Vec<std.json.Value>)->std.json.Value {
+    let o=std.json.object()
+    let m=std.json.object(); m.push("id",text(id)); o.push("message",m.finish())
+    o.push("outcome",text(outcome))
+    if mentions.len()>0u64 { o.push("mentions",blist(mentions)) }
+    o.finish()
+}
+
+priv fn bfmt_task_result(task: std.json.Value, outcome: str, code: Option<i64>)->std.json.Value {
+    let o=std.json.object()
+    o.push("task",task)
+    o.push("outcome",text(outcome))
+    if code is .Some(c) { o.push("code",number(c)) }
+    o.finish()
+}
+
+priv fn bfmt_task_unchanged_result(task: std.json.Value)->std.json.Value {
+    let o=std.json.object(); o.push("task",task); o.push("outcome",text("unchanged")); o.finish()
+}
+
+priv fn bfmt_task_assign_result(task: std.json.Value, profile: Option<str>)->std.json.Value {
+    let o=std.json.object(); o.push("task",task)
+    o.push("outcome",text(if profile is .Some(_) {"assigned"} else {"unassigned"}))
+    o.finish()
+}
+
+priv fn bfmt_task_needs_result(task: std.json.Value)->std.json.Value {
+    let o=std.json.object(); o.push("task",task); o.push("outcome",text("set")); o.finish()
+}
+
+priv fn bfmt_schedule_cancel_result(schedule: std.json.Value, canceled: bool)->std.json.Value {
+    let o=std.json.object(); o.push("schedule",schedule)
+    o.push("outcome",text(if canceled {"canceled"} else {"unchanged"}))
+    o.finish()
+}
+
+priv fn bfmt_typing_start_result(targets: std.json.Value)->std.json.Value {
+    let o=std.json.object(); o.push("targets",targets); o.finish()
+}
+
+priv fn bfmt_explanation_result(explanation: std.json.Value)->std.json.Value {
+    let o=std.json.object(); o.push("explanation",explanation); o.finish()
+}
+
+priv fn bfmt_hooks_result(rows: Vec<std.json.Value>)->std.json.Value {
+    let o=std.json.object(); o.push("hooks",blist(rows)); o.finish()
+}
+
 // ---------- typing, follows, claimLine, schedules, conformance ----------
+
+priv fn bfmt_typing_start_human()->str { "" }
 
 priv fn bfmt_typing(typing: Vec<std.json.Value>)->str {
     let rows: Vec<Vec<str>>=Vec.new()
