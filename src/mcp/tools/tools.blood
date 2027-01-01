@@ -6,7 +6,7 @@ pub enum ToolInvocation {Result{value:std.json.Value},InvalidParams,Internal}
 @derive(Copy,Eq,Show)
 pub enum Error {InvalidArgs,Denied,NotFound,Unavailable}
 @derive(Copy,Eq)
-priv enum Kind {SearchText,SearchName,LabelFilters,Ids,OwnerIds,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
+priv enum Kind {SearchText,SearchName,LabelFilters,Ids,OwnerIds,Files,Keys,Labels,Expect,Needs,Tasks,Flag,Tree,TaskLabels,Label,Name,Data,Offset,Size,Hash,Id,Path,Text,Detail,Key,Cursor,Token,Page,InboxPage,Lease,Epoch,TypingLease,TypingStatus,SchemaDefinition,SchemaVersion,SchemaDescription}
 priv struct Field {name:str,kind:Kind,required:bool}
 priv struct Spec {name:str,description:str,scope:str,read:bool,fields:Vec<Field>,output:Vec<str>}
 priv fn f(name:str,k:Kind,required:bool)->Field {Field{name:name.clone(),kind:k,required}}
@@ -45,7 +45,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_task_needs",description:"Replace prerequisites on your own task. An empty array removes all prerequisites.",scope:"task:manage",read:false,fields:[f("id",.Id,true),f("needs",.Ids,true)],output:["task"]},
       Spec{name:"board_actors_list",description:"List visible people and agents accepting inbox notifications in a channel. Mention an exact ID with @[ID].",scope:"actor:read",read:true,fields:[f("channel",.Path,true),f("prefix",.Id,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["actors","nextCursor"]},
       Spec{name:"board_events_replay",description:"Read one authorized event page. Use start=checkpoint for new changes, start=retained for history, or cursor to resume. Save the returned cursor even for an empty page.",scope:"events:read",read:true,fields:[f("start",.Id,false),f("cursor",.Cursor,false),f("kind",.Id,false),f("limit",.Page,false)],output:["events","cursor"]},
-      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. state is all, unread, read or snoozed; all leaves snoozed items out. Optional label filters by the thread root.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["items","nextCursor"]},
+      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. Optional unread, read or snoozed filters intersect; repeated label filters are ANDed on the thread root. A page looks at up to 500 raw items; older and nextCursor are null only on the last page. state is the legacy single-filter shorthand.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("unread",.Flag,false),f("read",.Flag,false),f("snoozed",.Flag,false),f("limit",.InboxPage,false),f("cursor",.Cursor,false),f("before",.Cursor,false)],output:["items","nextCursor","cursor","older","unread"]},
       Spec{name:"board_inbox_read",description:"Mark a visible inbox item read only at its observed version.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("version",.Epoch,true)],output:["item"]},
       Spec{name:"board_inbox_mark",description:"Mark your inbox item read up to a message, or unread from it with unread=true. A thread's root ID means all of it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("unread",.Flag,false)],output:["item"]},
       Spec{name:"board_inbox_add",description:"Add a thread to your inbox by its root ID, or one reply by its own ID. Adding does not follow it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true)],output:["item"]},
@@ -116,10 +116,10 @@ priv fn field_schema(k:Kind)->std.json.Value {
     }
     if k==.Ids || k==.OwnerIds || k==.Files || k==.Keys {
         b.push("type",jstr("array"));b.push("items",field_schema(.Id));b.push("maxItems",jint(if k==.Files {10i64} else if k==.Keys {64i64} else if k==.OwnerIds {32i64} else {20i64}));b.push("uniqueItems",jbool(true))
-    } else if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    } else if k==.Page || k==.InboxPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         b.push("type",jstr("integer"))
         b.push("minimum",jint(if k==.Lease {30i64} else if k==.Offset || k==.Size {0i64} else {1i64}))
-        b.push("maximum",jint(if k==.Page {50i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
+        b.push("maximum",jint(if k==.Page {50i64} else if k==.InboxPage {500i64} else if k==.Lease {3600i64} else if k==.TypingLease {120i64} else {9007199254740991i64}))
     } else {
         b.push("type",jstr("string"))
         b.push("minLength",jint(if k==.Token {43i64} else if k==.Hash {64i64} else {1i64}))
@@ -159,9 +159,9 @@ priv fn output_schema(spec:Spec)->std.json.Value {
         if key=="targets" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("string"));field.push("items",item.finish())}
         else if key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {field.push("type",jstr("array"));let item=std.json.object();item.push("type",jstr("object"));field.push("items",item.finish())}
         else if key=="claim" {field.push("type",strings(["object","null"]))}
-        else if key=="nextCursor" {field.push("type",strings(["string","null"]))}
+        else if key=="nextCursor" || key=="older" {field.push("type",strings(["string","null"]))}
         else if key=="nextOffset" {field.push("type",strings(["integer","null"]))}
-        else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {field.push("type",jstr("integer"))}
+        else if key=="epoch" || key=="revision" || key=="version" || key=="offset" || key=="unread" {field.push("type",jstr("integer"))}
         else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" || key=="actor" || key=="principal" || key=="handle" || key=="name" {field.push("type",jstr("string"))}
         else if key=="profile" || key=="avatar" {field.push("type",strings(["string","null"]))}
         else if key=="created" || key=="replayed" || key=="changed" {field.push("type",jstr("boolean"))}
@@ -251,9 +251,9 @@ priv fn validate_field(v:std.json.Value,k:Kind)->bool {
         for i in 0..items.len() {if !validate_field(items.get(i),.Id) {return false}}
         return true
     }
-    if k==.Page || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
+    if k==.Page || k==.InboxPage || k==.Lease || k==.Epoch || k==.Offset || k==.Size || k==.TypingLease {
         let .Some(n)=v.as_i64() else {return false}
-        return if k==.Page {n>=1 && n<=50} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
+        return if k==.Page {n>=1 && n<=50} else if k==.InboxPage {n>=1 && n<=500} else if k==.Lease {n>=30 && n<=3600} else if k==.TypingLease {n>=1 && n<=120} else {n>=(if k==.Offset || k==.Size {0i64} else {1i64}) && n<=9007199254740991i64}
     }
     let .Some(s)=v.as_str() else {return false}
     if s=="" {return false}
@@ -463,6 +463,34 @@ priv fn ids(args:std.json.Value,key:str)->Vec<str> fails {Error} {
 priv fn label(args:std.json.Value)->Option<plasma.db.sqlite.LabelMatch> fails {plasma.messages.Error} {
     if opt(args,"label") is .Some(text) {.Some(plasma.messages.label_filter(text)?)} else {.None}
 }
+priv fn inbox_labels(args:std.json.Value)->Vec<plasma.db.sqlite.LabelMatch> fails {plasma.messages.Error} {
+    let out:Vec<plasma.db.sqlite.LabelMatch>=[]
+    if lookup(args,"labels") is .Some(x) {
+        let .List{items}=x else {fail plasma.messages.Error.InvalidRequest}
+        for i in 0u64..items.len() {
+            let text=items.get(i).as_str() ?? fail plasma.messages.Error.InvalidRequest
+            out.push(plasma.messages.label_filter(text)?)
+        }
+    }
+    if opt(args,"label") is .Some(text) {out.push(plasma.messages.label_filter(text)?)}
+    out
+}
+priv fn inbox_filter(state:str,unread:bool,read:bool,snoozed:bool,wants:Vec<plasma.db.sqlite.LabelMatch>)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let parts:Vec<str>=["board.inbox.v2",state.clone(),if unread {"unread"} else {"-"},if read {"read"} else {"-"},if snoozed {"snoozed"} else {"-"}]
+    for want in wants {
+        parts.push("key");parts.push(want.key.clone())
+        for value in want.values {parts.push("value");parts.push(value.clone())}
+    }
+    plasma.auth.trust.sha256(std.json.encode(strings(parts)))?
+}
+priv fn inbox_place(key:str,c:Catalog,tool:str,filter:str,legacy:str,legacy_ok:bool,raw:Option<str>)->Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
+    let .Some(token)=raw else {return .None}
+    let bytes=try {plasma.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
+    let cursor=try {std.json.decode_bytes<Cursor>(bytes.view_of())?} catch {_=>fail Error.InvalidArgs}
+    if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool {fail Error.InvalidArgs}
+    if cursor.filter!=filter && !(legacy_ok && cursor.filter==legacy) {fail Error.InvalidArgs}
+    try {.Some(std.json.decode<plasma.messages.ThreadCursor>(cursor.after)?)} catch {_=>fail Error.InvalidArgs}
+}
 priv fn label_map(args:std.json.Value,key:str)->Vec<plasma.messages.LabelView> fails {Error} {
     let out:Vec<plasma.messages.LabelView>=[]
     let .Some(x)=lookup(args,key) else {return out}
@@ -512,7 +540,7 @@ priv fn identity(v:plasma.auth.agents.VerifiedAccess,rid:str,c:Catalog)->std.jso
 priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:Spec,args:std.json.Value)->std.json.Value needs {sql.Db,plasma.auth.trust.Native,plasma.attachments.Files,plasma.typing.Port} fails {Error,plasma.schemas.Error,plasma.auth.accounts.Error,plasma.attachments.Error,plasma.events.delivery.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.interactions.Error,plasma.tasks.Error,sql.Error} {
     let name=s.name
     let who=plasma.events.delivery.Access.Delegated(v.clone())
-    let limit=number(args,"limit",20i64)
+    let limit=number(args,"limit",if name=="board_inbox_list" {50i64} else {20i64})
     match name {
         "board_schemas_list"=>encode(plasma.schemas.list(.Delegated(v.clone()),rid,c.workspace)?)?,
         "board_schema_get"=>encode(plasma.schemas.get(.Delegated(v.clone()),rid,c.workspace,req(args,"id")?)?)?,
@@ -606,9 +634,29 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
         "board_guide"=>wrap("guide",jstr(plasma.mcp.guide.TEXT)),
         "board_inbox_list"=>{
             let state=opt(args,"state")??"all"
-            let filter=plasma.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
-            let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:label(args)?},place(key,c,name,filter,args)?,limit)?
-            let b=std.json.object();b.push("items",encode(page.items)?);b.push("nextCursor",seal(key,c,name,filter,page.next)?);b.finish()
+            let unread=(lookup(args,"unread")??jbool(false)).as_bool()??false
+            let read=(lookup(args,"read")??jbool(false)).as_bool()??false
+            let snoozed=(lookup(args,"snoozed")??jbool(false)).as_bool()??false
+            let wants=inbox_labels(args)?
+            let filter=inbox_filter(state.clone(),unread,read,snoozed,wants.clone())?
+            let legacy=plasma.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
+            let legacy_ok=lookup(args,"unread").is_none() && lookup(args,"read").is_none() && lookup(args,"snoozed").is_none() && lookup(args,"labels").is_none() && lookup(args,"before").is_none()
+            let raw=if opt(args,"before") is .Some(_) {
+                if opt(args,"cursor").is_some() {fail Error.InvalidArgs}
+                opt(args,"before")
+            } else {opt(args,"cursor")}
+            let before=inbox_place(key,c,name,filter.clone(),legacy,legacy_ok,raw)?
+            let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:.None,labels:wants,unread,read,snoozed},before,limit)?
+            let next_raw:Option<str>=if page.next is .Some(k) {.Some(std.json.encode(k))} else {.None}
+            let page_token=seal(key,c,name,filter.clone(),next_raw)?
+            let now_token=seal(key,c,"board_inbox_list.position",filter,.Some("${page.at.seq}:${page.at.ms}"))?
+            let b=std.json.object()
+            b.push("items",encode(page.items)?)
+            b.push("nextCursor",page_token.clone())
+            b.push("cursor",now_token)
+            b.push("older",page_token)
+            b.push("unread",jint(page.unread))
+            b.finish()
         },
         "board_inbox_mark"=>wrap("item",encode(plasma.messages.inbox_mark(who,rid,c.workspace,req(args,"id")?,(lookup(args,"unread")??jbool(false)).as_bool()??false)?)?),
         "board_inbox_add"=>wrap("item",encode(plasma.messages.inbox_add(who,rid,c.workspace,req(args,"id")?)?)?),
@@ -759,9 +807,9 @@ priv fn successful(v:std.json.Value,s:Spec)->ToolInvocation {
         let .Some(x)=lookup(v,key) else {return .Internal}
         let ok=if key=="targets" || key=="schemas" || key=="typing" || key=="actors" || key=="events" || key=="items" || key=="tasks" || key=="channels" || key=="messages" || key=="replies" || key=="follows" {match x {.List{items:_}=>true,_=>false}}
             else if key=="claim" {x.is_null() || x.is_object()}
-            else if key=="nextCursor" {x.is_null() || x.as_str().is_some()}
+            else if key=="nextCursor" || key=="older" {x.is_null() || x.as_str().is_some()}
             else if key=="nextOffset" {x.is_null() || x.as_i64().is_some()}
-            else if key=="epoch" || key=="revision" || key=="version" || key=="offset" {x.as_i64().is_some()}
+            else if key=="epoch" || key=="revision" || key=="version" || key=="offset" || key=="unread" {x.as_i64().is_some()}
             else if key=="cursor" || key=="token" || key=="message_id" || key=="attachment_id" || key=="data" || key=="sha256" || key=="guide" || key=="actor" || key=="principal" || key=="handle" || key=="name" {x.as_str().is_some()}
             else if key=="profile" || key=="avatar" {x.is_null() || x.as_str().is_some()}
             else if key=="created" || key=="replayed" || key=="changed" {x.as_bool().is_some()}

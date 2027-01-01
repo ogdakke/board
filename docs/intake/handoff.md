@@ -37,3 +37,52 @@ behavior, composited profile inbox/events closure probes, and the two-profile
 MCP black-box case remain on `t3/intake-inbox-follows-and-delivery-policy` and
 must land after Keyring's profile transaction/avatar work. No profile slice or
 mention-materialization change is included here.
+
+# Intake candidate 3 — MCP/CLI inbox alignment
+
+Branch `swarm/candidate-intake-3` starts from `4a9ed59fcbbe74e0383d47162d8b09f57628c328`
+(Keyring caller profiles on main) and merges batch-1 (including Intake 2a's
+browser page window/root-label query) before its final local preflight.
+
+Pinned Board behavior (`packages/board` at
+`4909290067f3c647939959e795be4f6fce93d401`):
+
+- `api/routes.ts:810-835`: inbox limit defaults 50 and accepts 1..500; repeated
+  root labels are ANDed; unread/read contradict; `before` pages back.
+- `server/inbox.ts:683-719`: one page looks at at most 500 raw items before
+  applying thread-root labels; a narrowed page may be short or empty while
+  `older` is non-null, and `older` is null only on the last page; `unread`
+  counts the inbox's unread awake items regardless of filters/page.
+- `cli/commands.ts:220-233`: `vb inbox` runs without a subcommand with
+  `--unread/--read/--snoozed/--label/--before/--limit` (and waits separately);
+  `cli/main.ts:2548-2568` passes those filters to the page API, prints JSON
+  `{items,cursor,older,unread}` and uses `older` as the previous `--before`;
+  tests `test/cli-inbox.test.ts:72,143,187,195,259` cover the page JSON shape,
+  narrowed empty first pages with `older`, the 500 limit and paging.
+
+Changes:
+
+- `src/messages/inbox.blood::inbox_delegated` accepts limit 1..500, applies the
+  same 500-raw-item look window for unread/read/snoozed and ANDed root labels
+  as the browser page, loads labels for the at-most-500 looked roots in one
+  `root_labels` query, returns `InboxPage` with next `older` position, `unread`
+  count and inbox position. The browser path in batch-1 (2a) uses the same
+  shared `root_labels`/`root_matches_labels` helpers.
+- `src/mcp/tools/tools.blood::board_inbox_list` advertises and accepts optional
+  `unread`, `read`, `snoozed`, `labels`, `limit` (default 50, max 500) and
+  `before`, while retaining `state`, `label`, `limit` and `cursor` for existing
+  clients. It returns `items`, sealed `nextCursor` (the older page token),
+  sealed `cursor` (inbox position), `older` (same older page token) and
+  `unread`. Cursors sealed by the previous binary under the legacy
+  state/label filter binding remain accepted when no new filter field is
+  present; new tokens are bound to the full filter. Installed CLI tolerance of
+  additive schema/result fields is Queue's separate work, not claimed here.
+- `src/cli/*` (legacy Plasma client): `plasma inbox` lists with Board's list
+  options and prints one JSON page `{items,cursor,older,unread}`; `inbox list`
+  remains a compatibility alias using the sealed `nextCursor`/`cursor` fields;
+  repeated `--label` is ANDed; `--limit` accepts 1..500 with server default 50;
+  `--before` pages backward through `older`. Items remain Plasma notification
+  objects; this CLI is JSON-only (no human-row renderer). `inbox follows`,
+  `--wait`/`--after` are not part of this slice.
+
+Evidence (to be filled from the exact-commit local preflight through heavy):

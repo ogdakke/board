@@ -68,14 +68,14 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     }
     if args==["--help"] {return Arguments{words:["help"],options:Map.new<str,Vec<str>>()}}
     let options=Map.new<str,Vec<str>>();let words:Vec<str>=[];let pos=0u64
-    let allowed:Vec<str>=["revision","emoji","attach","name","type","output","version","start","assigned","needs","client-id","redirect-uri","scope","channel","root","parent","after","text","file-text","id","limit","cursor","lease-seconds","result","reason","kind","state","query","timeout","proof-file","label","labels","set","unset","if","until","thread","file-tasks","by","mentions","from","re","schema","description","owner","for","latest"]
+    let allowed:Vec<str>=["revision","emoji","attach","name","type","output","version","start","assigned","needs","client-id","redirect-uri","scope","channel","root","parent","after","text","file-text","id","limit","cursor","before","lease-seconds","result","reason","kind","state","query","timeout","proof-file","label","labels","set","unset","if","until","thread","file-tasks","by","mentions","from","re","schema","description","owner","for","latest","unread","read","snoozed"]
     while pos<args.len() {
         let arg=args[pos].clone()
         if (try std.text.strip_prefix(arg,"--")).ok() is .Some(key) {
             if !has(globals(),key) && !has(allowed,key) {fail usage()}
             let values=options.get_cloned_str(key)??[]
             if values.len()>0u64 && key!="label" && key!="from" {fail usage()}
-            if has(["json","local-development","latest"],key) {values.push("true")}
+            if has(["json","local-development","latest","unread","read","snoozed"],key) {values.push("true")}
             else {
                 pos+=1u64
                 if pos>=args.len() {fail usage()}
@@ -86,7 +86,7 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
         pos+=1u64
     }
     let command=std.text.join(words," ")
-    if (options.get_cloned_str("label")??[]).len()>1u64 && !has(["search","task list","tasks list"],command) {fail usage()}
+    if (options.get_cloned_str("label")??[]).len()>1u64 && !has(["search","task list","tasks list","inbox","inbox list"],command) {fail usage()}
     if (options.get_cloned_str("from")??[]).len()>1u64 && command!="task claim-ready" {fail usage()}
     Arguments{words,options}
 }

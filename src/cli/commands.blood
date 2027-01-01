@@ -9,6 +9,24 @@ priv fn filters(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
     if opt(a,"label") is .Some(s) {args.push("label",text(bounded(s,4096u64)?))}
     if opt(a,"state") is .Some(s) {args.push("state",text(id(s)?))}
 }
+priv fn inbox_selector(mut args:std.json.ObjectBuilder,a:Arguments) fails {Failure} {
+    if opt(a,"state") is .Some(s) {args.push("state",text(id(s)?))}
+    for name in ["unread","read","snoozed"] {
+        if opt(a,name) is .Some(_) {args.push(name,flag(true))}
+    }
+    let labels:Vec<str>=[]
+    for value in all(a,"label") {labels.push(bounded(value,4096u64)?)}
+    if labels.len()==1u64 {args.push("label",text(labels[0u64].clone()))}
+    if labels.len()>1u64 {
+        let values:Vec<std.json.Value>=[]
+        for label in labels {values.push(text(label.clone()))}
+        args.push("labels",array(values))
+    }
+    if opt(a,"limit") is .Some(s) {args.push("limit",number(integer(s,1i64,500i64)?))}
+    if opt(a,"cursor").is_some() && opt(a,"before").is_some() {fail usage()}
+    if opt(a,"cursor") is .Some(s) {args.push("cursor",text(bounded(s,5500u64)?))}
+    if opt(a,"before") is .Some(s) {args.push("before",text(bounded(s,5500u64)?))}
+}
 priv fn selectors(values:[str],max:u64,bytes:u64,unique:bool)->std.json.Value fails {Failure} {
     if values.len()>max {fail usage()}
     let result:Vec<std.json.Value>=[]
@@ -127,9 +145,13 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
             "board_actors_list"
         },
         "inbox" | "inbox list"=>{
-            options(a,["state","label","limit","cursor"])?
-            filters(mut args,a)?;page(mut args,a)?
-            "board_inbox_list"
+            options(a,["state","unread","read","snoozed","label","limit","cursor","before"])?
+            inbox_selector(mut args,a)?
+            let result=call(c,"board_inbox_list",args.finish())?
+            if command=="inbox" {
+                return object([("items",get(result,"items")),("cursor",get(result,"cursor")),("older",get(result,"older")),("unread",get(result,"unread"))])
+            }
+            return result
         },
         "follow" | "unfollow"=>{
             options(a,["channel","thread"])?
@@ -277,8 +299,12 @@ priv fn dispatch(c:Connection,a:Arguments,session:Session,command:str,first:str,
                         match second {
                             "add" | "remove" | "unsnooze"=>options(a,[])?,
                             "mark"=>{
-                                options(a,["state"])?
+                                options(a,["state","unread"])?
                                 let state=value(a,"state")
+                                if opt(a,"unread") is .Some(_) {
+                                    if state!="" && state!="unread" {fail usage()}
+                                    state="unread"
+                                }
                                 if !has(["read","unread"],state) {fail usage()}
                                 args.push("unread",flag(state=="unread"))
                             },

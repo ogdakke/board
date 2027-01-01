@@ -284,6 +284,25 @@ def main():
     later=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+3600));cli(plan_file,'inbox','snooze',news,'--until',later);hidden=news not in boxed() and news in boxed('--state','snoozed')
     observe('snooze and return',hidden and cli(plan_file,'inbox','unsnooze',news)['item']['snoozed_until_ms'] is None and news in boxed())
     observe('remove and add back',cli(plan_file,'inbox','remove',news)['changed'] and news not in boxed() and cli(plan_file,'inbox','add',news)['item']['root']==news)
+    roots=lambda page:[i['root'] for i in page['items']]
+    page=cli(plan_file,'inbox')
+    observe('native CLI inbox page shape',list(page)==['items','cursor','older','unread'] and isinstance(page['cursor'],str) and page['older'] is None and page['unread']>=1)
+    def tagged(text,labels):
+     root=person(text);cli(plan_file,'label',root,'--set',json.dumps(labels));return root
+    bug_only=tagged('bug only',{'kind':'bug'})
+    bug_ui=tagged('bug ui',{'kind':'bug','area':'ui'})
+    ui_only=tagged('ui only',{'area':'ui'})
+    matched=cli(plan_file,'inbox','--label','kind=bug','--label','area=ui')
+    observe('native CLI inbox repeated labels AND',roots(matched)==[bug_ui])
+    cli(plan_file,'inbox','mark',bug_only,'--state','read')
+    snooze_until=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()+3600))
+    cli(plan_file,'inbox','snooze',ui_only,'--until',snooze_until)
+    unread_page=cli(plan_file,'inbox','--unread');read_page=cli(plan_file,'inbox','--read');snoozed_page=cli(plan_file,'inbox','--snoozed')
+    observe('native CLI inbox independent flags',bug_ui in roots(unread_page) and bug_only in roots(read_page) and ui_only in roots(snoozed_page) and ui_only not in roots(unread_page) and bug_only not in roots(unread_page))
+    first=cli(plan_file,'inbox','--limit','1');second=cli(plan_file,'inbox','--limit','1','--before',first['older'])
+    observe('native CLI inbox older page',len(first['items'])==1 and first['older'] is not None and len(second['items'])==1 and roots(second)!=roots(first))
+    legacy=cli(plan_file,'inbox','list','--limit','1');legacy2=cli(plan_file,'inbox','list','--limit','1','--cursor',legacy['nextCursor'])
+    observe('native CLI legacy inbox list cursor pages',legacy['nextCursor'] is not None and len(legacy2['items'])==1 and roots(legacy2)!=roots(legacy))
     observe('unfollow stops news',cli(plan_file,'unfollow','--channel','integration')['changed'] and person('after leaving') not in boxed())
     observe('label by value and filter',cli(plan_file,'label',news,'--set','{"status":"new"}','--if','{"status":null}')['changed'] and [m['id'] for m in cli(read_file,'channel','messages','--channel','integration','--label','status=new|old')['messages']]==[news] and browser.json_call(base+'/messages/'+news,'GET')['message']['labels']=={'status':'new'})
     cli(plan_file,'label',news,'--set','{"status":"x"}','--if','{"status":"old"}',expect=1,error='label_conflict');cli(plan_file,'label',news,'--set','{"board.task":"x"}',expect=64,error='reserved_label')
@@ -318,6 +337,21 @@ def main():
     cli(oauth_file,'delete',linked['message_id'],'--revision','1');gone=root/'gone.bin';cli(read_file,'file','get',att,'--output',str(gone),expect=66,error='not_found');observe('deleted evidence unreadable',not gone.exists())
     observe('unassign own task' ,cli(oauth_file,'task','unassign',child['id'])['task']['assigned'] is None)
     observe('remove dependency',cli(oauth_file,'task','needs',child['id'],'--needs','[]')['task']['state']=='ready')
+    # MCP/CLI inbox alignment: default 50, max 500, root labels ANDed inside
+    # the 500-item look window, and older keeps paging when a narrowed page is
+    # empty (Board routes.ts:810-835; cli/main.ts:2548-2568; cli-inbox.test.ts:187,195,259).
+    observe('follow inbox window channel',cli(plan_file,'follow','--channel','integration')['changed'])
+    window_bug=browser.json_call(base+'/messages','POST',{'channel':'integration','text':'the one','labels':{'window':'needle'}})['message']['id']
+    time.sleep(.02)
+    for n in range(501):browser.json_call(base+'/messages','POST',{'channel':'integration','text':f'one of many, {n}'})
+    narrowed=cli(plan_file,'inbox','--label','window=needle')
+    observe('native CLI narrowed empty page keeps older',narrowed['items']==[] and narrowed['older'] is not None)
+    found=cli(plan_file,'inbox','--label','window=needle','--before',narrowed['older'])
+    observe('native CLI page before finds labeled oldest outside window',roots(found)==[window_bug] and found['older'] is None)
+    default=cli(plan_file,'inbox');largest=cli(plan_file,'inbox','--limit','500')
+    observe('native CLI inbox default 50 and max 500 window',len(default['items'])==50 and default['older'] is not None and len(largest['items'])==500 and largest['older'] is not None)
+    bad=cli(plan_file,'inbox','--limit','501',expect=64,error='usage')
+    observe('native CLI inbox limit above 500 refused',bad['error']['code']=='usage')
     stored=fetch('SELECT count(*) FROM attachments')
     observe('logout revokes and clears file',cli(oauth_file,'logout')['loggedOut'] and not oauth_file.exists())
     observe('revoked agent: unexpired download and upload tickets die, nothing stored',reuse()==(401,401,stored))

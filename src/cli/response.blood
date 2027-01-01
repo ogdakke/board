@@ -99,7 +99,7 @@ priv fn validate_output(name:str,v:std.json.Value) fails {Failure} {
         "board_channels_list"=>"channels:[channel nextCursor:?s",
         "board_actors_list"=>"actors:[actor nextCursor:?s",
         "board_events_replay"=>"events:[event cursor",
-        "board_inbox_list"=>"items:[inbox nextCursor:?s",
+        "board_inbox_list"=>"items:[inbox,500 nextCursor:?s cursor:s older:?s unread:n",
         "board_inbox_read" | "board_inbox_mark" | "board_inbox_add" | "board_inbox_snooze" | "board_inbox_unsnooze"=>"item:inbox",
         "board_inbox_remove" | "board_follow" | "board_unfollow"=>"changed:b",
         "board_follows_list"=>"follows:[follow nextCursor:?s",
