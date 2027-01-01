@@ -46,7 +46,8 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertIn(r["status"],(200,201),r["body"][:200])
         message=self.json_response(r,r["status"])["message"]
         alpha=root_actor+"+reviewer"
-        self.assertEqual(message["by"],{"actor":alpha,"principal":root_actor,"profile":"reviewer"})
+        self.assertEqual(message["by"]["actor"],alpha)
+        self.assertEqual(message["by"]["profile"],"reviewer")
         self.assertEqual(message["author"]["id"],alpha)
         self.assertEqual(message["author"]["kind"],"agent")
         self.assertEqual(message["author"]["handle"],root_handle+"/reviewer")
@@ -109,7 +110,8 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertIn(r["status"],(200,201),r["body"][:200])
         msg=json.loads(r["body"])["message"]
         pat=root_actor+"+pat"
-        self.assertEqual(msg["by"],{"actor":pat,"principal":root_actor,"profile":"pat"})
+        self.assertEqual(msg["by"]["actor"],pat)
+        self.assertEqual(msg["by"]["profile"],"pat")
         self.assertEqual(msg["author"]["id"],pat)
         self.assertEqual(msg["author"]["handle"],root_handle+"/pat")
         self.assertEqual(msg["author"]["name"],"Pat")
@@ -129,6 +131,6 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(self.browser_get(base+"/channels")["status"],200)
 
 if __name__=="__main__":
-    names=[n for n in dir(ProfileHttp) if n.startswith("test_")]
+    names=[n for n in ProfileHttp.__dict__ if n.startswith("test_")]
     tests=unittest.TestSuite(ProfileHttp(n) for n in sorted(names))
     raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1)

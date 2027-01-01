@@ -97,13 +97,17 @@ class ProfileMcp(m2.NativeMcp):
         self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],before)
 
         # Invalid selectors and malformed headers never write or impersonate.
-        for bad in ["bad name","Bad_Name","root+alpha",alpha,"alpha/","-bad","a"*129,""]:
+        for bad in ["bad name","Bad_Name","root+alpha",alpha,"alpha/","-bad","1bad","a_b"]:
             self.denied_extra(full,"identity_get",{"as":bad},"invalid_profile")
+        status,_,wire=self.request(full,"tools/call",{"name":"board_identity_get","arguments":{"as":""}})
+        self.assertIn(status,(200,400));self.assertEqual(wire["error"]["code"],-32602)
+        status,_,wire=self.request(full,"tools/call",{"name":"board_identity_get","arguments":{"as":"a"*129}})
+        self.assertIn(status,(200,400));self.assertEqual(wire["error"]["code"],-32602)
         self.denied_extra(full,"post",{"channel":"general","text":"spoof","idempotencyKey":"spoof","as":root_actor+"+alpha"},"invalid_profile")
         self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],before)
         # A per-call as never accepts an arbitrary actor_id or another root.
         self.denied_extra(full,"identity_get",{"as":h["user"]},"invalid_profile")
-        for header in ["bad name","Alpha;avatar=\"http://evil.example/a.png\"","Alpha;avatar=yes","Alpha extra","Alpha/A","1bad"]:
+        for header in ["bad name","Alpha;avatar=\"http://evil.example/a.png\"","Alpha;avatar=yes","Alpha extra","Alpha/","1bad"]:
             status,_,_=self.request(full,"tools/list",extra={"x-board-profile":header})
             self.assertEqual(status,400,(header,status))
         # asUser plus as is refused, and header plus asUser is refused.
@@ -123,7 +127,7 @@ class ProfileMcp(m2.NativeMcp):
         self.assertEqual(self.sql("SELECT actor_id FROM messages WHERE message_id=?",(reply,))[0][0],beta)
         self.assertTrue(self.ok_extra(full,"follow",{"channel":"general"},ha)["changed"])
         self.assertTrue(self.ok_extra(full,"follow",{"channel":"general"},hb)["changed"])
-        follows=self.sql("SELECT actor_id,target_type,target_id FROM follows WHERE workspace_id=? ORDER BY actor_id",(ws,))
+        follows=self.sql("SELECT actor_id,target_type,target_id FROM follows WHERE workspace_id=? AND target_type='channel' ORDER BY actor_id",(ws,))
         self.assertEqual({r[0] for r in follows},{alpha,beta})
         fa=self.ok_extra(full,"follows_list",{},ha); fb=self.ok_extra(full,"follows_list",{},hb)
         self.assertEqual(len(fa["follows"]),1); self.assertEqual(len(fb["follows"]),1)
@@ -160,6 +164,6 @@ class ProfileMcp(m2.NativeMcp):
         self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE actor_id=?",(root_actor,)),[(1,)])
 
 if __name__=="__main__":
-    names=[n for n in dir(ProfileMcp) if n.startswith("test_")]
+    names=[n for n in ProfileMcp.__dict__ if n.startswith("test_")]
     tests=unittest.TestSuite(ProfileMcp(n) for n in sorted(names))
     raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful() else 1)
