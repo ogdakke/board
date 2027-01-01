@@ -400,10 +400,10 @@ pub fn write_delegated<T>(v:VerifiedAccess,ws:str,has_tokens:bool,body:|plasma.d
     if v.profile_name is .Some(name) {
         // Reuse the ordinary authorized writer when the profile rows already
         // match, avoiding a global writer lock on repeated profile writes.
-        let stored=try {plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> bool {
-            let got=try {plasma.db.sqlite.read_profile_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {_=>return false}
+        let stored=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> bool {
+            let got=plasma.db.sqlite.read_profile_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?
             got.stored
-        })?} catch {_=>false}
+        })?
         if !stored {
             return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
         }

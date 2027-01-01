@@ -53,8 +53,7 @@ pub fn above(path:str)->Option<str> {
     while i>0u64 {
         i-=1u64
         if b[i]==47u8 {
-            let out=try {std.text.from_utf8_slice(b[0u64..i])?} catch {_=>return .None}
-            return .Some(out)
+            return (try std.text.from_utf8_slice(b[0u64..i])).ok()
         }
     }
     .None
@@ -98,13 +97,9 @@ pub fn path_of(actor:str)->Option<str> {
 // its whole-part descendants only. Platform-like profiles with ':' are not
 // path profiles and are not above/below any other profile.
 pub fn owns(caller_principal:str,caller_profile:Option<str>,author_actor:str)->bool {
-    let author_principal=principal_of(author_actor)
-    if author_principal!=caller_principal {return false}
-    let author_profile=path_of(author_actor)
+    if principal_of(author_actor)!=caller_principal {return false}
     let .Some(above)=caller_profile else {return true}
-    let .Some(below)=author_profile else {return false}
-    if std.text.contains(above,":")||std.text.contains(below,":") {return above==below}
-    below==above||std.text.starts_with(below,"${above}/")
+    is_or_under(actor_id(caller_principal,above),author_actor)
 }
 pub fn is_or_under(above_actor:str,candidate_actor:str)->bool {
     let p=principal_of(above_actor)
@@ -182,7 +177,7 @@ pub fn valid_avatar(s:str)->bool {
     if s.len<8u64||s.len>2048u64 {return false}
     let b:[u8]=s
     for c in b {if c<=32u8||c>126u8||c==34u8||c==60u8||c==62u8||c==92u8 {return false}}
-    let url=try {std.url.parse(s)?} catch {_=>return false}
+    let .Some(url)=(try std.url.parse(s)).ok() else {return false}
     if url.scheme=="https" {return url.host!=""&&url.userinfo==""}
     if url.scheme=="http" {return (url.host=="localhost"||url.host=="127.0.0.1")&&url.userinfo==""}
     false
