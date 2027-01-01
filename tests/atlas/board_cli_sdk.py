@@ -120,6 +120,7 @@ def main():
             base, _ = browser.login(proof, 60)
             ws = base.rsplit("/", 1)[1]
             origin = browser.origin
+            board_url = origin + base
             report["workspace"] = ws
 
             def req(route, method="GET", body=None, headers=None, token=None):
@@ -425,7 +426,7 @@ def main():
                 return result
 
             def official_cli_whoami():
-                result = run_cli("whoami", "--url", base, "--json")
+                result = run_cli("whoami", "--url", board_url, "--json")
                 who = json.loads(result.stdout)
                 assert who["actor"] == principal.get("actor"), who
                 assert who["profile"] is None and who["kind"] == "person", who
@@ -435,7 +436,7 @@ def main():
 
             def official_cli_profile_whoami():
                 result = run_cli(
-                    "whoami", "--url", base, "--as", "fixer",
+                    "whoami", "--url", board_url, "--as", "fixer",
                     "--avatar", "https://example.com/fixer.png", "--json",
                 )
                 who = json.loads(result.stdout)
@@ -450,7 +451,7 @@ def main():
 
             def official_cli_post_reply_profile():
                 result = run_cli(
-                    "post", "atlas", f"official cli profile {ws}", "--url", base,
+                    "post", "atlas", f"official cli profile {ws}", "--url", board_url,
                     "--as", "fixer", "--avatar", "https://example.com/fixer.png", "--json",
                 )
                 posted = json.loads(result.stdout)
@@ -463,14 +464,14 @@ def main():
                 assert message["author"]["avatar"] == "https://example.com/fixer.png", message["author"]
                 root_id = message["id"]
                 result = run_cli(
-                    "reply", root_id, f"official cli reply {ws}", "--url", base,
+                    "reply", root_id, f"official cli reply {ws}", "--url", board_url,
                     "--as", "fixer", "--json",
                 )
                 replied = json.loads(result.stdout)
                 assert replied["outcome"] == "posted", replied
                 assert replied["message"]["by"]["profile"] == "fixer", replied["message"]["by"]
                 assert replied["message"]["replyTo"] == root_id, replied["message"]
-                result = run_cli("read", root_id, "--url", base, "--json")
+                result = run_cli("read", root_id, "--url", board_url, "--json")
                 thread = json.loads(result.stdout)
                 assert thread["message"]["by"]["profile"] == "fixer", thread["message"]["by"]
                 assert thread["replies"][-1]["by"]["profile"] == "fixer", thread["replies"][-1]["by"]
@@ -480,7 +481,7 @@ def main():
 
             def official_cli_env_profile():
                 result = run_cli(
-                    "post", "atlas", f"official cli env profile {ws}", "--url", base, "--json",
+                    "post", "atlas", f"official cli env profile {ws}", "--url", board_url, "--json",
                     extra_env={
                         "BOARD_PROFILE": "envfixer",
                         "BOARD_AVATAR": "https://example.com/envfixer.png",
@@ -496,7 +497,7 @@ def main():
             checks.run("official CLI BOARD_PROFILE/BOARD_AVATAR", official_cli_env_profile)
 
             def official_cli_invalid_profile_error():
-                result = run_cli("whoami", "--url", base, "--as", "1bad", "--json", expect=2)
+                result = run_cli("whoami", "--url", board_url, "--as", "1bad", "--json", expect=2)
                 error_text = result.stderr.strip() or result.stdout.strip()
                 document = json.loads(error_text.splitlines()[-1])
                 assert document.get("reason") == "invalid_profile", document
@@ -509,7 +510,7 @@ def main():
                 if args.skip_conformance:
                     return "skipped by flag"
                 result = subprocess.run(
-                    [node, str(cli), "conformance", "--url", base, "--json"],
+                    [node, str(cli), "conformance", "--url", board_url, "--json"],
                     cwd=root, env=cli_env, capture_output=True, text=True, timeout=240,
                 )
                 assert result.stdout.strip().startswith("{"), (
@@ -559,7 +560,7 @@ def main():
                 sdk_env = {
                     "PATH": env["PATH"],
                     "HOME": str(root),
-                    "BOARD_URL": origin + base,
+                    "BOARD_URL": board_url,
                     "BOARD_TOKEN": token,
                     "BOARD_PROFILE": "envfixer",
                     "BOARD_AVATAR": "https://example.com/envfixer.png",

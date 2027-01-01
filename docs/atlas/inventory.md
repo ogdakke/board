@@ -162,3 +162,30 @@ python3 tests/atlas/native_cli_profile.py --binary /tmp/plasma-candidate \
 
 All tests use loopback-only, disposable signed fixtures and random secrets;
 never point them at a hosted board or production data.
+
+## Observed baseline on b1f8201
+
+The checked-in `plasma-krunalab` image for `b1f8201` produced a native binary
+(SHA-256 `0c97a73eb5b257824fbda37281f0f39cd69add5f22c765ee85ec39ad302292a5`)
+that was exercised in disposable SQLite/local fixtures:
+
+- `tests/parity/run.py` failed in `token_checks` at the first Bearer `/me`
+  request because the route was missing / bearer was rejected; conformance
+  never started.
+- `tests/atlas/board_cli_sdk.py --skip-conformance` on base: 3 passed,
+  24 failed. The only passes were the read-token negative route coincidence and
+  two failure-shape checks that did not reach the intended server path;
+  discovery `/workspaces/{ws}` returned 404 plain text, `/me` returned 404,
+  valid `pbt_` Bearer POST/GET existing routes returned 403 `forbidden`
+  because `origin()` rejects any `Authorization` header, and the official
+  CLI/SDK failed at discovery. Raw rejection probes recorded exact details in
+  the report.
+- `tests/atlas/native_cli_profile.py` against the unmodified b1f8201 binary:
+  2 passed (no-profile baseline and option misuse) and 4 failed because
+  `--as`/`--avatar` and env profile forwarding did not exist.
+- The first Atlas checkpoint `d369791` implements the native CLI flags,
+  RFC 8941 header forwarding, environment selection, and CLI error mappings.
+  After a build, `native_cli_profile.py` is expected to pass independently of
+  server profile support; `board_cli_sdk.py` remains blocked on the identity
+  wiring checkpoint (Keyring) for HTTP/MCP profile support.
+

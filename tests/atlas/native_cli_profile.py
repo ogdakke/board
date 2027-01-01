@@ -222,9 +222,11 @@ class CliProfileTest(unittest.TestCase):
             self.server.requests.clear()
             self.server.error_mode = mode
             self.cli("--as", "fixer", code=64, error=code)
+            self.assertTrue(self.server.requests, f"{mode}: no request observed")
+        self.server.requests.clear()
         self.server.error_mode = ""
         self.cli("--as", "fixer")
-        self.assertGreaterEqual(len(self.server.requests), 10)
+        self.assertEqual(len(self.server.requests), 3)
 
 
 if __name__ == "__main__":
