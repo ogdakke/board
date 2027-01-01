@@ -255,3 +255,4 @@ await import("./channel-empty.mjs");
     console.log("PASS: a stream that failed before its first open refreshes once after recovery and shows writes made meanwhile.");
   } finally {boot.stream.refuse(0);await bb?.close();await boot.close()}
 }
+await import("./stale-cursor.mjs");

@@ -295,8 +295,8 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(recovered["grant"]["can"],{"*":"all"})
     def test_http_task_list_subtree_repeated_labels_needs_and_latest(self):
         base="/workspaces/"+self.ws
-        self.json_response(self.post_json(base+"/channels",{"path":"general/sub"}))
-        self.json_response(self.post_json(base+"/channels",{"path":"general-other"}))
+        self.json_response(self.post_json(base+"/channels",{"path":"general/sub"}),201)
+        self.json_response(self.post_json(base+"/channels",{"path":"general-other"}),201)
         def create(name,channel="general",needs=None):
             data={"channel":channel,"text":name}
             if needs is not None:data["needs"]=needs
