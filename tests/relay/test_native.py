@@ -142,9 +142,17 @@ def suite(owner, base, port, connection, pg):
     # creation, but read-only, other-path and empty narrowing do not.
     st, data = raw_json(member, posts, "POST", {"channel": "narrow-auto", "text": "read and post creates"}, {"x-board-can": "narrow-auto=read,post"})
     assert st == 201 and data["message"]["channel"] == "narrow-auto", (st, data)
+    # Test: write-only caller gets 201 with the blind view and no readable
+    # fields beyond it; caller narrowed to post only.
     st, data = raw_json(member, posts, "POST", {"channel": "auto-post-only", "text": "post only narrowing creates"}, {"x-board-can": "*=post"})
     assert st == 201 and data["message"]["channel"] == "auto-post-only", (st, data)
+    auto_id = data["message"]["id"]
+    assert data["message"]["text"] == "post only narrowing creates"
     assert "auto-post-only" in channel_paths()
+    st, data = raw_json(member, posts + "/" + auto_id, "GET", None, {"x-board-can": "*=post"})
+    assert st == 404 and data == {"error": {"code": "message_not_found", "message": "message_not_found"}}, (st, data)
+    st, data = raw_json(member, posts + "?channel=auto-post-only", "GET", None, {"x-board-can": "*=post"})
+    assert st == 200 and data["messages"] == [], (st, data)
     auto_before = channel_paths()
     for path, can in (
         ("auto-read-only", "*=read"),
@@ -216,6 +224,38 @@ def suite(owner, base, port, connection, pg):
     assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (st, data)
     assert channel_paths() == sorted(before_existing + ["grant-made"])
     owner.json_call(grant_fields + "/revoke", "POST", {})
+
+    # Test: authority lost between insert and response gives 404. The DB
+    # trigger fires after the message insert, before the response view; the
+    # committed message remains, but read_created revalidates and refuses.
+    owner_uid = None
+    with connection() as (db, mark):
+        owner_uid = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (owner_id,)).fetchone()[0]
+    owner.json_call(chans, "POST", {"path": "authority-lost-channel"})
+    authority_grant = owner.json_call(base + "/grants", "POST", {
+        "principals": [{"kind": "user", "userId": owner_uid}], "can": {"*": ["read", "post"]},
+    })["grant"]
+    authority_gid = authority_grant["id"]
+    escaped = authority_gid.replace("'", "''")
+    try:
+        with connection() as (db, mark):
+            if pg:
+                db.execute("CREATE OR REPLACE FUNCTION relay_authority_lost() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.text='authority lost' THEN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped + "'; END IF; RETURN NEW; END $$")
+                db.execute("CREATE TRIGGER relay_authority_lost AFTER INSERT ON messages FOR EACH ROW EXECUTE FUNCTION relay_authority_lost()")
+            else:
+                db.execute("CREATE TRIGGER relay_authority_lost AFTER INSERT ON messages WHEN NEW.text='authority lost' BEGIN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped + "'; END")
+        st, data = raw_json(owner, posts, "POST", {"channel": "authority-lost-channel", "text": "authority lost"})
+        assert st == 404 and data == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (st, data)
+        with connection() as (db, mark):
+            assert db.execute(f"SELECT count(*) FROM messages WHERE workspace_id={mark} AND text='authority lost'", (ws,)).fetchone()[0] == 1
+    finally:
+        with connection() as (db, mark):
+            if pg:
+                db.execute("DROP TRIGGER IF EXISTS relay_authority_lost ON messages")
+                db.execute("DROP FUNCTION IF EXISTS relay_authority_lost()")
+            else:
+                db.execute("DROP TRIGGER IF EXISTS relay_authority_lost")
+        owner.json_call(base + "/grants/" + authority_gid + "/revoke", "POST", {})
 
     # A viewer cannot create even with read+post narrowing; no row is written.
     with connection() as (db, mark):
