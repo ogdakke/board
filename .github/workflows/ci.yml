@@ -558,9 +558,7 @@ jobs:
       - name: Fast CLI and migration readiness
         run: |
           mkdir -p -m 700 "$RUNNER_TEMP/service-smoke"
-          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/root-artifact/plasma" --scratch "$RUNNER_TEMP/service-smoke"
-          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/plasma"
-          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/plasma"
+          python3 .github/scripts/ci_fast_smoke.py --phase cli --binary "$RUNNER_TEMP/root-artifact/plasma" --scratch "$RUNNER_TEMP/service-smoke"
       - name: Restore dependency-addressed Python wheel cache
         id: pip-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
@@ -574,9 +572,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/service-auth"
           "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
           mkdir -p -m 700 "$RUNNER_TEMP/service-smoke"
-          python3 tests/perf/test_harness.py
-          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
-          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Fast native optimized signed-fixture listener persistence and HTTP readiness PASS")' "$RUNNER_TEMP/service-smoke.json"
+          python3 .github/scripts/ci_fast_smoke.py --phase ready --binary "$RUNNER_TEMP/root-artifact/plasma" --repo "$PWD" --revision "$(git rev-parse HEAD)" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json"
       - name: Save dependency-addressed Python wheel cache
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24

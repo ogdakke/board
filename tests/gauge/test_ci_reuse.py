@@ -713,6 +713,12 @@ class RealRunFixtureTests(unittest.TestCase):
     def setUp(self):
         self.tmp_obj = tempfile.TemporaryDirectory()
         self.tmp = pathlib.Path(self.tmp_obj.name)
+        # Saved run 53193587087 was produced against this historical suites
+        # table and tree layout; later repository changes must not rewrite it.
+        self.root = self.tmp / "repo"
+        table = self.root / ".github/ci/suites.json"
+        table.parent.mkdir(parents=True)
+        table.write_bytes((REAL_RUN_FIXTURE / "suites.json").read_bytes())
         self.downloads = {
             int(path.stem): path.read_bytes()
             for path in sorted((REAL_RUN_FIXTURE / "artifacts").glob("*.zip"))
@@ -733,7 +739,7 @@ class RealRunFixtureTests(unittest.TestCase):
 
     def verify_real(self, api=None, plan=None, main_inputs="null"):
         return ci_reuse.verify_reuse(
-            self.plan if plan is None else plan, ROOT, REPO, self.current_main_run,
+            self.plan if plan is None else plan, self.root, REPO, self.current_main_run,
             api=api or RealRunFixtureApi(downloads=self.downloads),
             event="push", ref="refs/heads/main", main_inputs=main_inputs,
         )
