@@ -22,7 +22,7 @@ test "CLI format golden outputs match pinned Board bytes" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_golden.json", 4_000_000u64)?
     let source=std.text.from_utf8_slice(bytes.view_of())?
-    let root=try { std.json.Value.parse(source)? } catch { _=>std.json.Value.Null }
+    let root=(try std.json.Value.parse(source)).ok() ?? std.json.Value.Null
     assert root.is_array()
     let failures=0u64
     for i in 0u64..root.len() {
@@ -109,7 +109,7 @@ test "CLI format fuzz messages match pinned Board bytes" {
             let path="tests/atlas/${fname}"
             let bytes=std.sys.Fs.read_regular_bounded(path.clone(), 32_000_000u64)?
             let source=std.text.from_utf8_slice(bytes.view_of())?
-            let root=try { std.json.Value.parse(source)? } catch { _=>std.json.Value.Null }
+            let root=(try std.json.Value.parse(source)).ok() ?? std.json.Value.Null
             assert root.is_object()
             let seed=bfmt_i64(get(root,"seed"),0i64)
             let count=bfmt_i64(get(root,"count"),0i64)
@@ -125,7 +125,7 @@ test "CLI format fuzz messages match pinned Board bytes" {
                 let m=msgs[i]
                 let expected=expected_msgs[i].as_str()??""
                 let reply=!get(m,"re").is_null()
-                let got=bfmt_message(m.clone(),reply,names_map.clone(),handles.clone(),now)
+                let got=bfmt_message(m.clone(),reply,names_map,handles,now)
                 if got!=expected {
                     let id=bjson_str(m,"id","")
                     std.sys.Stdio.write_err_bytes("fuzz message mismatch file=${fname} seed=${seed} count=${count} index=${i} id=${id}\n--- got ---\n${bfmt_take_chars(got,700)}\n--- expected ---\n${bfmt_take_chars(expected,700)}\n")?
@@ -148,12 +148,12 @@ test "CLI format JS object key order for labels and reactions" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
         let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_keyorder.json", 1_000_000u64)?
         let source=std.text.from_utf8_slice(bytes.view_of())?
-        let root=try { std.json.Value.parse(source)? } catch { _=>std.json.Value.Null }
+        let root=(try std.json.Value.parse(source)).ok() ?? std.json.Value.Null
         assert root.is_object()
         let raw=bjson_str(root,"input_json","")
         let expected=bjson_str(root,"expected_message","")
         let now=bfmt_i64(get(root,"now_ms"),0i64)
-        let msg=try { std.json.Value.parse(raw)? } catch { _=>std.json.Value.Null }
+        let msg=(try std.json.Value.parse(raw)).ok() ?? std.json.Value.Null
         let got=bfmt_message(msg,false,Map.new<str,str>(),Map.new<str,str>(),now)
         if got!=expected {
             std.sys.Stdio.write_err_bytes("keyorder mismatch\n--- got ---\n${got}\n--- expected ---\n${expected}\n")?

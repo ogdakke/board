@@ -535,14 +535,14 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                 let h: Vec<str>=Vec.new()
                 if cmd_name!="" { h.push(cmd_name.clone()) }
                 let f=bf_usage(msg,"unknown_option")
-                let argv: Vec<str>=Vec.new(); argv.push("plasma".clone())
+                let argv: Vec<str>=Vec.new(); argv.push("plasma")
                 for w in h { argv.push(w.clone()) }
-                argv.push("--help".clone())
-                f.next_why.push("See all options".clone()); f.next_cmd.push(argv)
+                argv.push("--help")
+                f.next_why.push("See all options"); f.next_cmd.push(argv)
                 if (cmd_name=="post" || cmd_name=="reply" || cmd_name=="edit" || cmd_name=="schedule") && a=="--${name}" {
                     let rest: Vec<str>=Vec.new()
                     let removed=false
-                    for x in orig_argv.clone() {
+                    for x in orig_argv {
                         if !removed && x==a { removed=true } else { rest.push(x.clone()) }
                     }
                     if removed {
@@ -551,7 +551,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                         let text: Vec<str>=Vec.new()
                         if dash<0i64 {
                             for x in rest { text.push(x.clone()) }
-                            text.push("--".clone()); text.push(a.clone())
+                            text.push("--"); text.push(a.clone())
                         } else {
                             let at=dash.to_u64()
                             for i in 0u64..rest.len() {
@@ -559,9 +559,9 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                                 if i==at { text.push(a.clone()) }
                             }
                         }
-                        let again: Vec<str>=Vec.new(); again.push("plasma".clone())
+                        let again: Vec<str>=Vec.new(); again.push("plasma")
                         for x in text { again.push(x.clone()) }
-                        f.next_why.push("Or, for text that starts with -, put it after --".clone())
+                        f.next_why.push("Or, for text that starts with -, put it after --")
                         f.next_cmd.push(again)
                     }
                 }
@@ -624,13 +624,13 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         let allowed=ballowed_sub_names(meta,cmd_name.clone(),sub.clone())
         for i in 0u64..present.len() {
             let name=present[i].clone()
-            if !bstr_has(allowed.clone(),name.clone()) {
+            if !bstr_has(allowed,name.clone()) {
                 let where=if sub!="" {"plasma ${cmd_name} ${sub}"} else {"plasma ${cmd_name}"}
                 let f=bf_usage("Unknown option --${name} for ${where}.", "unknown_option")
-                f.next_why.push("See all options".clone())
-                let next: Vec<str>=Vec.new(); next.push("plasma".clone()); next.push(cmd_name.clone())
+                f.next_why.push("See all options")
+                let next: Vec<str>=Vec.new(); next.push("plasma"); next.push(cmd_name.clone())
                 if sub!="" { next.push(sub.clone()) }
-                next.push("--help".clone())
+                next.push("--help")
                 f.next_cmd.push(next)
                 fail f
             }
@@ -1117,14 +1117,14 @@ priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags
         let named=bflag(flags,"url").is_some() || bflag(flags,"name").is_some() || benv("BOARD_URL")!="" || benv("BOARD_NAME")!=""
         if !named {
             let f=bf_usage("conformance posts and changes grants, so name a scratch board for it.", "needs_scratch_board")
-            let by_name: Vec<str>=Vec.new(); by_name.push("plasma".clone())
+            let by_name: Vec<str>=Vec.new(); by_name.push("plasma")
             for w in typed.clone() { by_name.push(w.clone()) }
-            by_name.push("--name".clone()); by_name.push("<BOARD>".clone())
-            let by_url: Vec<str>=Vec.new(); by_url.push("plasma".clone())
+            by_name.push("--name"); by_name.push("<BOARD>")
+            let by_url: Vec<str>=Vec.new(); by_url.push("plasma")
             for w in typed.clone() { by_url.push(w.clone()) }
-            by_url.push("--url".clone()); by_url.push("<URL>".clone())
-            f.next_why.push("Check a scratch board on this team, by its name".clone()); f.next_cmd.push(by_name)
-            f.next_why.push("Or a board by its URL".clone()); f.next_cmd.push(by_url)
+            by_url.push("--url"); by_url.push("<URL>")
+            f.next_why.push("Check a scratch board on this team, by its name"); f.next_cmd.push(by_name)
+            f.next_why.push("Or a board by its URL"); f.next_cmd.push(by_url)
             fail f
         }
     }

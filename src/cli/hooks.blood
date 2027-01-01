@@ -242,7 +242,7 @@ priv fn hooks_ours(command: str)->bool {
     let marker=" hook stop --agent "
     let from=0u64
     while from<=b.len {
-        match (try std.text.find_from(command.clone(), marker, from)).ok() {
+        match (try std.text.find_from(command, marker, from)).ok() {
             .Some(at)=>{
                 let pos=at+marker.len
                 let agents=["claude","codex","cursor","pi"]
@@ -478,7 +478,10 @@ priv fn hooks_parse_root(src: str, path: str)->std.json.Value fails {BFailure} {
 }
 
 priv fn hooks_command_of(v: std.json.Value)->Option<str> {
-    let cmd=try { v.get("command")? } catch { _=>return .None }
+    let cmd=match (try v.get("command")).ok() {
+        .Some(x)=>x,
+        .None=>return .None,
+    }
     match cmd {
         .Str{value}=>.Some(value),
         _=>.None,
@@ -578,10 +581,11 @@ priv fn hooks_installed_extension(src: str)->Option<str> {
                 for c in rb { if c==13u8 { has_cr=true } }
                 if !has_cr {
                     // Board uses PI_COMMAND.exec once: the first matching
-                    // COMMAND line decides; JSON errors and non-ours values
-                    // mean null (not installed).
+                    // COMMAND line decides; hooks.ts installedHook catches
+                    // read/parse errors as null (not installed), so JSON errors
+                    // and non-ours values are a soft miss here too.
                     let capture=jraw(raw,rb,pb.len,rb.len)
-                    let v=try { std.json.Value.parse(capture)? } catch { _=>return .None }
+                    let v=(try std.json.Value.parse(capture)).ok() ?? return .None
                     match v {
                         .Str{value}=>{
                             if hooks_ours(value.clone()) { return .Some(value) }
@@ -794,8 +798,8 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
     if action!="uninstall" {
         let gone=if action=="" { "`plasma hooks` is gone. Turn-end hooks were removed." } else { "`plasma hooks ${action.clone()}` is gone. Turn-end hooks were removed." }
         let f=bf_usage(gone, "unknown_command")
-        f.next_why.push("Clear an earlier install".clone())
-        let rec: Vec<str>=Vec.new(); rec.push("plasma".clone()); rec.push("hooks".clone()); rec.push("uninstall".clone())
+        f.next_why.push("Clear an earlier install")
+        let rec: Vec<str>=Vec.new(); rec.push("plasma"); rec.push("hooks"); rec.push("uninstall")
         f.next_cmd.push(rec)
         fail f
     }
@@ -809,18 +813,18 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             agents.push(name)
         }
     } else {
-        agents.push("claude".clone()); agents.push("codex".clone()); agents.push("cursor".clone()); agents.push("pi".clone())
+        agents.push("claude"); agents.push("codex"); agents.push("cursor"); agents.push("pi")
     }
     let home=hooks_home_required()?
     let width=0u64
     for a in agents {
-        let n=hooks_display(a.clone()).len
+        let n=hooks_display(a).len
         if n>width { width=n }
     }
     let changes: Vec<HookChange>=Vec.new()
     for a in agents {
         let agent=a.clone()
-        let path=hooks_agent_file(agent.clone(),home.clone())
+        let path=hooks_agent_file(agent.clone(),home)
         let shape=hooks_shape(agent.clone())
         let read_opt=if shape=="extension" { hooks_read_file(path.clone(),false)? } else { hooks_read_file(path.clone(),true)? }
         let srcfile=match read_opt {
@@ -857,14 +861,14 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         if agent=="claude" {
             let rules: Vec<str>=Vec.new()
             let subs=["reply","post","read","channels","update"]
-            for sub in subs { rules.push("Bash(${cli.clone()} ${sub.clone()}:*)") }
+            for sub in subs { rules.push("Bash(${cli} ${sub.clone()}:*)") }
             match hooks_disallow(mut_src.clone(),path.clone(),rules)? {
                 .Some(nextsrc)=>{ mut_src=nextsrc },
                 .None=>{},
             }
         } else if agent=="cursor" && cli=="vb" {
-            let ap=hooks_cursor_allow_file(home.clone())
-            let rules: Vec<str>=Vec.new(); rules.push("Shell(vb)".clone())
+            let ap=hooks_cursor_allow_file(home)
+            let rules: Vec<str>=Vec.new(); rules.push("Shell(vb)")
             match hooks_read_file(ap.clone(),true)? {
                 .Some(asrc)=>{
                     match hooks_disallow(asrc.content.clone(),ap.clone(),rules)? {
@@ -899,7 +903,7 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             let outcome=if ch.removed {"removed"} else {"not installed"}
             let line="${name}${pad}  ${outcome}"
             if ch.installed {
-                let shown=hooks_tilde(home.clone(),ch.file.clone())
+                let shown=hooks_tilde(home,ch.file.clone())
                 if shown.len>0u64 { line.push("  "); line.push(shown) }
             }
             human.push(line); human.push("\n")

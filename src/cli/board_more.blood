@@ -455,7 +455,7 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
             let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
             let sig: Option<std.sys.Signal>=match sig_opt { .Some(x)=>x, .None=>.None }
             if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
-            let q=blive_wait_query(flags,target.clone(),mut_root.clone(),.None)
+            let q=blive_wait_query(flags,target,mut_root.clone(),.None)
             let qb=if q=="" {"wait=0"} else {"${q}&wait=0"}
             let res: Option<std.json.Value>=try { .Some(bcall_interruptible(ctx,"GET","/events",qb,std.json.Value.Null,true,"wait on ${where}",watcher)?) } catch {
                 f=>{
@@ -486,7 +486,7 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
         let rem=deadline-now
         let ceil_s=rem/1000i64+if rem%1000i64>0i64 {1i64} else {0i64}
         let wait_s=if ceil_s>25i64 {25i64} else if ceil_s<0i64 {0i64} else {ceil_s}
-        let q=blive_wait_query(flags,target.clone(),mut_root.clone(),mut_after.clone())
+        let q=blive_wait_query(flags,target,mut_root.clone(),mut_after.clone())
         let q2=if q=="" {"wait=${wait_s}"} else {"${q}&wait=${wait_s}"}
         let res: Option<std.json.Value>=try { .Some(bcall_interruptible(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}",watcher)?) } catch {
             f=>{

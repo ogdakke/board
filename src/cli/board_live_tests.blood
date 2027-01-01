@@ -43,12 +43,12 @@ test "duration parsing matches Board duration" {
     assert bduration_ms(" 0.5m ")? == 30000i64
     assert bduration_ms("99999999999999999d")? == blive_safe_ms
     assert bduration_ms("999999999999999999999999999999999999999999999999d")? == blive_safe_ms
-    assert (try { bduration_ms("soon")?; false } catch { _=>true })
-    assert (try { bduration_ms("1.")?; false } catch { _=>true })
-    assert (try { bduration_ms(".5s")?; false } catch { _=>true })
-    assert (try { bduration_ms("")?; false } catch { _=>true })
-    assert (try { bduration_ms("1x")?; false } catch { _=>true })
-    assert (try { bduration_ms("-1s")?; false } catch { _=>true })
+    assert (try { bduration_ms("soon")?; false } catch { BFailure=>true })
+    assert (try { bduration_ms("1.")?; false } catch { BFailure=>true })
+    assert (try { bduration_ms(".5s")?; false } catch { BFailure=>true })
+    assert (try { bduration_ms("")?; false } catch { BFailure=>true })
+    assert (try { bduration_ms("1x")?; false } catch { BFailure=>true })
+    assert (try { bduration_ms("-1s")?; false } catch { BFailure=>true })
     assert blive_timeout_display(.None) == "30m"
     assert blive_timeout_display(.Some("10")) == "10s"
     assert blive_timeout_display(.Some("300ms")) == "300ms"
