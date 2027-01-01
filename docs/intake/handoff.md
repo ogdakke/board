@@ -43,14 +43,22 @@ Latest head `8dae819f69f85499cd0ac0afcfff965c5609832d` on
   inaccessible thread's add/follow as `404 message_not_found` and channel follow denial as
   `403 forbidden`, matching Board's readable/authorize distinction; normal inbox scope checks
   stay unchanged.
-- Profile mentions: exact `@[<root>+<path>]` mentions resolve existing profile actors and meet
-  not-yet-seen valid profiles (plus ancestor profiles) under a root actor that can read the
-  channel, inside the mention write transaction. Mention writes with tokens take the global
-  identity writer lock before the workspace so the profile rows commit or roll back with the
-  post; posts without tokens keep the lighter shared barrier. Verified on a combined snapshot
-  with Keyring's uncommitted profile branch: alpha/ghost mentions deliver to their own inbox
-  only, profile follows/items/cursor isolation stays intact, and existing Intake + H1 suites
-  pass.
+- Profile mentions follow observable pinned Board source/tests, not speculative actor creation:
+  handles settle only for known/met actors, including an ancestor that is met when a descendant
+  profile first writes (`profile-paths.test.ts:90`); a never-written profile has no handle and
+  its typed handle stays text (`read-gating.test.ts:183`). Exact `@[<root>+<path>]` mentions
+  resolve only already-met profile actors/ancestors; unseen exact IDs also stay text and create
+  no actor, `workspace_profiles`, mention, inbox or follow row. This avoids the earlier
+  speculative materialization that would have introduced a handle before the profile's first
+  write. Mention writes retain the existing shared identity-stability barrier; they do not take
+  the global identity writer lock because they no longer create identities.
+  Pinned local source/tests also show a different observable behavior for an exact ID mention
+  to a never-written profile: when that profile first reads/follows, the board's read-time scan
+  delivers the exact-ID mention without creating an actor.seen/handle (`inbox.test.ts:159,516`).
+  The published inbox guide says a message naming a profile before its first write/read is not
+  in its inbox; where the guide and local source differ, this branch follows observable pinned
+  source/tests and records the exact-ID lazy arrival in the read-time ledger gap below rather
+  than synthesizing a profile row.
 
 ## Tests and commands
 
@@ -65,31 +73,37 @@ sh tests/h1/run.sh
 Locally with pinned Blood 0.0.28 in the `plasma-agent-build` image and an isolated Python
 provider fixture:
 
-- `blood --frozen check --all-errors` — ok.
-- `tests/intake/test_native.py` — 4/4 passed.
-- `tests/h1/test_native.py` — 7/7 passed.
+- `blood --frozen check --all-errors` — verified before the mention-materialization revision.
+- `tests/intake/test_native.py` — 4/4 passed before the revision; current revision runs on both
+  SQLite and PostgreSQL through one native fixture.
+- `tests/h1/test_native.py` — 7/7 passed before the revision.
 - Combined snapshot with Keyring `21cc7ff`: profile isolation probe passed (two profiles on
   one PAT: separate inbox, follows, reply attribution, edit denial, cross-profile cursor
   rejection), narrowed inbox probe returns `404 message_not_found` for hidden add/thread
-  follow and `403 forbidden` for channel follow, profile mention delivery passed, and Intake
-  4/4 + H1 7/7 passed.
+  follow and `403 forbidden` for channel follow, and Intake 4/4 + H1 7/7 passed. The profile
+  mention probe from that snapshot asserted delivery to an auto-created unseen profile and is
+  superseded by this revision's no-materialization test.
 
 The intake suite covers follow provenance (`asked`/`posted`/`mentioned`), own-post follow
 refresh, mention follow, left-thread suppression, subtree vs exact path rename behavior,
 follows page channels-first/thread-pagination, repeated-label AND filters,
 snooze/read/unread combinations, event coalescing for arrival-then-read, removal version,
-snooze/unsnooze coalescing, and standalone profile mention materialization/delivery (unseen nested profile, ancestor relation, inbox item, mentioned follow, nonexistent root rejected).
+snooze/unsnooze coalescing, already-met profile and ancestor handle/exact mention resolution,
+and non-materialization of never-written profile handles/IDs (no actor, workspace profile,
+mention, inbox or follow rows). The harness now builds one native binary with libpq for SQLite
+and PostgreSQL 18.7 SSL/SCRAM runs; `tests/intake/pg_native.py` creates an isolated role/database
+per test and asserts no SQLite fallback.
 
 ## Remaining gaps and coordination
 
 - **Profile isolation (Keyring + events).** Keyring branch `21cc7ff` wires
   `x-board-profile`/`x-board-can` and Bearer PATs on Board routes and waits, fixes delegated
   `reader()` via `policy.acting(p)`, `inbox_recipient`, `delivery.visible` and cursor actor
-  binding to the acting profile, and removes the events wait refusal. Intake adds exact
-  profile mention resolution/materialization in `src/interactions/mentions.blood` and takes
-  the global writer lock for mention-bearing writes; tested cleanly on top of Keyring's
-  committed branch. Native CLI profile selector and `--as` are Atlas/Keyring work; Intake
-  supplied Atlas the inbox/follows CLI flag/output/wait contract.
+  binding to the acting profile, and removes the events wait refusal. Intake resolves
+  already-met profile and ancestor mentions in `src/interactions/mentions.blood` without
+  creating unseen actors; tested cleanly on top of Keyring's committed branch. Native CLI
+  profile selector and `--as` are Atlas/Keyring work; Intake supplied Atlas the
+  inbox/follows CLI flag/output/wait contract.
 - **Event delivery for profiles (Beacon).** Keyring's committed branch binds `delivery.visible`
   inbox subjects and sealed cursors to `policy.acting(p)`. Native SSE stream route remains
   Beacon/Window work; Intake confirmed the inbox/follows envelope/invalidation contract in the
@@ -99,7 +113,14 @@ snooze/unsnooze coalescing, and standalone profile mention materialization/deliv
   once scanned, while events written during a temporary denial that is lifted before the next
   read are delivered. Plasma currently fans out at write time. Existing repository and HTTP
   tests assert the current write-time rows, so this remains an explicit architectural gap
-  rather than a silent rewrite.
+  rather than a silent rewrite. This gap also covers exact-ID mentions of a completely
+  unwritten profile: upstream stores the exact `@[root+path]` in message text and lazily
+  delivers it to that profile's inbox on its first read/follow without creating an actor or
+  handle (`inbox.test.ts:159,516`); Plasma's write-time recipient rows require an actors FK and
+  do not synthesize actor/profile rows, so that exact-ID lazy arrival is not emulated here.
+  The published inbox guide instead says a message naming a profile before its first write/read
+  is not in its inbox; where local pinned source/tests and the guide differ, pinned
+  source/tests govern behavior and this gap records the discrepancy.
 - **Snooze/wake.** Manual unsnooze and expired snooze return to the list; `/me/inbox/events`
   synthesizes `woke` from `snoozed_until_ms` without a durable event or version bump. The web
   client currently refreshes on a snooze timer. Durable wake coalescing is shared with Beacon.

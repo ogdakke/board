@@ -1,6 +1,12 @@
 namespace plasma
 @derive(std.Json)
+priv struct PgInput {
+    host:str,hostaddr:str,port:u32,database:str,user:str,password:str,ca:str,
+    statement_ms:u32,lock_ms:u32,transaction_ms:u32,
+}
+@derive(std.Json)
 priv struct Input {
+    pg:Option<PgInput>,
     config:plasma.auth.google.Config,
     cursor_key:str,
     action:str,
@@ -29,29 +35,45 @@ priv fn schema() needs {sql.Db} fails {sql.Error} {
         0
     })?
 }
-pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error} {
-    provide {std.sys.Host,plasma.auth.trust.Native} {
+priv fn empty()->Output {Output{status:200u16,headers:"",body:""}}
+priv fn dispatch(input:Input,args:Vec<str>,conf:plasma.api.admin.Config)->Output needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error} {
+    match input.action {
+        "seed"=>{
+            let proof=plasma.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
+            Output {status:200u16,headers:"",body:proof.token}
+        },
+        _=>{
+            provide {Probe(plasma.api.plasma.Config{admin:conf,cursor_key:input.cursor_key.clone()})} {
+                let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
+                let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
+                let body=match r.body {.Text(s)=>s.clone(),_=>""}
+                Output {status:r.status,headers:r.headers.clone(),body}
+            }
+        },
+    }
+}
+pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.sqlite.Error,plasma.db.migrate.Error,plasma.auth.accounts.Error} {
+    provide {std.sys.Host,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.db.postgres.Native} {
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?
         let conf=plasma.api.admin.Config {providers:[input.config.clone()],google:input.config,installation:plasma.auth.google.Installation {python:args[1].clone(),helper:args[2].clone()},operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","createTasks"]}
-        let out:Output=provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
-            plasma.db.sqlite.configure()?
-            match input.action {
-                "init"=>{schema()?;Output {status:200u16,headers:"",body:""}},
-                "seed"=>{
-                    let proof=plasma.auth.accounts.seed_bootstrap(conf.installation,conf.google)?
-                    Output {status:200u16,headers:"",body:proof.token}
-                },
-                _=>{
-                    provide {Probe(plasma.api.plasma.Config{admin:conf,cursor_key:input.cursor_key.clone()})} {
-                        let method=if input.method==.Some("POST") {http.Method.Post} else {http.Method.Get}
-                        let r=http.call(method,input.target ?? "/",input.headers ?? "",input.body ?? "")
-                        let body=match r.body {.Text(s)=>s.clone(),_=>""}
-                        Output {status:r.status,headers:r.headers.clone(),body}
-                    }
-                },
-            }
+        let out:Output=match input.pg {
+            .Some(pg)=>{
+                let c=plasma.db.postgres.Config{host:pg.host.clone(),hostaddr:pg.hostaddr.clone(),port:pg.port,database:pg.database.clone(),user:pg.user.clone(),password:pg.password.clone(),tls_ca_file:pg.ca.clone(),connect_ms:3000u32,statement_ms:pg.statement_ms,lock_ms:pg.lock_ms,transaction_ms:pg.transaction_ms}
+                provide {plasma.db.postgres.Open(c)} {
+                    let (guard,_)=plasma.db.migrate.acquire_postgres(if input.action=="init" {.Auto} else {.Check})?
+                    defer {let _=(try plasma.db.migrate.release_postgres(move guard)).ok()}
+                    plasma.db.migrate.verify_postgres_guard(guard)?
+                    if input.action=="init" {empty()} else {dispatch(input,args,conf)?}
+                }
+            },
+            .None=>{
+                provide {sql.sqlite.Open(args[0],busy_ms:5000u64)} {
+                    plasma.db.sqlite.configure()?
+                    if input.action=="init" {schema()?;empty()} else {dispatch(input,args,conf)?}
+                }
+            },
         }
         std.sys.Stdio.write_out(std.json.encode(out))?
         0u8

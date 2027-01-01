@@ -1,5 +1,5 @@
 """Intake inbox parity: follows/subtrees, filters, provenance and event coalescing."""
-import base64, json, os, sqlite3, subprocess, sys, tempfile, unittest
+import base64, datetime, json, os, sqlite3, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, quote
 BIN, HELPER, PYTHON = map(os.path.abspath, sys.argv[1:4])
@@ -141,27 +141,80 @@ class Intake(unittest.TestCase):
         self.assertEqual([f.get("thread") for f in second["follows"]],[threads[0]])
         self.assertIsNone(second["older"])
 
-    def test_profile_mention_materialization_and_delivery(self):
+    def test_met_profile_and_ancestor_mentions_without_unseen_materialization(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner_actor=self.owner[2]
         self.req(channels,{"path":"general"})
-        # An arbitrary unseen profile under a visible root is met on an exact mention,
-        # with its ancestor, and receives its own inbox item + mentioned follow.
-        nested=owner_actor+"+conformance/run"
-        root=self.req(posts,{"channel":"general","text":f"one for @[{nested}]"})["message"]["id"]
-        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(owner_actor+"+conformance",))[0][0],1)
-        profile=self.sql("SELECT kind,handle,display_name,active FROM actors WHERE actor_id=?",(nested,))
-        self.assertEqual(len(profile),1);self.assertEqual((profile[0][0],profile[0][3]),("agent",1))
-        self.assertEqual(self.sql("SELECT principal_id FROM workspace_profiles WHERE workspace_id=? AND actor_id=?",(self.ws,nested)),[(owner_actor,)])
-        rows=self.sql("SELECT reasons_json,unread_count,unread_from,snoozed_until_ms FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,nested,root))
-        self.assertEqual(rows,[('["mention"]',1,root,None)])
-        self.assertEqual(self.sql("SELECT target_type,how,excluded FROM follows WHERE workspace_id=? AND actor_id=? AND target_type='thread'",(self.ws,nested)),[("thread","mentioned",0)])
-        # The ancestor gets no item; the root author's inbox stays empty.
-        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=?",(self.ws,owner_actor+"+conformance"))[0][0],0)
+        # A profile's own first write introduces it and its ancestors, matching Board.
+        self.sql("UPDATE actors SET handle='owner' WHERE actor_id=?",(owner_actor,))
+        written=self.req(posts,{"channel":"general","text":"session started"},extra="x-board-profile: conformance/run\r\n")["message"]["id"]
+        ancestor=owner_actor+"+conformance";nested=ancestor+"/run"
+        self.assertEqual(self.sql("SELECT kind,handle,display_name,active FROM actors WHERE actor_id=?",(ancestor,)),
+                         [("agent","owner/conformance","conformance",1)])
+        self.assertEqual(self.sql("SELECT kind,handle,display_name,active FROM actors WHERE actor_id=?",(nested,)),
+                         [("agent","owner/conformance/run","conformance",1)])
+        self.assertEqual(sorted(r[0] for r in self.sql("SELECT actor_id FROM workspace_profiles WHERE workspace_id=?",(self.ws,))),
+                         sorted([owner_actor,ancestor,nested]))
+        # The ancestor was never written as, but its handle and exact ID settle now.
+        both=self.req(posts,{"channel":"general",
+            "text":f"hello @owner; ping @owner/conformance, @owner/conformance/run, @[{ancestor}] and @[{nested}]"})
+        # The human and both met profile handles canonicalize, as do exact IDs.
+        text=self.sql("SELECT text FROM messages WHERE message_id=?",(both["message"]["id"],))[0][0]
+        self.assertEqual(text,f"hello @[{owner_actor}]; ping @[{ancestor}], @[{nested}], @[{ancestor}] and @[{nested}]")
+        for actor in (ancestor,nested):
+            rows=self.sql("SELECT reasons_json,unread_count,unread_from FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,actor,both["message"]["id"]))
+            self.assertEqual(rows,[('["mention"]',1,both["message"]["id"])])
+            follows=self.sql("SELECT target_type,how,excluded FROM follows WHERE workspace_id=? AND actor_id=? AND target_type='thread'",(self.ws,actor))
+            self.assertEqual(follows,[("thread","mentioned",0)])
+        # Naming the nested profile alone reaches it, not its ancestor.
+        only=self.req(posts,{"channel":"general","text":f"only @[{nested}]"})["message"]["id"]
+        self.assertEqual(self.sql("SELECT unread_count FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,nested,only)),
+                         [(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,ancestor,only))[0][0],0)
+        # Unwritten profiles have no handle and no inbox arrival, and no speculative actor rows.
+        ghost=owner_actor+"+ghost/read";ghost_ancestor=owner_actor+"+ghost"
+        typed=f"no @owner/ghost, @owner/ghost/read, @[{ghost_ancestor}] or @[{ghost}]"
+        unseen=self.req(posts,{"channel":"general","text":typed})["message"]
+        self.assertEqual(self.sql("SELECT text FROM messages WHERE message_id=?",(unseen["id"],))[0][0],typed)
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id IN (?,?)",(ghost_ancestor,ghost))[0][0],0)
+        self.assertEqual(self.sql("SELECT count(*) FROM workspace_profiles WHERE workspace_id=? AND actor_id IN (?,?)",(self.ws,ghost_ancestor,ghost))[0][0],0)
+        self.assertEqual(self.sql("SELECT count(*) FROM mentions WHERE workspace_id=? AND message_id=?",(self.ws,unseen["id"]))[0][0],0)
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id IN (?,?)",(self.ws,ghost_ancestor,ghost))[0][0],0)
+        self.assertEqual(self.sql("SELECT count(*) FROM follows WHERE workspace_id=? AND actor_id IN (?,?)",(self.ws,ghost_ancestor,ghost))[0][0],0)
+        # Reading as an unintroduced profile also creates no actor and finds no inbox.
+        empty=self.req(inbox,extra="x-board-profile: ghost/read\r\n")
+        self.assertEqual((empty["items"],empty["unread"]),([],0))
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(ghost,))[0][0],0)
+        # The root author's own inbox is unchanged by mentions of its profiles.
         self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=?",(self.ws,owner_actor))[0][0],0)
-        # A made-up root that is no actor meets nobody.
-        self.req(posts,{"channel":"general","text":"nobody @[missing-root+ghost]"})['message']['id']
-        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",("missing-root+ghost",))[0][0],0)
+        self.assertTrue(written)
+
+    @unittest.skipUnless(os.environ.get("INTAKE_KEYRING")=="1","requires the Keyring profile closure")
+    def test_keyring_profile_inbox_events_and_cursor_isolation(self):
+        channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox");events=inbox+"/events"
+        owner_actor=self.owner[2]
+        self.req(channels,{"path":"general"})
+        self.sql("UPDATE actors SET handle='owner' WHERE actor_id=?",(owner_actor,))
+        alpha=owner_actor+"+alpha";beta=owner_actor+"+beta"
+        self.req(posts,{"channel":"general","text":"alpha here"},extra="x-board-profile: alpha\r\n")
+        start=self.req(inbox,extra="x-board-profile: alpha\r\n")
+        self.assertEqual((start["items"],start["unread"]),([],0))
+        root=self.req(posts,{"channel":"general","text":"ping @owner/alpha"})["message"]["id"]
+        page=self.req(inbox,extra="x-board-profile: alpha\r\n")
+        self.assertEqual([(i["reader"],i["thread"],i["reasons"]) for i in page["items"]],[(alpha,root,["mention"])])
+        # The profile's own inbox events long-poll returns its profile-addressed item.
+        polled=self.req(events+"?after="+quote(start["cursor"]),extra="x-board-profile: alpha\r\n")
+        self.assertEqual(len(polled["events"]),1,polled)
+        ev=polled["events"][0]
+        self.assertEqual((ev["type"],ev["change"],ev["item"]["reader"],ev["item"]["thread"]),("inbox.item","arrived",alpha,root))
+        self.assertEqual(self.req(events+"?after="+quote(polled["cursor"]),extra="x-board-profile: alpha\r\n")["events"],[])
+        # Cursors are bound to the acting profile: root and another profile reject alpha's cursor.
+        self.assertEqual(self.req(inbox)["items"],[])
+        self.error(events+"?after="+quote(polled["cursor"]),400,"invalid_cursor")
+        self.error(events+"?after="+quote(polled["cursor"]),400,"invalid_cursor",extra="x-board-profile: beta\r\n")
+        # Reading as beta introduces no actor row and sees no alpha item.
+        self.assertEqual(self.req(inbox,extra="x-board-profile: beta\r\n")["items"],[])
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(beta,))[0][0],0)
 
     def test_filters_combinations_and_event_coalescing(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox");events=inbox+"/events"
@@ -173,7 +226,7 @@ class Intake(unittest.TestCase):
         self.switch(member)
         both=self.req(inbox+"?label=kind%3Dbug")["items"];self.assertEqual({i["thread"] for i in both},{one,two})
         only=self.req(inbox+"?label=kind%3Dbug&label=area%3Dui")["items"];self.assertEqual([i["thread"] for i in only],[one])
-        until=self.sql("SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 day')")[0][0]
+        until=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.req(inbox+"/snooze",{"id":one,"until":until})
         self.assertEqual([i["thread"] for i in self.req(inbox)["items"]],[two])
         self.assertEqual([i["thread"] for i in self.req(inbox+"?snoozed=true")["items"]],[one])
