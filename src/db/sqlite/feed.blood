@@ -34,7 +34,7 @@ pub fn event_state(scope:Scope,seq:i64) -> Option<EventStateRow> needs {sql.Db} 
 pub struct EventStateSeqRow {pub seq:i64,pub state_json:str}
 pub fn message_event_states(scope:Scope,message_id:str) -> Vec<EventStateSeqRow> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    select<EventStateSeqRow>(scope,sql"SELECT s.seq,s.state_json FROM event_states s JOIN events e ON e.workspace_id=s.workspace_id AND e.seq=s.seq WHERE s.workspace_id=$ws AND e.subject_type='message' AND e.subject_id=$message_id ORDER BY s.seq")?
+    select<EventStateSeqRow>(scope,sql"SELECT s.seq,s.state_json FROM event_states s JOIN events e ON e.workspace_id=s.workspace_id AND e.seq=s.seq WHERE s.workspace_id=$ws AND e.subject_id=$message_id AND (e.subject_type='message' OR e.subject_type='task') ORDER BY s.seq")?
 }
 pub fn update_event_state(scope:Scope,seq:i64,state:str) needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
