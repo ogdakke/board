@@ -41,6 +41,19 @@ fn under(spot:str,pattern:str)->bool {
 // The patterns checkGrantChange tests under each touched pattern: touched
 // patterns, everyone rules in the proposed state, and the caller's own matched
 // stored rule patterns.
+pub fn everyone_lines(grants:Vec<plasma.db.sqlite.BoardGrant>)->Vec<plasma.auth.policy.CanLine> {
+    let out:Vec<plasma.auth.policy.CanLine>=[]
+    for g in grants {
+        let match_all=false
+        for p in g.principals {if p.kind=="everyone" {match_all=true}}
+        if match_all {
+            for r in g.can {
+                out.push(plasma.auth.policy.CanLine{pattern:r.pattern.clone(),anchor_id:.None,permissions:r.permissions,level:1i64})
+            }
+        }
+    }
+    out
+}
 pub fn change_spots(ws:str,uid:str,before:Vec<plasma.db.sqlite.BoardGrant>,after:Vec<plasma.db.sqlite.BoardGrant>,old:Option<plasma.db.sqlite.BoardGrant>,next:Option<plasma.db.sqlite.BoardGrant>)->Vec<str> {
     let touched:Vec<str>=[]
     if old is .Some(g) {for r in g.can {if !has_pattern(touched,r.pattern.clone()) {touched.push(r.pattern.clone())}}}
