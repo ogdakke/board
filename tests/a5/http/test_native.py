@@ -317,7 +317,7 @@ class HttpOAuth(unittest.TestCase):
         page=listing([("limit","1")]);self.assertTrue(page["cursor"])
         self.assertEqual([x["message"]["id"] for x in listing([("after",page["cursor"]),("limit","1")])["tasks"]],[there])
         # The older task becomes the last active through its live reply.
-        self.json_response(self.post_json(base+"/messages",{"re":here,"text":"now active last"}))
+        self.json_response(self.post_json(base+"/messages",{"re":here,"text":"now active last"}),201)
         last=listing([("latest","true"),("limit","1")])
         self.assertEqual([x["message"]["id"] for x in last["tasks"]],[here]);self.assertIsNone(last["cursor"])
         self.assertEqual(self.get(base+"/tasks?"+urlencode(filters+[("latest","true"),("after",page["cursor"])]),origin=ORIGIN)["status"],400)
@@ -516,10 +516,10 @@ class HttpOAuth(unittest.TestCase):
         block=lambda data,ident="native-schema@1":f"```json#{ident}\n{json.dumps(data)}\n```"
         good=block({"run":1});bad=block({"run":"no"});unknown=block({},"absent@9")
         expected=[{"schema":"native-schema","version":1,"data":{"run":1}}]
-        message=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"Run\n\n"+good}))["message"]
+        message=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"Run\n\n"+good}),201)["message"]
         self.assertEqual(message["blocks"],expected)
         self.assertEqual(self.json_response(self.get(base+"/messages/"+message["id"]))["message"]["blocks"],expected)
-        nested=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"````md\n"+bad+"\n````"}))["message"]
+        nested=self.json_response(self.post_json(base+"/messages",{"channel":"general","text":"````md\n"+bad+"\n````"}),201)["message"]
         self.assertEqual(nested["blocks"],[])
         task=self.json_response(self.post_json(base+"/tasks",{"channel":"general","text":good}))["message"]
         self.assertEqual(task["blocks"],expected)

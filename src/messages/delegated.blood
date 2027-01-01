@@ -342,10 +342,10 @@ pub fn active_search_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,filte
     })?
 }
 // Unlike a reply, a typing signal changes only the root's ephemeral presence
-// and returns no thread contents. Its channel verb is post independently,
-// exactly as upstream. Resolve the parent/root relationship first, then bind
-// authorization to that one actual root. Do not treat the resolved parent as
-// a separately read reference: that would silently require the read verb.
+// and returns no thread contents. Board a2.ts:950-955 requires the channel to
+// be readable (404 otherwise) and then post (403 otherwise). Resolve the
+// parent/root relationship first, then bind authorization to that one actual
+// root; the resolved parent is not a separate read reference.
 pub fn typing_start_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,status:Option<str>,until:u64)->plasma.typing.Entry needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let ws=plasma.auth.agents.verified_workspace(v)
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.typing.Entry {

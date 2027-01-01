@@ -2,7 +2,7 @@
 """Actual native workspace HTTP profile identity: browser cookie and PAT bearer
 headers, RFC 8941 avatar parsing, inheritance, invalid headers, and mixed-auth
 rejection. Disposable SQLite fixture only."""
-import importlib.util,json,os,sys,unittest
+import datetime,importlib.util,json,os,sys,unittest
 from pathlib import Path
 from urllib.parse import parse_qs,quote,urlencode,urlsplit
 
@@ -147,12 +147,18 @@ class ProfileHttp(a5.HttpOAuth):
             r=self.browser_post(base+"/me/inbox/follow",{"channel":path},profile_hdr)
             self.assertIn(r["status"],(200,201),r["body"][:200])
         start=self.json_response(self.browser_get(base+"/me/inbox/events",profile_hdr),200)["cursor"]
+        # A cursor sealed for the profile inbox is refused without the profile header.
+        r=self.browser_get(base+"/me/inbox/events?after="+quote(start))
+        self.assertEqual(r["status"],400,r["body"][:200])
+        self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_cursor")
         # Owner writes in both channels.
         self.cookies,self.csrf=owner
         r=self.browser_post(base+"/messages",{"channel":"general","text":"general event"})
         self.assertEqual(r["status"],201,r["body"][:200])
+        general_msg=self.json_response(r,201)["message"]["id"]
         r=self.browser_post(base+"/messages",{"channel":"hidden","text":"hidden event"})
         self.assertEqual(r["status"],201,r["body"][:200])
+        hidden_msg=self.json_response(r,201)["message"]["id"]
         narrow="x-board-profile: Watcher\r\nx-board-can: general=read\r\n"
         # /events: the profile read with narrowing sees general, never hidden.
         r=self.browser_get(base+"/events?last=100",narrow)
@@ -164,7 +170,7 @@ class ProfileHttp(a5.HttpOAuth):
         # /me/inbox/events: the profile has items in both channels unfiltered...
         self.cookies,self.csrf=member
         def inbox_channels():
-            r=self.browser_get(base+"/me/inbox/events?after="+quote(start))
+            r=self.browser_get(base+"/me/inbox/events?after="+quote(start),profile_hdr)
             self.assertEqual(r["status"],200,r["body"][:200])
             out=set()
             for e in self.json_response(r,200)["events"]:
@@ -183,8 +189,116 @@ class ProfileHttp(a5.HttpOAuth):
             if e.get("item"):
                 channels.add(e["item"]["first"]["channel"])
                 channels.add(e["item"]["last"]["channel"])
-        self.assertTrue(channels.issubset({"general"}),channels)
+        self.assertEqual(channels,{"general"})
         self.assertNotIn("hidden event",r["body"])
+        # The full profile inbox has both items; narrowed to general=read it shows only general
+        # and its unread count is access-filtered as Board's itemsOf/unread rule requires.
+        r=self.browser_get(base+"/me/inbox",profile_hdr)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        all_inbox=self.json_response(r,200)
+        self.assertEqual({i["thread"] for i in all_inbox["items"]},{general_msg,hidden_msg})
+        self.assertEqual(all_inbox["unread"],2)
+        def narrow_inbox(query=""):
+            rr=self.browser_get(base+"/me/inbox"+query,narrow)
+            self.assertEqual(rr["status"],200,rr["body"][:200])
+            return self.json_response(rr,200)
+        page=narrow_inbox()
+        self.assertEqual({i["thread"] for i in page["items"]},{general_msg})
+        self.assertEqual(page["unread"],1)
+        # Read, snooze and remove hide a hidden item exactly as a missing one: 404 message_not_found.
+        future=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        missing="missing-item-id"
+        for suffix,payload in [
+            ("/read",{"id":hidden_msg}),
+            ("/snooze",{"id":hidden_msg,"until":future}),
+            ("/remove",{"id":hidden_msg}),
+        ]:
+            hidden_r=self.browser_post(base+"/me/inbox"+suffix,payload,narrow)
+            missing_r=self.browser_post(base+"/me/inbox"+suffix,dict(payload,id=missing),narrow)
+            self.assertEqual(hidden_r["status"],404,hidden_r["body"][:200])
+            self.assertEqual(missing_r["status"],404,missing_r["body"][:200])
+            self.assertEqual(json.loads(hidden_r["body"]),json.loads(missing_r["body"]))
+        # Those refused writes left the hidden item present and unread in the profile's full inbox.
+        r=self.browser_get(base+"/me/inbox",profile_hdr)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        hidden_rows=[i for i in self.json_response(r,200)["items"] if i["thread"]==hidden_msg]
+        self.assertEqual(len(hidden_rows),1)
+        self.assertEqual((hidden_rows[0]["unread"],hidden_rows[0]["snoozed"]),(1,None))
+        # On the readable general item, read/unread, snooze and remove follow Board's rules.
+        r=self.browser_post(base+"/me/inbox/read",{"id":general_msg},narrow)
+        item=self.json_response(r,200)["item"]
+        self.assertEqual((item["thread"],item["unread"],item["unreadFrom"]),(general_msg,0,None))
+        page=narrow_inbox()
+        self.assertEqual({i["thread"] for i in page["items"]},{general_msg})
+        self.assertEqual(page["unread"],0)
+        r=self.browser_post(base+"/me/inbox/read",{"id":general_msg,"unread":True},narrow)
+        item=self.json_response(r,200)["item"]
+        self.assertEqual((item["unread"],item["unreadFrom"]),(1,general_msg))
+        self.assertEqual(narrow_inbox()["unread"],1)
+        r=self.browser_post(base+"/me/inbox/snooze",{"id":general_msg,"until":future},narrow)
+        item=self.json_response(r,200)["item"]
+        self.assertEqual((item["thread"],item["snoozed"] is not None,item["unread"]),(general_msg,True,1))
+        page=narrow_inbox()
+        self.assertEqual(page["items"],[])
+        self.assertEqual(page["unread"],0)
+        page=narrow_inbox("?snoozed=true")
+        self.assertEqual({i["thread"] for i in page["items"]},{general_msg})
+        self.assertEqual(page["unread"],0)
+        r=self.browser_post(base+"/me/inbox/snooze",{"id":general_msg,"until":None},narrow)
+        item=self.json_response(r,200)["item"]
+        self.assertEqual((item["thread"],item["snoozed"],item["unread"]),(general_msg,None,1))
+        page=narrow_inbox()
+        self.assertEqual({i["thread"] for i in page["items"]},{general_msg})
+        self.assertEqual(page["unread"],1)
+        r=self.browser_post(base+"/me/inbox/remove",{"id":general_msg},narrow)
+        self.assertEqual(self.json_response(r,200),{"removed":True})
+        page=narrow_inbox()
+        self.assertEqual(page["items"],[])
+        self.assertEqual(page["unread"],0)
+
+    def test_narrowed_task_list_filters_rows_and_hidden_channel(self):
+        base="/workspaces/"+self.ws
+        r=self.post_json(base+"/channels",{"path":"hidden"})
+        self.assertEqual(r["status"],201,r["body"][:200])
+        def create_task(channel,text):
+            rr=self.post_json(base+"/tasks",{"channel":channel,"text":text})
+            self.assertEqual(rr["status"],200,rr["body"][:200])
+            return self.json_response(rr,200)["task"]["id"]
+        general_task=create_task("general","general task")
+        hidden_task=create_task("hidden","hidden task")
+        # Without narrowing both tasks are visible.
+        r=self.browser_get(base+"/tasks")
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.assertEqual({t["message"]["id"] for t in self.json_response(r,200)["tasks"]},{general_task,hidden_task})
+        narrow="x-board-can: general=read\r\n"
+        # Narrowed read on general lists exactly its task, never the hidden channel's.
+        r=self.browser_get(base+"/tasks",narrow)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.assertEqual({t["message"]["id"] for t in self.json_response(r,200)["tasks"]},{general_task})
+        # Naming the hidden channel is the same 404 as a channel that does not exist.
+        r=self.browser_get(base+"/tasks?channel=hidden",narrow)
+        self.assertEqual(r["status"],404,r["body"][:200])
+        missing=self.browser_get(base+"/tasks?channel=missing-channel",narrow)
+        self.assertEqual(missing["status"],404,missing["body"][:200])
+        self.assertEqual(json.loads(r["body"]),json.loads(missing["body"]))
+
+    def test_narrowed_typing_requires_read_and_post(self):
+        base="/workspaces/"+self.ws
+        r=self.post_json(base+"/messages",{"channel":"general","text":"typing target"})
+        self.assertEqual(r["status"],201,r["body"][:200])
+        mid=self.json_response(r,201)["message"]["id"]
+        def typing(can):
+            return self.browser_post(base+"/messages/"+mid+"/typing",{"status":"typing"},f"x-board-can: {can}\r\n")
+        self.assertEqual(typing("general=read,post")["status"],200)
+        r=typing("general=read")
+        self.assertEqual(r["status"],403,r["body"][:200])
+        self.assertEqual(json.loads(r["body"])["error"]["code"],"forbidden")
+        r=typing("general=post")
+        self.assertEqual(r["status"],404,r["body"][:200])
+        self.assertEqual(json.loads(r["body"])["error"]["code"],"message_not_found")
+        r=typing("other=read")
+        self.assertEqual(r["status"],404,r["body"][:200])
+        self.assertEqual(json.loads(r["body"])["error"]["code"],"message_not_found")
 
     def test_denied_and_invalid_writes_leave_no_profile(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]

@@ -369,6 +369,25 @@ fn object_required(op: str) -> bool {
 }
 
 struct Rule { scope: str, min_role: u8, delegates: bool }
+// Every operation rule() knows. Narrowing must classify each explicitly so a
+// new operation cannot silently fall through to the default refusal.
+priv fn operations() -> Vec<str> {
+    let out:Vec<str>=[]
+    for op in [
+        "workspace.list", "workspace.read", "schema.read", "channel.list", "channel.read", "message.read",
+        "thread.read", "attachment.read", "inbox.follow_read", "actor.discover", "actor.list", "schema.create",
+        "workspace.create", "workspace.update", "grant.list", "channel.create", "channel.update", "channel.delete",
+        "message.moderate", "membership.list", "invite.create", "invite.revoke", "membership.remove", "membership.change_role",
+        "workspace.transfer_owner", "workspace.delete", "message.create", "message.reply", "typing.write", "message.edit_self",
+        "message.delete_self", "reaction.write", "mention.write", "label.write", "inbox.read_self", "inbox.update_self",
+        "task.read", "task.list", "task.create", "task.assign", "task.cancel", "task.unblock",
+        "task.reopen", "task.block", "task.claim", "task.renew", "task.release", "task.complete",
+        "task.fail", "task.block_claimed", "task.observe_expiry", "attachment.upload", "attachment.delete_self", "events.list",
+        "events.replay", "events.stream", "skills.read", "grant.create", "grant.revoke", "credential.issue",
+        "session.revoke_self",
+    ] {out.push(op.clone())}
+    out
+}
 fn rule(op: str) -> Option<Rule> {
     match op {
         "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "channel.read" |
