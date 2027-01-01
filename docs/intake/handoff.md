@@ -14,10 +14,11 @@ filters. Intended production paths: `src/messages/inbox.blood`, `src/messages/ch
 repository layer). Shared routing, delivery and auth files are coordinated with Sol, Beacon,
 Keyring, Window and Relay before editing.
 
-## Implemented checkpoint
+## Implemented checkpoints
 
-Commit `c2f80da6c27ad7750c4a06dc782f2d47955e2c76` on
-`t3/intake-inbox-follows-and-delivery-policy`:
+Latest head `8dae819f69f85499cd0ac0afcfff965c5609832d` on
+`t3/intake-inbox-follows-and-delivery-policy` (commits `c2f80da`, `42e2f25`, `1ec552e`,
+`9233150`, `c814709`, `8dae819`):
 
 - Channel and subtree follows are stored by path (the name they follow), not mutable
   `channel_id`. Legacy channel-ID rows are still matched by follower/list queries during
@@ -67,6 +68,11 @@ provider fixture:
 - `blood --frozen check --all-errors` — ok.
 - `tests/intake/test_native.py` — 4/4 passed.
 - `tests/h1/test_native.py` — 7/7 passed.
+- Combined snapshot with Keyring `21cc7ff`: profile isolation probe passed (two profiles on
+  one PAT: separate inbox, follows, reply attribution, edit denial, cross-profile cursor
+  rejection), narrowed inbox probe returns `404 message_not_found` for hidden add/thread
+  follow and `403 forbidden` for channel follow, profile mention delivery passed, and Intake
+  4/4 + H1 7/7 passed.
 
 The intake suite covers follow provenance (`asked`/`posted`/`mentioned`), own-post follow
 refresh, mention follow, left-thread suppression, subtree vs exact path rename behavior,
@@ -76,17 +82,18 @@ snooze/unsnooze coalescing, and standalone profile mention materialization/deliv
 
 ## Remaining gaps and coordination
 
-- **Profile isolation (Keyring + events).** Inbox/follow rows are keyed by reader actor.
-  Browser profiles use `accounts.acting(p)`. Delegated `reader()` in
-  `src/messages/inbox.blood` still keys on `ctx.grant.actor_id`; it is waiting for Keyring's
-  `Principal.acts_as` selector and `inbox_recipient` exact-profile authority fix. Profile
-  mention resolution also needs the profile actor/ancestor materialization and
-  `profiles_named` path in `src/interactions/mentions.blood`. `/me/inbox/events` and `/events`
-  still reject `x-board-profile`/`x-board-can` in `src/api/plasma/events.blood`.
-- **Event delivery for profiles (Beacon).** `delivery.visible` compares the principal actor to
-  inbox `policy_ref` instead of the acting profile, and sealed cursors bind the principal actor.
-  Per-profile inbox SSE and cursor isolation need acting-profile binding; not edited without
-  Beacon's agreement.
+- **Profile isolation (Keyring + events).** Keyring branch `21cc7ff` wires
+  `x-board-profile`/`x-board-can` and Bearer PATs on Board routes and waits, fixes delegated
+  `reader()` via `policy.acting(p)`, `inbox_recipient`, `delivery.visible` and cursor actor
+  binding to the acting profile, and removes the events wait refusal. Intake adds exact
+  profile mention resolution/materialization in `src/interactions/mentions.blood` and takes
+  the global writer lock for mention-bearing writes; tested cleanly on top of Keyring's
+  committed branch. Native CLI profile selector and `--as` are Atlas/Keyring work; Intake
+  supplied Atlas the inbox/follows CLI flag/output/wait contract.
+- **Event delivery for profiles (Beacon).** Keyring's committed branch binds `delivery.visible`
+  inbox subjects and sealed cursors to `policy.acting(p)`. Native SSE stream route remains
+  Beacon/Window work; Intake confirmed the inbox/follows envelope/invalidation contract in the
+  dedicated SSE thread.
 - **Read-time delivery ledger.** Upstream scans the board log per reader on inbox reads using
   a durable `taken` cursor: events written while a reader is denied are passed over for good
   once scanned, while events written during a temporary denial that is lifted before the next
