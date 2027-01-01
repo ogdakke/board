@@ -103,8 +103,16 @@ priv layer Probe(c:plasma.api.mcp_auth.Config):http.App needs {std.sys.Process,s
     }
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
+        let api=plasma.api.plasma.Config{admin:c.admin.clone(),cursor_key:c.review_key.clone()}
         if plasma.api.mcp_auth.owns(req.route_id) {plasma.api.mcp_auth.handle(c,req)}
-        else if plasma.api.plasma.owns(req.route_id) {plasma.api.plasma.handle(plasma.api.plasma.Config{admin:c.admin.clone(),cursor_key:c.review_key.clone()},req)}
+        else if plasma.api.plasma.waits(req.route_id) {
+            match plasma.api.plasma.poll(api,req,.None,true) {
+                .Answer(r)=>r,
+                // This in-process fixture never parks a held poll.
+                .Hold{ws:_,position:_,seconds:_}=>http.Response.status(503u16),
+            }
+        }
+        else if plasma.api.plasma.owns(req.route_id) {plasma.api.plasma.handle(api,req)}
         else {plasma.api.admin.handle(c.admin,req)}
     }
 }
