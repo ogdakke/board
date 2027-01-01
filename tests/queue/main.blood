@@ -58,6 +58,9 @@ priv struct Input {
     reason:Option<str>,
     kind:Option<str>,
     from_ids:Option<Vec<str>>,
+    can:Option<str>,
+    claim:Option<bool>,
+    key:Option<str>,
 }
 
 @derive(std.Json)
@@ -115,6 +118,14 @@ priv fn profile_principal(h:plasma.auth.accounts.Principal,ws:str,name:Option<st
 }
 priv fn profile_json(v:std.json.Value)->Output {
     let o=empty();o.oauth=.Some(v.clone());o
+}
+priv fn narrow_can(move h:plasma.auth.accounts.Principal,raw:Option<str>) -> plasma.auth.accounts.Principal fails {plasma.auth.policy.AuthError} {
+    let p=h
+    if raw is .Some(text) {
+        let .Some(can)=plasma.auth.policy.parse_can(text,plasma.workspaces.valid_path) else {fail plasma.auth.policy.AuthError.InvalidInput}
+        p.can=.Some(can)
+    }
+    p
 }
 
 priv fn need(a:Option<str>) -> str fails {plasma.auth.accounts.Error} {
@@ -280,6 +291,66 @@ priv fn run(input:Input,installation:plasma.auth.google.Installation) -> Output 
             o
         },
 
+        "fixture_adopt"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=try {narrow_can(profile_principal(h,ws,input.profile.clone())?,input.can.clone())?} catch {
+                plasma.auth.policy.AuthError.InvalidInput=>return error_output("invalid_scope"),
+                _=>?,
+            }
+            let wants_claim=input.claim??false
+            if !wants_claim && input.claim_token is .Some(_) {return error_output("invalid_request")}
+            let initial:Option<plasma.tasks.InitialClaim>=if wants_claim {
+                .Some(plasma.tasks.InitialClaim{lease_ms:input.ttl??900000i64,caller_token:input.claim_token.clone()})
+            } else {.None}
+            let files:Vec<str>=[]
+            let labels:Vec<plasma.messages.LabelView>=[]
+            let r=try {plasma.tasks.create_with_claim(p,plasma.auth.trust.new_token()?,ws,.Existing(need(input.task_id)?),input.needs_ids.clone()??[],input.assigned.clone(),input.key.clone(),initial,files,labels,false)?} catch {
+                plasma.tasks.Error.InvalidRequest=>return error_output("invalid_request"),
+                plasma.tasks.Error.InvalidNeeds=>return error_output("invalid_needs"),
+                plasma.tasks.Error.NotFound=>return error_output("not_found"),
+                plasma.tasks.Error.AlreadyTask=>return error_output("already_a_task"),
+                plasma.tasks.Error.TaskWaiting=>return error_output("task_waiting"),
+                plasma.tasks.Error.TaskAssigned=>return error_output("task_assigned"),
+                plasma.tasks.Error.NotOwner=>return error_output("task_not_owned"),
+                plasma.tasks.Error.InvalidFrom=>return error_output("invalid_from"),
+                plasma.auth.policy.AuthError.Forbidden=>return error_output("forbidden"),
+                plasma.auth.policy.AuthError.NotFound=>return error_output("not_found"),
+                plasma.auth.policy.AuthError.InvalidInput=>return error_output("invalid_request"),
+                plasma.workspaces.Error.ChannelNotFound=>return error_output("channel_not_found"),
+                plasma.workspaces.Error.WorkspaceNotFound=>return error_output("not_found"),
+                plasma.workspaces.Error.Forbidden=>return error_output("forbidden"),
+                plasma.messages.Error.MessageDeleted=>return error_output("message_deleted"),
+                plasma.messages.Error.MessageNotFound=>return error_output("message_not_found"),
+                plasma.auth.accounts.Error.InvalidInput=>return error_output("invalid_request"),
+                _=>?,
+            }
+            let v=try {std.json.Value.parse(std.json.encode(r))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
+        "fixture_message"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let rid=plasma.auth.trust.new_token()?
+            let result=try {
+                match input.operation.clone()??"post" {
+                    "post"=>plasma.messages.create(p,rid,ws,.Channel(need(input.path)?),need(input.text)?,.None)?,
+                    "reply"=>plasma.messages.create(p,rid,ws,.Reply{parent_id:need(input.task_id)?,after:.None},need(input.text)?,.None)?,
+                    "delete"=>plasma.messages.delete(p,rid,ws,need(input.task_id)?,.None)?,
+                    "edit"=>plasma.messages.edit(p,rid,ws,need(input.task_id)?,need(input.text)?,.None)?,
+                    _=>fail plasma.auth.accounts.Error.InvalidInput,
+                }
+            } catch {
+                plasma.auth.policy.AuthError.Forbidden=>return error_output("forbidden"),
+                plasma.auth.policy.AuthError.NotFound=>return error_output("not_found"),
+                plasma.messages.Error.MessageNotFound=>return error_output("message_not_found"),
+                plasma.messages.Error.MessageDeleted=>return error_output("message_deleted"),
+                plasma.messages.Error.InvalidRequest=>return error_output("invalid_request"),
+                _=>?,
+            }
+            let o=empty();o.message_id=.Some(result.result_ref.clone());o.changed=result.changed;o
+        },
         "profile_task_batch_rollback"=>{
             let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let ws=need(input.workspace)?

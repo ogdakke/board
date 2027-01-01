@@ -18,10 +18,13 @@ claim that the full upstream kit passes on unmodified main.
   setter for creation and every assignment/return-to-pool change; dependency
   edits record the last setter and clear it when no dependencies remain.
   Profile task-management denial now maps to `403 task_not_owned`. Task
-  adoption in this slice keeps main's message edit/moderate rule; the
-  label-permission change is alone on `swarm/candidate-task-adopt` at
-  `f5a090a` (pinned Board `packages/board/src/server/tasks.ts:587-590`,
-  upstream conformance `packages/board/src/conformance/index.ts:2375-2416`).
+  adoption requires channel `label` permission, matching Board
+  `packages/board/src/server/tasks.ts:587-590` and upstream conformance
+  `packages/board/src/conformance/index.ts:2375-2416`: a caller with label may
+  make a visible root message a task, owned by the caller with the message
+  author unchanged, even on their own message. Replies, deleted messages and
+  existing tasks refuse with Board's codes (`invalid_request`,
+  `message_deleted`, `already_a_task`). Assignment checks are unchanged.
   `assignedBy` is set at creation even when `for` is anyone and on unassign,
   matching Board `contract/folds.ts:226-234`, `311-315`, and `269-272`
   (`assignedNow` runs on every `task.created` and every changed
@@ -120,11 +123,11 @@ register those routes or dispatch Bearer/profile HTTP requests. No conformance
 check was modified and the HTTP fixture prompt only created its existing
 `conformance` channel. At that checkpoint **25 passed, 2 failed**: renewal
 shortening and the sync root-edit check. After review, the adoption-permission
-change was removed to `swarm/candidate-task-adopt`; on this candidate check 21's
-principal-adoption step is therefore also an expected mismatch until that
-separate slice merges. Its other profile ownership, `task_not_owned`, narrowed
-permission, queued-claim wait, feed history, reserved-label and task lifecycle
-checks passed.
+change was split to this `swarm/candidate-task-adopt-2` branch, which now uses
+channel `label` to adopt a root; with that change check 21's principal-adoption
+step is expected to pass on rerun. Its other profile ownership,
+`task_not_owned`, narrowed permission, queued-claim wait, feed history,
+reserved-label and task lifecycle checks passed.
 
 ## Known mismatches (not passes)
 
@@ -136,11 +139,6 @@ checks passed.
   explicit shorter `renew --lease` may keep the longer remaining lease. This is
   a deliberate stronger-safety mismatch, not a passing check, and is not
   weakened.
-- **Adoption permission.** Upstream `packages/board/src/server/tasks.ts:589`
-  authorizes adoption with channel `label`, tested by conformance check 21
-  lines 2375–2416. This candidate preserves main's stricter message
-  edit/moderate rule; the label change is proposed alone on
-  `swarm/candidate-task-adopt` for Daniel's approval.
 - **Root-edit hold via sync (external dependency).** The check imports a
   thread as a platform user through `GET/POST /watchers` and
   `POST /sync/imports`, then edits its root and expects the task blocked with
