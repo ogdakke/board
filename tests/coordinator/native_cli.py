@@ -213,6 +213,17 @@ class CliTest(unittest.TestCase):
             "channel": "public", "text": "--server", "idempotencyKey": "retry",
         })
 
+    def test_leading_dash_ids_follow_board_flag_rules(self):
+        self.cli("task", "show", "-test-task", code=64, error="usage")
+        self.cli("task", "show", "--unknown", code=64, error="usage")
+        self.cli("task", "show", "--" + "a" * 41, code=64, error="usage")
+        self.cli("task", "show", "--", "-test-task")
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
+        output = self.root / "dash-download"
+        old_id = "-" + "a" * 42
+        self.cli("file", "get", old_id, "--output", output)
+        self.assertEqual(output.read_bytes(), PAYLOAD)
+
     def test_task_read_with_assignment_attribution(self):
         task = self.cli("task", "show", "test-task")["task"]
         self.assertEqual(task["assigned_by"], "assigner")

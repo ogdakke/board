@@ -57,6 +57,14 @@ priv fn add_fields(mut target:std.json.ObjectBuilder,source:std.json.Value) {
 
 priv struct Arguments { words:Vec<str>, options:Map<str,Vec<str>> }
 priv fn globals()->Vec<str> {["local-development","server","credential-file","workspace","json","as","avatar"]}
+priv fn token_shape(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len!=43u64 {return false}
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8) {return false}
+    }
+    true
+}
 priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     let args:Vec<str>=[];let i=1u64;let total=0u64
     while std.sys.Env.arg_bytes(i) is .Some(bytes) {
@@ -69,9 +77,14 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     if args==["--help"] {return Arguments{words:["help"],options:Map.new<str,Vec<str>>()}}
     let options=Map.new<str,Vec<str>>();let words:Vec<str>=[];let pos=0u64
     let allowed:Vec<str>=["revision","emoji","attach","name","type","output","version","start","assigned","needs","client-id","redirect-uri","scope","channel","root","parent","after","text","file-text","id","limit","cursor","lease-seconds","result","reason","kind","state","query","timeout","proof-file","label","labels","set","unset","if","until","thread","file-tasks","by","mentions","from","re","schema","description","owner","for","latest"]
+    let stop=false
     while pos<args.len() {
         let arg=args[pos].clone()
-        if (try std.text.strip_prefix(arg,"--")).ok() is .Some(raw) {
+        if !stop && arg=="--" {stop=true;pos+=1u64;continue}
+        let download_id=words.len()==2u64 && words[0].clone()=="file" && words[1].clone()=="get" && token_shape(arg)
+        if stop || arg=="" || !std.text.starts_with(arg.clone(),"-") || arg=="-" || download_id {
+            words.push(arg)
+        } else if (try std.text.strip_prefix(arg,"--")).ok() is .Some(raw) {
             let key=raw.clone()
             let inline:Option<str>=.None
             if (try std.text.find(raw,"=")).ok() is .Some(at) {
@@ -93,7 +106,7 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
                 values.push(args[pos].clone())
             }
             options.insert(key,values)
-        } else {words.push(arg)}
+        } else {fail usage()}
         pos+=1u64
     }
     let command=std.text.join(words," ")
