@@ -119,6 +119,20 @@ pub fn inbox_rows_filtered(scope:Scope,who:Viewer,actor:str,unread:bool,read:boo
     select<InboxItem>(scope,sql"SELECT q.actor_id,q.item_id,q.root_id,q.reply_id,q.reasons_json,q.unread_from,q.unread_count,q.unread_task,q.snoozed_until_ms,q.at_ms,q.version FROM (SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.version,CASE WHEN i.snoozed_until_ms<=$now AND i.snoozed_until_ms>i.at_ms THEN i.snoozed_until_ms ELSE i.at_ms END AS at_ms FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(scope,who)?}) AND $live AND $unread_rule AND $read_rule AND $labels) q WHERE q.at_ms<${before.ms} OR (q.at_ms=${before.ms} AND q.item_id<${before.id}) ORDER BY q.at_ms DESC,q.item_id DESC LIMIT $limit")?
 }
 
+// One page of inbox rows before label filtering. Board pages look at up to
+// 500 raw items and then test each item's thread-root labels, so a narrowed
+// page can be short (or empty) while still returning an older cursor.
+pub fn inbox_rows_window(scope:Scope,who:Viewer,actor:str,unread:bool,read:bool,snoozed:bool,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {
+    if limit<1i64 || limit>501i64 {fail Error.InvalidInput}
+    if unread && read {return []}
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    let live=if snoozed {sql"i.snoozed_until_ms>$now"} else {sql"(i.snoozed_until_ms IS NULL OR i.snoozed_until_ms<=$now)"}
+    let unread_rule=if unread {sql"(i.unread_count>0 OR i.unread_task IS NOT NULL)"} else {sql"1=1"}
+    let read_rule=if read {sql"(i.unread_count=0 AND i.unread_task IS NULL)"} else {sql"1=1"}
+    select<InboxItem>(scope,sql"SELECT q.actor_id,q.item_id,q.root_id,q.reply_id,q.reasons_json,q.unread_from,q.unread_count,q.unread_task,q.snoozed_until_ms,q.at_ms,q.version FROM (SELECT i.actor_id,i.item_id,i.root_id,i.reply_id,i.reasons_json,i.unread_from,i.unread_count,i.unread_task,i.snoozed_until_ms,i.version,CASE WHEN i.snoozed_until_ms<=$now AND i.snoozed_until_ms>i.at_ms THEN i.snoozed_until_ms ELSE i.at_ms END AS at_ms FROM inbox i JOIN messages m ON m.workspace_id=i.workspace_id AND m.message_id=i.root_id LEFT JOIN messages r ON r.workspace_id=i.workspace_id AND r.message_id=i.reply_id WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.reasons_json<>'[]' AND m.deleted=${db_bool(false)} AND (r.message_id IS NULL OR r.deleted=${db_bool(false)}) AND m.channel_id IN (${viewer_channels(scope,who)?}) AND $live AND $unread_rule AND $read_rule) q WHERE q.at_ms<${before.ms} OR (q.at_ms=${before.ms} AND q.item_id<${before.id}) ORDER BY q.at_ms DESC,q.item_id DESC LIMIT $limit")?
+}
+
 // Legacy single-state entry point retained for existing repository callers.
 // state is all, unread, read or snoozed.
 pub fn inbox_rows(scope:Scope,who:Viewer,actor:str,state:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<InboxItem> needs {sql.Db} fails {sql.Error,Error} {

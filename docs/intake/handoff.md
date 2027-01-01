@@ -37,3 +37,31 @@ behavior, composited profile inbox/events closure probes, and the two-profile
 MCP black-box case remain on `t3/intake-inbox-follows-and-delivery-policy` and
 must land after Keyring's profile transaction/avatar work. No profile slice or
 mention-materialization change is included here.
+
+# Intake candidate 2a — non-parking inbox slice
+
+Branch `swarm/candidate-intake-2a` is based on `origin/main` (Relay's pending
+merge is folded in before push). It keeps only the Board inbox parts that do
+not park rows:
+
+- **Page window and lookahead**: `inbox_browser` reads up to 500 raw items
+  from `inbox_rows_window` before applying thread-root label filters, advances
+  `older` to the last looked row even when the filtered page is short or
+  empty, and returns a 500-item unfiltered page with `older` while more
+  remain. Pinned Board `4909290067f3c647939959e795be4f6fce93d401`
+  `packages/board/test/inbox.test.ts:1169` (and `src/server/inbox.ts` page
+  window; `docs/01-board/12-inbox.md:51-54`).
+- **Snooze limit**: removes the two-year maximum; future dates are accepted,
+  past dates still return `400 invalid_request`. Pinned Board
+  `packages/board/test/inbox.test.ts:1280` (`docs/01-board/12-inbox.md:105-114`).
+- `tests/intake/test_native.py` adds focused tests for both behaviors, and
+  `tests/intake/pg_native.py` adds the same bulk seeding helper for
+  PostgreSQL 18.7 so the page-window test runs on both databases.
+
+Assigned task author fields (`assignedBy`/`needsBy`) and `noSync` are dropped
+from this slice because Queue's `swarm/candidate-queue-2` owns both the
+message wire `noSync` and task wire author fields (`src/api/plasma/plasma.blood`,
+`src/api/plasma/inbox.blood`, `src/tasks/tasks.blood`).
+
+Parked hidden delivery is split to `swarm/candidate-intake-2b` and is not part
+of this branch.
