@@ -135,6 +135,85 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(status,200,(status,answer))
         self.assertEqual(answer["grant"]["can"],{"general":["read"]})
 
+    def test_profile_via_me_and_actors_list(self):
+        base="/workspaces/"+self.ws
+        root=self.json_response(self.browser_get(base+"/me"),200)
+        self.assertEqual(root["profile"],None)
+        self.assertNotIn("via",root)
+        root_actor=root["actor"]
+        expected_via={"name":root["name"],"environment":None}
+        def post_profile(path,text,profile):
+            hdr=f'x-board-profile: {profile}\r\n'
+            r=self.browser_post(base+"/messages",{"channel":path,"text":text},hdr)
+            self.assertEqual(r["status"],201,(profile,r["body"][:200]))
+            return self.json_response(r,201)["message"]
+        hdr_direct='x-board-profile: Reviewer;avatar="https://example.com/reviewer.png"\r\n'
+        r=self.browser_post(base+"/messages",{"channel":"general","text":"direct via"},hdr_direct)
+        self.assertEqual(r["status"],201,r["body"][:200])
+        direct_post=self.json_response(r,201)["message"]
+        direct=self.json_response(self.browser_get(base+"/me",hdr_direct),200)
+        self.assertEqual(direct["profile"],"reviewer")
+        self.assertEqual(direct["via"],expected_via)
+        self.assertEqual(set(direct["via"]),{"name","environment"})
+        self.assertEqual(direct_post["author"]["via"],expected_via)
+        hdr_nested='x-board-profile: Reviewer/session-1\r\n'
+        r=self.browser_post(base+"/messages",{"channel":"general","text":"nested via"},hdr_nested)
+        self.assertEqual(r["status"],201,r["body"][:200])
+        nested_post=self.json_response(r,201)["message"]
+        nested=self.json_response(self.browser_get(base+"/me",hdr_nested),200)
+        self.assertEqual(nested["profile"],"reviewer/session-1")
+        self.assertEqual(nested["via"],expected_via)
+        self.assertEqual(nested_post["author"]["via"],expected_via)
+        self.assertEqual(direct_post["author"]["via"],nested_post["author"]["via"])
+        rows=self.json_response(self.browser_get(base+"/actors?channel=general"),200)["actors"]
+        by_id={a["id"]:a for a in rows}
+        self.assertIn(root_actor,by_id)
+        self.assertNotIn("via",by_id[root_actor])
+        self.assertEqual(by_id[direct["actor"]]["via"],expected_via)
+        # A nested profile is listed only by a prefix past its parent.
+        self.assertNotIn(nested["actor"],by_id)
+        nested_prefix=nested["handle"].lower().rsplit("/",1)[0]+"/"
+        nrows=self.json_response(self.browser_get(base+"/actors?channel=general&prefix="+quote(nested_prefix,safe="")),200)["actors"]
+        nby={a["id"]:a for a in nrows}
+        self.assertEqual(nby[nested["actor"]]["via"],expected_via)
+        self.assertEqual(nby[nested["actor"]]["via"],by_id[direct["actor"]]["via"])
+        # Narrowing keeps its visibility boundary: actors seen only outside the
+        # reachable channel are absent, and profile via adds no hidden row.
+        r=self.browser_post(base+"/channels",{"path":"other"})
+        self.assertIn(r["status"],(200,201),r["body"][:200])
+        hidden_post=post_profile("other","hidden profile post","ZzzHidden/Child")
+        self.assertEqual(hidden_post["author"]["via"],expected_via)
+        narrow="x-board-can: general=read\r\n"
+        narrowed=self.json_response(self.browser_get(base+"/actors?channel=general",narrow),200)["actors"]
+        ids={a["id"] for a in narrowed}
+        self.assertIn(root_actor,ids)
+        self.assertIn(direct["actor"],ids)
+        self.assertNotIn(hidden_post["by"]["actor"],ids)
+        self.assertNotIn(hidden_post["author"]["id"],ids)
+        self.assertNotIn("ZzzHidden",str(narrowed))
+        self.assertEqual(next(a for a in narrowed if a["id"]==direct["actor"])["via"],expected_via)
+        r=self.browser_get(base+"/actors?channel=other",narrow)
+        self.assertEqual(r["status"],404,r["body"][:200])
+        self.assertEqual(self.json_response(r,404)["error"]["code"],"channel_not_found")
+        r=self.browser_get(base+"/actors?channel=general","x-board-can: not a can\r\n")
+        self.assertEqual(r["status"],400,r["body"][:200])
+        self.assertEqual(self.json_response(r,400)["error"]["code"],"invalid_scope")
+        # Board's via.name is the root principal's readable handle when it
+        # has one; the local display-name fallback above does not replace it.
+        self.assertNotEqual(root["name"],"julian")
+        self.sql("UPDATE actors SET handle='julian' WHERE actor_id=?",(root_actor,))
+        readable_hdr='x-board-profile: Readable\r\n'
+        r=self.browser_post(base+"/messages",{"channel":"general","text":"readable root handle"},readable_hdr)
+        self.assertEqual(r["status"],201,r["body"][:200])
+        readable_post=self.json_response(r,201)["message"]
+        readable_me=self.json_response(self.browser_get(base+"/me",readable_hdr),200)
+        expected_readable_via={"name":"julian","environment":None}
+        self.assertEqual(readable_me["via"],expected_readable_via)
+        self.assertEqual(readable_post["author"]["via"],expected_readable_via)
+        rrows=self.json_response(self.browser_get(base+"/actors?channel=general"),200)["actors"]
+        rrow=next(a for a in rrows if a["id"]==readable_me["actor"])
+        self.assertEqual(rrow["via"],expected_readable_via)
+
     def test_pat_bearer_refused_without_profile_or_mixed_auth(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]
         base="/workspaces/"+self.ws

@@ -1,6 +1,7 @@
 # Browser posting profiles: source-first proposal
 
-Status: proposal only. No implementation before review. Bearer work stays on hold.
+Status: direction approved; server slice implemented on `swarm/candidate-browser-profiles`.
+UI work remains Window's after window-5 slices a and d. Bearer work stays on hold.
 
 ## What pinned Board does (Vercel Board @ 4909290)
 
@@ -14,7 +15,11 @@ existing principal, never a separate credential:
   (`sidebar.tsx:253-328`). The trigger shows the person's name or
   `As <profile>`; the menu remembers the last avatar per profile in browser
   storage (`board.profile`, `board.avatars`; `inspector/board.ts:36-37,
-  69-99`).
+  69-99`). The stored choice is three-valued: `undefined` means "as the page
+  started" (the page's given handle), `null` means you, and a `Profile` means
+  that profile. **As the page started** calls `setProfile(undefined)` and is
+  shown only when `!shared` and a stored choice exists
+  (`sidebar.tsx:327`, `board.ts:81-99,105-131`).
 - Switching profile calls `board.setProfile` (`inspector/board.ts:104-131`).
   It first asks `handle.me()` through the candidate handle, and only changes
   the active handle and persists the choice if the board accepts it. A failed
@@ -26,6 +31,31 @@ existing principal, never a separate credential:
   It is not the normal signed-in-human path; it is gated by
   `needsName = shared && (profile === undefined || profile === null)`
   (`inspector/board.ts:43-47,92-99`).
+- Opening a thread as one of your profiles does **not** mark its inbox item
+  read. `readOpened` (`inspector/board.ts:627-643`) only calls `markRead` when
+  `state.me.actor` matches the page's unprofiled person (`person` is null only
+  for a shared page); a profile's item stays unread until explicitly marked
+  (`inspector/thread.tsx:57-65`, `inspector/inbox.tsx:77-85`). On a shared page
+  the profile is the visitor, so opening reads theirs (`board.ts:230-235`).
+- Inbox writes that wait stay bound to the handle that asked. `keepUnread`
+  and `removeFromInbox` capture `mine = team` and the inbox generation
+  `run = reading` before awaiting (`inspector/board.ts:645-657,663-678`,
+  `inspector/inbox.tsx:103-113`). A profile switch/`openInbox` advances
+  `reading` and starts fresh profile state (`board.ts:511-540`); a late
+  response from the old profile must not update the new profile's inbox.
+- The browser has one live stream. In Board this is invalidated on profile
+  switch and inbox/typing reopen (`board.ts:104-131,511-540`); every event
+  only invalidates and refetches use the selected profile. On Plasma the
+  root-session stream cannot deliver profile-recipient `inbox.changed` events:
+  the delivery check requires `acting(p) == policy_ref`
+  (`src/events/delivery/delivery.blood:220-226`), while the stream is opened
+  with the unprofiled session principal. A profile inbox can therefore miss
+  live `inbox.changed` refreshes (arrived/assigned/read/unread/snoozed/woke/
+  removed). Do **not** change stream auth: keep the root stream for
+  invalidation and refresh a selected profile's inbox with the profile-scoped
+  poll `GET /workspaces/{ws}/me/inbox/events?after=<cursor>&wait=<seconds>`
+  (plus `/me/inbox` refetch) as the non-SSE fallback; ordinary SSE message/task
+  events still invalidate the other profile-header refetches.
 - The browser client sends `x-board-profile` on every request to the board
   (`src/client/client.ts:453-458`, RFC 8941 header formatting from
   `contract/profile-header.ts`). The server parses a single profile name
@@ -50,7 +80,7 @@ The server side is largely in place and already has browser-route tests:
 
 - `src/api/plasma/caller.blood:19-34` (`as_claimed`) parses
   `x-board-profile` through the shared RFC 8941 parser in
-  `src/auth/profile/profile.blood:116-178`, calls
+  `src/auth/profile/profile.blood:147-216`, calls
   `plasma.auth.accounts.act_as(..., keep=false)`, returns 400
   `invalid_profile` for bad names/avatars, refuses `x-board-scope`, and keeps
   `x-board-can` narrowing separate. (On this base `caller.blood` is short
@@ -59,11 +89,13 @@ The server side is largely in place and already has browser-route tests:
 - All workspace HTTP routes go through `plasma.api.plasma.principal` ->
   `as_claimed` (`src/api/plasma/plasma.blood:442-453,815-817`).
   `GET /workspaces/{workspace}/me` exists (`routes.blood:45,63`) and returns
-  profile actor/principal/kind/handle/name/avatar/profile
-  (`identity.blood:1-25`). `GET /actors` lists profiles once met
-  (`src/db/sqlite/actors.blood:40-73`).
-- `accounts.act_as` (`src/auth/accounts/accounts.blood:290-324`) constructs
-  the read-only profile claim; `auth_locks` (`accounts.blood:113-121`) carries
+  profile actor/principal/kind/handle/name/avatar/profile; this slice adds
+  optional `via` for profiles (`identity.blood:1-23`). `GET /actors` now uses
+  the workspace actor listing (`workspace_actors`/`interactions.everyone`) and
+  returns profile rows once met with optional `via`
+  (`src/db/sqlite/actors.blood:40-73`, `src/interactions/actors.blood`).
+- `accounts.act_as` (`src/auth/accounts/accounts.blood:314-348`) constructs
+  the read-only profile claim; `auth_locks` (`accounts.blood:137-145`) carries
   a missing profile into the authoritative write transaction, where
   `write_scoped` installs it (`src/db/sqlite/transaction.blood:259-261`).
   `install_profile_global` and `meet_profile`
@@ -72,7 +104,7 @@ The server side is largely in place and already has browser-route tests:
   migration 9; no new table or column is needed.
 - Message writes pass `auth_locks(p)` through authorized writers, and
   message/event views already emit `via` for profile actors
-  (`src/messages/messages.blood:449-476`; `events.blood:69-70,98-100`).
+  (`src/messages/messages.blood:443-461`; `events.blood:69-70,98-103`; shared `plasma.auth.profile.Via`).
   Task create accepts `for` (`plasma.blood:641-656`), task assign sends
   `for` (`plasma.blood:712-727`), and `tasks.blood:397-427,471-563` validates
   and materializes a profile under the task owner with `meet_profile`.
@@ -85,20 +117,19 @@ The server side is largely in place and already has browser-route tests:
   `tests/keyring/test_mcp_profiles.py`.
 - Profiles remain attribution only: policy authorizes against the signed-in
   human's membership/role/board grants/scopes, and `owns` allows root or a
-  profile to edit its own descendants only (`auth/profile/profile.blood:96-108`).
+  profile to edit its own descendants only (`auth/profile/profile.blood:102-114`).
 
 ## What is missing for the browser
 
 1. **Web transport and identity state.** `web/src/lib/api.ts:81-96` has fixed
    request headers and `BoardApi` (`api.ts:231-236`) has no profile option;
    `upload()` (`api.ts:284-291`) also sends no profile header. There is no
-   `me()` client method or response parser for `/workspaces/{ws}/me`, and the
-   server `operations` manifest does not list `me` (`src/runtime/server.blood:38`).
-   Add a profile selection to the web API client, send the formatted
-   `x-board-profile` header on workspace API requests and attachment metadata
-   requests, and add `me()` (either add the `me` capability or call the
-   existing route directly). Session/admin routes must keep using the root
-   session.
+   `me()` client method or response parser for `/workspaces/{ws}/me`; the
+   server `operations` manifest now includes `me` (`src/runtime/server.blood:38`)
+   and the route exists. Add a profile selection to the web API client, send
+   the formatted `x-board-profile` header on workspace API requests and
+   attachment metadata requests, and add `me()`. Session/admin routes must keep
+   using the root session.
 2. **Sidebar profile menu and persistence.** `web/src/app.tsx` has only the
    signed-in account/theme/sign-out menu, no profile menu, and no persisted
    profile/avatar state. Add the Board-equivalent trigger and menu (you,
@@ -126,15 +157,45 @@ The server side is largely in place and already has browser-route tests:
    `<owner>+<lowercased profile>` (or the owner+profile actor ID); no server
    route change is needed. Also resolve `for` actor IDs to profile/display
    names for task rows.
-6. **Small response/display gaps.** `/me` omits `via` for a profile
-   (`src/api/plasma/identity.blood:6-14`); adding optional
-   `via: {name: root handle/display, environment: null}` matches Board's
-   `Me` and lets the sidebar show `As Claude via Julian`. The actors list
-   `ActorView` (`src/interactions/actors.blood:7-14`) also lacks optional
-   `via` on profile rows, and the web's `isSubagent` check looks for
-   `kind === "profile"` even though the wire uses `kind:"agent"` plus
-   `via` (`web/src/components/common.tsx:16-18`; compare Board
-   `src/contract/schemas.ts:127`).
+6. **Web display gap.** The server now supplies profile `via`; the web's
+   `isSubagent` check still looks for `kind === "profile"` even though the wire
+   uses `kind:"agent"` plus `via` (`web/src/components/common.tsx:16-18`;
+   compare Board `src/contract/schemas.ts:127`). Window should render profile
+   attribution from `via`/`profile` and keep `via` optional in parsers.
+
+## Server contract implemented for Window
+
+On `swarm/candidate-browser-profiles` (batch-3 `a254308a17e26cd433f865f997deee756e2e8bf0`
+plus the keyring-3 commits):
+
+- `GET /workspaces/{ws}/me`: existing fields unchanged. Root/non-profile
+  responses have **no** `via` key. A direct or nested profile response adds
+  `"via":{"name":"<root readable name>","environment":null}`. The value is
+  identical for direct and nested profiles (the root, never the immediate
+  parent) and equals the `via` on that profile's message `author`.
+  `name` is the root handle when readable, otherwise the local root display
+  name (`accounts.via_from`, matching `messages.blood` `actor_via`).
+- `GET /workspaces/{ws}/actors`: existing channel authorization is preserved
+  (hidden/unknown channel stays 404 `channel_not_found`; `x-board-can`
+  narrowing unchanged). The route uses the workspace actor listing and returns
+  `{actors, cursor, next}`. Query accepts optional `channel` (legacy
+  channel-authorization check), repeated `id`/`handle`/`bare`, `prefix`,
+  `limit`, `after`. Rows carry `id`, `kind`, `name`, `handle`,
+  `avatar`, `verified`, and optional `via` only on profile rows (same
+  object/value as `/me`); root/non-profile rows omit `via`. Nested profiles
+  are listed only when `prefix` runs past the profile above, as in Board.
+  Visibility is the existing workspace actor reach/`x-board-can` filter:
+  `via` never adds or exposes an actor the caller could not already see.
+- `/api/session` workspace `operations` includes `me`. No schema, credential,
+  scope, role or grant behavior changes: `x-board-profile` remains attribution
+  only and `x-board-can` narrowing stays separate.
+- UI obligations for Window: three-valued profile state with **As the page
+  started**; validate a switch through `me` with the candidate header before
+  persisting (keep old state on failure); apply the `readOpened` rule for
+  profiles; bind `keepUnread`/`removeFromInbox` to the requesting handle and
+  inbox generation; keep root SSE invalidation only and add the profile-scoped
+  inbox polling fallback above; use seen owner profiles plus defaults for
+  task For/assign pickers.
 
 ## Approval classification
 

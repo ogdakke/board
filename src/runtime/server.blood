@@ -35,7 +35,7 @@ priv fn admin_config(server:plasma.runtime.config.ServerConfig, oidc:plasma.runt
         local:sign_in,
         installation:plasma.auth.google.Installation {python,helper},
         google,providers:providers.clone(),
-        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment","typing","listTyping"],
+        operations:["channels","createChannel","renameChannel","channelMessages","post","message","edit","delete","posted","me","threads","searchThreads","actors","react","tasks","createTask","claimReadyTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask","inboxItems","addInboxItem","removeInboxItem","markInboxItem","snoozeInboxItem","follow","unfollow","follows","label","createTasks","attachment","uploadAttachment","typing","listTyping"],
     }
 }
 

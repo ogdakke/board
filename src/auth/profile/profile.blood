@@ -3,6 +3,9 @@ namespace plasma.auth.profile
 // A profile is a named attribution path under a verified root actor. It is
 // never a credential, grant, role or independently authorized principal.
 // Grammar is pinned from Vercel Board contract/profiles.ts at 4909290.
+@derive(std.Json)
+pub struct Via {pub name:str,pub environment:Option<str>}
+
 priv fn letter(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}
 priv fn digit(c:u8)->bool {c>=48u8&&c<=57u8}
 pub fn valid_name(name:str)->bool {

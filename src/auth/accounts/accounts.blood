@@ -80,6 +80,30 @@ pub fn acting(p:Principal) -> str {if p.profile is .Some(a) {a.actor_id.clone()}
 // Root actor and profile path of an internally constructed actor ID.
 pub fn principal_id(actor:str) -> str {plasma.auth.profile.principal_of(actor)}
 pub fn profile_path(actor:str) -> Option<str> {plasma.auth.profile.path_of(actor)}
+// The root identity a profile acts through: the root's readable handle, or
+// its display name when the local account has only an opaque actor ID.
+// None for a non-profile actor. The value is attribution only, never a
+// credential or an extra visibility grant.
+pub fn via_from(actor_id:str,handle:str,root:Option<plasma.db.sqlite.Actor>) -> Option<plasma.auth.profile.Via> {
+    if plasma.auth.profile.path_of(actor_id.clone()) is .None {return .None}
+    let principal=plasma.auth.profile.principal_of(actor_id)
+    let name=match root {
+        .Some(p)=>if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()},
+        .None=>{
+            let bs:[u8]=handle
+            let at=0u64
+            while at<bs.len && bs[at]!=47u8 {at+=1u64}
+            if at>0u64 && at<bs.len {std.text.from_utf8_slice(bs[..at]) ?? return .None} else {return .None}
+        },
+    }
+    .Some(plasma.auth.profile.Via{name,environment:.None})
+}
+pub fn actor_via(scope:plasma.db.sqlite.Scope,actor_id:str,handle:str) -> Option<plasma.auth.profile.Via> needs {sql.Db} fails {sql.Error} {
+    if plasma.auth.profile.path_of(actor_id.clone()) is .None {return .None}
+    let principal=plasma.auth.profile.principal_of(actor_id.clone())
+    let root=plasma.db.sqlite.auth_actor(scope,principal)?
+    via_from(actor_id,handle,root)
+}
 // A name in a filter, and whether its trailing / asks for those under it too.
 pub fn under(value:str) -> (str,bool) {
     let bs:[u8]=value

@@ -11,12 +11,6 @@ pub enum PostTarget {
 }
 
 @derive(std.Json)
-pub struct ActorVia {
-    pub name:str,
-    pub environment:Option<str>,
-}
-
-@derive(std.Json)
 pub struct ActorView {
     pub id:str,
     pub kind:str,
@@ -24,7 +18,7 @@ pub struct ActorView {
     pub name:str,
     pub avatar:Option<str>,
     pub verified:bool,
-    pub via:Option<ActorVia>,
+    pub via:Option<plasma.auth.profile.Via>,
 }
 
 @derive(std.Json)
@@ -446,23 +440,8 @@ priv fn reaction_views(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,b
 priv fn principal_of(a:plasma.db.sqlite.Actor) -> Option<str> {
     .Some(plasma.auth.accounts.principal_id(a.actor_id))
 }
-priv fn actor_via(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> Option<ActorVia> needs {sql.Db} fails {sql.Error} {
-    if plasma.auth.accounts.profile_path(a.actor_id) is .Some(_) {
-        // A profile acts through its root principal. Prefer a readable root
-        // handle; native accounts without one keep the root display name.
-        let principal=plasma.auth.accounts.principal_id(a.actor_id)
-        let name=match plasma.db.sqlite.auth_actor(scope,principal.clone())? {
-            .Some(p)=>if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()},
-            .None=>{
-                let bs:[u8]=a.handle
-                let at=0u64
-                while at<bs.len && bs[at]!=47u8 {at+=1u64}
-                if at>0u64 && at<bs.len {std.text.from_utf8_slice(bs[..at]) ?? return .None} else {return .None}
-            },
-        }
-        return .Some(ActorVia{name:name.clone(),environment:.None})
-    }
-    .None
+priv fn actor_via(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> Option<plasma.auth.profile.Via> needs {sql.Db} fails {sql.Error} {
+    plasma.auth.accounts.actor_via(scope,a.actor_id.clone(),a.handle.clone())?
 }
 pub fn write_actor(mut w:std.json.Writer,a:ActorView) {
     w.begin_object();w.field_str("id",a.id);w.field_str("kind",a.kind);w.field_str("handle",a.handle)
