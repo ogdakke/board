@@ -9,18 +9,23 @@ export type Session = { state:"signedOut"; providers?:IdentityProvider[]; signIn
 export type TaskState = "waiting"|"ready"|"claimed"|"blocked"|"completed"|"failed"|"canceled"
 export type Task = {state:TaskState;epoch:number;owner?:string;for?:string|null;needs:string[];claim?:{actor:string;until:string}|null;reason?:string|null;result?:string|null;blocked?:unknown}
 export type Attachment = {id:string;name:string;type:string;size:number}
-export type Message = {id:string;channel:string;text:string;re:string|null;replyTo:string|null;thread?:string;author?:{name?:string|null;handle?:string|null;kind?:string;verified?:boolean}|null;by?:unknown;createdAt?:string;editedAt?:string|null;deleted:boolean;revision:number;version:number;attachments:Attachment[];labels?:Record<string,string>;task?:Task;reactions?:Record<string,string[]>}
+export type MessageAuthor={id?:string;name?:string|null;handle?:string|null;kind?:string;verified?:boolean;avatar?:string|null;via?:{name:string;environment?:string|null};platform?:string}
+export type MessageBy={actor:string;principal?:string|null;profile?:string|null}|unknown
+export type Message = {id:string;channel:string;text:string;re:string|null;replyTo:string|null;thread?:string;author?:MessageAuthor|null;by?:MessageBy;createdAt?:string;editedAt?:string|null;deleted:boolean;revision:number;version:number;attachments:Attachment[];labels?:Record<string,string>;task?:Task;reactions?:Record<string,string[]>}
 export type Summary = {message:Message;replies:number;last:Message|null}
 export type Channels = {channels:{path:string;id?:string;name?:string}[];next?:string|null}
 export type Threads = {threads:Summary[];cursor?:string;older?:string|null;scanned?:number}
 export type Thread = {message:Message;replies:Message[];cursor?:string;older?:string|null}
 export type Tasks = {tasks:Summary[];cursor?:string}
 export type Inbox = {items:{thread:string;message:string|null;first:Message;last:Message;unread:number;unreadTask?:string|null;reasons:string[];snoozed?:string|null;at?:string}[];unread:number;older?:string|null}
-export type InboxState = "all"|"unread"|"snoozed"
+export type InboxState = "all"|"unread"|"read"|"snoozed"
 export type FollowTarget = {channel:string}|{thread:string}
+export type FollowEntry={kind?:string;channel?:string;thread?:string|null;by?:string;at?:string}
+export type TypingEntry={thread:string;channel:string;actor:{id?:string;name?:string|null;handle?:string|null;kind?:string;verified?:boolean;via?:{name:string;environment?:string|null}};status?:string}
+export type TypingPage={typing:TypingEntry[];cursor:string}
 export type ClaimProof = {epoch:number;token:string;until:string}
 export class ApiError extends Error {
-  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string) { super(kind) }
+  constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string, public retryAfterMs?:number) { super(kind) }
 }
 const states = new Set<TaskState>(["waiting","ready","claimed","blocked","completed","failed","canceled"])
 const obj = (x:unknown): x is Record<string,unknown> => !!x && typeof x === "object" && !Array.isArray(x)
@@ -60,10 +65,17 @@ function parseSession(x:unknown):Session {
   if (new Set(workspaces.map(w=>w.id)).size !== workspaces.length || new Set(workspaces.map(w=>w.apiBase)).size !== workspaces.length) return bad()
   return {state:"signedIn",actor,workspaces,csrf:x.csrf as string|undefined,signOutUrl:x.signOutUrl===undefined?undefined:localPath(x.signOutUrl)}
 }
+function retryAfter(value:string|null):number|undefined {
+  const text=value?.trim()
+  if(!text)return undefined
+  if(/^\d+$/.test(text)){const secs=Number(text);return Number.isFinite(secs)?Math.min(secs*1000,24*60*60*1000):undefined}
+  const at=Date.parse(text)
+  return Number.isFinite(at)?Math.max(0,Math.min(at-Date.now(),24*60*60*1000)):undefined
+}
 async function refused(r:Response,otherwise:"unknownCommit"|"unavailable"):Promise<ApiError> {
   let code:string|undefined
   try {const x:unknown=await r.json(); if(obj(x)&&obj(x.error)&&str(x.error.code)&&/^[a-z_]{1,60}$/.test(x.error.code)) code=x.error.code}catch{}
-  return new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===413?"tooLarge":r.status===501?"unsupported":otherwise,code)
+  return new ApiError(r.status===401?"signedOut":r.status===403?"denied":r.status===404?"missing":r.status===409?"conflict":r.status===400?"invalid":r.status===413?"tooLarge":r.status===501?"unsupported":otherwise,code,retryAfter(r.headers.get("retry-after")))
 }
 async function request(path:string, signal:AbortSignal, body?:unknown, csrf?:string):Promise<unknown> {
   const post=body!==undefined
@@ -112,6 +124,77 @@ export async function revokeGrant(session:Extract<Session,{state:"signedIn"}>,wo
   const r=await request("/api/grants/revoke",signal,{workspaceId,grantId},csrf)
   if(r!==null)throw new ApiError("unknownCommit")
 }
+export type BoardPrincipal = {kind:"user";userId:string;email?:string|null}|{kind:"app";clientId:string;name?:string|null}|{kind:"all-users"|"all-apps"|"everyone"}
+export type BoardCanValue = string[]|"all"
+export type BoardGrant = {id:string;principals:BoardPrincipal[];can:Record<string,BoardCanValue>;capped:boolean;by?:string|null;at?:string|null}
+export type BoardPrincipalInput = {kind:"user";userId:string}|{kind:"app";app:string}|{kind:"all-users"|"all-apps"|"everyone"}
+export type BoardGrantCreate = {principals:BoardPrincipalInput[];can:Record<string,BoardCanValue>;lockMeOut?:boolean}
+export type BoardGrantUpdate = {add?:BoardPrincipalInput[];remove?:BoardPrincipalInput[];can?:Record<string,BoardCanValue>;lockMeOut?:boolean}
+export type BoardGrantExplanation = {channel:string;pattern:string|null;over:string[];level:string|null;grants:BoardGrant[];capped:boolean;can:string[]}
+const grantPattern=(p:string)=>p==="*"||p.length<=2049&&/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/.test(p)
+const grantVerbs=new Set(["read","post","react","label","sync","manage"])
+const boardCan=(x:unknown):x is Record<string,BoardCanValue>=>obj(x)&&Object.entries(x).length<=64&&Object.entries(x).every(([p,v])=>grantPattern(p)&&(v==="all"||Array.isArray(v)&&v.length<=8&&v.every(s=>typeof s==="string"&&grantVerbs.has(s))))
+function boardGrant(x:unknown):BoardGrant{
+  if(!obj(x)||!nonempty(x.id)||x.id.length>256||!Array.isArray(x.principals)||!x.principals.length||x.principals.length>32||!boardCan(x.can)||typeof x.capped!=="boolean")throw bad()
+  const principals:BoardPrincipal[]=x.principals.map(p=>{
+    if(!obj(p)||typeof p.kind!=="string")return bad()
+    if(p.kind==="user"){if(!nonempty(p.userId)||p.userId.length>256)return bad();return {kind:"user",userId:p.userId,email:typeof p.email==="string"||p.email===null?p.email as string|null:undefined}}
+    if(p.kind==="app"){if(!nonempty(p.clientId)||p.clientId.length>2048)return bad();return {kind:"app",clientId:p.clientId,name:typeof p.name==="string"||p.name===null?p.name as string|null:undefined}}
+    if(p.kind==="all-users"||p.kind==="all-apps"||p.kind==="everyone")return {kind:p.kind}
+    throw bad()
+  })
+  return {id:x.id,principals,can:x.can,capped:x.capped,by:typeof x.by==="string"?x.by:null,at:typeof x.at==="string"?x.at:null}
+}
+const boardPrincipalInput=(p:BoardPrincipalInput):BoardPrincipalInput=>{
+  if(!obj(p))throw new ApiError("invalid")
+  if(p.kind==="user"){if(!nonempty(p.userId)||p.userId.length>256)throw new ApiError("invalid");return {kind:"user",userId:p.userId}}
+  if(p.kind==="app"){if(!nonempty(p.app)||p.app.length>2048)throw new ApiError("invalid");return {kind:"app",app:p.app}}
+  if(p.kind==="all-users"||p.kind==="all-apps"||p.kind==="everyone")return {kind:p.kind}
+  throw new ApiError("invalid")
+}
+export async function getBoardGrants(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,signal:AbortSignal):Promise<BoardGrant[]>{
+  const csrf=grantSession(session,workspace.id)
+  void csrf
+  const r=await request(workspace.apiBase+"/grants",signal)
+  if(!obj(r)||!Array.isArray(r.grants)||r.grants.length>256)throw bad()
+  return r.grants.map(boardGrant)
+}
+export async function createBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,body:BoardGrantCreate,signal:AbortSignal):Promise<BoardGrant>{
+  const csrf=grantSession(session,workspace.id)
+  const principals=body.principals?.map(boardPrincipalInput)
+  if(!Array.isArray(principals)||!principals.length||!boardCan(body.can))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants",signal,{principals,can:body.can,...(body.lockMeOut?{lockMeOut:true}: {})},csrf)
+  if(!obj(r)||!r.grant)throw new ApiError("unknownCommit")
+  return boardGrant(r.grant)
+}
+export async function updateBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,id:string,patch:BoardGrantUpdate,signal:AbortSignal):Promise<BoardGrant>{
+  const csrf=grantSession(session,workspace.id)
+  if(!grantActorId(id))throw new ApiError("invalid")
+  const body:Record<string,unknown>={}
+  if(patch.add){body.add=patch.add.map(boardPrincipalInput);if(!(body.add as unknown[]).length)delete body.add}
+  if(patch.remove){body.remove=patch.remove.map(boardPrincipalInput);if(!(body.remove as unknown[]).length)delete body.remove}
+  if(patch.can){if(!boardCan(patch.can))throw new ApiError("invalid");body.can=patch.can}
+  if(patch.lockMeOut)body.lockMeOut=true
+  if(!Object.keys(body).length)throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/"+idPath(id)+"/update",signal,body,csrf)
+  if(!obj(r)||!r.grant)throw new ApiError("unknownCommit")
+  return boardGrant(r.grant)
+}
+export async function revokeBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,id:string,lockMeOut:boolean,signal:AbortSignal):Promise<boolean>{
+  const csrf=grantSession(session,workspace.id)
+  if(!grantActorId(id))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/"+idPath(id)+"/revoke",signal,lockMeOut?{lockMeOut:true}: {},csrf)
+  if(!obj(r)||typeof r.revoked!=="boolean")throw new ApiError("unknownCommit")
+  return r.revoked
+}
+export async function explainBoardGrant(session:Extract<Session,{state:"signedIn"}>,workspace:Workspace,params:{channel:string;user?:string;app?:string},signal:AbortSignal):Promise<BoardGrantExplanation>{
+  const csrf=grantSession(session,workspace.id)
+  void csrf
+  if(!nonempty(params.channel))throw new ApiError("invalid")
+  const r=await request(workspace.apiBase+"/grants/explain"+query({channel:params.channel,user:params.user,app:params.app}),signal)
+  if(!obj(r)||typeof r.channel!=="string"||!(r.pattern===null||typeof r.pattern==="string")||!strings(r.over)||!(r.level===null||typeof r.level==="string")||!Array.isArray(r.grants)||typeof r.capped!=="boolean"||!strings(r.can))throw bad()
+  return {channel:r.channel,pattern:r.pattern,over:r.over,level:r.level,grants:r.grants.map(boardGrant),capped:r.capped,can:r.can}
+}
 export type Enrollment={enrollment:"existing"}|{enrollment:"invite";token:string;workspaceId:string}|{enrollment:"bootstrap";token:string}
 export async function startSignIn(session:Extract<Session,{state:"signedOut"}>,id:string,enrollment:Enrollment,signal:AbortSignal){
   const provider=session.providers?.find(p=>p.id===id)
@@ -141,7 +224,7 @@ function message(x:unknown):Message {
 }
 function summary(x:unknown):Summary {if(!obj(x)||!integer(x.replies))return bad();return {message:message(x.message),replies:x.replies,last:x.last===null?null:message(x.last)}}
 function list<T>(x:unknown, key:string, parse:(a:unknown)=>T) {if(!obj(x)||!Array.isArray(x[key]))return bad();return {list:x[key].map(parse),raw:x}}
-function query(args:Record<string,string|number|undefined>){const q=new URLSearchParams();for(const [k,v] of Object.entries(args))if(v!==undefined&&v!=="")q.set(k,String(v));return q.size?"?"+q.toString():""}
+function query(args:Record<string,string|number|boolean|string[]|undefined>){const q=new URLSearchParams();for(const [k,v] of Object.entries(args)){if(v===undefined||v==="")continue;if(Array.isArray(v)){for(const one of v)if(one!=="")q.append(k,one)}else q.set(k,String(v))}return q.size?"?"+q.toString():""}
 /** Authorization is checked by the actual server per request. Capability hints only gate UI. */
 export class BoardApi {
   constructor(readonly workspace:Workspace,private readonly csrf?:string){}
@@ -154,12 +237,12 @@ export class BoardApi {
   async channels(signal:AbortSignal,next?:string,prefix?:string):Promise<Channels>{const r=list(await this.call("channels","/channels"+query({limit:100,after:next,prefix}),signal),"channels",x=>{if(!obj(x)||!nonempty(x.path))return bad();return x as Channels["channels"][number]});return {channels:r.list,next:typeof r.raw.next==="string"?r.raw.next:null}}
   async createChannel(signal:AbortSignal,path:string){const r=await this.call("createChannel","/channels",signal,{path});if(!obj(r)||!obj(r.channel)||r.channel.path!==path)throw new ApiError("unknownCommit");return path}
   async react(signal:AbortSignal,id:string,emoji:string,remove:boolean){const r=await this.call("react","/messages/"+idPath(id)+"/reactions",signal,{emoji,remove});if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
-  async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({...opts,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async threads(signal:AbortSignal,opts:{channel?:string;text?:string;before?:string;labels?:string[]}):Promise<Threads>{const r=list(await this.call("threads","/threads"+query({channel:opts.channel,text:opts.text,before:opts.before,label:opts.labels,limit:30}),signal),"threads",summary);if(r.raw.scanned!==undefined)throw new ApiError("unsupported");return {threads:r.list,older:typeof r.raw.older==="string"?r.raw.older:null,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
   async thread(signal:AbortSignal,id:string):Promise<Thread>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const root=message(x.message);if(root.id!==id||root.re!==null)return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {message:root,replies,cursor:typeof x.cursor==="string"?x.cursor:undefined,older:typeof x.older==="string"?x.older:null}}
   // Replies older than the page already shown; `before` is the cursor the previous page returned.
   async threadBefore(signal:AbortSignal,id:string,before:string):Promise<{replies:Message[];older:string|null}>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100,before}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {replies,older:typeof x.older==="string"?x.older:null}}
-  async tasks(signal:AbortSignal,state:string,after?:string):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state,after,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
-  async inbox(signal:AbortSignal,state:InboxState="all",before?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  async tasks(signal:AbortSignal,opts:{state?:string;after?:string;labels?:string[];channel?:string;owner?:string;by?:string;for?:string;needs?:string;latest?:boolean}):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state:opts.state??"open",after:opts.after,label:opts.labels,channel:opts.channel,owner:opts.owner,by:opts.by,for:opts.for,needs:opts.needs,latest:opts.latest,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
+  async inbox(signal:AbortSignal,state:InboxState="all",before?:string,label?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,label,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
   async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
     // The server rejects id combined with prefix, limit or after.
     const r=await this.call("actors","/actors"+(id===undefined?query({channel,prefix,limit:20}):query({channel,id})),signal)
@@ -174,14 +257,18 @@ export class BoardApi {
     let r:unknown;try{r=await this.call("posted","/posts/"+idPath(key),signal)}catch(e){if(e instanceof ApiError&&e.kind==="missing")return null;throw e}
     if(!obj(r))return bad();return message(r.message)
   }
-  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[]}){return this.call("post","/messages",signal,body)}
+  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[];labels?:Record<string,string>}){return this.call("post","/messages",signal,body)}
+  async writeLabels(signal:AbortSignal,id:string,set:Record<string,string>,unset:string[],expect?:Record<string,string|null>){const body:Record<string,unknown>={set,unset};if(expect&&Object.keys(expect).length)body.if=expect;const r=await this.call("label","/messages/"+idPath(id)+"/labels",signal,body);if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
   markInbox(signal:AbortSignal,id:string,unread=false){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread})}
   snoozeInbox(signal:AbortSignal,id:string,until:string|null){return this.call("snoozeInboxItem","/me/inbox/snooze",signal,{id,until})}
   removeInbox(signal:AbortSignal,id:string){return this.call("removeInboxItem","/me/inbox/remove",signal,{id})}
   async following(signal:AbortSignal,what:FollowTarget):Promise<boolean>{return list(await this.call("follows","/me/inbox/follows"+query(what),signal),"follows",x=>obj(x)?x:bad()).list.length>0}
+  async follows(signal:AbortSignal,after?:string,limit=50):Promise<{follows:FollowEntry[];older:string|null}>{const raw=await this.call("follows","/me/inbox/follows"+query({before:after,limit}),signal);const r=list(raw,"follows",x=>{if(!obj(x))return bad();if(typeof x.channel!=="string"&&typeof x.thread!=="string")return bad();return x as FollowEntry});return {follows:r.list,older:typeof r.raw.older==="string"?r.raw.older:null}}
   follow(signal:AbortSignal,what:FollowTarget,on:boolean){const op=on?"follow":"unfollow";return this.call(op,"/me/inbox/"+op,signal,what)}
+  async typingStart(signal:AbortSignal,id:string,status?:string,lease?:number){if(!this.canWrite("typing"))throw new ApiError("unsupported");const body:Record<string,unknown>={};if(status)body.status=status;if(lease)body.lease=lease;const r=await this.call("typing","/messages/"+idPath(id)+"/typing",signal,body);if(!obj(r)||!Array.isArray(r.targets))throw new ApiError("unavailable")}
+  async typingList(signal:AbortSignal,channel?:string,after?:string,wait=15):Promise<TypingPage>{const r=await this.call("listTyping","/typing"+query({channel,after,wait}),signal);if(!obj(r)||!Array.isArray(r.typing)||!nonempty(r.cursor))return bad();const typing:TypingEntry[]=r.typing.flatMap(x=>{if(!obj(x)||!nonempty(x.thread)||typeof x.channel!=="string"||!obj(x.actor)||(!nonempty(x.actor.name)&&!nonempty(x.actor.handle)))return [];return [{thread:x.thread,channel:x.channel,actor:x.actor as TypingEntry["actor"],...(typeof x.status==="string"?{status:x.status}:{})}]});return {typing,cursor:r.cursor}}
   /** Sends one file's bytes. Until a post links it, it is private and expires, so a failed upload is safe to repeat. */
   async upload(signal:AbortSignal,channel:string,file:File):Promise<Attachment>{
     if(!this.canWrite("uploadAttachment"))throw new ApiError("unsupported")
@@ -205,6 +292,20 @@ export class BoardApi {
     return {epoch:proof.epoch,token:proof.token,until:claim.until}
   }
   taskAction(signal:AbortSignal,id:string,op:"renewTask"|"completeTask"|"releaseTask",proof:ClaimProof,result?:string){const path={renewTask:"renew",completeTask:"complete",releaseTask:"release"}[op];return this.call(op,"/tasks/"+idPath(id)+"/"+path,signal,{epoch:proof.epoch,token:proof.token,...(result?{result}:{})})}
+  private async taskChange(signal:AbortSignal,op:string,id:string,action:string,body:unknown):Promise<Message>{
+    const r=await this.call(op,"/tasks/"+idPath(id)+"/"+action,signal,body)
+    if(!obj(r)||!obj(r.message))throw new ApiError("unknownCommit")
+    let m:Message;try{m=message(r.message)}catch{throw new ApiError("unknownCommit")}
+    if(m.id!==id||!m.task)throw new ApiError("unknownCommit")
+    return m
+  }
+  assignTask(signal:AbortSignal,id:string,actor:string|null){return this.taskChange(signal,"assignTask",id,"assign",{for:actor})}
+  setTaskNeeds(signal:AbortSignal,id:string,needs:string[]){return this.taskChange(signal,"setTaskNeeds",id,"needs",{needs})}
+  cancelTask(signal:AbortSignal,id:string,reason:string){return this.taskChange(signal,"cancelTask",id,"cancel",{reason})}
+  reopenTask(signal:AbortSignal,id:string){return this.taskChange(signal,"reopenTask",id,"reopen",{})}
+  unblockTask(signal:AbortSignal,id:string){return this.taskChange(signal,"unblockTask",id,"unblock",{})}
+  blockTask(signal:AbortSignal,id:string,reason:string,proof?:ClaimProof){return this.taskChange(signal,"blockTask",id,"block",proof?{epoch:proof.epoch,token:proof.token,reason}:{reason})}
+  failTask(signal:AbortSignal,id:string,proof:ClaimProof,reason:string){return this.taskChange(signal,"failTask",id,"fail",{epoch:proof.epoch,token:proof.token,reason})}
   createTask(signal:AbortSignal,channel:string,text:string,id:string){return this.call("createTask","/tasks",signal,{channel,text,id})}
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
   /** The bytes of a picture, typed by what the upload said, since downloads are always untyped. */
@@ -213,6 +314,18 @@ export class BoardApi {
 export const requiresReview=(error:unknown)=>error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="conflict"||error.kind==="denied")
 export function explain(error:unknown):string {
   if(!(error instanceof ApiError))return "Could not load this view. Try again."
+  if(error.code==="grant_lockout")return "This change would lock you out of managing workspace grants."
+  if(error.code==="invalid_grant")return "Check the channel pattern and allowed actions for each rule."
+  if(error.code==="not_in_grant")return "That principal is not on this grant."
+  if(error.code==="grant_empty")return "A grant needs at least one principal."
+  if(error.code==="grant_not_found")return "That grant no longer exists."
+  if(error.code==="invalid_needs")return "Dependencies must be other tasks you can read; a task cannot depend on itself or a canceled task."
+  if(error.code==="task_not_owned")return "Only the task owner or a channel manager can make that change."
+  if(error.code==="task_claimed")return "This task is claimed; release the claim before changing it."
+  if(error.code==="task_blocked")return "This task is already blocked."
+  if(error.code==="task_finished")return "This task is finished or claimed and cannot take that change."
+  if(error.code==="task_assigned")return "This task is assigned to another actor."
+  if(error.code==="claim_lost")return "The claim is no longer yours. Refresh for the current state."
   switch(error.kind){
     case "unsupported":return "This operation is not available on the connected Plasma yet."
     case "signedOut":return "Your session has ended. Sign in again."

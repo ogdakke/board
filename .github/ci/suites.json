@@ -120,17 +120,31 @@
         ],
         {
           "argv": [
-            "{venv_python}",
-            "tests/keyring/test_http_profiles.py"
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "sqlite"
           ],
-          "if_file": "tests/keyring/test_http_profiles.py"
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
         },
         {
           "argv": [
-            "{venv_python}",
-            "tests/keyring/test_mcp_profiles.py"
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "sqlite"
           ],
-          "if_file": "tests/keyring/test_mcp_profiles.py"
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
         },
         {
           "argv": [
@@ -175,6 +189,36 @@
           "--sha256",
           "{binary_sha256}"
         ],
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
         {
           "argv": [
             "{venv_python}",
@@ -436,7 +480,12 @@
         "^src/db/searchnorm/",
         "^tests/catalog/",
         "^tests/c5/",
-        "^tests/s3/"
+        "^tests/s3/",
+        "^tests/coordinator/providers\\.py$",
+        "^src/db/sqlite/direct_uploads\\.blood$",
+        "^src/runtime/http/lifecycle\\.blood$",
+        "^src/runtime/limits\\.blood$",
+        "^tests/coordinator/attachment_conn\\.py$"
       ],
       "flags": [
         "data_safety"
@@ -479,7 +528,24 @@
           "{scratch}",
           "--only",
           "sqlite-local"
-        ]
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
       ],
       "postgres": [
         {
@@ -520,7 +586,28 @@
           "{scratch}",
           "--only",
           "pg-local"
-        ]
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--engine",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
       ]
     },
     {
@@ -651,10 +738,12 @@
     },
     {
       "id": "live-web",
+      "shard": "live-web",
       "paths": [
         "^web/",
         "^design/",
         "^tests/ui/",
+        "^tests/window/",
         "^src/interactions/",
         "^src/typing/",
         "^tests/coordinator/live_web\\.py$"
@@ -671,9 +760,39 @@
           "{venv}",
           "{revision}",
           "{scratch}"
+        ],
+        [
+          "{venv_python}",
+          "tests/window/run_native_human.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}",
+          "--backend",
+          "sqlite",
+          "--fixture-venv",
+          "{venv}"
         ]
       ],
-      "postgres": []
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/window/run_native_human.py",
+            "--binary",
+            "{binary}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}",
+            "--fixture-venv",
+            "{venv}"
+          ],
+          "if_file": "web/node_modules/@playwright/test/package.json"
+        }
+      ]
     },
     {
       "id": "cli-u4",

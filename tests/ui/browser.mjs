@@ -88,7 +88,7 @@ try {
     await until(()=>live.stream.count()>=1);
     // An envelope for a new message refreshes the open channel.
     live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
-    live.stream.send(env("c1","message.created","engineering","live-1"));
+    live.stream.send(env("c1","message.created","opaque-channel-id-not-path","live-1"));
     await page.getByText("Live arrival").waitFor({timeout:5000});
     // A reset reopens the stream from its fresh cursor, and the refresh comes after that reopen.
     let opened=live.stream.count(),seen=threads();
@@ -107,7 +107,7 @@ try {
     await page.getByRole("link",{name:"Inbox",exact:true}).click();
     await page.getByRole("heading",{name:"Inbox",exact:true}).waitFor();
     seen=inboxes();
-    live.stream.send(env("c3","message.deleted","engineering","r2"));
+    live.stream.send(env("c3","message.deleted","opaque-channel-id-not-path","r2"));
     await until(()=>inboxes()>seen);
     // A closed session shows sign-in and does not reconnect.
     opened=live.stream.count();
@@ -230,6 +230,319 @@ try {
   } finally {outage.setSnooze(null);await ob?.close();await outage.close()}
 }
 
+// Workspace grants: a stale edit is refused rather than overwriting a
+// concurrent change, and a lockout answer offers an explicit choice.
+{
+  const grantsUi=await makeFixture();
+  grantsUi.setSession(null);grantsUi.setSigned(true);grantsUi.setInject(true);grantsUi.setDelay(false);
+  let gb;
+  try {
+    gb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await gb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(grantsUi.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    await page.getByRole("button",{name:/Account menu/}).click();
+    await page.getByRole("link",{name:"Settings",exact:true}).click();
+    await page.getByRole("heading",{name:"Workspace grants"}).waitFor();
+    const defaultRow=()=>page.locator(".board-grant-row").filter({hasText:"every user"});
+    await defaultRow().getByRole("button",{name:"Edit grant",exact:true}).click();
+    let form=defaultRow().locator("form.board-grant-form");
+    // Someone else adds a rule while this edit form is open.
+    const raced=await page.evaluate(async()=>{
+      const list=await (await fetch("/fixture/w1/grants")).json();
+      const grant=list.grants.find(g=>g.id==="default");
+      const r=await fetch("/fixture/w1/grants/"+encodeURIComponent(grant.id)+"/update",{method:"POST",headers:{"Content-Type":"application/json","X-Board-CSRF":"fixture-only-csrf"},body:JSON.stringify({can:{"*":"all","ops/":["read"]}})});
+      return {status:r.status,body:await r.json()};
+    });
+    assert.equal(raced.status,200,"concurrent fixture grant update applied");
+    await form.getByLabel("Channel pattern").fill("ops/read");
+    await form.getByRole("button",{name:"Add rule",exact:true}).click();
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    const changed=defaultRow().locator(".grant-conflict");
+    await changed.waitFor();
+    assert.match(await changed.innerText(),/changed since you opened the editor\. Your changes were not saved/);
+    const afterConflict=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.deepEqual(Object.keys(afterConflict.can).sort(),["*","ops/"],"stale form did not overwrite concurrent rule");
+    assert.equal(afterConflict.can["ops/read"],undefined);
+    await changed.getByRole("button",{name:"Reload current grant",exact:true}).click();
+    await defaultRow().getByText("ops/: read",{exact:true}).waitFor();
+    assert.equal(await defaultRow().locator("form.board-grant-form").count(),0);
+    // A change that would lock the caller out is presented as an explicit choice.
+    await defaultRow().getByRole("button",{name:"Edit grant",exact:true}).click();
+    form=defaultRow().locator("form.board-grant-form");
+    await form.getByRole("button",{name:"Remove rule *",exact:true}).click();
+    await form.getByLabel("Channel pattern").fill("*");
+    await form.getByRole("button",{name:"Add rule",exact:true}).click();
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    let lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    assert.match(await lockout.innerText(),/would lock you out of managing workspace grants/);
+    await lockout.getByRole("button",{name:"Go back",exact:true}).click();
+    await lockout.waitFor({state:"detached"});
+    let saved=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.equal(saved.can["*"],"all","Go back leaves the grant unchanged");
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    await lockout.getByRole("button",{name:"Save grant anyway",exact:true}).click();
+    await defaultRow().getByText("*: read",{exact:true}).waitFor();
+    assert.equal(await defaultRow().locator(".grant-lockout").count(),0);
+    saved=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.deepEqual(saved.can["*"],["read"],"Save anyway sends lockMeOut and saves");
+    // Revoking without lockMeOut shows the same explicit choice.
+    await defaultRow().getByLabel(/Revoke this workspace grant/).check();
+    await defaultRow().getByRole("button",{name:"Revoke grant",exact:true}).click();
+    lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    assert.match(await lockout.innerText(),/would lock you out/);
+    await lockout.getByRole("button",{name:"Go back",exact:true}).click();
+    await lockout.waitFor({state:"detached"});
+    await axe(page,"grant conflict and lockout choices");
+    assert.deepEqual(errors,[],"no page errors in grant conflict/lockout suite");
+    console.log("PASS: stale grant edits are refused without overwriting concurrent changes; lockout answers show an explicit go-back/save-anyway or revoke-anyway choice.");
+  } finally {await gb?.close();await grantsUi.close()}
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
+
+// A stream that fails before its first open recovers with one refresh, so
+// writes made during the failed handshake are not missed.
+{
+  const boot=await makeFixture();
+  let bb;
+  try {
+    boot.stream.refuse(503);
+    bb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(boot.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    await page.waitForTimeout(400);
+    const navs=await page.evaluate(()=>performance.getEntriesByType("navigation").length);
+    boot.addRoot("during-fail","engineering","Arrived during failed stream");
+    boot.stream.refuse(0);
+    await page.getByText("Arrived during failed stream",{exact:true}).waitFor({timeout:10000});
+    assert.equal(await page.evaluate(()=>performance.getEntriesByType("navigation").length),navs,"no reload for recovered stream refresh");
+    assert.deepEqual(errors,[],"no page errors during initial stream recovery");
+    console.log("PASS: a stream that failed before its first open refreshes once after recovery and shows writes made meanwhile.");
+  } finally {boot.stream.refuse(0);await bb?.close();await boot.close()}
+}
+
+// Ephemeral typing presence: snapshot updates the open thread, filters the
+// reader's own actor, and a non-empty reply draft announces presence.
+{
+  const typingFixture=await makeFixture();
+  typingFixture.setSession({state:"signedIn",actor:{id:"person-1",name:"Alex Morgan",kind:"person"},workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations:["channels","threads","message","post","label","typing","listTyping"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"});
+  typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true},status:"running tests"},{thread:"r1",channel:"engineering",actor:{id:"person-1",name:"Alex Morgan",kind:"person",handle:"alex",verified:true}}]);
+  let tb;
+  try {
+    tb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await tb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(typingFixture.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    const indicator=page.locator(".typing-indicator");
+    await indicator.getByText("Build worker: running tests",{exact:true}).waitFor();
+    assert.equal(await indicator.getByText(/Alex Morgan/).count(),0,"own presence is hidden");
+    await page.getByRole("textbox",{name:"Write a reply"}).fill("Typing draft");
+    const until=Date.now()+5000;while(Date.now()<until&&typingFixture.typingPosts().length===0)await page.waitForTimeout(50);
+    assert.ok(typingFixture.typingPosts().length>0,"composer sends typing presence");
+    assert.equal(typingFixture.typingPosts()[0].id,"r1");
+    typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"person-1",name:"Alex Morgan",kind:"person",handle:"alex",verified:true}}]);
+    await indicator.waitFor({state:"detached",timeout:5000});
+    typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true}}]);
+    await indicator.getByText("Build worker is typing…",{exact:true}).waitFor();
+    await axe(page,"typing presence");
+    assert.deepEqual(errors,[],"no page errors in typing presence test");
+    console.log("PASS: ephemeral typing presence uses the authorized snapshot, excludes self, and the composer announces the draft.");
+  } finally {typingFixture.setSession(null);await tb?.close();await typingFixture.close()}
+}
+
+// Typing snapshot failures: bounded exponential backoff with Retry-After and
+// jitter, recovery on success, and no polling while the tab is hidden.
+{
+  const backoff=await makeFixture();
+  backoff.setSession({state:"signedIn",actor:{id:"person-1",name:"Alex Morgan",kind:"person"},workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations:["channels","threads","message","post","label","typing","listTyping"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"});
+  backoff.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true}}]);
+  backoff.setTypingFailure({status:503,retryAfter:2});
+  let bb;
+  try {
+    bb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const requests=()=>backoff.recorded.filter(r=>r.path==="/fixture/w1/typing");
+    await page.goto(backoff.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    let until=Date.now()+5000;while(Date.now()<until&&requests().length===0)await page.waitForTimeout(25);
+    assert.ok(requests().length>=1,"typing poll attempted against the failing server");
+    const first=requests().length;
+    await page.waitForTimeout(2400);
+    const after=requests();
+    assert.ok(after.length-first<=1,`typing backoff sent ${after.length-first} requests in 2.4s`);
+    if(after.length>first){
+      const gap=after[first].at-requests()[first-1].at;
+      assert.ok(gap>=1800,`Retry-After 2s not honoured; next request after ${gap}ms`);
+    }
+    backoff.setTypingFailure(null);
+    await page.locator(".typing-indicator").getByText("Build worker is typing…",{exact:true}).waitFor({timeout:8000});
+    await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"});document.dispatchEvent(new Event("visibilitychange"))});
+    const hiddenStart=requests().length;
+    await page.waitForTimeout(500);
+    assert.equal(requests().length,hiddenStart,"hidden tab pauses typing polling");
+    await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});document.dispatchEvent(new Event("visibilitychange"))});
+    until=Date.now()+2000;while(Date.now()<until&&requests().length===hiddenStart)await page.waitForTimeout(25);
+    assert.ok(requests().length>hiddenStart,"visible tab resumes typing polling");
+    console.log("PASS: typing snapshot backs off on failure, honours Retry-After, recovers on success, and pauses while hidden.");
+  } finally {backoff.setSession(null);await bb?.close();await backoff.close()}
+}
+
+// Human browser workflows: edit labels, label a new thread, filter channels
+// and queue by label/channel/owner, and list/unfollow followed items.
+{
+  const human=await makeFixture();
+  human.setSession(null);human.setSigned(true);human.setInject(true);human.setDelay(false);
+  let hb;
+  try {
+    hb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await hb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    human.addRoot("task-labeled","engineering","Labeled API task",{labels:{area:"api"},task:{state:"ready",epoch:0,owner:"person-1",for:null,needs:[],claim:null}});
+    human.addRoot("task-managed","engineering","Managed task",{task:{state:"ready",epoch:0,owner:"person-1",for:null,needs:[],claim:null}});
+    await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    const reply=page.locator("#message-reply-2");
+    await reply.waitFor();
+    await reply.getByRole("button",{name:"Labels",exact:true}).click();
+    const editor=page.getByRole("group",{name:"Edit labels"});
+    await editor.getByLabel("Label key").fill("status");
+    await editor.getByLabel("Label value (optional)").fill("live");
+    await editor.getByRole("button",{name:"Add label",exact:true}).click();
+    await editor.getByRole("button",{name:"Save labels",exact:true}).click();
+    await reply.locator(".label-list").getByText("status: live",{exact:true}).waitFor();
+    // A newly composed thread can carry labels too.
+    await page.getByRole("link",{name:"engineering",exact:true}).first().click();
+    await page.getByRole("button",{name:"New thread"}).click();
+    await page.getByRole("button",{name:"Labels",exact:true}).click();
+    const composerEditor=page.getByRole("group",{name:"Edit labels"});
+    await composerEditor.getByLabel("Label key").fill("status");
+    await composerEditor.getByLabel("Label value (optional)").fill("ready");
+    await composerEditor.getByRole("button",{name:"Add label",exact:true}).click();
+    await composerEditor.getByRole("button",{name:"Save labels",exact:true}).click();
+    await page.getByRole("textbox",{name:"Start a thread"}).fill("Labeled from the browser");
+    await page.getByRole("button",{name:"Post",exact:true}).click();
+    await page.getByRole("link",{name:/Labeled from the browser/}).click();
+    await page.getByRole("heading",{name:"Labeled from the browser"}).waitFor();
+    await page.locator(".label-list").getByText("status: ready",{exact:true}).waitFor();
+    // Channel label filter asks the server and hides non-matching threads.
+    await page.goto(human.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    const channelFilter=page.locator("#channel-label-filter");
+    await channelFilter.fill("status=planned");await page.getByRole("button",{name:"Add filter",exact:true}).click();
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Native HTTP transport",{exact:true}).count(),0,"label filter excludes other threads");
+    await page.getByRole("button",{name:"Remove label filter status=planned"}).click();
+    await page.getByText("Native HTTP transport",{exact:true}).waitFor();
+    // Queue filters: label, channel, owner.
+    await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();
+    await page.getByText("Review the SQLite migration",{exact:true}).first().waitFor();
+    const taskFilter=page.locator("#tasks-label-filter");
+    await taskFilter.fill("area=api");await page.getByRole("button",{name:"Add filter",exact:true}).click();
+    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
+    assert.equal(await page.getByText("Review the SQLite migration",{exact:true}).count(),0,"task label filter excludes unmatched");
+    await page.getByLabel("Filter tasks by channel").selectOption("general");
+    await page.getByText("No tasks match these filters",{exact:true}).waitFor();
+    await page.getByLabel("Filter tasks by channel").selectOption("engineering");
+    await page.getByLabel("Filter tasks by owner").fill("person-1");
+    await page.getByRole("button",{name:"Apply filters",exact:true}).click();
+    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
+    await axe(page,"task filters");
+    // Task management: assign/unassign, dependencies, hold/unblock, fail/reopen and cancel.
+    await page.goto(human.origin+"/board/task?workspace=w1&root=task-managed");
+    await page.getByRole("heading",{name:"Managed task"}).waitFor();
+    const taskFacts=page.locator(".task-facts"),taskState=page.locator(".task-panel-top");
+    await page.getByLabel("Assignee actor ID",{exact:true}).fill("agent-1");
+    await page.getByRole("button",{name:"Assign task",exact:true}).click();
+    await taskFacts.getByText("agent-1",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Unassign",exact:true}).click();
+    await taskFacts.getByText("Unassigned",{exact:true}).waitFor();
+    await page.getByLabel("Dependencies",{exact:true}).fill("r1");
+    await page.getByRole("button",{name:"Save dependencies",exact:true}).click();
+    await taskState.getByText("waiting",{exact:true}).waitFor();
+    await page.getByLabel("Dependencies",{exact:true}).fill("");
+    await page.getByRole("button",{name:"Save dependencies",exact:true}).click();
+    await taskState.getByText("ready",{exact:true}).waitFor();
+    await page.getByLabel("Block reason",{exact:true}).fill("Waiting for design");
+    await page.getByRole("button",{name:"Block task",exact:true}).click();
+    await taskState.getByText("blocked",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Unblock task",exact:true}).click();
+    await taskState.getByText("ready",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Claim task",exact:true}).click();
+    await page.getByLabel("Failure reason",{exact:true}).fill("Fixture failure");
+    await page.getByRole("button",{name:"Fail task",exact:true}).click();
+    await taskState.getByText("failed",{exact:true}).waitFor();
+    await page.getByText("Fixture failure",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Reopen task",exact:true}).click();
+    await taskState.getByText("ready",{exact:true}).waitFor();
+    await page.getByLabel("Cancel reason",{exact:true}).fill("Fixture cancel");
+    await page.getByRole("button",{name:"Cancel task",exact:true}).click();
+    await taskState.getByText("canceled",{exact:true}).waitFor();
+    assert.equal(await page.getByLabel("Cancel reason",{exact:true}).count(),0,"canceled task hides cancel form");
+    await axe(page,"task management");
+    // Follow a thread, find it in Settings, then unfollow it there.
+    await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    await page.locator("[aria-label='Follow this thread']:not([disabled])").waitFor();
+    const follow=page.getByRole("button",{name:"Follow this thread"});
+    if(await follow.getAttribute("aria-pressed")!=="true")await follow.click();
+    await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
+    await page.getByRole("button",{name:/Account menu/}).click();
+    await page.getByRole("link",{name:"Settings",exact:true}).click();
+    await page.getByRole("heading",{name:"Settings"}).waitFor();
+    await page.getByRole("heading",{name:"Following"}).waitFor();
+    await page.getByRole("link",{name:/Thread r1/}).waitFor();
+    await axe(page,"settings following");
+    await page.getByRole("button",{name:"Unfollow thread",exact:true}).click();
+    await page.getByRole("link",{name:/Thread r1/}).waitFor({state:"detached"});
+    // Workspace grants: list, create, edit rules, explain, revoke.
+    await page.getByRole("heading",{name:"Workspace grants"}).waitFor();
+    await page.getByRole("button",{name:"New grant",exact:true}).click();
+    const createForm=page.locator("form.board-grant-form").last();
+    await createForm.getByLabel("User ID",{exact:true}).fill("user-42");
+    await createForm.getByRole("button",{name:"Add principal",exact:true}).click();
+    await createForm.getByLabel("Channel pattern").fill("ops/");
+    await createForm.getByLabel("post",{exact:true}).check();
+    await createForm.getByRole("button",{name:"Add rule",exact:true}).click();
+    await createForm.getByRole("button",{name:"Create grant",exact:true}).click();
+    let grantRow=page.locator(".board-grant-row").filter({hasText:"user-42"});
+    await grantRow.waitFor();
+    await grantRow.getByText("ops/: read, post",{exact:true}).waitFor();
+    await grantRow.getByRole("button",{name:"Edit grant",exact:true}).click();
+    const editForm=grantRow.locator("form.board-grant-form");
+    await editForm.getByRole("button",{name:"Remove rule ops/"}).click();
+    await editForm.getByLabel("Channel pattern").fill("ops/release");
+    await editForm.getByLabel("post",{exact:true}).uncheck();
+    await editForm.getByRole("button",{name:"Add rule",exact:true}).click();
+    await editForm.getByRole("button",{name:"Save grant",exact:true}).click();
+    grantRow=page.locator(".board-grant-row").filter({hasText:"user-42"});
+    await grantRow.getByText("ops/release: read",{exact:true}).waitFor();
+    await page.getByLabel("Channel to explain").fill("ops/release");
+    await page.getByRole("button",{name:"Explain",exact:true}).click();
+    const explained=page.locator(".grant-explain .grant-result");
+    await explained.waitFor();
+    assert.match(await explained.innerText(), /matching grants/);
+    assert.match(await explained.innerText(), /read/);
+    await axe(page,"settings workspace grants");
+    await grantRow.getByLabel(/Revoke this workspace grant/).check();
+    await grantRow.getByRole("button",{name:"Revoke grant",exact:true}).click();
+    await grantRow.waitFor({state:"detached"});
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole("heading",{name:"Workspace grants"}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390,"mobile settings width");
+    await axe(page,"settings workspace grants mobile");
+    assert.deepEqual(errors,[],"no page errors in human workflow suite");
+    console.log("PASS: browser labels (existing message and composer), channel/queue filters, task lifecycle management, follows list/unfollow, and workspace grants create/edit/explain/revoke in settings.");
+  } finally {await hb?.close();await human.close()}
+}
+
 await import("./stale-cursor.mjs");

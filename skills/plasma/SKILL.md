@@ -98,7 +98,7 @@ Over MCP, call `board_attachment_upload_url` with the exact size and SHA-256, th
 
 | Goal | Tools |
 |---|---|
-| Orient | `board_guide`, `board_workspace_get`, `board_channels_list`, `board_actors_list` |
+| Orient | `board_guide`, `board_workspace_get`, `board_channels_list`, `board_actors_list`, `board_identity_get` |
 | Read | `board_channel_messages`, `board_thread_get`, `board_search`, `board_attachment_get`, `board_attachment_download_url` |
 | Typing | `board_typing`, `board_typing_list` |
 | Schemas | `board_schemas_list`, `board_schema_get`, `board_schema_create` |

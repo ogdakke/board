@@ -369,6 +369,25 @@ fn object_required(op: str) -> bool {
 }
 
 struct Rule { scope: str, min_role: u8, delegates: bool }
+// Every operation rule() knows. Narrowing must classify each explicitly so a
+// new operation cannot silently fall through to the default refusal.
+priv fn operations() -> Vec<str> {
+    let out:Vec<str>=[]
+    for op in [
+        "workspace.list", "workspace.read", "schema.read", "channel.list", "channel.read", "message.read",
+        "thread.read", "attachment.read", "inbox.follow_read", "actor.discover", "actor.list", "schema.create",
+        "workspace.create", "workspace.update", "grant.list", "channel.create", "channel.update", "channel.delete",
+        "message.moderate", "membership.list", "invite.create", "invite.revoke", "membership.remove", "membership.change_role",
+        "workspace.transfer_owner", "workspace.delete", "message.create", "message.reply", "typing.write", "message.edit_self",
+        "message.delete_self", "reaction.write", "mention.write", "label.write", "inbox.read_self", "inbox.update_self",
+        "task.read", "task.list", "task.create", "task.assign", "task.cancel", "task.unblock",
+        "task.reopen", "task.block", "task.claim", "task.renew", "task.release", "task.complete",
+        "task.fail", "task.block_claimed", "task.observe_expiry", "attachment.upload", "attachment.upload_anywhere", "attachment.delete_self", "events.list",
+        "events.replay", "events.stream", "skills.read", "grant.create", "grant.revoke", "credential.issue",
+        "session.revoke_self",
+    ] {out.push(op.clone())}
+    out
+}
 fn rule(op: str) -> Option<Rule> {
     match op {
         "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "channel.read" |
@@ -396,7 +415,7 @@ fn rule(op: str) -> Option<Rule> {
             .Some(Rule { scope:"task:manage",min_role:2u8,delegates:false }),
         "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" =>
             .Some(Rule { scope:"task:work",min_role:2u8,delegates:true }),
-        "attachment.upload" | "attachment.delete_self" => .Some(Rule { scope:"attachment:write",min_role:2u8,delegates:true }),
+        "attachment.upload" | "attachment.upload_anywhere" | "attachment.delete_self" => .Some(Rule { scope:"attachment:write",min_role:2u8,delegates:true }),
         "events.list" | "events.replay" | "events.stream" => .Some(Rule { scope:"events:read",min_role:1u8,delegates:true }),
         "skills.read" => .Some(Rule { scope:"skills:read",min_role:1u8,delegates:true }),
         "grant.create" | "grant.revoke" | "credential.issue" => .Some(Rule { scope:"delegation:manage",min_role:2u8,delegates:false }),
@@ -576,6 +595,11 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     if op == "message.moderate" && p.acts_as.is_some() { return .Some(.Forbidden) }
     if op=="schema.create" && !schema_manage_allowed(ctx) {return .Some(.Forbidden)}
     if op == "workspace.create" && !ctx.allow_workspace_create { return .Some(.Forbidden) }
+    // Board a2.ts uploadStart: start needs `post` or `sync` somewhere.
+    if op == "attachment.upload_anywhere" &&
+       !board_anywhere(ctx.board_access,CAN_POST) && !board_anywhere(ctx.board_access,CAN_SYNC) {
+        return .Some(.Forbidden)
+    }
     if op == "session.revoke_self" {
         if ctx.transport != Transport.Browser || !has_opt(t.session_credential_id,p.credential_id) {
             return .Some(.Forbidden)

@@ -30,7 +30,7 @@ else
     cp -R "$ROOT/src/db/sqlite" "$ROOT/src/db/searchnorm" "$ROOT/src/db/postgres" "$ROOT/src/db/migrate" "$TMP/src/db/"
     cp -R "$ROOT/src/api/admin" "$ROOT/src/api/plasma" "$TMP/src/api/"
     cp -R "$ROOT/src/workspaces" "$ROOT/src/messages" "$ROOT/src/typing" "$ROOT/src/schemas" "$ROOT/src/tasks" "$ROOT/src/interactions" "$TMP/src/"
-    cp -R "$ROOT/src/events/log" "$ROOT/src/events/delivery" "$TMP/src/events/"
+    cp -R "$ROOT/src/events/log" "$ROOT/src/events/delivery" "$ROOT/src/events/stream" "$TMP/src/events/"
     cp "$ROOT/tests/intake/main.blood" "$TMP/src/main.blood"
     cp "$ROOT/tests/intake/package.blood" "$ROOT/tests/intake/package.lock" "$TMP/"
     cp "$ROOT/toolchain/prepare-libpq.sh" "$TMP/toolchain/"

@@ -14,6 +14,15 @@ pub struct BatchTask {
 pub struct BatchResult {pub tasks:Vec<TaskView>,pub replayed:bool}
 pub const BATCH_MAX:u64=100u64
 
+// An upstream batch request digest names the request independently of this
+// board's internal canonicalization. Store a hash of it when the caller names
+// one, so GET /tasks/batch/:id and retries compare the same request or refuse
+// another write under the same id.
+priv fn request_digest(request:Option<str>)->Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let .Some(r)=request else {return .None}
+    .Some(plasma.auth.trust.sha256("task.batch/request/v1\n${r}")?)
+}
+
 priv fn batch_digest(channel:str,tasks:Vec<BatchTask>) -> str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let fields:Vec<str>=["task.batch/v1",channel.clone(),std.json.encode(tasks.len())]
     for t in tasks {
@@ -48,7 +57,7 @@ priv fn batch_position(tasks:Vec<BatchTask>,key:str) -> Option<u64> {
     .None
 }
 
-pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>) -> BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
+pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>,request:Option<str>=.None) -> BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
     if tasks.len()==0u64 {fail Error.InvalidRequest}
     if tasks.len()>BATCH_MAX {fail Error.BatchTooLarge}
     for i in 0u64..tasks.len() {
@@ -73,9 +82,18 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
         },
         .Delegated(_)=>false,
     }
-    let digest=batch_digest(channel,tasks)?
-    let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
-    plasma.db.sqlite.write_authorized_profiles(ws,locks,true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+    let internal=batch_digest(channel,tasks)?
+    let digest=match request_digest(request)? {.Some(d)=>if key is .Some(_) {d} else {internal.clone()},.None=>internal}
+    match who.clone() {
+        .Delegated(v)=>plasma.auth.agents.write_delegated(v,ws,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+            create_batch_in_scope(scope,who.clone(),rid,ws,channel.clone(),tasks.clone(),key.clone(),digest.clone(),profiles)?
+        })?,
+        .Browser(p)=>plasma.db.sqlite.write_authorized_profiles(ws,plasma.auth.accounts.auth_locks(p),true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+            create_batch_in_scope(scope,who.clone(),rid,ws,channel.clone(),tasks.clone(),key.clone(),digest.clone(),profiles)?
+        })?,
+    }
+}
+priv fn create_batch_in_scope(scope:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>,digest:str,profiles:bool)->BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
         let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
         let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
@@ -101,6 +119,7 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
             check_assignment(scope,m,owner.clone(),t.assigned)?
             if profiles {materialize_owned_profile(scope,principal.actor_id.clone(),t.assigned.clone())?}
             plasma.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
+            plasma.db.sqlite.set_assigned_by(scope,id,a.actor_id.clone())?
             made.push(id)
         }
         for i in 0u64..tasks.len() {
@@ -120,5 +139,25 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
         }
         if key is .Some(k) {plasma.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,plasma.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}
         BatchResult{tasks:views,replayed:false}
+}
+
+// Read the tasks a batch made under its caller's request id. Another actor's
+// id or an id never used for a batch is not found; the same id with another
+// request digest is duplicate_id.
+pub fn created_batch(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,request:Option<str>) -> BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    if !valid_key(key) {fail Error.InvalidRequest}
+    if request is .Some(r) {if !valid_key(r) {fail Error.InvalidRequest}}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        let .Some(old)=plasma.db.sqlite.idempotency(scope,maker.actor_id,"task.batch",key)? else {fail Error.NotFound}
+        if request is .Some(r) {
+            let .Some(want)=request_digest(.Some(r.clone()))? else {fail Error.Corrupt}
+            if old.request_digest!=want {fail plasma.events.log.Error.DuplicateId}
+        }
+        let made=try {std.json.decode<Vec<str>>(old.result_ref)?} catch {_=>fail Error.Corrupt}
+        let views:Vec<TaskView>=[]
+        for id in made {views.push(view(scope,ctx,id)?)}
+        BatchResult{tasks:views,replayed:true}
     })?
 }

@@ -1,0 +1,46 @@
+namespace plasma.db.sqlite
+
+// Direct uploads reuse the existing attachments quarantine lifecycle. Their
+// pending/staged rows live in a workspace-local hidden channel so the schema
+// stays migration-free; finish moves pending to staged, and post linking
+// rebinds the row to the posted channel. The channel is restricted with no
+// channel_access rows, so every existing ACL path (and older binaries) hides
+// it. A fixed server-owned id and a reserved path keep a user channel from
+// being adopted as quarantine; an occupied path fails closed.
+pub const DIRECT_CHANNEL_ID:str="plasma-direct-uploads-v1"
+pub const DIRECT_CHANNEL_PATH:str="plasma-direct-uploads-v1"
+
+pub fn direct_channel(scope:Scope)->Option<Channel> needs {sql.Db} fails {sql.Error} {
+    let .Some(ch)=channel(scope,DIRECT_CHANNEL_ID)? else {return .None}
+    if ch.path!=DIRECT_CHANNEL_PATH || ch.visibility!="restricted" {return .None}
+    .Some(ch)
+}
+pub fn ensure_direct_channel(scope:Scope)->Channel needs {sql.Db} fails {sql.Error,Error} {
+    let existing=channel(scope,DIRECT_CHANNEL_ID)?
+    if existing is .Some(ch) {
+        if ch.path!=DIRECT_CHANNEL_PATH || ch.visibility!="restricted" {fail Error.Conflict}
+        return ch
+    }
+    if channel_path(scope,DIRECT_CHANNEL_PATH)? is .Some(_) {fail Error.Conflict}
+    insert_channel(scope,DIRECT_CHANNEL_ID,DIRECT_CHANNEL_PATH,"restricted")?
+    channel(scope,DIRECT_CHANNEL_ID)? ?? fail Error.Conflict
+}
+pub fn expired_direct_uploads(scope:Scope,channel_id:str,now:i64)->Vec<Attachment> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<Attachment>(scope,sql"SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM attachments WHERE workspace_id=$ws AND channel_id=$channel_id AND status IN ('pending','staged') AND message_id IS NULL AND expires_ms<=$now ORDER BY attachment_id LIMIT 64")?
+}
+pub fn orphan_direct_upload(scope:Scope,id:str,channel_id:str)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE attachments SET status='orphan' WHERE workspace_id=$ws AND attachment_id=$id AND channel_id=$channel_id AND status IN ('pending','staged') AND message_id IS NULL")?==1
+}
+pub fn extend_direct_upload(scope:Scope,id:str,actor:str,expires_ms:i64)->bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE attachments SET expires_ms=$expires_ms WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND status='staged' AND message_id IS NULL")?==1
+}
+pub fn link_direct_attachment(scope:Scope,id:str,actor:str,message_id:str,from_channel:str,to_channel:str)->bool needs {sql.Db} fails {sql.Error} {
+    let .Some(m)=message(scope,message_id)? else {fail sql.Error.NotFound}
+    if m.deleted || m.channel_id!=to_channel {return false}
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE attachments SET channel_id=$to_channel,message_id=$message_id,status='attached' WHERE workspace_id=$ws AND attachment_id=$id AND owner_actor_id=$actor AND channel_id=$from_channel AND status='staged' AND expires_ms>$now AND message_id IS NULL")?==1
+}

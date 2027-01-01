@@ -88,6 +88,11 @@ priv fn check_value(v:std.json.Value,kind:str) fails {Failure} {
     }
 }
 priv fn validate_output(name:str,v:std.json.Value) fails {Failure} {
+    if name=="board_task_create" {
+        let shape=if (try v.get("claim")).ok().is_some() {"task:task replayed:b claim:?claim"} else {"task:task replayed:b"}
+        checked(v,shape)?
+        return
+    }
     let shape=match name {
         "board_guide"=>"guide",
         "board_workspace_get"=>"workspace:workspace",

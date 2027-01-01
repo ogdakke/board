@@ -3,6 +3,8 @@ namespace plasma.runtime.http
 // Reserve these IDs globally; the native router rejects duplicate IDs.
 pub const LIVE_ROUTE: u32 = 4294967293u32
 pub const READY_ROUTE: u32 = 4294967294u32
+// Hard aggregate budget for decoded request bodies buffered concurrently.
+pub const REQUEST_BODY_BUDGET_BYTES: u64 = 536_870_912u64
 
 pub struct Limits {
     pub bind: u32 = http.LOOPBACK,
@@ -12,8 +14,15 @@ pub struct Limits {
     pub max_header_bytes: u64 = 32_768u64,
     pub request_ms: u64 = 30_000u64,
     pub stream_idle_ms: u64 = 60_000u64,
-    pub max_connections: u64 = 5u64,
-    pub max_operations: u64 = 5u64,
+    // Ordinary browser-usable connection pool. The aggregate decoded request
+    // body budget is reserved per request in Control.try_reserve_body, not per
+    // connection. Browser event streams have their own bounded allowance, plus
+    // a small headroom so overload is answered by the application (429/503 +
+    // Retry-After) instead of an accept-cap reset.
+    pub max_connections: u64 = 16u64,
+    pub max_stream_connections: u64 = 0u64,
+    pub connection_headroom: u64 = 0u64,
+    pub max_operations: u64 = 8u64,
     pub readiness_max_age_ms: u64 = 20_000u64,
 }
 
@@ -28,7 +37,9 @@ pub fn Limits.valid(l: Limits) -> bool {
     l.request_ms >= 1_000u64 && l.request_ms <= 300_000u64 &&
     l.stream_idle_ms >= 5_000u64 && l.stream_idle_ms <= 3_600_000u64 &&
     l.max_connections > 0u64 && l.max_connections <= 256u64 &&
-    l.max_request_bytes * l.max_connections <= 536_870_912u64 &&
+    l.max_stream_connections <= 128u64 &&
+    l.connection_headroom <= 32u64 &&
+    l.max_connections + l.max_stream_connections + l.connection_headroom <= 256u64 &&
     l.max_operations > 0u64 && l.max_operations <= l.max_connections &&
     l.readiness_max_age_ms > 0u64 && l.readiness_max_age_ms <= 20_000u64
 }
@@ -37,7 +48,7 @@ pub fn Limits.native(l: Limits) -> http.ServerConfig fails { LimitError } {
     if !l.valid() { fail LimitError.Invalid }
     http.ServerConfig {
         addr: l.bind, port: l.port, reuseport: false,
-        max_conns: l.max_connections,
+        max_conns: l.max_connections + l.max_stream_connections + l.connection_headroom,
         tick_ms: .Some(100u64),
         drain_ms: l.shutdown_ms,
         config: http.Config {
@@ -51,7 +62,9 @@ pub fn Limits.native(l: Limits) -> http.ServerConfig fails { LimitError } {
             linger_ms: 100u64,
             linger_max_bytes: 4096u64,
             max_requests: 100u64,
-            queue_at_cap: false,
+            // Waiting connections stay in the kernel accept queue instead of
+            // being accepted and reset when the connection cap is reached.
+            queue_at_cap: true,
         },
     }
 }
@@ -71,6 +84,11 @@ pub struct Snapshot {
     pub forced: bool,
 }
 
+priv struct BodyHold {
+    need: u64,
+    expires_ns: u64,
+}
+
 priv struct State {
     phase: Phase = .Starting,
     checked_at_ns: Option<u64> = .None,
@@ -82,6 +100,10 @@ priv struct State {
     max_age_ns: u64,
     drain_ns: u64,
     stream_idle_ms: u64,
+    max_request_bytes: u64,
+    body_budget: u64,
+    body_reserved_bytes: u64,
+    body_holds: Map<u64, BodyHold>,
 }
 
 pub struct Control {
@@ -95,6 +117,10 @@ pub fn Control.new(l: Limits) -> Control fails { LimitError } {
         max_age_ns: l.readiness_max_age_ms * 1_000_000u64,
         drain_ns: l.shutdown_ms * 1_000_000u64,
         stream_idle_ms: l.stream_idle_ms,
+        max_request_bytes: l.max_request_bytes,
+        body_budget: REQUEST_BODY_BUDGET_BYTES,
+        body_reserved_bytes: 0u64,
+        body_holds: Map.new<u64, BodyHold>(),
     })) }
 }
 
@@ -133,6 +159,85 @@ pub fn Control.report(c: Control, ok: bool) needs { std.sys.Clock } {
                 s.dependencies_ok = ok
             }
         })
+    })
+}
+
+priv fn request_body_need(meta: http.RequestMeta, chunked: bool, content_length: u64, fallback: u64) -> u64 {
+    let cap = match meta.body_plan {
+        http.BodyPlan.Discard => 0u64,
+        http.BodyPlan.Buffer { max_bytes } => max_bytes ?? fallback,
+        http.BodyPlan.Worker { max_bytes } => max_bytes ?? fallback,
+        http.BodyPlan.Spool { max_bytes } => max_bytes,
+        http.BodyPlan.Pipe => fallback,
+    }
+    if cap == 0u64 { 0u64 }
+    else if chunked { cap }
+    else if content_length < cap { content_length }
+    else { cap }
+}
+
+// Reserve worst-case decoded body bytes before the server reads a request body.
+// This keeps the aggregate buffer bound independent of idle/SSE/typing
+// connection count; callers release on Close/response via on_close. A peer
+// that disconnects mid-body is not reported by the native exchange hook, so a
+// hold also expires at the request deadline; pruning happens on the next
+// reservation and cannot extend past that request's admitted lifetime.
+pub fn Control.try_reserve_body(c: Control, meta: http.RequestMeta, chunked: bool, content_length: u64, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let start = if meta.start_ns == 0u64 { now } else { meta.start_ns }
+    let expires_ns = std.u64.saturating_add(start, timeout_ns)
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> bool {
+        std.sync.Mutex.with(m, |mut s: State| -> bool {
+            let expired: Vec<u64> = Vec.new()
+            for (id, hold) in s.body_holds.entries() {
+                if hold.expires_ns <= now { expired.push(id) }
+            }
+            for id in expired {
+                match s.body_holds.remove(id) {
+                    .Some(hold) => {
+                        if s.body_reserved_bytes >= hold.need { s.body_reserved_bytes -= hold.need } else {
+                            s.body_reserved_bytes = 0u64
+                            s.phase = .Failed
+                            s.dependencies_ok = false
+                        }
+                    },
+                    .None => (),
+                }
+            }
+            let need = request_body_need(meta, chunked, content_length, s.max_request_bytes)
+            if need == 0u64 { return true }
+            if need > s.body_budget - s.body_reserved_bytes { return false }
+            let previous = s.body_holds.remove(meta.request_id)
+            if previous is .Some(hold) {
+                if s.body_reserved_bytes >= hold.need { s.body_reserved_bytes -= hold.need } else { s.body_reserved_bytes = 0u64 }
+            }
+            let _ = s.body_holds.put(meta.request_id, BodyHold { need, expires_ns })
+            s.body_reserved_bytes += need
+            true
+        })
+    })
+}
+
+pub fn Control.release_body(c: Control, meta: http.RequestMeta) {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| {
+        std.sync.Mutex.with(m, |mut s: State| {
+            match s.body_holds.remove(meta.request_id) {
+                .Some(hold) => {
+                    if s.body_reserved_bytes >= hold.need { s.body_reserved_bytes -= hold.need } else {
+                        s.body_reserved_bytes = 0u64
+                        s.phase = .Failed
+                        s.dependencies_ok = false
+                    }
+                },
+                .None => (),
+            }
+        })
+    })
+}
+
+pub fn Control.body_reserved(c: Control) -> u64 {
+    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> u64 {
+        std.sync.Mutex.with(m, |mut s: State| -> u64 { s.body_reserved_bytes })
     })
 }
 
@@ -254,6 +359,12 @@ priv fn unavailable() -> http.Response {
     health_reply(503u16, "{\"state\":\"not_ready\"}")
 }
 
+priv fn body_capacity_unavailable() -> http.Response {
+    http.Response.error_json(503u16,"unavailable","Request body capacity unavailable")
+      .with_header("Cache-Control","no-store")
+      .with_header("Retry-After","1")
+}
+
 // A producer uses the same absolute budget for DB and storage calls; a
 // mutation already committing must follow C4's uncertain-result semantics.
 pub fn remaining_ns(meta: http.RequestMeta, timeout_ns: u64) -> u64 needs { std.sys.Clock } {
@@ -301,6 +412,9 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
         if !handle.is_ready() || !control.ready() || !deadline_ok(meta, request_timeout_ns) {
             return .Reply(unavailable())
         }
+        if !control.try_reserve_body(meta, req.head.chunked, req.head.content_length, request_timeout_ns) {
+            return .Reply(body_capacity_unavailable())
+        }
         http.Exchange.check_head(meta, req)
     }
 
@@ -330,7 +444,10 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
 
     fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         // Producer receives the close callback even when this gate aborts.
-        if !handle.is_ready() || !control.ready() { return .Abort }
+        // Dependency readiness is not checked here: an active stream must get
+        // its documented closed frame (for example unavailable) from its own
+        // producer before ending, never an abrupt connection reset/EOF.
+        if !handle.is_ready() { return .Abort }
         let before = out.len()
         let step = http.Exchange.pull(meta, flight, mut out)
         if out.len() > before + 65_536u64 { return .Abort }
@@ -338,6 +455,7 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
     }
 
     fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        control.release_body(meta)
         if meta.route_id != LIVE_ROUTE && meta.route_id != READY_ROUTE {
             http.Exchange.on_close(meta, reason)
         }
@@ -396,4 +514,18 @@ pub fn supervise(c: Control, h: http.ServerHandle, watcher: std.sys.SignalWatche
             },
         }
     }
+}
+
+test "native server write timeout preserves configured stream idle" {
+    assert try {
+        let s = Limits.native(Limits { stream_idle_ms: 60_000u64 })?
+        s.config.write_ms == 60_000u64
+    } catch { LimitError.Invalid => false }
+}
+
+test "native server connection cap includes separate stream allowance and headroom" {
+    assert try {
+        let s = Limits.native(Limits { max_connections: 16u64, max_stream_connections: 16u64, connection_headroom: 8u64 })?
+        s.max_conns == 40u64
+    } catch { LimitError.Invalid => false }
 }
