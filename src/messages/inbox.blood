@@ -365,18 +365,27 @@ pub fn following(who:plasma.events.delivery.Access,rid:str,ws:str,what:FollowTar
     })?
 }
 pub fn list_following(who:plasma.events.delivery.Access,rid:str,ws:str,before:Option<ThreadCursor>,limit:i64)->FollowPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>100 {fail Error.InvalidRequest}
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
     own_workspace(who,ws)?
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> FollowPage {
         let r=reader(s,who,rid)?
         own_inbox(s,r,"inbox.read_self")?
-        let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.follow_page(s,r.viewer,r.actor,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let follows:Vec<FollowView>=[]
+        // Channels are named on the first page only and do not consume the
+        // thread page limit, matching Board's follows contract.
+        if before is .None {
+            for row in plasma.db.sqlite.follow_channels(s,r.viewer,r.actor)? {
+                follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:.None,followed_ms:row.followed_ms,by:row.how.clone()})
+            }
+        }
+        let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
+        let rows=plasma.db.sqlite.follow_threads(s,r.viewer,r.actor,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let next:Option<ThreadCursor>=.None
+        let shown=0u64
         for row in rows {
-            if follows.len()>=limit.to_u64() {return FollowPage{follows,next}}
-            follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:if row.kind=="thread" {.Some(row.root_id.clone())} else {.None},followed_ms:row.followed_ms,by:row.how.clone()})
+            if shown>=limit.to_u64() {return FollowPage{follows,next}}
+            follows.push(FollowView{kind:row.kind.clone(),channel:row.path.clone(),thread:.Some(row.root_id.clone()),followed_ms:row.followed_ms,by:row.how.clone()})
+            shown+=1u64
             next=.Some(ThreadCursor{ms:row.followed_ms,id:row.key.clone()})
         }
         FollowPage{follows,next:.None}

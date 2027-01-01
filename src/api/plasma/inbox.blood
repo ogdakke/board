@@ -179,7 +179,7 @@ priv fn handle_inbox(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,
             let qs=query(req,["limit","before","channel","thread"],[])?
             let b=binding(p,ws,"follows","")?
             let limit=page_limit(qs,50i64)?
-            if limit>100i64 {fail Error.InvalidRequest}
+            if limit>500i64 {fail Error.InvalidRequest}
             // Naming one channel or thread asks only whether it is followed.
             let one=q(qs,"channel").is_some() || q(qs,"thread").is_some()
             if one && (q(qs,"limit").is_some() || q(qs,"before").is_some()) {fail Error.InvalidRequest}

@@ -121,6 +121,26 @@ class Intake(unittest.TestCase):
         self.assertIn("tree/",follow_paths)
         self.assertNotIn("www/site",follow_paths)
 
+    def test_follows_page_channels_first_then_threads(self):
+        channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.owner
+        for path in ["alpha","beta","beta/child"]:self.req(channels,{"path":path})
+        member=self.member();self.switch(member)
+        self.req(inbox+"/follow",{"channel":"beta/"})
+        self.req(inbox+"/follow",{"channel":"alpha"})
+        threads=[]
+        for n in ["one","two","three"]:
+            self.switch(owner);threads.append(self.req(posts,{"channel":"alpha","text":n})["message"]["id"])
+            self.switch(member);self.req(inbox+"/follow",{"thread":threads[-1]})
+        first=self.req(inbox+"/follows?limit=2")
+        self.assertEqual([f.get("channel") for f in first["follows"][:2]],["alpha","beta/"])
+        self.assertEqual([f.get("thread") for f in first["follows"][2:]],threads[::-1][:2])
+        self.assertTrue(first["older"])
+        second=self.req(inbox+"/follows?limit=2&before="+quote(first["older"]))
+        self.assertEqual([f.get("channel") for f in second["follows"]],[None])
+        self.assertEqual([f.get("thread") for f in second["follows"]],[threads[0]])
+        self.assertIsNone(second["older"])
+
     def test_filters_combinations_and_event_coalescing(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox");events=inbox+"/events"
         owner=self.owner
