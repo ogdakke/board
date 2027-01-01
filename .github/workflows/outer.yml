@@ -1,8 +1,5 @@
 name: Plasma outer checks
 on:
-  schedule:
-    # Hourly on newest main; offset from :00 because GitHub delays/drops schedules near the hour.
-    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       reason:
@@ -19,8 +16,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'schedule' && 'plasma-outer-hourly' || format('plasma-outer-{0}', inputs.reason) }}
-  cancel-in-progress: ${{ github.event_name == 'schedule' }}
+  group: ${{ (github.event_name == 'schedule' || inputs.reason == 'hourly-verification') && 'plasma-outer-hourly' || format('plasma-outer-{0}', inputs.reason) }}
+  cancel-in-progress: ${{ github.event_name == 'schedule' || inputs.reason == 'hourly-verification' }}
 jobs:
   native-root-build:
     runs-on: ubuntu-24.04

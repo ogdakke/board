@@ -197,7 +197,10 @@ automatic deploy inputs/behavior are unchanged.
 ## Outer matrix and old job coverage
 
 Old `ci.yml` jobs that leave the push/PR fast path remain in `outer.yml`
-(workflow `Plasma outer checks`; hourly `17 * * * *` + deliberate dispatch):
+(workflow `Plasma outer checks`; hourly `17 * * * *` is dispatched by the tiny
+`outer-schedule.yml` workflow using the built-in `GITHUB_TOKEN`, with only
+`actions: write`; `outer.yml` stays red when red and still publishes the
+`[ci-triage]` issue; deliberate dispatch remains available):
 
 | Old job(s) | Where it runs now |
 |---|---|
