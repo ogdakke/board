@@ -151,12 +151,27 @@ try {
   assert.match(sseResponse.headers()["content-type"] || "", /^text\/event-stream/);
   const bDocBase = b.page._docRequests;
   log("direct thread route opened with native SSE");
+  // A second active tab in the same browser session (same actor, shared
+  // cookies) must stay live alongside the first tab and survive reconnect.
+  const tab2=await b.page.context().newPage();
+  tab2._errors=[];tab2._docRequests=0;
+  tab2.on("pageerror",e=>tab2._errors.push(e.message));
+  tab2.on("request",r=>{if(r.isNavigationRequest()&&r.frame()===tab2.mainFrame())tab2._docRequests+=1});
+  const sseTab2=streamResponse(tab2);
+  await tab2.goto(origin+`/board/thread?workspace=${encodeURIComponent(wsId)}&root=${encodeURIComponent(root.id)}`);
+  await tab2.getByRole("heading",{name:rootTitle}).waitFor();
+  const tab2Response=await sseTab2;
+  assert.equal(tab2Response.status(),200,"second same-actor tab native SSE answered 200");
+  const tab2DocBase=tab2._docRequests;
+  log("direct thread route opened with native SSE in two tabs of one session");
 
   // Reply arrives live.
   const replyText = "Live reply from session A";
   const reply = (await ok(a.page, "POST", "/messages", { re: root.id, text: replyText, id: crypto.randomUUID() })).message;
   await b.page.locator(".message-card").filter({ hasText: replyText }).waitFor({ timeout: 15000 });
   assert.equal(b.page._docRequests, bDocBase, "no document reload for reply");
+  await tab2.locator(".message-card").filter({hasText:replyText}).waitFor({timeout:15000});
+  assert.equal(tab2._docRequests,tab2DocBase,"second tab received live reply without reload");
 
   // Edit arrives live.
   const editedText = "Live reply edited by session A";
@@ -167,6 +182,7 @@ try {
   // Reaction arrives live.
   await ok(a.page, "POST", `/messages/${encodeURIComponent(reply.id)}/reactions`, { emoji: "thumbs_up", remove: false });
   await b.page.getByRole("button", { name: "thumbs_up 1 reactions" }).waitFor({ timeout: 15000 });
+  await tab2.getByRole("button", { name: "thumbs_up 1 reactions" }).waitFor({ timeout: 15000 });
 
   // Label arrives live (LabelList is existing read-only display).
   await ok(a.page, "POST", `/messages/${encodeURIComponent(reply.id)}/labels`, { set: { status: "live" } });
@@ -227,9 +243,12 @@ try {
   assert.equal(posted, true, `reply after restart posted (last ${lastStatus})`);
   await b.page.locator(".message-card").filter({ hasText: after }).waitFor({ timeout: 30000 });
   assert.equal(b.page._docRequests, reconnectDocBase, "no document reload across stream reconnect");
-  console.log("PASS: native stream reconnect delivered a reply without reload");
+  await tab2.locator(".message-card").filter({hasText:after}).waitFor({timeout:30000});
+  assert.equal(tab2._docRequests,tab2DocBase,"second tab also reconnected without reload");
+  console.log("PASS: native stream reconnect delivered a reply to two same-actor tabs without reload");
 
   for (const { page } of pages) assert.deepEqual(page._errors, [], "no uncaught browser errors");
+  assert.deepEqual(tab2._errors, [], "no uncaught browser errors in second tab");
   const axe = await new AxeBuilder({ page: b.page }).analyze();
   assert.deepEqual(axe.violations.map(v => v.id), [], "accessible direct thread after live updates");
   console.log("PASS: window native live direct-thread two-session suite");
