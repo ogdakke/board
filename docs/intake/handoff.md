@@ -16,9 +16,11 @@ Keyring, Window and Relay before editing.
 
 ## Implemented checkpoints
 
-Latest head `8dae819f69f85499cd0ac0afcfff965c5609832d` on
-`t3/intake-inbox-follows-and-delivery-policy` (commits `c2f80da`, `42e2f25`, `1ec552e`,
-`9233150`, `c814709`, `8dae819`):
+Latest product checkpoint `0f7fcbd` on `t3/intake-inbox-follows-and-delivery-policy`
+(commits `c2f80da`, `42e2f25`, `1ec552e`, `9233150`, `c814709`, `8dae819`, `64eb455`,
+`0f7fcbd`; later commits `1685416`, `4f856fa`, `7ec4f29`, `e119751`, `003a63d`, `cd5caf4`,
+`5f1113d`, `573f5cf`, `47bd055`, `8e4421c`, `971be90` add PG/Keyring tests, fixtures and
+evidence only):
 
 - Channel and subtree follows are stored by path (the name they follow), not mutable
   `channel_id`. Legacy channel-ID rows are still matched by follower/list queries during
@@ -62,48 +64,70 @@ Latest head `8dae819f69f85499cd0ac0afcfff965c5609832d` on
 
 ## Tests and commands
 
-Native black-box SQLite suite (new): [tests/intake/test_native.py](../../tests/intake/test_native.py),
+Native black-box suites: [tests/intake/test_native.py](../../tests/intake/test_native.py),
+[tests/intake/pg_native.py](../../tests/intake/pg_native.py),
+[tests/intake/test_mcp_profile_inbox.py](../../tests/intake/test_mcp_profile_inbox.py),
 [main.blood](../../tests/intake/main.blood), [run.sh](../../tests/intake/run.sh).
 
 ```
 sh tests/intake/run.sh
 sh tests/h1/run.sh
+# optional inside the host invariant check after building:
+# D2_PG_NATIVE=/path/to/pg18.7 sh tests/intake/run.sh
 ```
 
-Locally with pinned Blood 0.0.28 in the `plasma-agent-build` image and an isolated Python
-provider fixture:
-
-- `blood --frozen check --all-errors` — verified before the mention-materialization revision.
-- `tests/intake/test_native.py` — 4/4 passed before the revision; current revision runs on both
-  SQLite and PostgreSQL through one native fixture.
-- `tests/h1/test_native.py` — 7/7 passed before the revision.
-- Combined snapshot with Keyring `21cc7ff`: profile isolation probe passed (two profiles on
-  one PAT: separate inbox, follows, reply attribution, edit denial, cross-profile cursor
-  rejection), narrowed inbox probe returns `404 message_not_found` for hidden add/thread
-  follow and `403 forbidden` for channel follow, and Intake 4/4 + H1 7/7 passed. The profile
-  mention probe from that snapshot asserted delivery to an auto-created unseen profile and is
-  superseded by this revision's no-materialization test.
+Latest locked verification (2027-01-01 14:59-15:04 UTC), run under the shared host
+`flock -x /home/dw/plasma-build/locks/swarm-heavy-3.lock` on the combined snapshot
+`a95cc2ed783055f841437eac371a83424916c0a3` = Keyring `e530b72` + Intake product `0f7fcbd`
+(Keyring is the profile base; the later test/harness commits do not change product source):
+- One Docker build with 4 CPU / 4 GiB limit, `BLOOD_JOBS=1`, `-u 1000:1000`:
+  `libpq 190000`, `pkg: 8 verified dependencies`, `ok: check`,
+  `ok: built plasma.main -> .../intake`. Artifact retained at
+  `/home/dw/plasma-build/out/intake-dw/a95cc2e/intake`,
+  sha256 `7a50f2a74983a35b9cf1f4aabb4d9e6ca08bc6e32e3a86bf3c31303cb8fb7eba`.
+  Build-time host sample while holding the flock: 27084 MiB available, 7 MiB swap
+  used, memory PSI avg10 0.00, I/O PSI some avg10 0.00/avg60 0.61; after build:
+  26643 MiB available, 7 MiB swap used, memory PSI avg10 0.00, I/O some avg10 0.02.
+- Reused the same verifier binary (no rebuild) for a test-only run under the same flock
+  and host Python provider fixture: host 26640 MiB available before, 26538 MiB after,
+  memory PSI avg10 0.00 both sides, no swap growth.
+  - `tests/intake/test_native.py` SQLite, `INTAKE_KEYRING=1` (includes the profile inbox
+    events/follows/cursor closure probe): **5/5 passed** (12.242 s).
+  - `tests/h1/test_native.py` SQLite on the same binary: **7/7 passed** (18.081 s).
+  - `tests/intake/pg_native.py` disposable PostgreSQL 18.7 TLS/SCRAM (isolated role/database
+    per test, asserts no SQLite fallback): **5/5 passed** (23.708 s).
+- This run is explicitly **unverified for the final Keyring commit**: Keyring is changing
+  profile row installation to the same authorized write transaction and changing avatar
+  inheritance after `e530b72`. One rerun on the final Keyring SHA is required and planned.
+- `tests/intake/test_mcp_profile_inbox.py` (two profiles on one MCP grant/connection using
+  per-call `as`: separate inbox items, read/read-state, follows, wrong-profile read/mark
+  denial) was written and pushed in `003a63d`; it needs the M2 listener fixture and was not
+  executed by this HTTP/Intake locked run. Keyring was sent the review and case directly.
 
 The intake suite covers follow provenance (`asked`/`posted`/`mentioned`), own-post follow
 refresh, mention follow, left-thread suppression, subtree vs exact path rename behavior,
 follows page channels-first/thread-pagination, repeated-label AND filters,
 snooze/read/unread combinations, event coalescing for arrival-then-read, removal version,
 snooze/unsnooze coalescing, already-met profile and ancestor handle/exact mention resolution,
-and non-materialization of never-written profile handles/IDs (no actor, workspace profile,
-mention, inbox or follow rows). The harness now builds one native binary with libpq for SQLite
-and PostgreSQL 18.7 SSL/SCRAM runs; `tests/intake/pg_native.py` creates an isolated role/database
-per test and asserts no SQLite fallback.
+non-materialization of never-written profile handles/IDs (no actor, workspace profile, mention,
+inbox or follow rows), and the optional Keyring profile inbox events/cursor isolation probe.
+The harness builds one native binary with libpq for SQLite and PostgreSQL 18.7 SSL/SCRAM;
+`tests/intake/pg_native.py` creates an isolated role/database per test and asserts no SQLite
+fallback.
 
 ## Remaining gaps and coordination
 
-- **Profile isolation (Keyring + events).** Keyring branch `21cc7ff` wires
+- **Profile isolation (Keyring + events).** Keyring branch `e530b72` wires
   `x-board-profile`/`x-board-can` and Bearer PATs on Board routes and waits, fixes delegated
   `reader()` via `policy.acting(p)`, `inbox_recipient`, `delivery.visible` and cursor actor
   binding to the acting profile, and removes the events wait refusal. Intake resolves
   already-met profile and ancestor mentions in `src/interactions/mentions.blood` without
-  creating unseen actors; tested cleanly on top of Keyring's committed branch. Native CLI
-  profile selector and `--as` are Atlas/Keyring work; Intake supplied Atlas the
-  inbox/follows CLI flag/output/wait contract.
+  creating unseen actors; tested on top of Keyring `e530b72` (5/5 both engines). Sol's review
+  hold and Intake's inbox review both flag that e530b72 browser/HTTP `as_claimed` still commits
+  actor/workspace_profiles rows before route authorization; Keyring is moving installation
+  into the authorized write transaction and changing avatar inheritance, after which Intake
+  must rerun on the final SHA. Native CLI profile selector and `--as` are Atlas/Keyring work;
+  Intake supplied Atlas the inbox/follows CLI flag/output/wait contract.
 - **Event delivery for profiles (Beacon).** Keyring's committed branch binds `delivery.visible`
   inbox subjects and sealed cursors to `policy.acting(p)`, and removes the old events-route
   refusal of profile headers. Intake verifies profile `/me/inbox/events` JSON long-poll and
@@ -135,6 +159,9 @@ per test and asserts no SQLite fallback.
   Plasma keeps its existing 2-year snooze ceiling (covered by existing M4 tests) and MCP cap.
 - **Profiles on shared OAuth MCP connection.** Keyring owns selector (`as` + connection
   `x-board-profile`), actor materialization and `VerifiedAccess`/`Principal.acts_as`. Intake
-  will consume the acting profile for inbox/follow state and verify two profiles on one grant
-  have separate inboxes, follows, cursors, read/unread state, and that a sibling/foreign
-  profile cannot read or mutate another's inbox.
+  added `tests/intake/test_mcp_profile_inbox.py` for two profiles on one MCP grant/connection
+  selected by per-call `as`, covering separate inbox items, mark read/unread/version fences,
+  wrong-profile `not_found`/`not_in_inbox` denials and separate thread/channel follows; it has
+  not yet been run against an M2 listener binary and was handed to Keyring. The HTTP/Keyring
+  closure probe in `test_native.py` passed on both databases for profile inbox/follows long-poll
+  and actor-bound cursor isolation.
