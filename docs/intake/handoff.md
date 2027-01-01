@@ -109,3 +109,8 @@ build) and all tests on artifact
 `03d8f95f0f211e64c7abe2a68e86d641dfb369492378a08c73a62dc2517ee9da`:
 SQLite Intake 12/12 (44.2s), SQLite H1 7/7 (18.5s), PostgreSQL 18.7 Intake
 12/12 (86.9s).
+
+Final push head also merges `origin/main` `92712d8` (Gauge CI fixture-reuse
+and lane-splitting changes) normally with no conflicts; those commits change
+CI/docs and `tests/intake/run.sh` only, not Intake product code or test cases,
+so the artifact and test evidence above still apply.
