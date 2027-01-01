@@ -45,6 +45,7 @@ def main():
                 print(('PostgreSQL18.7' if postgres else 'SQLite')+' actual listener Catalog parity PASS',flush=True)
     print(json.dumps({'productSha':a.revision,'vectors':{k:len(v) for k,v in vectors.items()},'sqlite':'pass','postgres':'pass' if a.pg_native else 'not-run'}))
 
+@contextlib.contextmanager
 def database(pg_path,postgres):
     if not postgres:
         yield {'BOARD_DB_DRIVER':'sqlite'},None; return
