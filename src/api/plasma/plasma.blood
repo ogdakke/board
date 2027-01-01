@@ -512,7 +512,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let shown_view=plasma.messages.write_result_view(p,rid,ws,r.result_ref)?
             let stored=match shown_view {
                 .Some(m)=>m.text.clone(),
-                .None=>match plasma.messages.stored_text(ws,r.result_ref) {
+                .None=>match plasma.messages.stored_text(ws,r.result_ref)? {
                     .Some(text)=>text,
                     .None=>typed.clone(),
                 },
