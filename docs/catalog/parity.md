@@ -46,6 +46,17 @@ names and media types:
   Legacy staged/pending rows keep their old IDs, names and media types
   through retry/reconcile (including old leading-`-` IDs and legacy invisible
   names/uppercase media readable by `view_of`); new IDs use 22 chars.
+- The upload, uploadStart and uploadFinish routes parse `x-board-profile` and
+  `x-board-can` through the same profile grammar, account profile naming and
+  `narrow.blood` policy checks as messages. Malformed values and the retired
+  `x-board-scope` name are refused (`invalid_profile`/`invalid_scope`), never
+  ignored. Start requires `post` or `sync` somewhere, linking a staged upload
+  requires `post` in the destination channel, and finish rechecks the live
+  upload authority before changing state. Uploads store the acting profile as
+  `owner_actor_id`. Board owns uploads by principal (`a2.ts:865,870,873-874`,
+  `blob.ts:77,183`), so profiles of one person share finish/link/read while a
+  different principal is refused. The signed direct-PUT `/data` URL still
+  refuses caller-narrowing headers because it carries only its sealed ticket.
 
 Existing `tests/s3/test_native.py` expectations were updated for stored type,
 safe inline disposition, normalized names and empty-file refusal.

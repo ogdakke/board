@@ -7,6 +7,11 @@ pub const MAX_FILE:u64=104857600u64
 pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch,Detailed{status:u16,code:str,message:str}}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
+// Board ownUpload compares the root principal, so profiles of one person
+// share an upload, while actors under different principals do not.
+pub fn same_uploader(owner:str,caller:str)->bool {
+    plasma.auth.profile.principal_of(owner)==plasma.auth.profile.principal_of(caller)
+}
 @derive(std.Json)
 pub struct AttachmentView {pub id:str,pub name:str,@std.Json(rename:"type") pub media_type:str,pub size:u64}
 @derive(Copy)
@@ -294,7 +299,7 @@ priv fn auth_row(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,a:plasma.db.sqlit
 }
 priv fn pending(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
-    if a.status!="pending" || a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+    if a.status!="pending" || !same_uploader(a.owner_actor_id,actor_id(p)) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     auth_row(scope,p,rid,a,"attachment.upload")?
     a
 }
@@ -384,7 +389,7 @@ pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,c
 priv fn readable(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
     if a.status=="staged" {
-        if a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+        if !same_uploader(a.owner_actor_id,actor_id(p)) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
         // A staged direct upload lives in the restricted quarantine channel
         // with no channel_access rows. Its owner alone reads it until the
         // post that links it moves it to the destination channel.

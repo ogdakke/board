@@ -74,10 +74,35 @@ priv fn detailed(status:u16,code:str,message:str)->http.Response {
     let quoted_message=std.json.encode(message)
     http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":${quoted_code},\"message\":${quoted_message}}}")}
 }
-// Keyring caller narrowing headers are refused until profiles/delegation are
-// wired for these routes, matching /events rather than silently widening.
+// The signed direct-upload PUT carries only its sealed ticket and bytes. Caller
+// narrowing/profile headers are not part of that exchange and stay refused.
 priv fn refused_caller_headers(req:http.Request)->bool {
     !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing)
+}
+// The same x-board-profile and x-board-can path messages use: profile grammar
+// and RFC 8941 parsing, account profile naming, narrow.blood policy rules, and
+// the old x-board-scope name refused rather than ignored.
+priv fn claims(req:http.Request,ws:str,p:plasma.auth.accounts.Principal)->plasma.auth.accounts.Principal needs {sql.Db} fails {plasma.attachments.Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+    let who=p.clone()
+    match header(req,"x-board-profile") {
+        .Invalid=>fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_profile",message:"invalid_profile"},
+        .Missing=>{},
+        .Value{value}=>if std.text.trim(value)!="" {
+            let .Some(said)=plasma.auth.profile.parse_header(value) else {fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_profile",message:"invalid_profile"}}
+            who=try {plasma.auth.accounts.act_as(p.clone(),ws,said.name,said.avatar,false)?} catch {
+                plasma.auth.accounts.Error.InvalidInput=>fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_profile",message:"invalid_profile"},
+                plasma.db.sqlite.Error.InvalidInput=>fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_profile",message:"invalid_profile"},
+                _=>?,
+            }
+        },
+    }
+    if !(header(req,"x-board-scope") is .Missing) {fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_scope",message:"invalid_scope"}}
+    match header(req,"x-board-can") {
+        .Invalid=>fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_scope",message:"invalid_scope"},
+        .Missing=>{},
+        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail plasma.attachments.Error.Detailed{status:400u16,code:"invalid_scope",message:"invalid_scope"})},
+    }
+    who
 }
 priv fn number(s:str)->u64 fails {plasma.attachments.Error} {
     let bytes:[u8]=s
@@ -188,11 +213,11 @@ priv fn sha_b64_hex(raw:str)->str fails {plasma.attachments.Error} {
 }
 priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
-    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {return error(403u16,"forbidden")}
     if req.route_id==DIRECT_START {
         if req.method()!=http.Method.Post || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
         let p=plasma.api.admin.authenticate(c,req,true)?
         let ws=param(req,0u64)?
+        let p=claims(req,ws,p)?
         let rid=plasma.auth.trust.new_token()?
         let v=json_object(req)?
         let name=optional_text(v,"name",1024)?
@@ -223,6 +248,7 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
         if req.method()!=http.Method.Post || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
         let p=plasma.api.admin.authenticate(c,req,true)?
         let ws=param(req,0u64)?
+        let p=claims(req,ws,p)?
         let rid=plasma.auth.trust.new_token()?
         let a=plasma.attachments.direct_finish(.Human(p),rid,ws,param(req,1u64)?,access,deadline,cancelled)?
         let out=std.json.Writer.new()
@@ -231,11 +257,12 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
     }
     let post=req.route_id==FIRST
     if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && req.method()!=http.Method.Get) {fail plasma.attachments.Error.InvalidRequest}
-    let p=plasma.api.admin.authenticate(c,req,post)?
+    let base=plasma.api.admin.authenticate(c,req,post)?
     let ws=param(req,0u64)?
     let rid=plasma.auth.trust.new_token()?
     if post {
         if !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
+        let p=claims(req,ws,base)?
         let raw=optional(req,"x-board-channel")? ?? fail plasma.attachments.Error.InvalidRequest
         let path=decode(raw,512u64)?
         let name=if optional(req,"x-board-filename")? is .Some(s) {decode_filename(s,4096u64)?} else {"file"}
@@ -247,7 +274,7 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
         return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
     }
     if req.body_bytes().len>0u64 || !(header(req,"x-board-channel") is .Missing) || !(header(req,"x-board-filename") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
-    send(.Human(p),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
+    send(.Human(base),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
 }
 priv fn send(who:plasma.attachments.Caller,rid:str,ws:str,id:str,access:plasma.attachments.BlobAccess,req:http.Request,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     let range=parse_range(optional(req,"range")?)
@@ -283,7 +310,7 @@ priv fn direct_put_http(master:str,access:plasma.attachments.BlobAccess,req:http
 }
 // Runs before the body is read, so an unsigned request never buffers a file.
 pub fn head(master:Option<str>,upload_key:Option<str>,req:http.Request)->Option<http.Response> needs {plasma.auth.trust.Native,std.sys.Clock} {
-    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {
+    if req.route_id==DIRECT_PUT && refused_caller_headers(req) {
         return .Some(error(403u16,"forbidden"))
     }
     if req.route_id==FIRST || req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH {

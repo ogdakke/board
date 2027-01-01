@@ -202,13 +202,14 @@ priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         let row=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
         let quarantine=plasma.db.sqlite.direct_channel(scope)?
         let direct=if quarantine is .Some(q) {row.channel_id==q.channel_id} else {false}
-        if row.owner_actor_id!=b.actor.actor_id || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
-        let t=staged_link_target(channel,row.owner_actor_id,id)
+        if !plasma.attachments.same_uploader(row.owner_actor_id,b.actor.actor_id) || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
+        let owner=row.owner_actor_id.clone()
+        let t=staged_link_target(channel,owner.clone(),id)
         let actor=plasma.workspaces.consume(ctx,"attachment.upload",t)?
         let linked=if direct {
-            plasma.db.sqlite.link_direct_attachment(scope,id,actor.actor_id,message_id,row.channel_id,b.channel_id)?
+            plasma.db.sqlite.link_direct_attachment(scope,id,owner,message_id,row.channel_id,b.channel_id)?
         } else {
-            plasma.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)?
+            plasma.db.sqlite.link_attachment(scope,id,owner,message_id)?
         }
         if actor.actor_id!=b.actor.actor_id || !linked {fail Error.AttachmentNotFound}
     }
