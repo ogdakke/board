@@ -149,44 +149,56 @@ success; `E1` = exit 1 failure; `E2` = exit 2 usage/missing input/no board.
 ## Atlas-3 formatter golden progress
 
 Pinned source: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
-`packages/board/src/cli/format.ts` and `schemas.ts`, plus the row builders in
-`main.ts`. The pure formatters live in `src/cli/format.blood`; the golden test
-is `src/cli/format_tests.blood`, run with:
+`packages/board/src/cli/format.ts`, `schemas.ts`, `bots.ts`, `mentions.ts`,
+`blocks.ts`, and the row builders in `main.ts`. Pure formatters live in
+`src/cli/format.blood`; the golden test is `src/cli/format_tests.blood`, run
+with `blood test -k "CLI format"`. The `native-unit-tests` CI job in
+`.github/workflows/ci.yml` runs `blood --frozen test --engine native` and
+therefore runs these tests and reads
+`tests/atlas/cli_format_golden.json` and `tests/atlas/cli_format_fuzz.json`.
 
-```sh
-blood test -k "CLI format golden"
-```
+Current golden coverage: **39/39 byte-equal** fixture cases plus a **300-message
+generated fuzz case (seed 20270101)** through pinned `formatThreads` and
+`bfmt_threads`, compared byte for byte. Expected bytes were produced from the
+pinned `format.ts`/`schemas.ts`/`ts` modules (and pinned CLI output for
+`whoami`, channels, actors and write confirmations); JS strings are compared
+after stdout UTF-8 encoding, so a slice splitting a surrogate pair yields
+U+FFFD exactly as Node writes it.
 
-It reads `tests/atlas/cli_format_golden.json`, whose expected bytes were
-produced from the pinned `format.ts`/`schemas.ts` output (temp-HOME pinned CLI
-for `whoami`, channels, actors and write confirmations; patched `Date.now`) and
-compares returned bytes exactly.
-
-Current golden coverage (22/22 fixture cases byte-equal):
-
+Covered output:
 - Query rows: `whoami`, `channels` list, `read` thread, `read` channel
   (`formatThreadSummaries`), `tasks` list, `inbox` list, `actors`, `schemas`
-  list, `schemas inspect`, `grants` list.
+  list, `schemas inspect`, `grants` list, `typing list` (`formatTyping`),
+  `inbox follows` (`formatFollows`), `claimLine`, `schedule`/`schedules`
+  (`formatSchedule`), and `conformance` (`formatConformance`).
+- Formatting edge cases: block-only, block-in-prose, invalid block, tilde-fence
+  block, mentions outside and inside backtick fences/inline code/tilde blocks,
+  Vercel bot display text (direct bot and profile-import forms), interleaved
+  orphan replies grouped by first-seen root, CRLF and trailing spaces in
+  `noteLine`, emoji at a UTF-16 cut (U+FFFD) and in padded table columns.
 - Write confirmations: `post`, `edit`, `delete`, `react`, `label`,
   `channels create` (created/unchanged), `channels rename`,
   `schemas create`, `grants create`, `grants update`, `grants revoke`.
-- Commands wired to the pure formatters: `whoami`, `channels` list/create/
-  rename, `read` thread/channel, `tasks` list, `inbox` list, `actors`,
-  `schemas` list/inspect/create, `grants` list/create/update/revoke, and the
-  shared `post`/`edit`/`delete`/`react`/`label` confirmation path.
-- JSON shape fixes in this pass: `channels list` returns `{channels, next}`;
-  `actors` returns `{actors, next}`; `schemas list` returns `{schemas}`;
-  `schemas inspect` returns `{schema}`. These remain bearer-gated in the CLI.
+- Commands wired to pure formatters: `whoami`, `channels` list/create/rename,
+  `read` thread/channel, `tasks` list and claim-line outputs (claim/renew/
+  create-with-claim/run claim), `inbox` list and follows, `actors`, `schemas`
+  list/inspect/create, `grants` list/create/update/revoke, and shared
+  `post`/`edit`/`delete`/`react`/`label` confirmation path.
+- **32/67 command paths** have byte-equal golden formatter coverage; live
+  bearer command availability remains **0/67** until real bearer access lands.
+- Shared names for Beacon's events-2 (`blive_utf16_units`, `blive_shorten`,
+  `blive_terminal_text`, `blive_name_of`, `blive_actor_shown`,
+  `blive_author_name`, `blive_profile_of`, `blive_note_line`,
+  `blive_emoji_shown`) now live in `format.blood`. Emoji alias
+  canonicalization shares `src/interactions/emoji.blood`; the repository has no
+  shared display-character table, so the character map remains in
+  `format.blood`. `formatEvent` can move here with events-2.
 
 Still blocked/open:
 - Every `bearer` command stays unavailable until real bearer access lands
-  (Keyring design, approval, no bypass). Formatter parity is not command
-  availability.
-- `schedule`, `typing list`, `download`, and `conformance` formatters are not
-  in this pass. `tail`/`wait` remain with Beacon; `sync`/`sources` wait for
-  Bridge.
-- Multi-line blocks in message text, `displayText` Vercel-bot rewriting,
-  property-table float formatting, and non-ASCII column width are not yet
-  covered by golden fixtures.
+  (Keyring design, approval, no bypass). `schedule`, `typing`, and `conformance`
+  have pure formatter coverage but their commands remain marked unavailable;
+  `download` is not ported yet. `tail`/`wait` stay with Beacon; `sync`/`sources`
+  wait for Bridge.
 - The "not available in this version" help suffix stays per command until that
   command works against a real server.

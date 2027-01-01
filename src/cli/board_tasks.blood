@@ -175,9 +175,7 @@ priv fn bprint_claim(ctx: BCtx, task: std.json.Value, epoch: i64, until: str, mo
         }
         bprint_json(ctx, o.finish())
     } else {
-        let id=bjson_str(task,"id","")
-        let head=bfirst_line(bjson_str(task,"text",""),52)
-        bwrite_raw("#${id}  yours for ${blease_left(until)}  ${head}\n")
+        bwrite_raw("${bfmt_claim_line(task,until,bnow_ms())}\n")
     }
 }
 priv fn bprint_task(ctx: BCtx, task: std.json.Value, outcome: str, code: Option<i64>) needs {std.sys.Stdio} {
@@ -405,7 +403,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         } else {
             let task=get(made,"task")
             let until=bjson_str(made,"claim_until","")
-            bwrite_raw("#${bjson_str(task,"id","")}  yours for ${blease_left(until)}  ${bfirst_line(bjson_str(task,"text",""),52)}\n")
+            bwrite_raw("${bfmt_claim_line(task,until,bnow_ms())}\n")
         }
         return 0u8
     }
@@ -424,7 +422,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         let task=btask_from_response(made)
         if ctx.json {
             let o=std.json.object(); o.push("task",task); let c=std.json.object(); c.push("epoch",number(epoch)); c.push("until",text(until)); o.push("claim",c.finish()); bprint_json(ctx, o.finish())
-        } else { bwrite_raw("#${id}  yours for ${blease_left(until)}  ${bfirst_line(bjson_str(task,"text",""),52)}\n") }
+        } else { bwrite_raw("${bfmt_claim_line(task,until,bnow_ms())}\n") }
         return 0u8
     }
     if verb=="release" {
@@ -708,7 +706,7 @@ priv fn btask_create(ctx: BCtx, words: Vec<str>, flags: BFlags)->u8 needs {std.s
         if ctx.json {
             let epoch=bclaim_epoch(get(made,"claim")); let until=bclaim_until(get(made,"claim"))
             let o=std.json.object(); o.push("task",task); let c=std.json.object(); c.push("epoch",number(epoch)); c.push("until",text(until)); o.push("claim",c.finish()); o.push("outcome",text("created")); bprint_json(ctx, o.finish())
-        } else { bwrite_raw("#${bjson_str(task,"id","")}  yours for ${blease_left(bclaim_until(get(made,"claim")))}  ${bfirst_line(bjson_str(task,"text",""),52)}\n") }
+        } else { bwrite_raw("${bfmt_claim_line(task,bclaim_until(get(made,"claim")),bnow_ms())}\n") }
         let _=stored
     } else if ctx.json {
         let o=std.json.object(); o.push("task",task); o.push("outcome",text("created")); bprint_json(ctx, o.finish())

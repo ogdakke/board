@@ -285,16 +285,12 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
         let list=get(page,"follows")
         if list.len()==0u64 { bwrite_raw(if bflag_has(flags,"before") {"no more\n"} else {"following nothing\n"}) }
         else {
-            let out=""
-            for i in 0u64..list.len() {
-                let f=at(list,i)
-                if i>0u64 { out.push("\n") }
-                let name=bjson_str(f,"channel","")
-                if name=="" { name="#${bjson_str(f,"thread","")}" }
-                out.push("${name}  ${bjson_str(f,"by","")}")
-            }
-            bwrite_raw("${out}\n")
+            let arr: Vec<std.json.Value>=Vec.new()
+            for i in 0u64..list.len() { arr.push(at(list,i).clone()) }
+            bwrite_raw("${bfmt_follows(arr)}\n")
         }
+        let older=get(page,"older")
+        if older.is_str() { bwrite_raw("(more not shown: plasma inbox follows --before ${older.as_str()??""})\n") }
         return 0u8
     }
     if verb=="follow" || verb=="unfollow" {

@@ -70,6 +70,16 @@ test "CLI format golden outputs match pinned Board bytes" {
             got=bfmt_grant_update_human(get(input,"grant"))
         } else if fname=="grant-revoke" {
             got=bfmt_grant_revoke_human(bjson_str(input,"id",""),bjson_bool(input,"revoked",false))
+        } else if fname=="typing" {
+            got=bfmt_typing(ftest_values(get(input,"typing")))
+        } else if fname=="follows" {
+            got=bfmt_follows(ftest_values(get(input,"follows")))
+        } else if fname=="claimLine" {
+            got=bfmt_claim_line(get(input,"message"),bjson_str(input,"until",""),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="schedule" {
+            got=bfmt_schedule(get(input,"schedule"),bjson_str(input,"pad",""),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="conformance" {
+            got=bfmt_conformance(get(input,"report"))
         } else {
             got="UNKNOWN ${fname}"
         }
@@ -79,5 +89,22 @@ test "CLI format golden outputs match pinned Board bytes" {
         }
     }
     assert failures==0u64
+    }
+}
+
+test "CLI format fuzz messages match pinned Board bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_fuzz.json", 8_000_000u64)?
+        let source=std.text.from_utf8_slice(bytes.view_of())?
+        let root=try { std.json.Value.parse(source)? } catch { _=>std.json.Value.Null }
+        assert root.is_object()
+        assert bfmt_i64(get(root,"seed"),0i64)==20270101i64
+        assert bfmt_i64(get(root,"count"),0i64)==300i64
+        let expected=bjson_str(root,"expected","")
+        let got=bfmt_threads(ftest_values(get(root,"messages")),ftest_map(get(root,"known")),ftest_map(get(root,"mentioned")),bfmt_i64(get(root,"now_ms"),0i64))
+        if got!=expected {
+            std.sys.Stdio.write_err_bytes("fuzz mismatch\n--- got ---\n${bfmt_take_chars(got,800)}\n--- expected ---\n${bfmt_take_chars(expected,800)}\n")?
+        }
+        assert got==expected
     }
 }
