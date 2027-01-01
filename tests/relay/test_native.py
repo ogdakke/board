@@ -6,7 +6,7 @@ fixture only. No production writes or credentials. Covers channels, message
 writes/idempotency, tombstones, reactions, labels, pagination, typing and wire
 projection gaps found against vercel/board 4909290067f3c647939959e795be4f6fce93d401.
 """
-import argparse, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,6 +114,11 @@ def suite(owner, base, port, connection):
         got = narrowed_call(chans + "/rename", "POST", body, widget)
         assert got[0] == 403 and json.loads(got[1])["error"]["code"] == "forbidden", (body, got[1][:200])
     assert narrowed_call(chans + "/rename", "POST", {"from": "ada/notes", "to": "ada/plans"}, widget)[0] == 200
+    # Board writes.ts:929-934: both manage checks run before from==to returns 400.
+    same = narrowed_call(chans + "/rename", "POST", {"from": "ada/notes", "to": "ada/notes"}, widget)
+    assert same[0] == 400 and json.loads(same[1])["error"]["code"] == "invalid_request", same
+    same_denied = narrowed_call(chans + "/rename", "POST", {"from": "ops", "to": "ops"}, widget)
+    assert same_denied[0] == 403 and json.loads(same_denied[1])["error"]["code"] == "forbidden", same_denied
     assert sorted(c["path"] for c in owner.json_call(chans)["channels"]) == sorted(["alpha", "beta-renamed", "gamma", "fresh", "auto-made", "feedback/acme", "feedback/nobody", "ada/plans", "ops"])
     # A channel hidden by visibility answers 403 on ensure, not a collision
     # that reveals it exists.
@@ -145,7 +150,39 @@ def suite(owner, base, port, connection):
     # Board post-id.test.ts:18-39: another author cannot reuse the id, and the
     # same author in another place gets 409 duplicate_id.
     error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "theirs", "id": "root-key"}, browser=member)
+    profile_headers = owner.headers(True)
+    profile_headers["x-board-profile"] = "Replay"
+    pst, praw, _ = bench.request(port, posts, "POST", json.dumps({"channel": "alpha", "text": "profile copy", "id": "root-key"}).encode(), profile_headers, 30)
+    assert pst == 409 and json.loads(praw)["error"]["code"] == "duplicate_id", (pst, praw[:200])
     error(posts, 409, "duplicate_id", "POST", {"re": root["id"], "text": "other place", "id": "root-key"})
+    # Same place after edit and delete replays the current landed message.
+    edit_post = owner.json_call(posts, "POST", {"channel": "alpha", "text": "before edit", "id": "replay-edit"})["message"]
+    edited = owner.json_call(posts + "/" + edit_post["id"] + "/edit", "POST", {"text": "after edit", "revision": edit_post["revision"]})["message"]
+    retry_edit = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed text", "id": "replay-edit"})["message"]
+    assert retry_edit["id"] == edit_post["id"] and retry_edit["text"] == "after edit"
+    deleted = owner.json_call(posts + "/" + edit_post["id"] + "/delete", "POST", {"revision": edited["revision"]})["message"]
+    retry_deleted = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed text", "id": "replay-edit"})["message"]
+    assert retry_deleted["id"] == edit_post["id"] and retry_deleted["deleted"] is True
+    # A row written before this change (old canonical digest) still replays.
+    old_row = owner.json_call(posts, "POST", {"channel": "alpha", "text": "old digest row", "id": "old-digest-key"})["message"]
+    old_digest = hashlib.sha256(json.dumps(["post.create", "channel", "alpha", "old digest row"], separators=(",", ":")).encode()).hexdigest()
+    with connection() as (db, mark):
+        stored = db.execute(f"SELECT request_digest FROM idempotency WHERE workspace_id={mark} AND actor_id={mark} AND operation={mark} AND idempotency_key={mark}", (ws, owner_id, "post.create", "old-digest-key")).fetchone()[0]
+    assert stored == old_digest, (stored, old_digest)
+    old_replay = owner.json_call(posts, "POST", {"channel": "alpha", "text": "old digest changed", "id": "old-digest-key"})["message"]
+    assert old_replay["id"] == old_row["id"] and old_replay["text"] == "old digest row"
+    # A caller who lost read gets no content from a replay.
+    owner.json_call(chans, "POST", {"path": "lost-read"})
+    owner.json_call(posts, "POST", {"channel": "lost-read", "text": "secret old body", "id": "lost-read-key"})["message"]
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, "lost-read"))
+    lst, lraw, _ = owner.call(posts, "POST", {"channel": "lost-read", "text": "secret retry", "id": "lost-read-key"})
+    assert lst == 404 and json.loads(lraw)["error"]["code"] in {"channel_not_found", "message_not_found"}, (lst, lraw[:200])
+    assert b"secret old body" not in lraw and b"secret retry" not in lraw
+    # Board a2.ts:772-774 and tasks.test.ts:222-224: a plain non-task post
+    # replayed through task create is duplicate_id.
+    plain_task = owner.json_call(posts, "POST", {"channel": "alpha", "text": "plain not task", "id": "plain-task-key"})["message"]
+    error(base + "/tasks", 409, "duplicate_id", "POST", {"channel": "alpha", "text": "make task", "id": "plain-task-key"})
     # Board reply-after.test.ts:48-55: replay happens before after is checked,
     # so a stale, other-thread or unknown after still returns the landed reply.
     anchor = owner.json_call(posts, "POST", {"channel": "alpha", "text": "replay anchor", "id": "replay-anchor"})["message"]
@@ -205,10 +242,13 @@ def suite(owner, base, port, connection):
     assert [m["id"] for m in forward["messages"]] == bulk[1:4]
     raw_forward = owner.json_call(posts + "?channel=gamma&limit=2&after=" + quote(bulk[1]))
     assert [m["id"] for m in raw_forward["messages"]] == bulk[2:4]
-    # Board ChannelMessagesQuery is strict: label/before/filter extensions are refused.
-    error(posts + "?channel=gamma&label=kind", 400, "invalid_request")
-    error(posts + "?channel=gamma&before=" + quote(default_page["older"]), 400, "invalid_request")
+    # Documented Plasma additive before/label extensions stay; other unknown
+    # parameters remain invalid_request.
+    back = owner.json_call(posts + "?channel=gamma&limit=8&before=" + quote(default_page["older"]))
+    assert [m["id"] for m in back["messages"]] == bulk[0:5] and back["older"] is None
+    error(posts + "?channel=gamma&after=" + quote(bulk[0]) + "&before=" + quote(default_page["older"]), 400, "invalid_request")
     error(posts + "?channel=gamma&text=x", 400, "invalid_request")
+    error(posts + "?channel=gamma&unknown=x", 400, "invalid_request")
 
     # Thread replies: empty thread has non-null cursor, default returns >100, last/null summaries.
     t = owner.json_call(posts, "POST", {"channel": "gamma", "text": "thread with replies", "id": "thread-root"})["message"]
@@ -225,8 +265,13 @@ def suite(owner, base, port, connection):
     assert [r["id"] for r in after_mid["replies"]] == [reps[51]["id"], reps[52]["id"]]
     newest = owner.json_call(posts + "/" + t["id"] + "?limit=2")
     assert newest["message"]["id"] == t["id"] and [r["id"] for r in newest["replies"]] == [reps[101]["id"], reps[102]["id"]]
-    # Board ThreadQuery is strict (no before extension).
-    error(posts + "/" + t["id"] + "?before=" + quote(newest["older"]), 400, "invalid_request")
+    assert newest["older"]
+    # Web client behavior: GET /messages/:id?limit=100 then ?limit=100&before=older.
+    web_newest = owner.json_call(posts + "/" + t["id"] + "?limit=100")
+    assert [r["id"] for r in web_newest["replies"]] == [r["id"] for r in reps[3:]] and web_newest["older"]
+    web_older = owner.json_call(posts + "/" + t["id"] + "?limit=100&before=" + quote(web_newest["older"]))
+    assert [r["id"] for r in web_older["replies"]] == [r["id"] for r in reps[:3]] and web_older["older"] is None
+    error(posts + "/" + t["id"] + "?after=" + quote(reps[0]["id"]) + "&before=" + quote(newest["older"]), 400, "invalid_request")
     # Wrong-thread after is invalid_request; an unknown after message is message_not_found.
     error(posts + "/" + t["id"] + "?after=" + quote(root["id"]), 400, "invalid_request")
     error(posts + "/" + t["id"] + "?after=not-a-message", 404, "message_not_found")
@@ -355,6 +400,7 @@ def suite(owner, base, port, connection):
             db.execute(f"INSERT INTO labels(workspace_id,message_id,key,value) VALUES({mark},{mark},{mark},{mark})", (ws, lf_msg["id"], key, value))
     def lf_ids(label):
         return [m["message"]["id"] for m in owner.json_call(base + "/threads?channel=label-filter&label=" + quote(label, safe=""))["threads"]]
+    assert [m["id"] for m in owner.json_call(posts + "?channel=label-filter&label=constructor")["messages"]] == [lf_msg["id"]]
     assert lf_ids("constructor") == [lf_msg["id"]]
     assert lf_ids("constructor=open") == [lf_msg["id"]]
     assert lf_ids("constructor=closed|open") == [lf_msg["id"]]
@@ -452,6 +498,51 @@ def suite(owner, base, port, connection):
     caught_events_next = owner.json_call(base + "/events?channel=poll-caught&after=" + quote(caught_events_empty["cursor"]))
     assert [e["message"]["id"] for e in caught_events_next["events"] if e["type"] == "message.posted"] == [caught3["id"]]
 
+    # Same for a label filter that currently matches no newer message: the
+    # caught-up cursor must not rewind to the old matching message.
+    owner.json_call(chans, "POST", {"path": "poll-label"})
+    matched = owner.json_call(posts, "POST", {
+        "channel": "poll-label", "text": "label match", "id": "label-match", "labels": {"topic": "match"},
+    })["message"]
+    owner.json_call(posts, "POST", {"channel": "poll-label", "text": "label other", "id": "label-other"})
+    label_query = "?channel=poll-label&label=topic=match"
+    label_page = owner.json_call(posts + label_query)
+    assert [m["id"] for m in label_page["messages"]] == [matched["id"]] and label_page["cursor"]
+    label_empty1 = owner.json_call(posts + label_query + "&after=" + quote(label_page["cursor"]))
+    assert label_empty1["messages"] == [] and label_empty1["cursor"]
+    label_empty2 = owner.json_call(posts + label_query + "&after=" + quote(label_empty1["cursor"]))
+    assert label_empty2["messages"] == [] and label_empty2["cursor"]
+    label_events_empty = owner.json_call(base + "/events?channel=poll-label&label=topic=match&after=" + quote(label_empty2["cursor"]))
+    assert label_events_empty["events"] == []
+    label_new = owner.json_call(posts, "POST", {
+        "channel": "poll-label", "text": "label new", "id": "label-new", "labels": {"topic": "match"},
+    })["message"]
+    label_next = owner.json_call(posts + label_query + "&after=" + quote(label_empty2["cursor"]))
+    assert [m["id"] for m in label_next["messages"]] == [label_new["id"]]
+    label_events_next = owner.json_call(base + "/events?channel=poll-label&label=topic=match&after=" + quote(label_events_empty["cursor"]))
+    assert [e["message"]["id"] for e in label_events_next["events"] if e["type"] == "message.posted"] == [label_new["id"]]
+
+    # An empty backward page answers with the board's current position (as
+    # pinned Board does) rather than the start, so following its cursor does
+    # not replay older messages already on the channel.
+    owner.json_call(chans, "POST", {"path": "before-empty"})
+    before_kept = [
+        owner.json_call(posts, "POST", {
+            "channel": "before-empty", "text": f"before {i}", "id": f"before-{i}", "labels": {"tag": "keep"},
+        })["message"]
+        for i in range(3)
+    ]
+    before_page = owner.json_call(posts + "?channel=before-empty&label=tag=keep&limit=2")
+    assert [m["id"] for m in before_page["messages"]] == [m["id"] for m in before_kept[1:]] and before_page["older"]
+    owner.json_call(posts + "/" + before_kept[0]["id"] + "/labels", "POST", {"unset": ["tag"]})
+    before_empty = owner.json_call(posts + "?channel=before-empty&label=tag=keep&before=" + quote(before_page["older"]))
+    assert before_empty["messages"] == [] and before_empty["older"] is None and before_empty["cursor"]
+    time.sleep(0.01)
+    before_new = owner.json_call(posts, "POST", {
+        "channel": "before-empty", "text": "before new", "id": "before-new", "labels": {"tag": "keep"},
+    })["message"]
+    before_next = owner.json_call(posts + "?channel=before-empty&label=tag=keep&after=" + quote(before_empty["cursor"]))
+    assert [m["id"] for m in before_next["messages"]] == [before_new["id"]]
     print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():

@@ -264,8 +264,9 @@ pub fn list_channel_messages_before(scope:Scope,channel_id:str,want:Option<Label
 // Client-facing thread reply window older than `before`; the root is excluded
 // by root_id, exactly like the forward reply page.
 pub fn list_thread_replies_before(scope:Scope,root_id:str,before:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
-    check_limit(limit)?
+    if limit<0i64 || limit>500i64 {fail Error.InvalidInput}
     let ws=scope.workspace_id
+    if limit==0i64 {return select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms,message_id")?}
     select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 

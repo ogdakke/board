@@ -351,7 +351,7 @@ class H1(unittest.TestCase):
         self.error(label,409,"label_conflict",{"set":{"status":"x"},"if":{"status":"new"}});self.error(label,400,"reserved_label",{"set":{"board.task":"x"}})
         self.error(label,400,"invalid_request",{"set":{"status":1}});self.error(posts+"/absent/labels",404,"message_not_found",{"set":{"a":"b"}})
         self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{"status":"done"})
-        self.error(posts+"?channel=general&label=status",400,"invalid_request")
+        self.assertEqual([m["id"] for m in self.req(posts+"?channel=general&label=status")["messages"]],[a])
         self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status%3Ddone"))["threads"]],[a])
         self.assertEqual([t["message"]["id"] for t in self.req(self.route("/threads?channel=general&label=status&text=a"))["threads"]],[a])
         self.assertEqual(self.req(label,{"unset":["status"]}),{"ok":True});self.assertEqual(self.req(posts+"/"+a)["message"]["labels"],{})

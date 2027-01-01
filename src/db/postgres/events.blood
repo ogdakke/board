@@ -87,11 +87,6 @@ pub fn idempotency(scope:Scope,actor:str,operation:str,key:str) -> Option<Idempo
     one<Idempotency>(scope,sql"SELECT request_digest,result_ref FROM idempotency WHERE workspace_id=$ws AND actor_id=$actor AND operation=$operation AND idempotency_key=$key")?
 }
 
-pub fn idempotency_other(scope:Scope,actor:str,operation:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
-    let ws=scope.workspace_id
-    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM idempotency WHERE workspace_id=$ws AND actor_id<>$actor AND operation=$operation AND idempotency_key=$key")?>0i64
-}
-
 pub fn insert_idempotency(scope:Scope,actor:str,operation:str,key:str,value:Idempotency) needs { sql.Db } fails { sql.Error,Error } {
     if !valid_digest(value.request_digest) { fail Error.InvalidInput }
     let ws=scope.workspace_id

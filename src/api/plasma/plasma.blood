@@ -467,19 +467,19 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["from","to"],[],16384u64)?
             let from=required(v,"from")?;let to=required(v,"to")?
-            if from==to {fail Error.InvalidRequest}
             single_channel(plasma.workspaces.rename_channel(p,rid,ws,from,to)?)?
         },
         LIST_MESSAGES=>{
-            let qs=query(req,["channel","limit","after"],[])?
+            let qs=query(req,["channel","label","limit","after","before"],[])?
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
-            let filters:Vec<str>=[path.clone(),""]
+            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
+            let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
             let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
             let bb=binding(p,ws,"channelMessagesBefore",std.json.encode(filters))?
             let after:Option<str>=if q(qs,"after") is .Some(raw) {
                 if raw_message_id(raw.clone()) {.Some(raw.clone())} else {decode_cursor(c,p,ws,b,.Some(raw.clone()))?}
             } else {.None}
-            let page=plasma.messages.list_channel_page(p,rid,ws,path,.None,after,.None,page_limit(qs,50i64)?)?
+            let page=plasma.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,after,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()
@@ -503,11 +503,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
-            let qs=query(req,["limit","after"],[])?
+            let qs=query(req,["limit","after","before"],[])?
+            if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let b=binding(p,ws,"message",id)?
             let bb=binding(p,ws,"messageBefore",id)?
             let limit=if q(qs,"limit").is_some() {page_limit(qs,500i64)?} else {0i64}
-            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,.None,limit)?
+            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,limit)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)
