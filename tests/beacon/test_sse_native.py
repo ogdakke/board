@@ -31,6 +31,12 @@ class Stream:
         self.res = self.conn.getresponse()
         self.status = self.res.status
         self.headers = {k.lower(): v for k, v in self.res.getheaders()}
+        self.error_body = ""
+        if self.status != 200:
+            try:
+                self.error_body = self.res.read(300).decode("utf-8", "replace")
+            except Exception:
+                pass
         self.sock = self.conn.sock
         if self.sock is None:
             try:
@@ -311,10 +317,10 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
 
                 # Bounded connections: streams have their own 16 total / 8 per-user
                 # allowance, independent of the request-body connection budget.
-                inv2 = owner.json_call("/api/invitations/issue", "POST",
-                                       {"workspaceId": ws, "email": "member@example.invalid", "role": "member"})
-                extra, extra_base = login_invite(port, ws, ws, inv2["token"], "same-member-email")
-                extra_cookie = "; ".join(k + "=" + v for k, v in extra.cookies.items())
+                inv_cap = owner.json_call("/api/invitations/issue", "POST",
+                                          {"workspaceId": ws, "email": "intruder@example.invalid", "role": "member"})
+                cap_extra, _ = login_invite(port, ws, ws, inv_cap["token"], "intruder")
+                cap_extra_cookie = "; ".join(k + "=" + v for k, v in cap_extra.cookies.items())
                 def open_group(cookie, count):
                     tabs = []
                     statuses = []
@@ -336,7 +342,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 reject_check(port, base + "/events/stream",
                              {"Accept": "text/event-stream", "Cookie": member_cookie}, 429, "member per-user cap")
                 reject_check(port, base + "/events/stream",
-                             {"Accept": "text/event-stream", "Cookie": extra_cookie}, 429, "total cap")
+                             {"Accept": "text/event-stream", "Cookie": cap_extra_cookie}, 429, "total cap")
                 # An invalid resume on a full server must not displace a live tab.
                 reject_check(port, base + "/events/stream",
                              {"Accept": "text/event-stream", "Cookie": owner_cookie,
@@ -421,6 +427,12 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                     assert json.loads(rf["data"])["subject"]["id"] == rec_msg["id"]
                     recovered.close()
 
+                # A second invited session stays valid to hold a stream across shutdown.
+                inv2 = owner.json_call("/api/invitations/issue", "POST",
+                                       {"workspaceId": ws, "email": "member@example.invalid", "role": "member"})
+                extra, extra_base = login_invite(port, ws, ws, inv2["token"], "same-member-email")
+                extra_cookie = "; ".join(k + "=" + v for k, v in extra.cookies.items())
+
                 # Sign-out ends an open stream with session_ended, and reconnect is 401.
                 signed = Stream(port, base + "/events/stream", owner_cookie)
                 assert signed.status == 200
@@ -435,7 +447,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
 
                 # Leaving an open stream must not stop a clean shutdown.
                 still = Stream(port, base + "/events/stream", extra_cookie)
-                assert still.status == 200
+                assert still.status == 200, f"shutdown-holder stream status {still.status}: {still.error_body}"
             assert proc.returncode == 0, f"server did not stop cleanly: {proc.returncode}"
             try:
                 closed_eof = still.frame(timeout=4)
