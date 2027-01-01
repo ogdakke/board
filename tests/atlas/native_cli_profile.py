@@ -30,23 +30,29 @@ def schema(keys, required):
     }
 
 
-def tool(name, fields, required, output, read_only):
+def tool(name, fields, required, output, read_only, selector=False):
+    props = list(fields) + (["as", "asUser"] if selector else [])
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(fields, required),
+        "inputSchema": schema(props, required),
         "outputSchema": schema(output, output),
     }
 
 
-TOOLS = [
-    tool("board_workspace_get", [], [], ["workspace"], True),
-    tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True),
-    tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True),
-    tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True),
-    tool("board_schemas_list", [], [], ["schemas"], True),
-    tool("board_schema_get", ["id"], ["id"], ["schema"], True),
-]
+def tools(selector=False):
+    return [
+        tool("board_workspace_get", [], [], ["workspace"], True, selector),
+        tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True, selector),
+        tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True, selector),
+        tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True, selector),
+        tool("board_schemas_list", [], [], ["schemas"], True, selector),
+        tool("board_schema_get", ["id"], ["id"], ["schema"], True, selector),
+    ]
+
+
+TOOLS = tools(False)
+TOOLS_SELECTOR = tools(True)
 
 WORKSPACE = {"id": "ws", "slug": "team", "name": "Team", "created_ms": 1}
 
@@ -96,7 +102,7 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "server/discover":
             result.update(cacheScope="private", ttlMs=0, supportedVersions=[VERSION], capabilities={"tools": {}})
         elif method == "tools/list":
-            result.update(cacheScope="private", ttlMs=0, tools=TOOLS)
+            result.update(cacheScope="private", ttlMs=0, tools=TOOLS_SELECTOR if self.server.selector_fields else TOOLS)
         elif method == "tools/call":
             name = message["params"]["name"]
             if mode in ("tool_invalid_profile", "tool_invalid_scope"):
@@ -128,6 +134,7 @@ class CliProfileTest(unittest.TestCase):
         self.server.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.server.requests = []
         self.server.error_mode = ""
+        self.server.selector_fields = False
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.stack.callback(thread.join)
@@ -136,6 +143,30 @@ class CliProfileTest(unittest.TestCase):
         self.credential = self.root / "credential"
         self.credential.write_text(f"plasma-access-v1\n{self.server.origin}\n{BEARER}\n")
         self.credential.chmod(0o600)
+        # The profile-selector tool schema adds as/asUser to every board tool
+        # in newer builds. Probe once so this fake fixture works against both
+        # pre-selector and selector-aware native clients.
+        probe = subprocess.run(
+            [str(self.binary), "client", "status", "--credential-file", str(self.credential),
+             "--server", self.server.origin, "--local-development", "--json"],
+            cwd=self.root,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root),
+                 "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+            capture_output=True, text=True, timeout=20,
+        )
+        if probe.returncode == 75:
+            self.server.selector_fields = True
+            probe = subprocess.run(
+                [str(self.binary), "client", "status", "--credential-file", str(self.credential),
+                 "--server", self.server.origin, "--local-development", "--json"],
+                cwd=self.root,
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root),
+                     "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+                capture_output=True, text=True, timeout=20,
+            )
+        if probe.returncode != 0:
+            raise AssertionError(f"CLI fixture probe failed: {probe.stdout[:200]} {probe.stderr[:200]}")
+        self.server.requests.clear()
 
     def cli(self, *args, code=0, error=None, env=None, credential=None):
         before = self.credential.read_bytes() if self.credential.exists() else None
