@@ -1,0 +1,2219 @@
+namespace plasma.sync
+
+// Pure Slack mrkdwn -> Chat SDK markdown -> Board markdown normalization.
+// Mirrors pinned @chat-adapter/slack 4.41.1 SlackFormatConverter
+// (dist/chunk-7U2UMXZ4.js:14-205 and markdown.ts in that chunk), chat 4.41.1
+// markdown.ts/stringifyMarkdown (dist/chunk-LKOB5H73.js:125-132), remark-gfm
+// 4.0.1, and the local mdast-util-to-markdown 2.1.2 safe.js underscore patch
+// (lockfile requests 2.1.3; offline cache only has 2.1.2 patched). No network,
+// API lookup, credential, database or route access.
+
+pub struct SmContent {
+    pub markdown:str,
+    pub plain:str,
+}
+
+// ---------------------------------------------------------------------------
+// Shared byte/string helpers
+
+priv fn sm_b(bs:[u8],i:u64)->u8 {if i<bs.len {bs[i]} else {0u8}}
+priv fn sm_is_digit(b:u8)->bool {b>=48u8&&b<=57u8}
+priv fn sm_is_alnum(b:u8)->bool {(b>=48u8&&b<=57u8)||(b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)}
+priv fn sm_is_hex(b:u8)->bool {sm_is_digit(b)||(b>=65u8&&b<=70u8)||(b>=97u8&&b<=102u8)}
+priv fn sm_slice(s:str,a:u64,b:u64)->str {utf8_slice(s,a,b)}
+priv fn sm_bpos(s:str,pos:u64)->u8 {
+    let bs:[u8]=s
+    if pos<bs.len {bs[pos]} else {0u8}
+}
+priv fn sm_at(s:str,pos:u64,needle:str)->bool {
+    let sb:[u8]=s
+    let nb:[u8]=needle
+    if pos+nb.len>sb.len {return false}
+    for i in 0u64..nb.len {if sb[pos+i]!=nb[i] {return false}}
+    true
+}
+priv fn sm_find(s:str,start:u64,needle:str)->Option<u64> {
+    let sb:[u8]=s
+    let nb:[u8]=needle
+    if nb.len==0u64 {return .Some(start)}
+    if start+nb.len>sb.len {return .None}
+    let i=start
+    while i+nb.len<=sb.len {
+        let same=true
+        for j in 0u64..nb.len {if sb[i+j]!=nb[j] {same=false;break}}
+        if same {return .Some(i)}
+        i+=1u64
+    }
+    .None
+}
+priv fn sm_replace_all(text:str,needle:str,repl:str)->str {
+    let out=std.bytes.Bytes.with_capacity(text.len+16u64)
+    let bs:[u8]=text
+    let nb:[u8]=needle
+    if nb.len==0u64 {out.push_str(text);return out.into_str_lossy()}
+    let i=0u64
+    while i<bs.len {
+        let same=i+nb.len<=bs.len
+        if same {
+            for j in 0u64..nb.len {if bs[i+j]!=nb[j] {same=false;break}}
+        }
+        if same {out.push_str(repl);i+=nb.len}
+        else {out.push_byte(bs[i]);i+=1u64}
+    }
+    out.into_str_lossy()
+}
+priv fn sm_replace_bytes(s:str,from:str,to:str)->str {sm_replace_all(s,from,to)}
+
+// ---------------------------------------------------------------------------
+// @chat-adapter/slack slackMrkdwnToMarkdown
+
+pub fn sm_unescape_slack(text:str)->str {
+    let a=sm_replace_all(text,"&lt;","<")
+    let b=sm_replace_all(a,"&gt;",">")
+    sm_replace_all(b,"&amp;","&")
+}
+
+priv fn sm_id_ok(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64 {return false}
+    for b in bs {if !((b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8) {return false}}
+    true
+}
+// SLACK SPECIAL_MENTION_PATTERN / LABELED_GROUP_PATTERN / GROUP_PATTERN.
+priv fn sm_special_token(token:str)->Option<str> {
+    let bs:[u8]=token
+    if bs.len<4u64 || bs[0u64]!=60u8 || bs[1u64]!=33u8 || bs[bs.len-1u64]!=62u8 {return .None}
+    let inner=sm_slice(token,2u64,bs.len-1u64)
+    for name in ["here","channel","everyone"] {
+        if inner==name {return .Some("@${name}")}
+        if std.text.starts_with(inner,"${name}|") {return .Some("@${name}")}
+    }
+    if std.text.starts_with(inner.clone(),"subteam^") {
+        let rest=sm_slice(inner,8u64,inner.len)
+        match sm_find(rest.clone(),0u64,"|") {
+            .Some(at)=>{
+                let id=sm_slice(rest,0u64,at)
+                let label=sm_slice(rest,at+1u64,rest.len)
+                if id.len>0u64 && sm_id_ok(id.clone()) && label.len>0u64 {
+                    if sm_at(label.clone(),0u64,"@") {
+                        let tail=sm_slice(label,1u64,label.len)
+                        if tail.len>0u64 {return .Some("@${tail}")}
+                    } else {return .Some("@${label}")}
+                }
+                .None
+            },
+            .None=>{
+                if id_ok_subteam(rest.clone()) {return .Some("@${rest}")}
+                .None
+            },
+        }
+    } else {.None}
+}
+priv fn id_ok_subteam(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64 {return false}
+    for b in bs {if !((b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8) {return false}}
+    true
+}
+
+priv fn sm_find_angle_end(s:str,start:u64)->Option<u64> {
+    let bs:[u8]=s
+    let i=start+1u64
+    while i<bs.len && bs[i]!=62u8 && bs[i]!=10u8 && bs[i]!=13u8 {i+=1u64}
+    if i<bs.len && bs[i]==62u8 {.Some(i+1u64)} else {.None}
+}
+priv fn sm_find_inline_end(s:str,start:u64)->Option<u64> {
+    let close=sm_find(s,start+1u64,"`")
+    let .Some(c)=close else {return .None}
+    let nl=sm_find(s,start+1u64,"\n")
+    if nl is .Some(n) {if n<c {return .None}}
+    .Some(c+1u64)
+}
+priv fn sm_special_mentions(s:str)->str {
+    let bs:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let start=0u64
+    let cursor=0u64
+    while cursor<bs.len {
+        if sm_at(s,cursor,"```") {cursor+=3u64;continue}
+        if bs[cursor]==96u8 {
+            match sm_find_inline_end(s,cursor) {
+                .Some(e)=>cursor=e,
+                .None=>cursor+=1u64,
+            }
+            continue
+        }
+        if bs[cursor]!=60u8 {cursor+=1u64;continue}
+        match sm_find_angle_end(s,cursor) {
+            .None=>{cursor+=1u64},
+            .Some(e)=>{
+                let raw=sm_slice(s,cursor,e)
+                let repl=match sm_special_token(raw.clone()) {.Some(r)=>r,.None=>raw}
+                if cursor>start {out.push_str(sm_slice(s,start,cursor))}
+                out.push_str(repl)
+                start=e
+                cursor=e
+            },
+        }
+    }
+    if start<bs.len {out.push_str(sm_slice(s,start,bs.len))}
+    out.into_str_lossy()
+}
+
+priv fn sm_token_pass(s:str,mode:u64)->str {
+    // 0 <@ID|label>, 1 <@ID>, 2 <#ID|label>, 3 <#ID>,
+    // 4 <label|http>, 5 <http|label>, 6 <http>
+    let bs:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==60u8 {
+            let is_http=sm_at(s,i+1u64,"http://")||sm_at(s,i+1u64,"https://")
+            if mode==0u64 && sm_at(s,i+1u64,"@") {
+                let id_start=i+2u64
+                let j=id_start
+                while j<bs.len && ((bs[j]>=65u8&&bs[j]<=90u8)||(bs[j]>=48u8&&bs[j]<=57u8)||bs[j]==95u8) {j+=1u64}
+                if j>id_start && sm_b(bs,j)==124u8 {
+                    let k=j+1u64
+                    while k<bs.len && bs[k]!=60u8 && bs[k]!=62u8 {k+=1u64}
+                    if k>j+1u64 && sm_b(bs,k)==62u8 {
+                        out.push_byte(64u8)
+                        out.push_str(sm_slice(s,j+1u64,k))
+                        i=k+1u64
+                        continue
+                    }
+                }
+            } else if mode==1u64 && sm_at(s,i+1u64,"@") {
+                let id_start=i+2u64
+                let j=id_start
+                while j<bs.len && ((bs[j]>=65u8&&bs[j]<=90u8)||(bs[j]>=48u8&&bs[j]<=57u8)||bs[j]==95u8) {j+=1u64}
+                if j>id_start && sm_b(bs,j)==62u8 {
+                    out.push_byte(64u8)
+                    out.push_str(sm_slice(s,id_start,j))
+                    i=j+1u64
+                    continue
+                }
+            } else if mode==2u64 && sm_at(s,i+1u64,"#") {
+                let id_start=i+2u64
+                let j=id_start
+                while j<bs.len && ((bs[j]>=65u8&&bs[j]<=90u8)||(bs[j]>=48u8&&bs[j]<=57u8)||bs[j]==95u8) {j+=1u64}
+                if j>id_start && sm_b(bs,j)==124u8 {
+                    let k=j+1u64
+                    while k<bs.len && bs[k]!=60u8 && bs[k]!=62u8 {k+=1u64}
+                    if k>j+1u64 && sm_b(bs,k)==62u8 {
+                        out.push_byte(35u8)
+                        out.push_str(sm_slice(s,j+1u64,k))
+                        out.push_str(" (")
+                        out.push_str(sm_slice(s,id_start,j))
+                        out.push_byte(41u8)
+                        i=k+1u64
+                        continue
+                    }
+                }
+            } else if mode==3u64 && sm_at(s,i+1u64,"#") {
+                let id_start=i+2u64
+                let j=id_start
+                while j<bs.len && ((bs[j]>=65u8&&bs[j]<=90u8)||(bs[j]>=48u8&&bs[j]<=57u8)||bs[j]==95u8) {j+=1u64}
+                if j>id_start && sm_b(bs,j)==62u8 {
+                    out.push_byte(35u8)
+                    out.push_str(sm_slice(s,id_start,j))
+                    i=j+1u64
+                    continue
+                }
+            } else if mode==4u64 && !is_http {
+                let a=i+1u64
+                let j=a
+                while j<bs.len && bs[j]!=60u8 && bs[j]!=62u8 && bs[j]!=124u8 {j+=1u64}
+                if j>a && sm_b(bs,j)==124u8 && (sm_at(s,j+1u64,"http://")||sm_at(s,j+1u64,"https://")) {
+                    let b=j+1u64
+                    let k=b
+                    while k<bs.len && bs[k]!=60u8 && bs[k]!=62u8 && bs[k]!=124u8 {k+=1u64}
+                    if k>b && sm_b(bs,k)==62u8 {
+                        out.push_byte(60u8)
+                        out.push_str(sm_slice(s,b,k))
+                        out.push_byte(124u8)
+                        out.push_str(sm_slice(s,a,j))
+                        out.push_byte(62u8)
+                        i=k+1u64
+                        continue
+                    }
+                }
+            } else if (mode==5u64||mode==6u64) && is_http {
+                let u_start=i+1u64
+                let j=u_start
+                while j<bs.len && bs[j]!=60u8 && bs[j]!=62u8 && (mode==6u64||bs[j]!=124u8) {j+=1u64}
+                if j>u_start {
+                    if mode==5u64 && sm_b(bs,j)==124u8 {
+                        let k=j+1u64
+                        while k<bs.len && bs[k]!=60u8 && bs[k]!=62u8 {k+=1u64}
+                        if k>j+1u64 && sm_b(bs,k)==62u8 {
+                            out.push_byte(91u8)
+                            out.push_str(sm_slice(s,j+1u64,k))
+                            out.push_str("](")
+                            out.push_str(sm_slice(s,u_start,j))
+                            out.push_byte(41u8)
+                            i=k+1u64
+                            continue
+                        }
+                    } else if mode==6u64 && sm_b(bs,j)==62u8 {
+                        out.push_str(sm_slice(s,u_start,j))
+                        i=j+1u64
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(bs[i])
+        i+=1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn sm_convert_slack_tokens(s:str)->str {
+    let a=sm_token_pass(s,0u64)
+    let b=sm_token_pass(a,1u64)
+    let c=sm_token_pass(b,2u64)
+    let d=sm_token_pass(c,3u64)
+    let e=sm_token_pass(d,4u64)
+    let f=sm_token_pass(e,5u64)
+    sm_token_pass(f,6u64)
+}
+
+priv fn sm_convert_bold(m:str)->str {
+    let bs:[u8]=m
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==42u8 {
+            let prev=if i==0u64 {0u8} else {bs[i-1u64]}
+            let prev_ok=i==0u64 || !(prev==95u8||prev==42u8||prev==92u8)
+            if prev_ok {
+                let j=i+1u64
+                while j<bs.len && bs[j]!=42u8 && bs[j]!=10u8 {j+=1u64}
+                if j>i+1u64 && j<bs.len && bs[j]==42u8 {
+                    let next_ok=j+1u64==bs.len || !(bs[j+1u64]==95u8||bs[j+1u64]==42u8)
+                    if next_ok {
+                        out.push_str("**")
+                        out.push_str(sm_slice(m,i+1u64,j))
+                        out.push_str("**")
+                        i=j+1u64
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(bs[i])
+        i+=1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn sm_convert_strike(m:str)->str {
+    let bs:[u8]=m
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==126u8 {
+            let prev_ok=i==0u64 || bs[i-1u64]!=126u8
+            if prev_ok {
+                let j=i+1u64
+                while j<bs.len && bs[j]!=126u8 && bs[j]!=10u8 {j+=1u64}
+                if j>i+1u64 && j<bs.len && bs[j]==126u8 {
+                    let next_ok=j+1u64==bs.len || bs[j+1u64]!=126u8
+                    if next_ok {
+                        out.push_str("~~")
+                        out.push_str(sm_slice(m,i+1u64,j))
+                        out.push_str("~~")
+                        i=j+1u64
+                        continue
+                    }
+                }
+            }
+        }
+        out.push_byte(bs[i])
+        i+=1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn sm_convert_mrkdwn_text(m:str)->str {
+    let a=sm_special_mentions(m)
+    let b=sm_convert_slack_tokens(a)
+    let c=sm_convert_bold(b)
+    sm_convert_strike(c)
+}
+
+priv fn sm_leading_whitespace(text:str)->u64 {
+    let bs:[u8]=text
+    let i=0u64
+    while i<bs.len && (bs[i]==32u8||bs[i]==9u8) {i+=1u64}
+    i
+}
+priv fn sm_starts_digit_dot_paren(rest:str)->bool {
+    let bs:[u8]=rest
+    if bs.len<2u64 {return false}
+    if !sm_is_digit(bs[0u64]) {return false}
+    if bs[1u64]!=46u8 && bs[1u64]!=41u8 {return false}
+    if bs.len==2u64 {return true}
+    let b=bs[2u64]
+    b==32u8||b==9u8||b==10u8
+}
+priv fn sm_block_marker_test(rest:str)->bool {
+    let bs:[u8]=rest
+    if bs.len==0u64 {return false}
+    if sm_at(rest,0u64,"&gt;")||sm_at(rest,0u64,"&lt;") {return true}
+    if bs[0u64]==35u8 {
+        let n=0u64
+        while n<bs.len && n<7u64 && bs[n]==35u8 {n+=1u64}
+        if n>=1u64&&n<=6u64&&(n==bs.len||bs[n]==32u8||bs[n]==9u8||bs[n]==10u8) {return true}
+    }
+    if bs[0u64]==45u8||bs[0u64]==43u8||bs[0u64]==42u8 {
+        if bs.len==1u64 || bs[1u64]==32u8||bs[1u64]==9u8||bs[1u64]==10u8 {return true}
+    }
+    if sm_at(rest,0u64,"```")||sm_at(rest,0u64,"~~~") {return true}
+    // (?:[-*_][ \t]*){3,}(?=\n|$)
+    if bs[0u64]==45u8||bs[0u64]==42u8||bs[0u64]==95u8 {
+        let ch=bs[0u64]
+        let j=0u64
+        let count=0u64
+        while j<bs.len {
+            if bs[j]==ch {count+=1u64;j+=1u64
+                while j<bs.len && (bs[j]==32u8||bs[j]==9u8) {j+=1u64}
+            } else {break}
+        }
+        if count>=3u64 && (j==bs.len || bs[j]==10u8) {return true}
+    }
+    false
+}
+priv fn sm_escape_leading_block(text:str)->str {
+    let ws=sm_leading_whitespace(text)
+    let prefix=if ws>0u64 {" "} else {""}
+    let rest=sm_slice(text,ws,text.len)
+    if sm_block_marker_test(rest.clone()) {return "${prefix}\\${rest}"}
+    if sm_starts_digit_dot_paren(rest.clone()) {
+        let a=sm_slice(rest,0u64,1u64)
+        let punct=sm_slice(rest,1u64,2u64)
+        let tail=sm_slice(rest,2u64,rest.len)
+        return "${prefix}${a}\\${punct}${tail}"
+    }
+    "${prefix}${rest}"
+}
+
+priv fn sm_line_start(m:str,index:u64)->u64 {
+    let bs:[u8]=m
+    let line_start=index
+    while line_start>0u64 && bs[line_start-1u64]!=10u8 {line_start-=1u64}
+    line_start
+}
+priv fn sm_is_blockquote_line(m:str,index:u64)->bool {
+    let bs:[u8]=m
+    let line_start=sm_line_start(m,index)
+    let k=line_start
+    while k<index && (bs[k]==32u8||bs[k]==9u8) {k+=1u64}
+    sm_at(m,k,"&gt;")
+}
+
+priv fn sm_converted_fences(mrkdwn:str)->str {
+    let bs:[u8]=mrkdwn
+    let out=std.bytes.Bytes.with_capacity(bs.len+16u64)
+    let text_start=0u64
+    let cursor=0u64
+    let moved_to_own_line=false
+    while cursor<bs.len {
+        let ch=bs[cursor]
+        if ch==60u8 {
+            match sm_find_angle_end(mrkdwn,cursor) {.Some(e)=>cursor=e,.None=>cursor+=1u64}
+            continue
+        }
+        if ch!=96u8 {cursor+=1u64;continue}
+        if !sm_at(mrkdwn,cursor,"```") {
+            match sm_find_inline_end(mrkdwn,cursor) {.Some(e)=>cursor=e,.None=>cursor+=1u64}
+            continue
+        }
+        let content_start=cursor+3u64
+        let content_end=sm_find(mrkdwn,content_start,"```")
+        if content_end is .None || sm_is_blockquote_line(mrkdwn,cursor) {
+            cursor=content_start
+            continue
+        }
+        let ce=content_end??0u64
+        let mut_text=sm_slice(mrkdwn,text_start,cursor)
+        if moved_to_own_line {mut_text=sm_escape_leading_block(mut_text)}
+        out.push_str(sm_convert_mrkdwn_text(mut_text))
+        moved_to_own_line=false
+        if out.len()>0u64 {
+            let last=out.byte(out.len()-1u64)
+            if last!=10u8 {out.push_byte(10u8)}
+        }
+        let content=sm_slice(mrkdwn,content_start,ce)
+        out.push_str("```")
+        if !sm_at(content,0u64,"\n") {out.push_byte(10u8)}
+        out.push_str(sm_convert_slack_tokens(content.clone()))
+        if content.len==0u64 || content.byte(content.len-1u64)!=10u8 {out.push_byte(10u8)}
+        out.push_str("```")
+        cursor=ce+3u64
+        text_start=cursor
+        if cursor<bs.len && bs[cursor]!=10u8 {
+            out.push_byte(10u8)
+            moved_to_own_line=true
+        }
+    }
+    let tail=sm_slice(mrkdwn,text_start,bs.len)
+    let final_tail=if moved_to_own_line {sm_escape_leading_block(tail)} else {tail}
+    out.push_str(sm_convert_mrkdwn_text(final_tail))
+    out.into_str_lossy()
+}
+
+pub fn sm_slack_to_markdown(raw:str)->str {
+    let converted=if std.text.contains(raw.clone(),"```") {sm_converted_fences(raw)} else {sm_convert_mrkdwn_text(raw)}
+    sm_unescape_slack(converted)
+}
+
+// ---------------------------------------------------------------------------
+// Small Markdown AST matching remark-parse + remark-gfm and remark-stringify
+// (mdast-util-to-markdown 2.1.2 local safe.js patch).
+
+priv enum MdNode {
+    Root(Vec<MdNode>),
+    Paragraph(Vec<MdNode>),
+    Text(str),
+    Strong(Vec<MdNode>),
+    Emphasis(Vec<MdNode>),
+    Delete(Vec<MdNode>),
+    InlineCode(str),
+    CodeBlock{lang:str,value:str},
+    Link{url:str,children:Vec<MdNode>},
+    Blockquote(Vec<MdNode>),
+    List{ordered:bool,start:u64,spread:bool,items:Vec<MdListItem>},
+    Break,
+    ThematicBreak,
+    Heading{depth:u64,children:Vec<MdNode>},
+    Table{rows:Vec<Vec<Vec<MdNode>>>},
+    Html(str),
+}
+
+priv struct MdListItem {
+    pub children:Vec<MdNode>,
+    pub spread:bool,
+}
+
+priv fn md_char(cp:u32)->str {
+    let b=std.text.Builder.new()
+    b.push_char(std.text.Char(cp))
+    b.finish()
+}
+
+priv fn md_is_ascii_punct(b:u8)->bool {
+    (b>=33u8&&b<=47u8)||(b>=58u8&&b<=64u8)||(b>=91u8&&b<=96u8)||(b>=123u8&&b<=126u8)
+}
+priv fn md_is_ws(b:u8)->bool {b==32u8||b==9u8||b==10u8||b==13u8||b==11u8||b==12u8}
+priv fn md_is_alpha(b:u8)->bool {(b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)}
+priv fn md_is_alnum_b(b:u8)->bool {md_is_alpha(b)||sm_is_digit(b)}
+
+priv fn md_entity_at(s:str,pos:u64)->Option<(str,u64)> {
+    let bs:[u8]=s
+    if pos>=bs.len || bs[pos]!=38u8 {return .None}
+    let i=pos+1u64
+    if i>=bs.len {return .None}
+    if bs[i]==35u8 {
+        i+=1u64
+        let hex=false
+        if i<bs.len && (bs[i]==120u8||bs[i]==88u8) {hex=true;i+=1u64}
+        let start=i
+        let val=0u32
+        let count=0u64
+        while i<bs.len && (if hex {sm_is_hex(bs[i])} else {sm_is_digit(bs[i])}) && count<8u64 {
+            let d=if sm_is_digit(bs[i]) {bs[i]-48u8} else if bs[i]>=65u8&&bs[i]<=70u8 {bs[i]-55u8} else {bs[i]-87u8}
+            val=if hex {val*16u32+d.to_u32()} else {val*10u32+d.to_u32()}
+            i+=1u64
+            count+=1u64
+        }
+        if i>start && i<bs.len && bs[i]==59u8 && val>0u32 && val<=1114111u32 && !(val>=55296u32&&val<=57343u32) {
+            return .Some((md_char(val),i+1u64))
+        }
+        return .None
+    }
+    let start=i
+    while i<bs.len && (md_is_alnum_b(bs[i])||bs[i]==59u8) && i<start+35u64 {
+        if bs[i]==59u8 {
+            let name=sm_slice(s,start,i)
+            if name=="lt" {return .Some(("<",i+1u64))}
+            if name=="gt" {return .Some((">",i+1u64))}
+            if name=="amp" {return .Some(("&",i+1u64))}
+            if name=="quot" {return .Some(("\"",i+1u64))}
+            if name=="apos" {return .Some(("'",i+1u64))}
+            if name=="nbsp" {return .Some((md_char(160u32),i+1u64))}
+            if name=="copy" {return .Some((md_char(169u32),i+1u64))}
+            if name=="reg" {return .Some((md_char(174u32),i+1u64))}
+            return .None
+        }
+        i+=1u64
+    }
+    .None
+}
+
+priv fn md_flush_text(mut out:Vec<MdNode>,mut buf:std.bytes.Bytes) {
+    if buf.len()>0u64 {
+        out.push(.Text(buf.into_str_lossy()))
+        buf=std.bytes.Bytes.new()
+    }
+}
+
+// CommonMark/GFM URI autolink `<scheme:...>`.
+priv fn md_uri_token(inner:str)->bool {
+    let bs:[u8]=inner
+    if bs.len<3u64 {return false}
+    if !md_is_alpha(bs[0u64]) {return false}
+    let i=1u64
+    while i<bs.len && (md_is_alnum_b(bs[i])||bs[i]==43u8||bs[i]==45u8||bs[i]==46u8) {i+=1u64}
+    if i<2u64 || i>32u64 || i>=bs.len || bs[i]!=58u8 {return false}
+    for j in i+1u64..bs.len {
+        let b=bs[j]
+        if b<=32u8 || b==60u8 || b==62u8 || b==127u8 {return false}
+    }
+    true
+}
+
+priv fn md_html_end(s:str,pos:u64)->Option<u64> {
+    let bs:[u8]=s
+    if pos+1u64>=bs.len || bs[pos]!=60u8 {return .None}
+    if sm_at(s,pos,"<!--") {
+        match sm_find(s,pos+4u64,"-->") {
+            .Some(e)=>return .Some(e+3u64),
+            .None=>return .None,
+        }
+    }
+    if sm_at(s,pos,"<![CDATA[") {
+        match sm_find(s,pos+9u64,"]]>") {
+            .Some(e)=>return .Some(e+3u64),
+            .None=>return .None,
+        }
+    }
+    if sm_at(s,pos,"<?") {
+        match sm_find(s,pos+2u64,"?>") {
+            .Some(e)=>return .Some(e+2u64),
+            .None=>return .None,
+        }
+    }
+    if pos+2u64<bs.len && bs[pos+1u64]==33u8 && md_is_alpha(bs[pos+2u64]) {
+        let i=pos+3u64
+        while i<bs.len && bs[i]!=62u8 && bs[i]!=10u8 && bs[i]!=13u8 {i+=1u64}
+        if i<bs.len && bs[i]==62u8 {return .Some(i+1u64)}
+        return .None
+    }
+    let mut_i=pos+1u64
+    if mut_i<bs.len && bs[mut_i]==47u8 {mut_i+=1u64}
+    if mut_i>=bs.len || !md_is_alpha(bs[mut_i]) {return .None}
+    mut_i+=1u64
+    while mut_i<bs.len && (md_is_alnum_b(bs[mut_i])||bs[mut_i]==45u8) {mut_i+=1u64}
+    if mut_i>=bs.len {return .None}
+    if !(md_is_ws(bs[mut_i])||bs[mut_i]==47u8||bs[mut_i]==62u8) {return .None}
+    let mut_j=mut_i
+    let mut_quote=0u8
+    while mut_j<bs.len {
+        let b=bs[mut_j]
+        if mut_quote!=0u8 {
+            if b==mut_quote {mut_quote=0u8}
+        } else if b==34u8||b==39u8 {
+            mut_quote=b
+        } else if b==62u8 {
+            return .Some(mut_j+1u64)
+        } else if b==10u8||b==13u8 {
+            return .None
+        }
+        mut_j+=1u64
+    }
+    .None
+}
+
+priv fn md_find_unescaped(s:str,start:u64,needle:str)->Option<u64> {
+    let bs:[u8]=s
+    let nb:[u8]=needle
+    if nb.len==0u64 {return .Some(start)}
+    let i=start
+    while i+nb.len<=bs.len {
+        if bs[i]==92u8 {i+=2u64;continue}
+        let same=true
+        for j in 0u64..nb.len {if bs[i+j]!=nb[j] {same=false;break}}
+        if same {return .Some(i)}
+        i+=1u64
+    }
+    .None
+}
+
+priv fn md_try_link(text:str,open:u64)->Option<(MdNode,u64)> {
+    // `[label](destination)` (no image or reference links in Slack output).
+    let bs:[u8]=text
+    let mut_i=open+1u64
+    let mut_depth=1u64
+    while mut_i<bs.len {
+        let b=bs[mut_i]
+        if b==92u8 {mut_i+=2u64;continue}
+        if b==91u8 {mut_depth+=1u64}
+        else if b==93u8 {
+            mut_depth-=1u64
+            if mut_depth==0u64 {break}
+        }
+        mut_i+=1u64
+    }
+    if mut_i>=bs.len || bs[mut_i]!=93u8 {return .None}
+    let label_end=mut_i
+    if label_end+1u64>=bs.len || bs[label_end+1u64]!=40u8 {return .None}
+    let dest_start=label_end+2u64
+    let mut_j=dest_start
+    let mut_par=1u64
+    while mut_j<bs.len {
+        let b=bs[mut_j]
+        if b==92u8 {mut_j+=2u64;continue}
+        if b==40u8 {mut_par+=1u64}
+        else if b==41u8 {
+            mut_par-=1u64
+            if mut_par==0u64 {break}
+        } else if b==10u8||b==13u8 {return .None}
+        mut_j+=1u64
+    }
+    if mut_j>=bs.len || bs[mut_j]!=41u8 {return .None}
+    let dest=sm_slice(text,dest_start,mut_j)
+    if dest.len==0u64 {return .None}
+    // Optional title is not produced by Slack, so destination is the whole URL.
+    let label=sm_slice(text,open+1u64,label_end)
+    let children=md_parse_inline(label,true)
+    .Some((.Link{url:dest.clone(),children:children},mut_j+1u64))
+}
+
+priv fn md_url_trim(text:str,start:u64,end:u64)->u64 {
+    let bs:[u8]=text
+    let mut_e=end
+    while mut_e>start {
+        let b=bs[mut_e-1u64]
+        let trail=b==46u8||b==44u8||b==58u8||b==59u8||b==33u8||b==63u8||b==34u8||b==39u8||b==42u8||b==95u8||b==126u8
+        if !trail {break}
+        mut_e-=1u64
+    }
+    // Trim unbalanced closing parentheses.
+    let open=0u64
+    let close=0u64
+    for i in start..mut_e {
+        if bs[i]==40u8 {open+=1u64}
+        else if bs[i]==41u8 {close+=1u64}
+    }
+    let mut_close=close
+    while mut_close>open && mut_e>start && bs[mut_e-1u64]==41u8 {
+        mut_e-=1u64
+        mut_close-=1u64
+    }
+    mut_e
+}
+
+priv fn md_try_url(text:str,i:u64)->Option<(MdNode,u64)> {
+    let bs:[u8]=text
+    let prev=if i==0u64 {0u8} else {bs[i-1u64]}
+    if prev!=0u8 && (md_is_alnum_b(prev)||prev==95u8) {return .None}
+    let mut_display=false
+    let mut_url=false
+    if sm_at(text,i,"https://") || sm_at(text,i,"http://") {
+        mut_url=true
+    } else if sm_at(text,i,"www.") {
+        mut_display=true
+    } else {return .None}
+    let start=i
+    let mut_j=i
+    while mut_j<bs.len {
+        let b=bs[mut_j]
+        if b<=32u8 || b==60u8 || b==62u8 {break}
+        mut_j+=1u64
+    }
+    let end=md_url_trim(text,start,mut_j)
+    if end<=start {return .None}
+    let rawurl=sm_slice(text,start,end)
+    let url=if mut_display {"http://${rawurl}"} else {rawurl.clone()}
+    if mut_url && rawurl.len==0u64 {return .None}
+    .Some((.Link{url:url.clone(),children:[.Text(rawurl)]},end))
+}
+
+priv fn md_try_email(text:str,i:u64)->Option<(MdNode,u64)> {
+    let bs:[u8]=text
+    let prev=if i==0u64 {0u8} else {bs[i-1u64]}
+    if prev!=0u8 && (md_is_alnum_b(prev)||prev==64u8||prev==46u8||prev==45u8||prev==95u8) {return .None}
+    let b=bs[i]
+    if !(md_is_alnum_b(b)||b==46u8||b==45u8||b==95u8||b==43u8) {return .None}
+    let at_start=i
+    let mut_j=i
+    while mut_j<bs.len && (md_is_alnum_b(bs[mut_j])||bs[mut_j]==46u8||bs[mut_j]==45u8||bs[mut_j]==95u8||bs[mut_j]==43u8) {mut_j+=1u64}
+    if mut_j>=bs.len || bs[mut_j]!=64u8 {return .None}
+    let at=mut_j
+    if at==at_start {return .None}
+    mut_j+=1u64
+    let dom_start=mut_j
+    let mut_dots=0u64
+    while mut_j<bs.len {
+        let c=bs[mut_j]
+        if md_is_alnum_b(c) {mut_j+=1u64}
+        else if c==45u8||c==46u8||c==95u8 {
+            if c==46u8 {mut_dots+=1u64}
+            mut_j+=1u64
+        } else {break}
+    }
+    let dom_end=mut_j
+    if mut_dots==0u64 || dom_end<=dom_start || bs[dom_end-1u64]==46u8 {return .None}
+    // GFM needs at least two domain labels with alnum final label.
+    let email=sm_slice(text,at_start,dom_end)
+    .Some((.Link{url:"mailto:${email}",children:[.Text(email.clone())]},dom_end))
+}
+
+priv fn md_find_star_close(text:str,start:u64,double:bool)->Option<u64> {
+    let bs:[u8]=text
+    let mut_i=start
+    while mut_i<bs.len {
+        if bs[mut_i]==92u8 {mut_i+=2u64;continue}
+        if bs[mut_i]==42u8 {
+            if double {
+                if mut_i+1u64<bs.len && bs[mut_i+1u64]==42u8 {return .Some(mut_i)}
+                mut_i+=1u64
+            } else {
+                if mut_i+1u64<bs.len && bs[mut_i+1u64]==42u8 {mut_i+=2u64;continue}
+                if mut_i>start && bs[mut_i-1u64]!=32u8 && bs[mut_i-1u64]!=9u8 && bs[mut_i-1u64]!=10u8 {return .Some(mut_i)}
+                mut_i+=1u64
+            }
+        } else {mut_i+=1u64}
+    }
+    .None
+}
+priv fn md_find_under_close(text:str,start:u64,double:bool)->Option<u64> {
+    let bs:[u8]=text
+    let mut_i=start
+    while mut_i<bs.len {
+        if bs[mut_i]==92u8 {mut_i+=2u64;continue}
+        if bs[mut_i]==95u8 {
+            if double {
+                if mut_i+1u64<bs.len && bs[mut_i+1u64]==95u8 {return .Some(mut_i)}
+                mut_i+=1u64
+            } else {
+                if mut_i+1u64<bs.len && bs[mut_i+1u64]==95u8 {mut_i+=2u64;continue}
+                if mut_i>start && bs[mut_i-1u64]!=32u8 && bs[mut_i-1u64]!=9u8 && bs[mut_i-1u64]!=10u8 {
+                    let after=if mut_i+1u64<bs.len {bs[mut_i+1u64]} else {0u8}
+                    if !md_is_alnum_b(after) {return .Some(mut_i)}
+                }
+                mut_i+=1u64
+            }
+        } else {mut_i+=1u64}
+    }
+    .None
+}
+priv fn md_find_tilde_close(text:str,start:u64,double:bool)->Option<u64> {
+    let bs:[u8]=text
+    let mut_i=start
+    while mut_i<bs.len {
+        if bs[mut_i]==92u8 {mut_i+=2u64;continue}
+        if bs[mut_i]==126u8 {
+            if double {
+                if mut_i+1u64<bs.len && bs[mut_i+1u64]==126u8 {return .Some(mut_i)}
+                mut_i+=1u64
+            } else {
+                if mut_i>start && bs[mut_i-1u64]!=32u8 && bs[mut_i-1u64]!=9u8 && bs[mut_i-1u64]!=10u8 && !(mut_i+1u64<bs.len && bs[mut_i+1u64]==126u8) {return .Some(mut_i)}
+                mut_i+=1u64
+            }
+        } else {mut_i+=1u64}
+    }
+    .None
+}
+
+priv fn md_parse_inline(text:str,in_label:bool)->Vec<MdNode> {
+    let bs:[u8]=text
+    let out:Vec<MdNode>=[]
+    let buf=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let mut_i=0u64
+    let n=bs.len
+    while mut_i<n {
+        let b=bs[mut_i]
+        // Backslash escape.
+        if b==92u8 && mut_i+1u64<n && md_is_ascii_punct(bs[mut_i+1u64]) {
+            buf.push_byte(bs[mut_i+1u64])
+            mut_i+=2u64
+            continue
+        }
+        // Inline code span.
+        if b==96u8 {
+            let run=1u64
+            while mut_i+run<n && bs[mut_i+run]==96u8 {run+=1u64}
+            let mut_j=mut_i+run
+            let mut_found=false
+            let close=0u64
+            while mut_j<n {
+                if bs[mut_j]==96u8 {
+                    let crun=1u64
+                    while mut_j+crun<n && bs[mut_j+crun]==96u8 {crun+=1u64}
+                    if crun==run {mut_found=true;close=mut_j;break}
+                    mut_j+=crun
+                } else {mut_j+=1u64}
+            }
+            if mut_found {
+                md_flush_text(mut out,mut buf)
+                let mut_val=sm_slice(text,mut_i+run,close)
+                // CommonMark: line endings become spaces; one outer space is
+                // stripped when both sides have one and content isn't all spaces.
+                let mut_clean=sm_replace_all(mut_val.clone(),"\n"," ")
+                let cb:[u8]=mut_clean
+                if cb.len>=2u64 && cb[0u64]==32u8 && cb[cb.len-1u64]==32u8 {
+                    let all_space=true
+                    for ch in cb {if ch!=32u8 {all_space=false;break}}
+                    if !all_space {mut_clean=sm_slice(mut_clean,1u64,cb.len-1u64)}
+                }
+                out.push(.InlineCode(mut_clean))
+                mut_i=close+run
+                continue
+            }
+        }
+        // Links (not images; Slack has no markdown images).
+        if b==91u8 {
+            match md_try_link(text,mut_i) {
+                .Some((node,next))=>{
+                    md_flush_text(mut out,mut buf)
+                    out.push(node)
+                    mut_i=next
+                    continue
+                },
+                .None=>{},
+            }
+        }
+        // Autolinks and inline HTML.
+        if b==60u8 {
+            match sm_find_angle_end(text,mut_i) {
+                .Some(end)=>{
+                    let inner=sm_slice(text,mut_i+1u64,end-1u64)
+                    if md_uri_token(inner.clone()) {
+                        md_flush_text(mut out,mut buf)
+                        let url=inner.clone()
+                        out.push(.Link{url:url.clone(),children:[.Text(url)]})
+                        mut_i=end
+                        continue
+                    }
+                },
+                .None=>{},
+            }
+            match md_html_end(text,mut_i) {
+                .Some(end)=>{
+                    md_flush_text(mut out,mut buf)
+                    out.push(.Html(sm_slice(text,mut_i,end)))
+                    mut_i=end
+                    continue
+                },
+                .None=>{},
+            }
+        }
+        // Strong/emphasis.
+        if b==42u8 {
+            if mut_i+1u64<n && bs[mut_i+1u64]==42u8 {
+                match md_find_star_close(text,mut_i+2u64,true) {
+                    .Some(close)=>{
+                        let inner=sm_slice(text,mut_i+2u64,close)
+                        if inner.len>0u64 {
+                            md_flush_text(mut out,mut buf)
+                            out.push(.Strong(md_parse_inline(inner,false)))
+                            mut_i=close+2u64
+                            continue
+                        }
+                    },
+                    .None=>{},
+                }
+            } else {
+                let next=if mut_i+1u64<n {bs[mut_i+1u64]} else {0u8}
+                if !(next==32u8||next==9u8||next==10u8) {
+                    match md_find_star_close(text,mut_i+1u64,false) {
+                        .Some(close)=>{
+                            let inner=sm_slice(text,mut_i+1u64,close)
+                            if inner.len>0u64 {
+                                md_flush_text(mut out,mut buf)
+                                out.push(.Emphasis(md_parse_inline(inner,false)))
+                                mut_i=close+1u64
+                                continue
+                            }
+                        },
+                        .None=>{},
+                    }
+                }
+            }
+        }
+        if b==95u8 {
+            let prev=if mut_i==0u64 {0u8} else {bs[mut_i-1u64]}
+            if !md_is_alnum_b(prev) {
+                let double=(mut_i+1u64<n && bs[mut_i+1u64]==95u8)
+                let content_start=if double {mut_i+2u64} else {mut_i+1u64}
+                let next=if content_start<n {bs[content_start]} else {0u8}
+                if !(next==32u8||next==9u8||next==10u8) {
+                    let found=if double {md_find_under_close(text,content_start,true)} else {md_find_under_close(text,content_start,false)}
+                    match found {
+                        .Some(close)=>{
+                            let inner=sm_slice(text,content_start,close)
+                            if inner.len>0u64 {
+                                md_flush_text(mut out,mut buf)
+                                let kids=md_parse_inline(inner,false)
+                                if double {out.push(.Strong(kids))} else {out.push(.Emphasis(kids))}
+                                mut_i=close+(if double {2u64} else {1u64})
+                                continue
+                            }
+                        },
+                        .None=>{},
+                    }
+                }
+            }
+        }
+        if b==126u8 {
+            let next=if mut_i+1u64<n {bs[mut_i+1u64]} else {0u8}
+            let double=next==126u8
+            let content_start=if double {mut_i+2u64} else {mut_i+1u64}
+            let first=if content_start<n {bs[content_start]} else {0u8}
+            if content_start<n && !(first==32u8||first==9u8||first==10u8) {
+                let found=if double {md_find_tilde_close(text,content_start,true)} else {md_find_tilde_close(text,content_start,false)}
+                match found {
+                    .Some(close)=>{
+                        let inner=sm_slice(text,content_start,close)
+                        if inner.len>0u64 {
+                            md_flush_text(mut out,mut buf)
+                            out.push(.Delete(md_parse_inline(inner,false)))
+                            mut_i=close+(if double {2u64} else {1u64})
+                            continue
+                        }
+                    },
+                    .None=>{},
+                }
+            }
+        }
+        // Bare GFM URL/email autolinks.
+        if b==104u8 || b==119u8 {
+            match md_try_url(text,mut_i) {
+                .Some((node,next))=>{
+                    md_flush_text(mut out,mut buf)
+                    out.push(node)
+                    mut_i=next
+                    continue
+                },
+                .None=>{},
+            }
+        }
+        if md_is_alnum_b(b) || b==43u8 || b==45u8 || b==95u8 || b==46u8 {
+            match md_try_email(text,mut_i) {
+                .Some((node,next))=>{
+                    md_flush_text(mut out,mut buf)
+                    out.push(node)
+                    mut_i=next
+                    continue
+                },
+                .None=>{},
+            }
+        }
+        // Entity reference.
+        if b==38u8 {
+            match md_entity_at(text,mut_i) {
+                .Some((val,next))=>{
+                    buf.push_str(val)
+                    mut_i=next
+                    continue
+                },
+                .None=>{},
+            }
+        }
+        buf.push_byte(b)
+        mut_i+=1u64
+    }
+    md_flush_text(mut out,mut buf)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Block parser (remark-parse + remark-gfm subset used by Slack messages)
+
+priv fn md_leading_spaces(line:str,limit:u64)->u64 {
+    let bs:[u8]=line
+    let i=0u64
+    while i<bs.len && i<limit && bs[i]==32u8 {i+=1u64}
+    i
+}
+priv fn md_fence(line:str)->Option<(u8,u64,u64,str)> {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,4u64)
+    if sp>3u64 || sp>=bs.len {return .None}
+    let ch=bs[sp]
+    if ch!=96u8 && ch!=126u8 {return .None}
+    let mut_i=sp
+    while mut_i<bs.len && bs[mut_i]==ch {mut_i+=1u64}
+    let count=mut_i-sp
+    if count<3u64 {return .None}
+    let rest=if mut_i<bs.len {sm_slice(line,mut_i,bs.len)} else {""}
+    .Some((ch,count,mut_i,rest))
+}
+priv fn md_is_fence_close(line:str,ch:u8,min:u64)->bool {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,4u64)
+    if sp>3u64 || sp>=bs.len || bs[sp]!=ch {return false}
+    let mut_i=sp
+    while mut_i<bs.len && bs[mut_i]==ch {mut_i+=1u64}
+    if mut_i-sp<min {return false}
+    while mut_i<bs.len {
+        let b=bs[mut_i]
+        if b!=32u8 && b!=9u8 && b!=13u8 {return false}
+        mut_i+=1u64
+    }
+    true
+}
+priv fn md_blockquote_rest(line:str)->Option<str> {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,4u64)
+    if sp>3u64 || sp>=bs.len || bs[sp]!=62u8 {return .None}
+    let mut_i=sp+1u64
+    if mut_i<bs.len && (bs[mut_i]==32u8||bs[mut_i]==9u8) {mut_i+=1u64}
+    .Some(sm_slice(line,mut_i,bs.len))
+}
+priv fn md_thematic(line:str)->bool {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,4u64)
+    if sp>3u64 || sp>=bs.len {return false}
+    let ch=bs[sp]
+    if ch!=42u8 && ch!=45u8 && ch!=95u8 {return false}
+    let count=0u64
+    let mut_i=sp
+    while mut_i<bs.len {
+        let b=bs[mut_i]
+        if b==ch {count+=1u64}
+        else if b!=32u8 && b!=9u8 && b!=13u8 {return false}
+        mut_i+=1u64
+    }
+    count>=3u64
+}
+priv fn md_heading(line:str)->Option<(u64,str)> {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,4u64)
+    if sp>3u64 || sp>=bs.len || bs[sp]!=35u8 {return .None}
+    let mut_i=sp
+    while mut_i<bs.len && mut_i-sp<7u64 && bs[mut_i]==35u8 {mut_i+=1u64}
+    let depth=mut_i-sp
+    if depth<1u64 || depth>6u64 {return .None}
+    if mut_i<bs.len && bs[mut_i]!=32u8 && bs[mut_i]!=9u8 && bs[mut_i]!=13u8 {return .None}
+    while mut_i<bs.len && (bs[mut_i]==32u8||bs[mut_i]==9u8) {mut_i+=1u64}
+    .Some((depth,sm_slice(line,mut_i,bs.len)))
+}
+priv struct MdListMark {
+    pub ordered:bool,
+    pub start:u64,
+    pub indent:u64,
+    pub content_start:u64,
+}
+priv fn md_list_mark(line:str)->Option<MdListMark> {
+    let bs:[u8]=line
+    let sp=md_leading_spaces(line,8u64)
+    if sp>=bs.len {return .None}
+    let b=bs[sp]
+    if b==45u8||b==42u8||b==43u8 {
+        if sp+1u64<bs.len && bs[sp+1u64]!=32u8 && bs[sp+1u64]!=9u8 && bs[sp+1u64]!=13u8 {return .None}
+        let mut_cs=sp+1u64
+        while mut_cs<bs.len && (bs[mut_cs]==32u8||bs[mut_cs]==9u8) {mut_cs+=1u64}
+        if mut_cs<sp+1u64 {return .None}
+        return .Some(MdListMark{ordered:false,start:1u64,indent:sp,content_start:mut_cs})
+    }
+    if sm_is_digit(b) {
+        let mut_j=sp
+        while mut_j<bs.len && mut_j-sp<9u64 && sm_is_digit(bs[mut_j]) {mut_j+=1u64}
+        if mut_j-sp==0u64 || mut_j>=bs.len {return .None}
+        if bs[mut_j]!=46u8 && bs[mut_j]!=41u8 {return .None}
+        let mark_end=mut_j+1u64
+        if mark_end<bs.len && bs[mark_end]!=32u8 && bs[mark_end]!=9u8 && bs[mark_end]!=13u8 {return .None}
+        let mut_cs=mark_end
+        while mut_cs<bs.len && (bs[mut_cs]==32u8||bs[mut_cs]==9u8) {mut_cs+=1u64}
+        let numtext=sm_slice(line,sp,mut_j)
+        let start=(try std.num.parse_u64(numtext)).ok()??1u64
+        return .Some(MdListMark{ordered:true,start:start,indent:sp,content_start:mut_cs})
+    }
+    .None
+}
+priv fn md_remove_indent(line:str,max:u64)->str {
+    let bs:[u8]=line
+    let mut_i=0u64
+    while mut_i<bs.len && mut_i<max && bs[mut_i]==32u8 {mut_i+=1u64}
+    sm_slice(line,mut_i,bs.len)
+}
+priv fn md_is_block_start(line:str)->bool {
+    if js_trim(line.clone())=="" {return true}
+    if md_fence(line).is_some() {return true}
+    if md_blockquote_rest(line).is_some() {return true}
+    if md_heading(line).is_some() {return true}
+    if md_thematic(line) {return true}
+    if md_list_mark(line).is_some() {return true}
+    false
+}
+
+priv fn md_parse_blocks(text:str)->Vec<MdNode> {
+    let norm=sm_replace_all(text,"\r\n","\n")
+    let clean=sm_replace_all(norm,"\r","\n")
+    let lines=std.text.split(clean,"\n")
+    let out:Vec<MdNode>=[]
+    let mut_i=0u64
+    let n=lines.len()
+    while mut_i<n {
+        let line=lines.get(mut_i)??""
+        if js_trim(line.clone())=="" {mut_i+=1u64;continue}
+        // Fenced code block.
+        if md_fence(line.clone()) is .Some((ch,count,start,rest)) {
+            let info=js_trim(rest.clone())
+            let lang=if info=="" {""} else {
+                match sm_find(info.clone(),0u64," ") {
+                    .Some(at)=>sm_slice(info,0u64,at),
+                    .None=>info.clone(),
+                }
+            }
+            let body:Vec<str>=[]
+            mut_i+=1u64
+            while mut_i<n {
+                let l=lines.get(mut_i)??""
+                if md_is_fence_close(l.clone(),ch,count) {mut_i+=1u64;break}
+                body.push(l.clone())
+                mut_i+=1u64
+            }
+            out.push(.CodeBlock{lang:lang,value:std.text.join(body,"\n")})
+            continue
+        }
+        // Block quote.
+        if md_blockquote_rest(line.clone()) is .Some(first) {
+            let qlines:Vec<str>=[first]
+            mut_i+=1u64
+            while mut_i<n {
+                let l=lines.get(mut_i)??""
+                match md_blockquote_rest(l.clone()) {
+                    .Some(rest)=>{qlines.push(rest);mut_i+=1u64},
+                    .None=>{
+                        if js_trim(l.clone())=="" {break}
+                        // Lazy continuation only for paragraph lines; a new block
+                        // (list, heading, fence, thematic break) ends the quote.
+                        if md_is_block_start(l.clone()) {break}
+                        qlines.push(l.clone())
+                        mut_i+=1u64
+                    },
+                }
+            }
+            out.push(.Blockquote(md_parse_blocks(std.text.join(qlines,"\n"))))
+            continue
+        }
+        if md_thematic(line.clone()) {
+            out.push(.ThematicBreak)
+            mut_i+=1u64
+            continue
+        }
+        if md_heading(line.clone()) is .Some((depth,content)) {
+            out.push(.Heading{depth:depth,children:md_parse_inline(content,false)})
+            mut_i+=1u64
+            continue
+        }
+        if md_list_mark(line.clone()) is .Some(first_mark) {
+            let ordered=first_mark.ordered
+            let start=first_mark.start
+            let items:Vec<MdListItem>=[]
+            let spread=false
+            let mut_continue=true
+            while mut_continue && mut_i<n {
+                let cl=lines.get(mut_i)??""
+                if js_trim(cl.clone())=="" {
+                    let mut_j=mut_i+1u64
+                    while mut_j<n && js_trim(lines.get(mut_j)??"")=="" {mut_j+=1u64}
+                    if mut_j<n {
+                        match md_list_mark(lines.get(mut_j)??"") {
+                            .Some(nm)=>if nm.ordered==ordered && nm.indent==first_mark.indent {spread=true;mut_i=mut_j;continue},
+                            .None=>{},
+                        }
+                    }
+                    break
+                }
+                match md_list_mark(cl.clone()) {
+                    .Some(mark)=>{
+                        if mark.ordered!=ordered || mark.indent!=first_mark.indent {break}
+                        let content_indent=mark.content_start
+                        let first_content=sm_slice(cl,mark.content_start,cl.len)
+                        let item_lines:Vec<str>=[first_content]
+                        mut_i+=1u64
+                        while mut_i<n {
+                            let nl=lines.get(mut_i)??""
+                            if js_trim(nl.clone())=="" {break}
+                            if md_list_mark(nl.clone()).is_some() {break}
+                            if md_heading(nl.clone()).is_some() || md_fence(nl.clone()).is_some() || md_blockquote_rest(nl.clone()).is_some() {break}
+                            item_lines.push(md_remove_indent(nl,content_indent))
+                            mut_i+=1u64
+                        }
+                        let children=md_parse_blocks(std.text.join(item_lines,"\n"))
+                        items.push(MdListItem{children:children,spread:false})
+                    },
+                    .None=>break,
+                }
+            }
+            out.push(.List{ordered:ordered,start:start,spread:spread,items:items})
+            continue
+        }
+        // Paragraph.
+        let para_lines:Vec<str>=[line.clone()]
+        mut_i+=1u64
+        while mut_i<n {
+            let l=lines.get(mut_i)??""
+            if js_trim(l.clone())=="" {break}
+            if md_is_block_start(l.clone()) {break}
+            para_lines.push(l.clone())
+            mut_i+=1u64
+        }
+        let para_text=std.text.join(para_lines,"\n")
+        out.push(.Paragraph(md_parse_inline(para_text,false)))
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Serializer: remark-stringify + mdast-util-to-markdown 2.1.2 (patched safe.js)
+
+priv fn md_is_word_byte(b:u8)->bool {sm_is_alnum(b)||b==95u8}
+
+priv fn md_escape_text(raw:str,at_line:bool,in_label:bool,in_table:bool)->str {
+    let bs:[u8]=raw
+    let out=std.bytes.Bytes.with_capacity(bs.len+16u64)
+    let line=at_line
+    let has_digits=false
+    let mut_i=0u64
+    while mut_i<bs.len {
+        let b=bs[mut_i]
+        if b>=128u8 {
+            out.push_byte(b)
+            line=false
+            has_digits=false
+            mut_i+=1u64
+            continue
+        }
+        let prev=if mut_i>0u64 {bs[mut_i-1u64]} else {0u8}
+        let next=if mut_i+1u64<bs.len {bs[mut_i+1u64]} else {0u8}
+        let mut_esc=false
+        if b==42u8||b==126u8||b==96u8||b==91u8 {
+            mut_esc=true
+        } else if b==95u8 {
+            if !(md_is_word_byte(prev)&&md_is_word_byte(next)) {mut_esc=true}
+        } else if b==93u8 && in_label {
+            mut_esc=true
+        } else if b==124u8 {
+            if in_table || (line && (next==0u8||next==32u8||next==9u8||next==58u8||next==45u8)) {mut_esc=true}
+        } else if b==33u8 && next==91u8 {
+            // safe.js skips escaping `!` when the following `[` is escaped too.
+        } else if b==40u8 && prev==93u8 {
+            mut_esc=true
+        } else if b==60u8 && (next==33u8||next==47u8||next==63u8||md_is_alpha(next)) {
+            mut_esc=true
+        } else if b==38u8 && (next==35u8||md_is_alpha(next)) {
+            mut_esc=true
+        } else if b==64u8 && (md_is_word_byte(prev)||prev==43u8||prev==45u8||prev==46u8) && (md_is_word_byte(next)||next==45u8||next==46u8) {
+            mut_esc=true
+        } else if b==46u8 && (prev==119u8||prev==87u8) && (md_is_word_byte(next)||next==45u8||next==46u8) {
+            mut_esc=true
+        } else if b==58u8 && (prev==112u8||prev==115u8||prev==80u8||prev==83u8) && next==47u8 {
+            mut_esc=true
+        } else if b==92u8 && (next==0u8||md_is_ascii_punct(next)) {
+            mut_esc=true
+        } else if line {
+            if b==35u8||b==62u8||b==61u8 {
+                mut_esc=true
+            } else if (b==45u8||b==43u8||b==42u8) && (next==0u8||next==32u8||next==9u8||next==10u8||(b==45u8&&next==45u8)) {
+                mut_esc=true
+            } else if b==46u8 && has_digits && (next==0u8||next==32u8||next==9u8||next==10u8) {
+                mut_esc=true
+            } else if b==58u8 && next==45u8 {
+                mut_esc=true
+            }
+        } else if has_digits && b==41u8 {
+            // `1)` at start of a line (before digits were consumed).
+            // has_digits remains true only while the line prefix is digits.
+            mut_esc=true
+        }
+        if mut_esc {out.push_byte(92u8)}
+        out.push_byte(b)
+        if b==10u8 {
+            line=true
+            has_digits=false
+        } else if b==32u8||b==9u8 {
+            if line {line=true}
+            has_digits=false
+        } else if sm_is_digit(b) {
+            if has_digits || line {has_digits=true}
+            line=false
+        } else {
+            line=false
+            has_digits=false
+        }
+        mut_i+=1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn md_render_inline_code(value:str)->str {
+    let bs:[u8]=value
+    let mut_seq="`"
+    // Grow fence while the value contains an isolated run of that length.
+    let mut_grow=true
+    while mut_grow {
+        let sb:[u8]=mut_seq
+        let mut_i=0u64
+        let found=false
+        while mut_i+sb.len<=bs.len {
+            let same=true
+            for j in 0u64..sb.len {if bs[mut_i+j]!=96u8 {same=false;break}}
+            if same {
+                let before_ok=mut_i==0u64 || bs[mut_i-1u64]!=96u8
+                let after_ok=mut_i+sb.len==bs.len || bs[mut_i+sb.len]!=96u8
+                if before_ok && after_ok {found=true;break}
+                mut_i+=sb.len
+            } else {mut_i+=1u64}
+        }
+        if found {mut_seq="${mut_seq}`"} else {mut_grow=false}
+    }
+    let mut_val=value.clone()
+    let vb:[u8]=value
+    let has_non_space=false
+    for c in vb {if c!=32u8&&c!=13u8&&c!=10u8 {has_non_space=true;break}}
+    if has_non_space {
+        let starts_sp=vb.len>0u64 && (vb[0u64]==32u8||vb[0u64]==13u8||vb[0u64]==10u8)
+        let ends_sp=vb.len>0u64 && (vb[vb.len-1u64]==32u8||vb[vb.len-1u64]==13u8||vb[vb.len-1u64]==10u8)
+        let starts_tick=vb.len>0u64 && vb[0u64]==96u8
+        let ends_tick=vb.len>0u64 && vb[vb.len-1u64]==96u8
+        if (starts_sp&&ends_sp)||starts_tick||ends_tick {mut_val=" ${mut_val} "}
+    }
+    let mut_out="${mut_seq}${mut_val}${mut_seq}"
+    mut_out=sm_replace_all(mut_out,"\n"," ")
+    mut_out=sm_replace_all(mut_out,"\r"," ")
+    mut_out
+}
+
+priv fn md_url_has_space_or_control(url:str)->bool {
+    let bs:[u8]=url
+    for b in bs {if b<=32u8||b==127u8 {return true}}
+    false
+}
+
+priv fn md_render_link(node:MdNode,in_label:bool,in_table:bool)->str {
+    match node {
+        .Link{url,children}=>{
+            let auto=children.len()==1
+            if auto {
+                match children.get(0u64)??.Break {
+                    .Text(v)=>{
+                        let eq=v==url || "mailto:${v}"==url
+                        let scheme_ok=md_url_scheme_ok(url.clone())
+                        let no_bad=!md_url_has_bad_autolink(url.clone())
+                        if eq && scheme_ok && no_bad {
+                            return "<${v}>"
+                        }
+                    },
+                    _=>{},
+                }
+            }
+            let label=md_render_children(children,true,in_table,false)
+            let dest=if md_url_has_space_or_control(url.clone()) {
+                "<${url}>"
+            } else {
+                md_escape_destination(url)
+            }
+            "[${label}](${dest})"
+        },
+        _=>"",
+    }
+}
+priv fn md_url_scheme_ok(url:str)->bool {
+    let bs:[u8]=url
+    if bs.len<3u64 {return false}
+    if !md_is_alpha(bs[0u64]) {return false}
+    let mut_i=1u64
+    while mut_i<bs.len {
+        let b=bs[mut_i]
+        if b==58u8 {return mut_i>=2u64}
+        if !(md_is_alpha(b)||b==43u8||b==45u8||b==46u8) {return false}
+        mut_i+=1u64
+    }
+    false
+}
+priv fn md_url_has_bad_autolink(url:str)->bool {
+    let bs:[u8]=url
+    for b in bs {if b<=32u8||b==60u8||b==62u8||b==127u8 {return true}}
+    false
+}
+priv fn md_escape_destination(url:str)->str {
+    let bs:[u8]=url
+    let out=std.bytes.Bytes.with_capacity(bs.len+4u64)
+    for b in bs {
+        if b==40u8||b==41u8 {out.push_byte(92u8)}
+        out.push_byte(b)
+    }
+    out.into_str_lossy()
+}
+
+priv fn md_render_children(children:Vec<MdNode>,in_label:bool,in_table:bool,line_start:bool)->str {
+    let out=std.bytes.Bytes.with_capacity(64u64)
+    let first=line_start
+    for node in children {
+        let piece=match node {
+            .Text(s)=>md_escape_text(s,first,in_label,in_table),
+            .InlineCode(v)=>{
+                let code=md_render_inline_code(v)
+                if in_table {sm_replace_all(code,"|","\\|")} else {code}
+            },
+            .Html(v)=>v.clone(),
+            .Strong(kids)=>{
+                let inner=md_render_children(kids,in_label,in_table,false)
+                "**${inner}**"
+            },
+            .Emphasis(kids)=>{
+                let inner=md_render_children(kids,in_label,in_table,false)
+                "*${inner}*"
+            },
+            .Delete(kids)=>{
+                let inner=md_render_children(kids,in_label,in_table,false)
+                "~~${inner}~~"
+            },
+            .Link{url,children}=>{
+                let kids=children.clone()
+                md_render_link(.Link{url:url.clone(),children:kids},in_label,in_table)
+            },
+            .Break=>"\\\n",
+            .CodeBlock{lang,value}=>md_render_code_block(lang,value),
+            _=>"",
+        }
+        out.push_str(piece)
+    }
+    out.into_str_lossy()
+}
+
+priv fn md_render_code_block(lang:str,value:str)->str {
+    let vb:[u8]=value
+    let mut_max=0u64
+    let mut_run=0u64
+    for b in vb {
+        if b==96u8 {mut_run+=1u64;if mut_run>mut_max {mut_max=mut_run}} else {mut_run=0u64}
+    }
+    let mut_fence_len=if mut_max+1u64<3u64 {3u64} else {mut_max+1u64}
+    let fence=""
+    for _ in 0u64..mut_fence_len {fence.push("`")}
+    let out="${fence}${lang}\n"
+    if value.len>0u64 {out.push(value)}
+    if value.len>0u64 {out.push("\n")}
+    out.push(fence)
+    out
+}
+
+priv fn md_indent_lines(text:str,prefix:str,first_prefix:str)->str {
+    let lines=std.text.split(text,"\n")
+    let out=""
+    for i in 0u64..lines.len() {
+        if i>0u64 {out.push("\n")}
+        let l=lines.get(i)??""
+        if i==0u64 {out.push(first_prefix)} else {
+            if js_trim(l.clone())!="" {out.push(prefix)}
+        }
+        out.push(l)
+    }
+    out
+}
+
+priv fn md_render_flow(nodes:Vec<MdNode>,at_line:bool)->str {
+    let parts:Vec<str>=[]
+    for node in nodes {
+        parts.push(md_render_block(node,at_line))
+    }
+    std.text.join(parts,"\n\n")
+}
+
+priv fn md_render_table(rows0:Vec<Vec<Vec<MdNode>>>)->str {
+    let cols=0u64
+    for row in rows0 {
+        if row.len()>cols {cols=row.len()}
+    }
+    if cols==0u64 {return ""}
+    let matrix:Vec<Vec<str>>=[]
+    for row in rows0 {
+        let cells:Vec<str>=[]
+        for ci in 0u64..cols {
+            if ci<row.len() {
+                let cell=row.get(ci)??[]
+                cells.push(md_render_children(cell,false,true,false))
+            } else {cells.push("")}
+        }
+        matrix.push(cells)
+    }
+    let widths:Vec<u64>=[]
+    for ci in 0u64..cols {
+        let width=0u64
+        for row in matrix {
+            let c=row.get(ci)??""
+            let len=js_utf16_units(c.clone())
+            if len>width {width=len}
+        }
+        widths.push(width)
+    }
+    let out=""
+    for ri in 0u64..matrix.len() {
+        if ri>0u64 {out.push("\n")}
+        let row=matrix.get(ri)??[]
+        out.push("|")
+        for ci in 0u64..cols {
+            let c=row.get(ci)??""
+            out.push(" ")
+            out.push(c)
+            let pad=(widths.get(ci)??0u64)-js_utf16_units(c.clone())
+            for _ in 0u64..pad {out.push(" ")}
+            out.push(" |")
+        }
+        if ri==0u64 {
+            out.push("\n|")
+            for ci in 0u64..cols {
+                let w=widths.get(ci)??0u64
+                out.push(" ")
+                for _ in 0u64..w {out.push("-")}
+                out.push(" |")
+            }
+        }
+    }
+    out
+}
+
+priv fn md_render_block(node:MdNode,at_line:bool)->str {
+    match node {
+        .Root(kids)=>md_render_flow(kids,at_line),
+        .Paragraph(kids)=>md_render_children(kids,false,false,at_line),
+        .Text(s)=>md_escape_text(s,at_line,false,false),
+        .InlineCode(v)=>md_render_inline_code(v),
+        .Html(v)=>v.clone(),
+        .Strong(kids)=>md_render_children([.Strong(kids.clone())],false,false,at_line),
+        .Emphasis(kids)=>md_render_children([.Emphasis(kids.clone())],false,false,at_line),
+        .Delete(kids)=>md_render_children([.Delete(kids.clone())],false,false,at_line),
+        .Link{url,children}=>md_render_link(.Link{url:url.clone(),children:children.clone()},false,false),
+        .Break=>"\\\n",
+        .ThematicBreak=>"***",
+        .Heading{depth,children}=>{
+            let hashes=""
+            for _ in 0u64..depth {hashes.push("#")}
+            let text=md_render_children(children,false,false,false)
+            "${hashes} ${text}"
+        },
+        .Blockquote(kids)=>{
+            let inner=md_render_flow(kids,true)
+            let lines=std.text.split(inner,"\n")
+            let out=""
+            for i in 0u64..lines.len() {
+                if i>0u64 {out.push("\n")}
+                let l=lines.get(i)??""
+                if js_trim(l.clone())=="" {out.push(">")} else {out.push("> ${l}")}
+            }
+            out
+        },
+        .List{ordered,start,spread,items}=>{
+            let chunks:Vec<str>=[]
+            for i in 0u64..items.len() {
+                let item=items.get(i)??MdListItem{children:[],spread:false}
+                let bullet=if ordered {"${start+i}."} else {"*"}
+                let indent=""
+                for _ in 0u64..bullet.len+1u64 {indent.push(" ")}
+                let content=md_render_flow(item.children,true)
+                let first="${bullet} "
+                chunks.push(md_indent_lines(content,indent,first))
+            }
+            let sep=if spread {"\n\n"} else {"\n"}
+            std.text.join(chunks,sep)
+        },
+        .Table{rows}=>md_render_table(rows),
+        .CodeBlock{lang,value}=>md_render_code_block(lang,value),
+    }
+}
+
+pub fn sm_markdown_render(ast:MdNode)->str {
+    let rendered=md_render_block(ast,true)
+    js_trim(rendered)
+}
+
+// Plain text (chat toPlainText) of the same mdast tree.
+priv fn md_plain_node(node:MdNode)->str {
+    match node {
+        .Text(s)=>s.clone(),
+        .InlineCode(v)=>v.clone(),
+        .Html(v)=>v.clone(),
+        .CodeBlock{value,..}=>value.clone(),
+        .Link{children,..}=>md_plain_children(children,""),
+        .Strong(children)=>md_plain_children(children,""),
+        .Emphasis(children)=>md_plain_children(children,""),
+        .Delete(children)=>md_plain_children(children,""),
+        .Paragraph(children)=>md_plain_children(children,""),
+        .Heading{children,..}=>md_plain_children(children,""),
+        .Break=>"\n",
+        .ThematicBreak=>"",
+        .Root(children)=>md_plain_children(children,"\n\n"),
+        .Blockquote(children)=>md_plain_children(children,"\n"),
+        .List{items,..}=>{
+            let vals:Vec<str>=[]
+            for item in items {
+                vals.push(md_plain_children(item.children,"\n"))
+            }
+            std.text.join(vals,"\n")
+        },
+        .Table{rows}=>{
+            let lines:Vec<str>=[]
+            for row in rows {
+                let cells:Vec<str>=[]
+                for cell in row {
+                    cells.push(md_plain_children(cell,""))
+                }
+                let line=std.text.join(cells,"\t")
+                if js_trim(line.clone())!="" {lines.push(line)}
+            }
+            std.text.join(lines,"\n")
+        },
+    }
+}
+priv fn md_plain_children(children:Vec<MdNode>,sep:str)->str {
+    let vals:Vec<str>=[]
+    for child in children {vals.push(md_plain_node(child))}
+    std.text.join(vals,sep)
+}
+
+// ---------------------------------------------------------------------------
+// Slack mention-name resolution at receive time
+// (chat-provider.ts normalize + @chat-adapter/slack resolveInlineMentions,
+// literalMentions, askNothingWhileReceiving; Board complete fallback channels).
+
+priv fn sm_marker_id_ok(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64 {return false}
+    for b in bs {if !((b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8) {return false}}
+    true
+}
+priv fn sm_find_next_mention(s:str,from:u64)->Option<u64> {
+    let a=sm_find(s.clone(),from,"<@")
+    let b=sm_find(s.clone(),from,"<#")
+    match a {
+        .Some(x)=>match b {.Some(y)=>if y<x {.Some(y)} else {.Some(x)},.None=>.Some(x)},
+        .None=>b,
+    }
+}
+
+// applyMentionNames from @chat-adapter/slack dist/index.js:964-999 with
+// Board literalMentions/askNothingWhileReceiving maps (markers instead of API
+// names). Tokens inside code spans/fences are included, matching the adapter.
+pub fn sm_apply_mention_names(raw:str)->str {
+    let bs:[u8]=raw
+    let out=std.bytes.Bytes.with_capacity(bs.len+16u64)
+    let pos=0u64
+    while true {
+        let start=match sm_find_next_mention(raw,pos) {.Some(x)=>x,.None=>bs.len}
+        if start>=bs.len {out.push_str(sm_slice(raw,pos,bs.len));break}
+        if start>pos {out.push_str(sm_slice(raw,pos,start))}
+        let end=match sm_find(raw,start+2u64,">") {
+            .Some(e)=>e,
+            .None=>{
+                out.push_str(sm_slice(raw,start,bs.len))
+                break
+            },
+        }
+        let prefix=bs[start+1u64]
+        let inner=sm_slice(raw,start+2u64,end)
+        let pipe=sm_find(inner.clone(),0u64,"|")
+        let id=if pipe is .Some(at) {sm_slice(inner,0u64,at)} else {inner.clone()}
+        let mut_handled=false
+        if prefix==64u8 && sm_marker_id_ok(id.clone()) {
+            let marker="\u{F8F0}${id}\u{F8F1}"
+            out.push_str("<@${id}|${marker}>")
+            mut_handled=true
+        } else if prefix==35u8 && pipe is .None && sm_marker_id_ok(id.clone()) {
+            let marker="\u{F8F2}${id}\u{F8F3}"
+            out.push_str("<#${id}|${marker}>")
+            mut_handled=true
+        }
+        if !mut_handled {out.push_str(sm_slice(raw,start,end+1u64))}
+        pos=end+1u64
+    }
+    out.into_str_lossy()
+}
+
+// mentionsById (Board sync/slack.ts:115-116): only intact @<marker>ID<marker>.
+pub fn sm_mentions_by_id(md:str)->str {
+    let bs:[u8]=md
+    let out=std.bytes.Bytes.with_capacity(bs.len+16u64)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==64u8 && sm_at(md,i,"@\u{F8F0}") {
+            let id_start=i+1u64+sm_len_bytes("\u{F8F0}")
+            let mut_j=id_start
+            while mut_j<bs.len {
+                let b=bs[mut_j]
+                if (b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8 {mut_j+=1u64}
+                else {break}
+            }
+            if mut_j>id_start && sm_at(md,mut_j,"\u{F8F1}") {
+                let id=sm_slice(md,id_start,mut_j)
+                out.push_str("@[slack:user:${id}]")
+                i=mut_j+sm_len_bytes("\u{F8F1}")
+                continue
+            }
+        }
+        out.push_byte(bs[i])
+        i+=1u64
+    }
+    out.into_str_lossy()
+}
+priv fn sm_len_bytes(s:str)->u64 {let bs:[u8]=s;bs.len}
+
+// channelsNamed with no API lookup available: lookupChannel rejects and Board
+// catches to the channel ID itself (slack.ts:808-813, board_probe client).
+pub fn sm_channels_fallback(md:str)->str {
+    let bs:[u8]=md
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    let i=0u64
+    while i<bs.len {
+        if sm_at(md,i,"\u{F8F2}") {
+            let id_start=i+sm_len_bytes("\u{F8F2}")
+            let mut_j=id_start
+            while mut_j<bs.len {
+                let b=bs[mut_j]
+                if (b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8 {mut_j+=1u64}
+                else {break}
+            }
+            if mut_j>id_start && sm_at(md,mut_j,"\u{F8F3}") {
+                out.push_str(sm_slice(md,id_start,mut_j))
+                i=mut_j+sm_len_bytes("\u{F8F3}")
+                continue
+            }
+        }
+        out.push_byte(bs[i])
+        i+=1u64
+    }
+    out.into_str_lossy()
+}
+
+pub fn sm_rich_markdown(raw:str)->str {
+    let md=sm_slack_to_markdown(raw)
+    sv_markdown_render_text(md)
+}
+pub fn sv_markdown_render_text(md:str)->str {
+    let ast:MdNode=.Root(md_parse_blocks(md))
+    sm_markdown_render(ast)
+}
+
+// ---------------------------------------------------------------------------
+// Slack tables (blocks.table / blocks.data_table) and attachments
+// (@chat-adapter/slack dist/index.js:1265-1495,5586-5705).
+
+priv fn md_truthy(v:Option<std.json.Value>)->bool {js_truthy_opt(v)}
+priv fn md_val_obj(v:std.json.Value)->bool {v.is_object()}
+priv fn md_field(v:std.json.Value,k:str)->Option<std.json.Value> {
+    if !v.is_object() {return .None}
+    cfield(v,k)
+}
+priv fn md_str(v:Option<std.json.Value>)->Option<str> {
+    match v {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+}
+priv fn md_field_str(v:std.json.Value,k:str)->Option<str> {md_str(md_field(v,k))}
+priv fn md_field_truthy(v:std.json.Value,k:str)->bool {md_truthy(md_field(v,k))}
+
+priv fn sm_escape_slack_text(text:str)->str {
+    let a=sm_replace_all(text,"&","&amp;")
+    let b=sm_replace_all(a,"<","&lt;")
+    sm_replace_all(b,">","&gt;")
+}
+
+priv fn md_date_text(ts:Option<std.json.Value>)->str {
+    // blocktext date element timestamp seconds -> ISO date slice(0,10).
+    let .Some(v)=ts else {return ""}
+    match v {
+        .Number{value:_}=>{
+            let parsed=(try std.num.parse_f64(v.encode())).ok()
+            let .Some(secs)=parsed else {return ""}
+            let ms=(secs*1000.0).to_i64()
+            let formatted=std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+            if formatted.len>=10u64 {sm_slice(formatted,0u64,10u64)} else {formatted}
+        },
+        _=>"",
+    }
+}
+
+priv fn md_blocktext(value:std.json.Value)->str {
+    let ty=match md_field_str(value,"type") {.Some(t)=>t,.None=>""}
+    if ty=="" {return ""}
+    let text=md_field_str(value,"text")
+    if ty=="raw_text" {
+        return sm_escape_slack_text(text??"")
+    }
+    if ty=="link" {
+        let url=md_field_str(value,"url")
+        match url {
+            .Some(u)=>{
+                if u.len==0u64 {return text??""}
+                if js_truthy_opt(.Some(jstr(text??""))) {return "<${u}|${text??""}>"}
+                return "<${u}>"
+            },
+            .None=>return text??"",
+        }
+    }
+    if ty=="emoji" {
+        match md_field_str(value,"name") {.Some(n)=>if n.len>0u64 {return ":${n}:"},_=>{}}
+        return ""
+    }
+    if ty=="user" {
+        match md_field_str(value,"user_id") {.Some(id)=>if id.len>0u64 {return "<@${id}>"},_=>{}}
+        return ""
+    }
+    if ty=="broadcast" {
+        match md_field_str(value,"range") {.Some(r)=>if r.len>0u64 {return "@${r}"},_=>{}}
+        return ""
+    }
+    if ty=="channel" {
+        match md_field_str(value,"channel_id") {.Some(id)=>if id.len>0u64 {return "<#${id}>"},_=>{}}
+        return ""
+    }
+    if ty=="usergroup" {
+        match md_field_str(value,"usergroup_id") {.Some(id)=>if id.len>0u64 {return "<!subteam^${id}>"},_=>{}}
+        return ""
+    }
+    if ty=="date" {
+        match md_field_str(value,"fallback") {.Some(f)=>if f.len>0u64 {return f},_=>{}}
+        return md_date_text(md_field(value,"timestamp"))
+    }
+    if ty=="color" {
+        return md_field_str(value,"value")??""
+    }
+    if ty=="team" {
+        return md_field_str(value,"team_id")??""
+    }
+    if text is .Some(t) {return t}
+    match md_field_str(value,"label") {.Some(s)=>return s,_=>{}}
+    match md_field_str(value,"url") {.Some(s)=>return s,_=>{}}
+    match md_field_str(value,"file_id") {.Some(s)=>return s,_=>{}}
+    match md_field(value,"value") {
+        .Some(nv)=>{
+            match nv {
+                .Number{value:num}=>{let _=num;return nv.clone().encode()},
+                .Str{value:s}=>return s.clone(),
+                .Bool{value:b}=>return if b {"true"} else {"false"},
+                _=>{},
+            }
+        },
+        _=>{},
+    }
+    let elems=match md_field(value,"elements") {
+        .Some(x)=>if x is .List{items:_} {as_list(.Some(x))} else {return ""},
+        .None=>return "",
+    }
+    let sep=if ty=="rich_text"||ty=="rich_text_list" {"\n"} else {""}
+    let chunks:Vec<str>=[]
+    for el in elems {chunks.push(md_blocktext(el))}
+    std.text.join(chunks,sep)
+}
+
+priv struct MdTableData {
+    pub headerless:bool,
+    pub rows:Vec<Vec<str>>,
+}
+
+priv fn md_has_bold_text(v:std.json.Value)->bool {
+    if !v.is_object() {return false}
+    match md_field(v.clone(),"style") {
+        .Some(sv)=>if md_field_truthy(sv,"bold") {return true},
+        .None=>{},
+    }
+    match md_field(v,"elements") {
+        .Some(.List{items:_})=>{
+            for el in as_list(md_field(v.clone(),"elements")) {
+                if md_has_bold_text(el) {return true}
+            }
+        },
+        _=>{},
+    }
+    false
+}
+
+priv fn md_table_data(block:std.json.Value)->Option<MdTableData> {
+    if !block.is_object() {return .None}
+    let ty=match md_field_str(block.clone(),"type") {.Some(t)=>t,.None=>return .None}
+    if ty!="table" && ty!="data_table" {return .None}
+    let .Some(rowsval)=md_field(block.clone(),"rows") else {return .None}
+    if !(rowsval is .List{items:_}) {return .None}
+    let source_rows:Vec<Vec<std.json.Value>>=[]
+    for row in as_list(.Some(rowsval)) {
+        match row {
+            .List{items:_}=>{
+                let cells=as_list(.Some(row.clone()))
+                if cells.len()>0u64 {source_rows.push(cells)}
+            },
+            _=>{},
+        }
+    }
+    if source_rows.len()==0u64 {return .None}
+    let headerless=ty=="table" && {
+        let first=source_rows.get(0u64)??[]
+        let bold=false
+        for cell in first {if md_has_bold_text(cell.clone()) {bold=true;break}}
+        !bold
+    }
+    let rows:Vec<Vec<str>>=[]
+    for row in source_rows {
+        let cells:Vec<str>=[]
+        for cell in row {cells.push(md_blocktext(cell))}
+        rows.push(cells)
+    }
+    .Some(MdTableData{headerless:headerless,rows:rows})
+}
+
+priv fn md_event_tables(blocks:Option<std.json.Value>)->(Vec<MdTableData>,Vec<MdTableData>) {
+    let leading:Vec<MdTableData>=[]
+    let trailing:Vec<MdTableData>=[]
+    let list=match blocks.clone() {
+        .Some(v)=>if v is .List{items:_} {as_list(.Some(v.clone()))} else {[]},
+        .None=>[],
+    }
+    if list.len()==0u64 {return (leading,trailing)}
+    let mut_split=list.len()
+    for i in 0u64..list.len() {
+        let b=list.get(i)??jnull()
+        let ty=match md_field_str(b,"type") {.Some(t)=>t,.None=>""}
+        if ty!="table" && ty!="data_table" {mut_split=i;break}
+    }
+    for i in 0u64..list.len() {
+        let b=list.get(i)??jnull()
+        match md_table_data(b) {
+            .Some(td)=>if i<mut_split {leading.push(td)} else {trailing.push(td)},
+            .None=>{},
+        }
+    }
+    (leading,trailing)
+}
+
+priv fn md_cell_children(cell_text:str)->Vec<MdNode> {
+    let resolved=sm_apply_mention_names(cell_text)
+    let md=sm_slack_to_markdown(resolved)
+    let blocks=md_parse_blocks(md)
+    let out:Vec<MdNode>=[]
+    for node in blocks {
+        if out.len()>0u64 {out.push(.Text("\n"))}
+        match node {
+            .Paragraph(kids)=>{
+                for k in kids {out.push(k.clone())}
+            },
+            other=>out.push(.Text(md_plain_node(other))),
+        }
+    }
+    out
+}
+
+priv fn md_table_node(data:MdTableData)->MdNode {
+    let rows:Vec<Vec<Vec<MdNode>>>=[]
+    for row in data.rows {
+        let cells:Vec<Vec<MdNode>>=[]
+        for cell in row {cells.push(md_cell_children(cell))}
+        rows.push(cells)
+    }
+    if data.headerless && rows.len()>0u64 {
+        let width=0u64
+        for row in rows {if row.len()>width {width=row.len()}}
+        let empty_row:Vec<Vec<MdNode>>=[]
+        for _ in 0u64..width {empty_row.push([])}
+        let with_header:Vec<Vec<Vec<MdNode>>>=[empty_row]
+        for row in rows {with_header.push(row.clone())}
+        rows=with_header
+    }
+    .Table{rows:rows}
+}
+
+priv fn md_is_foreign_attachment(att:std.json.Value)->bool {
+    if md_field_truthy(att.clone(),"is_msg_unfurl") {return true}
+    if md_field_truthy(att.clone(),"is_app_unfurl") {return true}
+    if md_field_truthy(att.clone(),"from_url") {return true}
+    if md_field_truthy(att.clone(),"original_url") {return true}
+    false
+}
+
+priv struct MdAttPart {
+    pub mrkdwn:bool,
+    pub text:str,
+}
+priv struct MdAttContent {
+    pub parts:Vec<MdAttPart>,
+    pub tables:Vec<MdTableData>,
+}
+
+priv fn md_att_has_mrkdwn_in(att:std.json.Value,what:str)->bool {
+    match md_field(att,"mrkdwn_in") {
+        .Some(.List{items:_})=>{
+            for item in as_list(md_field(att.clone(),"mrkdwn_in")) {
+                match item {.Str{value:s}=>if s==what {return true},_=>{}}
+            }
+            false
+        },
+        _=>false,
+    }
+}
+
+priv fn md_att_push(mut parts:Vec<MdAttPart>,value:Option<str>,mrkdwn:bool) {
+    let .Some(raw)=value else {return}
+    let trimmed=js_trim(raw)
+    if trimmed.len==0u64 {return}
+    parts.push(MdAttPart{mrkdwn:mrkdwn,text:trimmed})
+}
+
+priv fn md_attachment_content(att:std.json.Value)->MdAttContent {
+    let tables:Vec<MdTableData>=[]
+    let blocks=match md_field(att.clone(),"blocks") {
+        .Some(v)=>if v is .List{items:_} {as_list(.Some(v))} else {[]},
+        .None=>[],
+    }
+    for b in blocks {
+        match md_table_data(b) {
+            .Some(td)=>tables.push(td),
+            .None=>{},
+        }
+    }
+    let parts:Vec<MdAttPart>=[]
+    if tables.len()==0u64 {
+        md_att_push(mut parts,md_field_str(att.clone(),"pretext"),md_att_has_mrkdwn_in(att.clone(),"pretext"))
+        let title=match md_field_str(att.clone(),"title") {.Some(s)=>js_trim(s),_=>""}
+        match md_field_str(att.clone(),"title_link") {
+            .Some(link)=>if link.len>0u64 {
+                if title.len>0u64 {
+                    md_att_push(mut parts,.Some("<${link}|${sm_escape_slack_text(title)}>"),false)
+                } else {
+                    md_att_push(mut parts,.Some("<${link}>"),false)
+                }
+            } else {
+                if title.len>0u64 {md_att_push(mut parts,.Some(title),false)}
+            },
+            .None=>if title.len>0u64 {md_att_push(mut parts,.Some(title),false)},
+        }
+        md_att_push(mut parts,md_field_str(att.clone(),"text"),md_att_has_mrkdwn_in(att.clone(),"text"))
+        let fields_mrkdwn=md_att_has_mrkdwn_in(att.clone(),"fields")
+        match md_field(att.clone(),"fields") {
+            .Some(v)=>if v is .List{items:_} {
+                let fields=as_list(md_field(att.clone(),"fields"))
+                for field in fields {
+                    if !field.is_object() {continue}
+                    let ftitle=match md_field_str(field.clone(),"title") {.Some(s)=>js_trim(s),_=>""}
+                    let fvalue=match md_field_str(field,"value") {.Some(s)=>js_trim(s),_=>""}
+                    let combined=if ftitle.len>0u64 && fvalue.len>0u64 {"${ftitle}: ${fvalue}"} else if ftitle.len>0u64 {ftitle} else {fvalue}
+                    md_att_push(mut parts,.Some(combined),fields_mrkdwn)
+                }
+            },
+            _=>{},
+        }
+        if parts.len()==0u64 {
+            md_att_push(mut parts,md_field_str(att,"fallback"),false)
+        }
+    }
+    MdAttContent{parts:parts,tables:tables}
+}
+
+// literalPhrasing from @chat-adapter/slack dist/index.js:1352-1399.
+priv fn md_literal_phrasing(line:str)->Vec<MdNode> {
+    let bs:[u8]=line
+    let out:Vec<MdNode>=[]
+    let plain=""
+    let pos=0u64
+    while pos<bs.len {
+        let lt=match sm_find(line,pos,"<") {.Some(x)=>x,.None=>{
+            plain.push(sm_slice(line,pos,bs.len))
+            pos=bs.len
+            break
+        }}
+        plain.push(sm_slice(line,pos,lt))
+        let gt=match sm_find(line,lt+1u64,">") {.Some(x)=>x,.None=>{
+            plain.push(sm_slice(line,lt,bs.len))
+            pos=bs.len
+            break
+        }}
+        let token=sm_slice(line,lt,gt+1u64)
+        let inner=sm_slice(line,lt+1u64,gt)
+        let pipe=sm_find(inner.clone(),0u64,"|")
+        let target=if pipe is .Some(at) {sm_slice(inner,0u64,at)} else {inner.clone()}
+        let label:Option<str>=match pipe {.Some(at)=>.Some(sm_slice(inner,at+1u64,inner.len)),.None=>.None}
+        let mut_consumed=false
+        if std.text.starts_with(target.clone(),"@") {
+            let id=sm_slice(target,1u64,target.len)
+            if sm_marker_id_ok(id.clone()) {
+                match label {
+                    .Some(l)=>plain.push("@${l}"),
+                    .None=>plain.push("@${id}"),
+                }
+                mut_consumed=true
+            }
+        } else if std.text.starts_with(target.clone(),"#") {
+            let id=sm_slice(target,1u64,target.len)
+            if sm_marker_id_ok(id.clone()) {
+                match label {
+                    .Some(l)=>plain.push("#${l} (${id})"),
+                    .None=>plain.push("#${id}"),
+                }
+                mut_consumed=true
+            }
+        } else if std.text.starts_with(target.clone(),"http://")||std.text.starts_with(target.clone(),"https://") {
+            if plain.len>0u64 {
+                out.push(.Text(sm_unescape_slack(plain.clone())))
+                plain=""
+            }
+            let text=if label is .Some(l) && l.len>0u64 {sm_unescape_slack(l)} else {target.clone()}
+            out.push(.Link{url:target.clone(),children:[.Text(text)]})
+            mut_consumed=true
+        }
+        if !mut_consumed {plain.push(token)}
+        pos=gt+1u64
+    }
+    if plain.len>0u64 {out.push(.Text(sm_unescape_slack(plain)))}
+    out
+}
+
+priv fn md_attachment_nodes(att:std.json.Value)->Vec<MdNode> {
+    let content=md_attachment_content(att)
+    let nodes:Vec<MdNode>=[]
+    let para:Vec<MdNode>=[]
+    for part in content.parts {
+        let with_names=sm_apply_mention_names(part.text.clone())
+        if part.mrkdwn {
+            if para.len()>0u64 {
+                let kids=para.clone()
+                nodes.push(.Paragraph(kids))
+                para.clear()
+            }
+            let md=sm_slack_to_markdown(with_names)
+            for block in md_parse_blocks(md) {nodes.push(block.clone())}
+        } else {
+            let lines=std.text.split(with_names,"\n")
+            for l in lines {
+                if js_trim(l.clone()).len>0u64 {
+                    if para.len()>0u64 {para.push(.Break)}
+                    for kid in md_literal_phrasing(l) {para.push(kid.clone())}
+                } else if para.len()>0u64 {
+                    let kids=para.clone()
+                    nodes.push(.Paragraph(kids))
+                    para.clear()
+                }
+            }
+        }
+    }
+    if para.len()>0u64 {
+        let kids=para.clone()
+        nodes.push(.Paragraph(kids))
+    }
+    for td in content.tables {nodes.push(md_table_node(td))}
+    nodes
+}
+
+pub fn sm_message_content(raw_text:str,blocks:Option<std.json.Value>,attachments:Vec<std.json.Value>)->SmContent {
+    let (leading,trailing)=md_event_tables(blocks)
+    let resolved_body=sm_apply_mention_names(raw_text.clone())
+    let md=sm_slack_to_markdown(resolved_body)
+    let body_nodes=md_parse_blocks(md)
+    let root_nodes:Vec<MdNode>=[]
+    for td in leading {root_nodes.push(md_table_node(td))}
+    for n in body_nodes {root_nodes.push(n.clone())}
+    for td in trailing {root_nodes.push(md_table_node(td))}
+    for att in attachments {
+        if !md_is_foreign_attachment(att.clone()) {
+            for n in md_attachment_nodes(att) {root_nodes.push(n.clone())}
+        }
+    }
+    let ast:MdNode=.Root(root_nodes)
+    let plain=md_plain_node(ast.clone())
+    let stem=sm_markdown_render(ast.clone())
+    let markdown_of=if stem.len>0u64 {stem} else {plain.clone()}
+    let with_mentions=sm_mentions_by_id(markdown_of)
+    let final_md=if js_trim(with_mentions.clone()).len>0u64 {sm_channels_fallback(with_mentions)} else {""}
+    SmContent{markdown:final_md,plain:plain}
+}

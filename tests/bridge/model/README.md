@@ -41,22 +41,63 @@ before that astral scalar (at most 255 UTF-16 units in that case); six generated
 names hit this boundary and are tested against the documented safe-prefix rule
 instead of the unrepresentable lone-surrogate string.
 
-Slack events are pure code in `src/sync/slack_events.blood` with 6 focused
-tests in `slack_events_tests.blood` (no network/API lookup, no route/secret/
-schema/database). Rule citations are in the file header:
-- message/edited/deleted/reaction shape and omitted fields:
-  `chat-provider.ts:175-201`, `contract/external.ts:100-165`;
-- SDK dispatch/filtering: `@chat-adapter/slack` `dist/index.js:2238-2252,2958-3065,3067-3160,3161-3196`;
-- thread/location: `dist/index.js:5479-5486,5721-5724`, `chat-provider.ts:140-148`, `slack.ts:1171-1174`;
-- authors and no-API fallback: `dist/index.js:3839-3902,5539-5574,3956-3994`, `slack.ts:780-807,1160-1174`;
-- text conversion and mentions/channels: `dist/chunk-7U2UMXZ4.js:17-19,64-160`, `dist/index.js:3666-3725`, `slack.ts:791-819,844-848,934-954,1171`;
+Slack provider normalization is pure code in `src/sync/slack_events.blood`
+with markdown/table/attachment normalization in `src/sync/slack_markdown.blood`
+and the shared three-provider record in `src/sync/provider_records.blood`
+(`ProviderIdentity`, `ProviderRecord { dedupe, event }`, `ProviderLookup`,
+`ProviderLookupResult`, `ProviderOutcome { Record, NeedsLookup }`,
+`ProviderBatch { outcomes, challenge }`). No network, API lookup, credential,
+route, secret, schema, database or runtime wiring is used. Rule citations are
+in the file headers:
+- shared record shape and bot identity/self-echo: Board
+  `chat-provider.ts:140-201`, `types.ts:5-14`, `slack.ts:107-116,1159-1174`;
+- SDK dispatch/filtering and self suppression: `@chat-adapter/slack`
+  `dist/index.js:2238-2252,2958-3065,3067-3196`, `chat` `dist/index.js:2135-2250`;
+- thread/location and reaction explicit `conversations.replies` lookup:
+  `dist/index.js:3197-3252,5479-5486,5721-5724`, `chat-provider.ts:140-148,175-190`,
+  `slack.ts:1171-1174,1456-1462`; a missing root lookup result falls back to
+  the item ts, matching the adapter's API-error fallback;
+- authors and no-API fallback: `dist/index.js:3839-3902,5539-5574,3956-3994`,
+  `slack.ts:780-807,1160-1174`;
+- Slack mrkdwn -> Chat markdown -> remark/GFM stringify:
+  `dist/chunk-7U2UMXZ4.js:17-205` (`slackMrkdwnToMarkdown`), `chat`
+  `dist/chunk-LKOB5H73.js:125-132`, `mdast-util-to-markdown` 2.1.2 patched
+  `safe.js` (`([A-Za-z0-9])\\_([A-Za-z0-9])` unescape), `mdast-util-gfm-table`
+  cell/table serialization; lockfile requests `mdast-util-to-markdown@2.1.3`,
+  but only the patched 2.1.2 cache was available offline, so 2.1.3 itself
+  cannot be verified offline;
+- mentions/channels/attachments/tables: `dist/index.js:941-999,1220-1495,3610-3730,
+  3839-3902,5586-5705`, `slack.ts:115-116,791-819,844-854,934-954`;
 - message files (up to 20, ExternalFile with name/mimeType/size/url_private/fetchMetadata):
   `dist/index.js:3956-3994`, `chat-provider.ts:85-96,175-201`;
 - linked-message snapshot files and links/forwards (up to 20 files with name and
-  permalink; up to 10 links): `slack.ts:428-510,956-963`;
+  permalink; up to 10 links; snapshot text uses markdown without mention lookup):
+  `slack.ts:413-510,956-963`;
+- unfurl `message_changed` intercept (`edited` linksOnly/unfurl add/remove,
+  `previewRemoved`, `unfurl:` dedupe): `slack.ts:1108-1156`;
 - huddles: `slack.ts:513-554,934-954`;
 - reactions and emoji alias resolution: `dist/index.js:3197-3252`, chat
   `dist/index.js:3274-3448`, `chat-provider.ts:181-190`.
+
+Slack tests: `slack_oracle_cases.blood` embeds all 97 Atlas review payloads
+(`cases1-4.json`) with expected events/dedupes generated from the local Board
+oracle (`d586d7cba6590eb4d08d25cb25168cc3d66a9a35` `board_probe.mjs`, pinned
+Board `490929006` + `chat@4.41.1` + `@chat-adapter/slack@4.41.1`), not from this
+port. 93/97 compare byte-for-byte canonical events and dedupe keys. The other
+four are explicit controlled drops with recorded reasons where Board emits
+invalid/undefined data: `reaction-missing-channel` (`slack:undefined`),
+`reaction-missing-ts` (`slack:C1:undefined`),
+`reaction-missing-user` (`slack:user:undefined`), and `message-ts-number`
+(non-string `message:123`). Cases where Board throws or drops malformed input
+are also classified by `slack_drop_reason` (`malformed:ts`, `malformed:channel`,
+`malformed:text`, `malformed:file-mimetype`, `malformed:file-name`,
+`malformed:files`, `malformed:attachments`, `malformed:blocks`,
+`malformed:deleted_ts`, `malformed:reaction`, `malformed:reaction-channel`,
+`malformed:reaction-ts`, `malformed:reaction-user`, `malformed:event_ts`,
+`malformed:challenge`, `invalid-json`). `slack_events_tests.blood` adds 5
+focused own tests: shared record/challenge, explicit reaction lookup/fallback,
+bot self-echo messages/edits/reactions/deletes, strict malformed drops, and
+block/table/markdown regression. Model suite: 278 tests.
 
 Both oracle scripts use synthetic payloads only; no provider, credential, route,
 database, event or restart code runs. `decisions.blood` covers the local pure
@@ -66,7 +107,8 @@ decoding, mention/link neutralisation, Linear freshness and parsing helpers.
 JSON for differential tests; `src/sync/text.blood` with
 `src/sync/unicode17.blood` provides JavaScript trim/lowercase and Board
 slug/tagOf with generated Unicode 17 tables; `src/sync/github_events.blood`,
-`src/sync/linear_events.blood` and `src/sync/slack_events.blood` are the pure
+`src/sync/linear_events.blood`, `src/sync/provider_records.blood`,
+`src/sync/slack_markdown.blood` and `src/sync/slack_events.blood` are the pure
 ports (no secrets, routes, schema, database or outbound calls). `run.sh`
 compiles only pure `src/` text/JSON/Unicode helpers with `src/sync/native.c` and
 runs the native test engine (no server, DB, route or runtime wiring).
@@ -79,9 +121,11 @@ Pinned upstream references:
 - Raw `@[`: Slack `sync/slack.ts:934-936`, GitHub `sync/github.ts:241-246` and
   Linear `sync/linear.ts:170-175` (issue text `:138-143`) pass text through
   unchanged; Board parses exact mentions at `contract/mentions.ts:16,37-63` and
-  only rewrites its own key prefixes at `server/a2.ts:1072-1075`. This slice
-  neutralises literal `@[` with U+2060, as Board's `withoutBroadcasts` does for
-  Slack broadcasts (`sync/slack.ts:310`).
+  only rewrites its own key prefixes at `server/a2.ts:1072-1075`. The older
+  schema-free helpers neutralise literal `@[` with U+2060, as Board's
+  `withoutBroadcasts` does for Slack broadcasts (`sync/slack.ts:310`); the
+  Slack provider normalizer instead matches Board's remark escaping (`@\[`)
+  and only `mentioned` entries from intact generated markers are extracted.
 - Linear freshness: `@linear/sdk@76.0.0` (`pnpm-lock.yaml:812`) prefers the
   unsigned `linear-timestamp` header, falls back to signed body
   `webhookTimestamp`, and rejects `|now - timestamp| > 60,000 ms`
