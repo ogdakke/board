@@ -82,6 +82,7 @@ def main(argv=None) -> int:
     parser.add_argument("--binary-sha256", default="")
     parser.add_argument("--fixtures-root", type=pathlib.Path, action="append")
     parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", ""))
+    parser.add_argument("--shard", help="run only suites assigned to this risk shard")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -90,6 +91,9 @@ def main(argv=None) -> int:
     table_path = args.table if args.table.is_absolute() else root / args.table
     table = json.loads(table_path.read_text())
     suites = {row["id"]: row for row in table["suites"]}
+    if args.shard:
+        selected = [suite_id for suite_id in selected
+                    if suites.get(suite_id, {}).get("shard") == args.shard]
 
     venv_python = str(args.venv / "bin" / "python")
     binary_sha = args.binary_sha256
@@ -149,7 +153,7 @@ def main(argv=None) -> int:
                 mapping[f"fixture_{fixture_id}_sha256"] = entry["binarySha256"]
     lines = [
         "## Selected behavior suites",
-        f"- backend: `{args.backend}`",
+        f"- backend: `{args.backend}`; shard: `{args.shard or 'all'}`",
         f"- selected suites: `{', '.join(selected) if selected else 'none'}`",
         f"- unmapped source fallback: `{plan.get('unmappedFallback', False)}`",
         "",

@@ -14,6 +14,7 @@
   "suites": [
     {
       "id": "ci-workflow",
+      "shard": "catalog-coordinator",
       "paths": [
         "^\\.github/",
         "^tests/gauge/"
@@ -33,6 +34,7 @@
     },
     {
       "id": "build-provenance",
+      "shard": "catalog-coordinator",
       "paths": [
         "^package\\.blood$",
         "^package\\.lock$",
@@ -81,6 +83,7 @@
     },
     {
       "id": "auth-keyring",
+      "shard": "auth-keyring",
       "paths": [
         "^src/auth/",
         "^src/api/admin/",
@@ -198,6 +201,7 @@
     },
     {
       "id": "protocol-mcp",
+      "shard": "auth-keyring",
       "paths": [
         "^src/mcp/",
         "^src/contracts/mcp/",
@@ -280,6 +284,7 @@
     },
     {
       "id": "events-beacon",
+      "shard": "catalog-coordinator",
       "paths": [
         "^src/events/",
         "^src/contracts/events/",
@@ -361,6 +366,7 @@
     },
     {
       "id": "migration-db",
+      "shard": "catalog-coordinator",
       "paths": [
         "^src/db/",
         "^src/contracts/db/",
@@ -427,6 +433,7 @@
     },
     {
       "id": "catalog-uploads",
+      "shard": "catalog-coordinator",
       "paths": [
         "^src/attachments/",
         "^src/storage/",
@@ -525,6 +532,7 @@
     },
     {
       "id": "core-domain",
+      "shard": "core-domain",
       "paths": [
         "^src/tasks/",
         "^src/messages/",
@@ -651,6 +659,7 @@
     },
     {
       "id": "live-web",
+      "shard": "live-web",
       "paths": [
         "^web/",
         "^design/",
@@ -677,6 +686,7 @@
     },
     {
       "id": "cli-u4",
+      "shard": "cli-u4",
       "paths": [
         "^src/cli/",
         "^src/mcp/tools/",
@@ -743,6 +753,7 @@
     },
     {
       "id": "bridge-sync",
+      "shard": "catalog-coordinator",
       "paths": [
         "^src/sync/",
         "^tests/bridge/"

@@ -190,6 +190,32 @@ class CiPlanTests(unittest.TestCase):
         self.assertEqual(fixture_defs["queue"]["env"]["LANE_BUILD_ONLY"], "1")
         self.assertEqual(fixture_defs["intake"]["env"]["INTAKE_SKIP_TESTS"], "1")
 
+    def test_risk_shards_cover_all_suites_and_backends(self):
+        table = ci_plan.load_suites(ROOT)
+        all_ids = sorted(s["id"] for s in table["suites"])
+        jobs = ci_plan.active_risk_jobs(all_ids, table)
+        self.assertEqual(jobs, [
+            "auth-keyring:postgres", "auth-keyring:sqlite",
+            "catalog-coordinator:postgres", "catalog-coordinator:sqlite",
+            "cli-u4:postgres", "cli-u4:sqlite",
+            "core-domain:postgres", "core-domain:sqlite",
+            "live-web:sqlite",
+        ])
+        table_core = ci_plan.load_suites(ROOT)
+        self.assertEqual(ci_plan.active_risk_jobs(["core-domain"], table_core),
+                         ["core-domain:postgres", "core-domain:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["live-web"], table_core), ["live-web:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["auth-keyring"], table_core),
+                         ["auth-keyring:postgres", "auth-keyring:sqlite"])
+        self.assertEqual(ci_plan.active_risk_jobs(["ci-workflow"], table_core),
+                         ["catalog-coordinator:sqlite"])
+        # A suite without a valid shard cannot silently disappear from the plan.
+        bad = {"suites": [{"id": "demo", "sqlite": [["python", "-V"]]}]}
+        with self.assertRaises(ValueError):
+            ci_plan.active_risk_jobs(["demo"], bad)
+        plan = ci_plan.build_plan(self.root, ci_plan.run_git(self.root, "rev-parse", "HEAD"), None, table=table)
+        self.assertEqual(plan["riskJobs"], jobs)
+
     def test_trusted_baseline_must_be_successful_main_ancestor(self):
         commit(self.root, {"src/main.blood": "fn main(){1}\n"}, "candidate")
         calls = []

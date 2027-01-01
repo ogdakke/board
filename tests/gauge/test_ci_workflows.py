@@ -27,7 +27,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", ci)
         self.assertIn("plasma-fast-", ci)
         self.assertIn("native-unit-tests:", ci)
-        self.assertIn("fast-risk-postgres:", ci)
+        self.assertIn("uses: ./.github/workflows/risk-shard.yml", ci)
+        self.assertEqual(ci.count("uses: ./.github/workflows/risk-shard.yml"), 9)
+        self.assertIn("risk_jobs: ${{ steps.plan.outputs.risk_jobs }}", ci)
+        self.assertIn("PLAN_RISK_JOBS", ci)
+        risk = self.text("risk-shard.yml")
+        self.assertIn("workflow_call:", risk)
+        self.assertIn("--shard", risk)
         self.assertTrue((ROOT / ".github/ci/suites.json").is_file())
         self.assertIn("native-root-build:", ci)
         self.assertIn("fresh-browser-build:", ci)
@@ -46,14 +52,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(forbidden, trigger)
         self.assertIn("schema_gate.py", ci)
         self.assertIn("target schema version", ci)
-        self.assertIn("if: github.ref == 'refs/heads/main'", ci)
+        self.assertIn("github.ref == 'refs/heads/main'", ci)
+        self.assertIn("inputs.main_ref", self.text("risk-shard.yml"))
         self.assertIn("fixture-queue:", ci)
         self.assertIn("fixture-intake:", ci)
         self.assertIn("plasma-fixture-queue-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertIn("plasma-fixture-intake-${{ github.run_id }}-${{ github.run_attempt }}", ci)
         self.assertIn("ci_build_fixtures.py", ci)
-        self.assertEqual(ci.count("--fixtures-root"), 4)
-        self.assertIn("needs: [plan, native-root-build, fixture-queue, fixture-intake]", ci)
+        risk = self.text("risk-shard.yml")
+        self.assertEqual(risk.count("--fixtures-root"), 2)
+        self.assertIn("needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]", ci)
 
     def test_no_heavy_outer_matrix_remains_on_fast_push(self):
         ci = self.text("ci.yml")
@@ -134,53 +142,73 @@ class FastResultAndRunnerTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
+    RISK_JOBS = [
+        "auth-keyring-", "catalog-coordinator-", "cli-u4-", "core-domain-",
+    ]
+
     def base_needs(self):
-        return {
+        needs = {
             "plan": {"result": "success"},
             "native-root-build": {"result": "success"},
             "native-unit-tests": {"result": "success"},
             "fresh-browser-build": {"result": "success"},
             "fresh-oci-build": {"result": "success"},
             "fast-smoke": {"result": "success"},
-            "fast-risk": {"result": "skipped"},
-            "fast-risk-postgres": {"result": "skipped"},
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
         }
+        for prefix in ("auth-keyring", "cli-u4", "catalog-coordinator", "core-domain"):
+            for backend in ("sqlite", "postgres"):
+                needs[f"fast-risk-{prefix}-{backend}"] = {"result": "skipped"}
+        needs["fast-risk-live-web-sqlite"] = {"result": "skipped"}
+        return needs
 
-    def test_fast_result_requires_risk_and_postgres_success_when_planned(self):
+    def test_fast_result_requires_every_planned_risk_shard(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
-        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
-        errors = mod.validate(needs, True, False, True, True, False)
-        self.assertTrue(any("fast-risk required by plan" in e for e in errors), errors)
-        needs["fast-risk"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, False), [])
-        errors = mod.validate(needs, True, False, True, True, True)
-        self.assertTrue(any("fast-risk-postgres required by plan" in e for e in errors), errors)
-        needs["fast-risk-postgres"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, True), [])
-        needs["fast-risk"] = {"result": "skipped"}
-        needs["fast-risk-postgres"] = {"result": "skipped"}
-        self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
+        jobs = ["auth-keyring:sqlite", "core-domain:postgres"]
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-auth-keyring-sqlite required by plan but got skipped" in e for e in errors), errors)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got skipped" in e for e in errors), errors)
+        needs["fast-risk-auth-keyring-sqlite"] = {"result": "success"}
+        needs["fast-risk-core-domain-postgres"] = {"result": "cancelled"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got cancelled" in e for e in errors), errors)
+        needs["fast-risk-core-domain-postgres"] = {"result": "failure"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("fast-risk-core-domain-postgres required by plan but got failure" in e for e in errors), errors)
+        del needs["fast-risk-core-domain-postgres"]
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("risk shard fast-risk-core-domain-postgres missing from needs" in e for e in errors), errors)
+        needs["fast-risk-core-domain-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, False, [], jobs), [])
+        errors = mod.validate(needs, True, False, True, True, False, [], ["bad"])
+        self.assertTrue(any("invalid planned risk shard key" in e for e in errors), errors)
+        errors = mod.validate(needs, True, False, True, True, False, [], [])
+        self.assertTrue(any("plan selected suites but no risk shard jobs" in e for e in errors), errors)
+        needs["fast-risk-cli-u4-sqlite"] = {"result": "success"}
+        errors = mod.validate(needs, True, False, True, True, False, [], jobs)
+        self.assertTrue(any("unselected risk shard fast-risk-cli-u4-sqlite expected skipped" in e for e in errors), errors)
 
     def test_fast_result_requires_selected_fixture_jobs(self):
         mod = self.load("ci_fast_result")
         needs = self.base_needs()
-        errors = mod.validate(needs, True, False, True, True, True, ["queue", "intake"])
+        jobs = ["core-domain:sqlite", "core-domain:postgres"]
+        errors = mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs)
         self.assertTrue(any("fixture-queue required by plan" in e for e in errors), errors)
         self.assertTrue(any("fixture-intake required by plan" in e for e in errors), errors)
+        self.assertTrue(any("risk shard fast-risk-core-domain-sqlite required by plan" in e for e in errors), errors)
         needs["fixture-queue"] = {"result": "success"}
         needs["fixture-intake"] = {"result": "success"}
-        needs["fast-risk"] = {"result": "success"}
-        needs["fast-risk-postgres"] = {"result": "success"}
-        self.assertEqual(mod.validate(needs, True, False, True, True, True, ["queue", "intake"]), [])
+        needs["fast-risk-core-domain-sqlite"] = {"result": "success"}
+        needs["fast-risk-core-domain-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs), [])
         needs["fixture-intake"] = {"result": "skipped"}
         self.assertTrue(any("fixture-intake required by plan" in e for e in
-                            mod.validate(needs, True, False, True, True, True, ["queue", "intake"])))
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake"], jobs)))
         needs["fixture-intake"] = {"result": "success"}
         self.assertTrue(any("no fixture build job for mystery" in e for e in
-                            mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"])))
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"], jobs)))
 
     def test_runner_resolves_fixture_manifest_and_rejects_missing_placeholder(self):
         mod = self.load("ci_run_suites")
@@ -251,9 +279,9 @@ class FastResultAndRunnerTests(unittest.TestCase):
         needs = self.base_needs()
         needs["fresh-browser-build"] = {"result": "skipped"}
         needs["fresh-oci-build"] = {"result": "skipped"}
-        self.assertEqual(mod.validate(needs, True, False, False, False, False), [])
+        self.assertEqual(mod.validate(needs, True, False, False, False, False, [], []), [])
         needs["fresh-oci-build"] = {"result": "success"}
-        self.assertTrue(any("non-main expected fresh-oci-build=skipped" in e for e in mod.validate(needs, True, False, False, False, False)))
+        self.assertTrue(any("non-main expected fresh-oci-build=skipped" in e for e in mod.validate(needs, True, False, False, False, False, [], [])))
 
     def test_runner_dedupes_mcp_oauth_ignoring_output_path(self):
         mod = self.load("ci_run_suites")
@@ -289,12 +317,47 @@ class FastResultAndRunnerTests(unittest.TestCase):
     def test_fast_workflow_uses_result_script_and_pip_cache_precedes_install(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("ci_fast_result.py", ci)
-        pg = ci.split("  fast-risk-postgres:", 1)[1].split("  fast-result:", 1)[0]
-        self.assertLess(pg.index("Restore dependency-addressed Python wheel cache"), pg.index("Prepare disposable PostgreSQL fixture"))
+        risk = (ROOT / ".github/workflows/risk-shard.yml").read_text()
+        self.assertLess(risk.index("Restore dependency-addressed Python wheel cache"), risk.index("Prepare disposable PostgreSQL fixture"))
         self.assertIn("PLAN_RISK_ANY", ci)
+        self.assertIn("PLAN_RISK_JOBS", ci)
+        self.assertIn("--shard", risk)
         table = (ROOT / ".github/ci/suites.json").read_text()
         self.assertIn("tests/m4/", table)
         self.assertIn("src/tasks/", table)
+
+    def test_runner_filters_selected_suites_by_shard(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marker = root / "ran.txt"
+            script = root / "record.py"
+            script.write_text(
+                "import pathlib,sys\n"
+                "with pathlib.Path(sys.argv[1]).open('a') as f: f.write(sys.argv[2]+'\\n')\n"
+            )
+            table = {"suites": [
+                {"id": "a", "shard": "one", "sqlite": [[sys.executable, str(script), str(marker), "a"]]},
+                {"id": "b", "shard": "two", "sqlite": [[sys.executable, str(script), str(marker), "b"]]},
+            ]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["a", "b"]}))
+            base = [
+                sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+                "--plan", str(plan_path), "--table", str(table_path),
+                "--backend", "sqlite", "--root", str(root),
+                "--binary", str(script), "--venv", str(root), "--scratch", str(root),
+            ]
+            res = subprocess.run(base + ["--shard", "one"], text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(marker.read_text(), "a\n")
+            self.assertIn("shard: `one`", res.stdout)
+            marker.unlink()
+            res = subprocess.run(base, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(marker.read_text(), "a\nb\n")
 
 
 class OuterTriageTests(unittest.TestCase):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 
 
 def as_bool(value) -> bool:
@@ -15,22 +16,37 @@ FIXTURE_JOBS = {
     "queue": "fixture-queue",
     "intake": "fixture-intake",
 }
+RISK_JOB_PREFIX = "fast-risk-"
+
+
+def risk_job_name(key: str) -> str:
+    shard, backend = key.rsplit(":", 1)
+    return f"{RISK_JOB_PREFIX}{shard}-{backend}"
 
 
 def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
-             risk_any: bool, has_postgres: bool, fixtures: list[str] | None = None) -> list[str]:
+             risk_any: bool, has_postgres: bool, fixtures: list[str] | None = None,
+             risk_jobs: list[str] | None = None) -> list[str]:
     errors: list[str] = []
     fixtures = list(fixtures or [])
+    risk_jobs = list(risk_jobs or [])
     plan_result = needs.get("plan", {}).get("result")
     if plan_result != "success":
         errors.append(f"plan={plan_result}")
     if not run_build:
         if docs_only:
             expected = "skipped"
-            for name in ("fixture-queue", "fixture-intake", "native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke", "fast-risk", "fast-risk-postgres"):
+            for name in ("fixture-queue", "fixture-intake", "native-root-build",
+                         "native-unit-tests", "fresh-browser-build", "fresh-oci-build",
+                         "fast-smoke"):
                 result = needs.get(name, {}).get("result")
                 if result != expected:
                     errors.append(f"docs-only expected {name}={expected}, got {result}")
+            for name, info in needs.items():
+                if name.startswith(RISK_JOB_PREFIX):
+                    result = info.get("result") if isinstance(info, dict) else None
+                    if result != expected:
+                        errors.append(f"docs-only expected {name}={expected}, got {result}")
             return errors
         errors.append("plan did not authorize build")
         return errors
@@ -46,18 +62,28 @@ def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
             result = needs.get(name, {}).get("result")
             if result != "skipped":
                 errors.append(f"non-main expected {name}=skipped, got {result}")
-    risk_result = needs.get("fast-risk", {}).get("result")
-    if risk_any:
-        if risk_result != "success":
-            errors.append(f"fast-risk required by plan but got {risk_result}")
-    elif risk_result not in ("success", "skipped"):
-        errors.append(f"fast-risk={risk_result}")
-    pg_result = needs.get("fast-risk-postgres", {}).get("result")
-    if has_postgres:
-        if pg_result != "success":
-            errors.append(f"fast-risk-postgres required by plan but got {pg_result}")
-    elif pg_result not in ("success", "skipped"):
-        errors.append(f"fast-risk-postgres={pg_result}")
+    expected_risk: set[str] = set()
+    for key in risk_jobs:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*:(sqlite|postgres)", key):
+            errors.append(f"invalid planned risk shard key {key!r}")
+            continue
+        job = risk_job_name(key)
+        expected_risk.add(job)
+        info = needs.get(job)
+        if not isinstance(info, dict) or "result" not in info:
+            errors.append(f"risk shard {job} missing from needs")
+            continue
+        result = info.get("result")
+        if result != "success":
+            errors.append(f"risk shard {job} required by plan but got {result}")
+    if risk_any and not risk_jobs:
+        errors.append("plan selected suites but no risk shard jobs")
+    for name, info in needs.items():
+        if not name.startswith(RISK_JOB_PREFIX) or name in expected_risk:
+            continue
+        result = info.get("result") if isinstance(info, dict) else None
+        if result != "skipped":
+            errors.append(f"unselected risk shard {name} expected skipped, got {result}")
     for fixture_id, job in FIXTURE_JOBS.items():
         result = needs.get(job, {}).get("result")
         if fixture_id in fixtures:
@@ -79,7 +105,8 @@ def main() -> int:
     risk_any = as_bool(os.environ.get("PLAN_RISK_ANY", ""))
     has_postgres = as_bool(os.environ.get("PLAN_HAS_POSTGRES", ""))
     fixtures = [f for f in os.environ.get("PLAN_FIXTURES", "").split(",") if f]
-    errors = validate(needs, run_build, docs_only, main_ref, risk_any, has_postgres, fixtures)
+    risk_jobs = [r for r in os.environ.get("PLAN_RISK_JOBS", "").split(",") if r]
+    errors = validate(needs, run_build, docs_only, main_ref, risk_any, has_postgres, fixtures, risk_jobs)
     metrics = {
         "schemaVersion": 1,
         "workflow": os.environ["GITHUB_WORKFLOW"],
@@ -97,6 +124,7 @@ def main() -> int:
         "fixtures": fixtures,
         "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
         "selectedSuites": [s for s in os.environ.get("PLAN_SELECTED_SUITES", "").split(",") if s],
+        "riskJobs": risk_jobs,
         "unmappedFallback": as_bool(os.environ.get("PLAN_UNMAPPED_FALLBACK", "")),
         "binarySha256": os.environ.get("BINARY_SHA") or None,
         "rootArtifactId": os.environ.get("ROOT_ARTIFACT_ID") or None,
@@ -127,6 +155,7 @@ def main() -> int:
             f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
             f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
             f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, riskAny=`{metrics['riskAny']}`, postgresSuites=`{metrics['hasPostgresSuites']}`, fixtures=`{', '.join(metrics['fixtures']) or 'none'}`)",
+            f"- risk shard jobs: `{', '.join(metrics['riskJobs']) or 'none'}`",
             f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
             f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
             f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
