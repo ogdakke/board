@@ -486,8 +486,56 @@ priv fn busage_with_help(words: Vec<str>, message: str, reason: str)->BFailure {
     f.next_why.push(rec.0[0u64].clone()); f.next_cmd.push(rec.1.clone())
     f
 }
+priv fn bnames_in(v: std.json.Value)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    if v.is_array() {
+        for i in 0u64..v.len() {
+            let x=at(v,i)
+            match x.as_str() {
+                .Some(s)=>{ out.push(s.clone()) },
+                .None=>{},
+            }
+        }
+    }
+    out
+}
+priv fn boption_names(list: std.json.Value)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    if list.is_array() {
+        for i in 0u64..list.len() {
+            let o=at(list,i)
+            if o.is_object() { out.push(bjson_str(o,"name","")) }
+        }
+    }
+    out
+}
+priv fn ballowed_sub_names(meta: std.json.Value, cmd_name: str, sub_name: str)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    for g in bnames_in(get(meta,"globals")) { out.push(g.clone()) }
+    if cmd_name=="" { return out }
+    match bcommand(meta,cmd_name) {
+        .Some(c)=>{
+            if sub_name!="" {
+                match bsubcommand(c,sub_name) {
+                    .Some(sv)=>{
+                        for o in boption_names(get(sv,"options")) { out.push(o.clone()) }
+                        if bjson_bool(sv,"filters",false) {
+                            for f in bnames_in(get(meta,"filters")) { out.push(f.clone()) }
+                        }
+                    },
+                    .None=>{},
+                }
+            } else {
+                for o in boption_names(get(c,"options")) { out.push(o.clone()) }
+            }
+        },
+        .None=>{},
+    }
+    out
+}
 priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {BFailure} {
     let initial=bparse_context(meta,argv.clone())
+    let orig_argv=argv.clone()
     let expanded=bexpand_shorts(meta,argv.clone(),initial.0.clone(),initial.1.clone())?
     let args=bwith_mentions(expanded)
     let probed=bprobe_words(meta,args)
@@ -564,16 +612,42 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                 let h: Vec<str>=Vec.new()
                 if cmd_name!="" { h.push(cmd_name.clone()) }
                 let f=bf_usage(msg,"unknown_option")
-                let argv: Vec<str>=Vec.new(); argv.push("plasma")
+                let argv: Vec<str>=Vec.new(); argv.push("plasma".clone())
                 for w in h { argv.push(w.clone()) }
-                argv.push("--help")
-                f.next_why.push("See all options"); f.next_cmd.push(argv)
+                argv.push("--help".clone())
+                f.next_why.push("See all options".clone()); f.next_cmd.push(argv)
+                if (cmd_name=="post" || cmd_name=="reply" || cmd_name=="edit" || cmd_name=="schedule") && a=="--${name}" {
+                    let rest: Vec<str>=Vec.new()
+                    let removed=false
+                    for x in orig_argv.clone() {
+                        if !removed && x==a { removed=true } else { rest.push(x.clone()) }
+                    }
+                    if removed {
+                        let dash=-1i64
+                        for i in 0u64..rest.len() { if rest[i]=="--" { dash=i.to_i64(); break } }
+                        let text: Vec<str>=Vec.new()
+                        if dash<0i64 {
+                            for x in rest { text.push(x.clone()) }
+                            text.push("--".clone()); text.push(a.clone())
+                        } else {
+                            let at=dash.to_u64()
+                            for i in 0u64..rest.len() {
+                                text.push(rest[i].clone())
+                                if i==at { text.push(a.clone()) }
+                            }
+                        }
+                        let again: Vec<str>=Vec.new(); again.push("plasma".clone())
+                        for x in text { again.push(x.clone()) }
+                        f.next_why.push("Or, for text that starts with -, put it after --".clone())
+                        f.next_cmd.push(again)
+                    }
+                }
                 fail f
             }
             let o=other??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
             let vals=values.get_cloned_str(name)??[]
             if o.kind=="boolean" {
-                if inline.is_some() { fail bf_usage("--${name} takes no value.", "invalid_arguments") }
+                if inline.is_some() { fail bf_usage("--${name} needs a value.", "missing_value") }
                 if !o.multiple { vals=[] }
                 vals.push("true")
                 ordered.push((name.clone(),"true"))
@@ -595,7 +669,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         let o=def??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
         let vals=values.get_cloned_str(name)??[]
         if o.kind=="boolean" {
-            if inline.is_some() { fail bf_usage("--${name} takes no value.", "invalid_arguments") }
+            if inline.is_some() { fail bf_usage("--${name} needs a value.", "missing_value") }
             if !o.multiple { vals=[] }
             vals.push("true")
             ordered.push((name.clone(),"true"))
@@ -622,6 +696,22 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
     if positional.len()>0u64 {
         positional[0]=cmd_name.clone()
         if sub!="" && positional.len()>1u64 { positional[1]=sub.clone() }
+    }
+    if (cmd_name=="tasks" || cmd_name=="inbox") && (sub!="" || cmd_name=="inbox") {
+        let allowed=ballowed_sub_names(meta,cmd_name.clone(),sub.clone())
+        for i in 0u64..present.len() {
+            let name=present[i].clone()
+            if !bstr_has(allowed.clone(),name.clone()) {
+                let where=if sub!="" {"plasma ${cmd_name} ${sub}"} else {"plasma ${cmd_name}"}
+                let f=bf_usage("Unknown option --${name} for ${where}.", "unknown_option")
+                f.next_why.push("See all options".clone())
+                let next: Vec<str>=Vec.new(); next.push("plasma".clone()); next.push(cmd_name.clone())
+                if sub!="" { next.push(sub.clone()) }
+                next.push("--help".clone())
+                f.next_cmd.push(next)
+                fail f
+            }
+        }
     }
     (positional, BFlags{values, present, ordered, warnings})
 }
@@ -777,7 +867,7 @@ priv fn bbearer_command(name: str)->bool {
 }
 priv fn bmissing_command(name: str)->bool {
     name=="list" || name=="schedule" || name=="schedules" || name=="typing" || name=="sync" || name=="syncs" ||
-    name=="sources" || name=="download" || name=="conformance" || name=="hooks" || name=="hook"
+    name=="sources" || name=="download" || name=="conformance"
 }
 priv fn bunavailable_reason(name: str)->str {
     if bbearer_command(name) { "not available in this version" }
@@ -847,6 +937,11 @@ priv fn bwrite_out(s: str) needs {std.sys.Stdio} {
 priv fn bwrite_raw(s: str) needs {std.sys.Stdio} {
     let _=(try std.sys.Stdio.write_out(s))
 }
+priv fn bcommand_line(argv: Vec<str>)->str {
+    let parts: Vec<str>=Vec.new()
+    for a in argv { parts.push(bshell_word(a.clone())) }
+    std.text.join(parts," ")
+}
 priv fn bfailure_doc(f: BFailure, warnings: Vec<std.json.Value>)->std.json.Value {
     let rows: Vec<std.json.Value> = Vec.new()
     for i in 0u64..f.next_cmd.len() {
@@ -854,7 +949,7 @@ priv fn bfailure_doc(f: BFailure, warnings: Vec<std.json.Value>)->std.json.Value
         let cmdlist: Vec<str> = f.next_cmd[i].clone()
         for w in cmdlist { argv.push(text(w.clone())) }
         let row=std.json.object()
-        row.push("command",text(std.text.join(cmdlist.clone()," ")))
+        row.push("command",text(bcommand_line(cmdlist.clone())))
         row.push("argv",blist(argv))
         row.push("when",text(f.next_why[i].clone()))
         rows.push(row.finish())
@@ -879,9 +974,9 @@ priv fn brender_failure(f: BFailure) needs {std.sys.Stdio} {
     if f.next_cmd.len()>0u64 {
         lines.push("")
         for i in 0u64..f.next_cmd.len() {
-            lines.push(f.next_why[i].clone())
+            lines.push("${f.next_why[i].clone()}:")
             let cmdlist: Vec<str> = f.next_cmd[i].clone()
-            lines.push("  ${std.text.join(cmdlist," ")}")
+            lines.push("  ${bcommand_line(cmdlist)}")
         }
     }
     let out=""
@@ -921,10 +1016,11 @@ priv fn broot_help(meta: std.json.Value)->Option<str> {
             else if bs.len>=3u64 && bs[0]==32u8 && bs[1]==32u8 && bs[2]==32u8 { continue }
             else { skipping=false }
         }
+        if std.text.trim(line.clone())=="" && out.len()>0u64 && std.text.trim(out[out.len()-1u64].clone())=="" { continue }
         out.push(line.clone())
     }
     let joined=std.text.trim_end(std.text.join(out,"\n"))
-    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, download, conformance, hooks, hook"
+    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, download, conformance"
     .Some("${joined}\n\n${listing}")
 }
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
@@ -935,19 +1031,23 @@ priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
     let reason=bunavailable_reason(cmd_name.clone())
     if words.len()>1u64 {
         if cmd is .Some(c) {
-            let sub=bsub_canon(c,words[1].clone())
-            if bsubcommand(c,sub.clone()) is .Some(_) {
-                let key="${cmd_name} ${sub}"
-                if bhelp_text(meta,key) is .Some(s) {
-                    if reason=="" { return .Some(s) }
-                    return .Some("${s}\n\nnot available in this version: ${reason}.")
+            let before=bjson_bool(c,"argumentsBeforeSubcommand",false)
+            let sub_word=if before { if words.len()>2u64 { words[2].clone() } else { "" } } else { words[1].clone() }
+            if sub_word!="" {
+                let sub=bsub_canon(c,sub_word)
+                if bsubcommand(c,sub.clone()) is .Some(_) {
+                    let key="${cmd_name} ${sub}"
+                    if bhelp_text(meta,key) is .Some(s) {
+                        if reason=="" { return .Some(s) }
+                        return .Some("${s}\n\n${reason}.")
+                    }
                 }
             }
         }
     }
     if bhelp_text(meta,cmd_name) is .Some(s) {
         if reason=="" { return .Some(s) }
-        return .Some("${s}\n\nnot available in this version: ${reason}.")
+        return .Some("${s}\n\n${reason}.")
     }
     .None
 }
@@ -956,15 +1056,7 @@ priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
 
 priv fn bfield_str(v: std.json.Value, key: str)->str { bjson_str(v,key,"") }
 priv fn bfield_val(v: std.json.Value, key: str)->std.json.Value { get(v,key) }
-priv fn bmessage_ref(id: str)->str {
-    let bs:[u8]=id
-    let digits=bs.len()>0u64
-    if digits {
-        for b in bs { if b<48u8 || b>57u8 { digits=false } }
-    }
-    if digits { return id.clone() }
-    let out="#"; out.push(id.clone()); out
-}
+priv fn bmessage_ref(id: str)->str { bfmt_message_ref(id.clone()) }
 priv fn bjoin_names(v: std.json.Value)->str {
     if !v.is_array() { return "" }
     let out=""
@@ -975,9 +1067,54 @@ priv fn bjoin_names(v: std.json.Value)->str {
     out
 }
 
+priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags)->() needs {std.sys.Env} fails {BFailure} {
+    if cmd=="schedule" {
+        if words.len()>1u64 && words[1]=="cancel" && words.len()==3u64 { return () }
+        if words.len()<2u64 { fail bf_usage("Missing the channel or message to schedule a message in.", "missing_arguments") }
+        if bflag(flags,"in").is_none() && bflag(flags,"at").is_none() && bflag(flags,"every").is_none() {
+            fail bf_usage("Can't schedule a message without a time: pass --in 1d, --at <time>, or --every 30m.", "missing_arguments")
+        }
+    } else if cmd=="typing" {
+        if words.len()>1u64 && words[1]=="list" { return () }
+        if words.len()<2u64 { fail bf_usage("Missing the message ID.", "missing_arguments") }
+    } else if cmd=="sync" {
+        if words.len()>1u64 && words[1]=="remove" {
+            if words.len()<3u64 { fail bf_usage("Missing the sync to remove: its ID, as `plasma syncs` shows it.", "missing_arguments") }
+        } else if words.len()<2u64 { fail bf_usage("Missing the message ID.", "missing_arguments") }
+    } else if cmd=="sources" {
+        if words.len()>1u64 {
+            let key=words[1].clone()
+            let sub=if words.len()>2u64 { words[2].clone() } else { "" }
+            let target=if words.len()>3u64 { words[3].clone() } else { "" }
+            if sub=="" { fail bf_usage("Missing what to do with ${key}: read, join, or events.", "missing_arguments") }
+            if sub!="read" && sub!="events" && sub!="join" { fail bf_usage("Unknown command ${sub} for plasma sources.", "unknown_command") }
+            if (sub=="read" || sub=="join") && target=="" { fail bf_usage("Missing the channel, thread, or link to ${sub}.", "missing_arguments") }
+        }
+    } else if cmd=="download" {
+        if words.len()<2u64 { fail bf_usage("Missing the attachment to download: the ID `plasma read` shows on a file line.", "missing_arguments") }
+        let id=words[1].clone()
+        if std.text.contains(id,"/") || std.text.contains(id,".") { fail bf_usage("${id} is a file's name, and download takes the attachment's ID: the last thing on its file line when you read its thread.", "invalid_arguments") }
+    } else if cmd=="conformance" {
+        if words.len()>1u64 { fail bf_usage("conformance takes no arguments: pass its channel with --channel.", "invalid_arguments") }
+        let named=bflag(flags,"url").is_some() || bflag(flags,"name").is_some() || benv("BOARD_URL")!="" || benv("BOARD_NAME")!=""
+        if !named {
+            let f=bf_usage("conformance posts and changes grants, so name a scratch board for it.", "needs_scratch_board")
+            let by_name: Vec<str>=Vec.new(); by_name.push("plasma".clone())
+            for w in typed.clone() { by_name.push(w.clone()) }
+            by_name.push("--name".clone()); by_name.push("<BOARD>".clone())
+            let by_url: Vec<str>=Vec.new(); by_url.push("plasma".clone())
+            for w in typed.clone() { by_url.push(w.clone()) }
+            by_url.push("--url".clone()); by_url.push("<URL>".clone())
+            f.next_why.push("Check a scratch board on this team, by its name".clone()); f.next_cmd.push(by_name)
+            f.next_why.push("Or a board by its URL".clone()); f.next_cmd.push(by_url)
+            fail f
+        }
+    }
+}
+
 // ---------- dispatch ----------
 
-pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {std.sys.IoError} {
+pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.os.Libc,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {std.sys.IoError} {
     let argv: Vec<str> = Vec.new()
     let i=0u64
     while std.sys.Env.arg_bytes(i) is .Some(bytes) {
@@ -1058,7 +1195,7 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
         _=>?,
     }
 }
-priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.os.Libc,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     if cmd=="whoami" { return bcmd_whoami(words,typed,flags)? }
     if cmd=="channels" { return bcmd_channels(meta,words,typed,flags)? }
     if cmd=="actors" { return bcmd_actors(words,typed,flags)? }
@@ -1075,8 +1212,13 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
     if cmd=="tail" { return bcmd_tail(words,typed,flags)? }
     if cmd=="inbox" { return bcmd_inbox(words,typed,flags)? }
     if cmd=="grants" { return bcmd_grants(words,typed,flags)? }
+    if cmd=="hooks" { return bcmd_hooks(words,typed,flags)? }
+    if cmd=="hook" { return 0u8 }
     if cmd=="help" { return 0u8 }
-    if bmissing_command(cmd) { fail bnot_available(cmd) }
+    if bmissing_command(cmd) {
+        bmissing_usage(cmd.clone(),words.clone(),typed.clone(),flags.clone())?
+        fail bnot_available(cmd)
+    }
     fail bf_usage("Unknown command ${cmd} for plasma.", "unknown_command")
 }
 

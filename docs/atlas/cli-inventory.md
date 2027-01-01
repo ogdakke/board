@@ -190,12 +190,22 @@ of Vercel CLI. Existing `plasma client` (MCP entry) remains a separate entry.
 
 ## CI coverage and current slice status
 
-The `atlas-cli` suite in `.github/ci/suites.json` runs only
+The `atlas-cli` suite in `.github/ci/suites.json` runs
 `tests/atlas/native_cli_profile.py` (`plasma client` profile transport) and
-the offline top-level scripts `tests/atlas/cli_local_parity.py` and
-`tests/atlas/cli_entrypoints.py` on the SQLite lane. The PostgreSQL lane has
-no `atlas-cli` commands because those three scripts do not touch a database;
-running them there would be duplicate work, not PostgreSQL coverage.
+the offline top-level scripts `tests/atlas/cli_local_parity.py`,
+`tests/atlas/cli_entrypoints.py`, and `tests/atlas/cli_hooks.py` (temporary
+HOME hooks cleanup and hidden `hook` no-op) on the SQLite lane. The PostgreSQL
+lane has no `atlas-cli` commands because those four scripts do not touch a
+database; running them there would be duplicate work, not PostgreSQL coverage.
+
+`tests/atlas/cli_differential.py` is a standalone serverless differential over
+every command and subcommand in Board CLI metadata (`--help`, unknown flag,
+missing required argument, and bad option value) against the pinned
+`@vercel/board` 0.89.0 CLI in `tests/parity`; it needs that package installed
+and is not part of the default `atlas-cli` CI command list. The `/me.principal`
+shape is a text-only proposal in `docs/atlas/me-principal-proposal.md`; the
+private-channel creator parser is ready for Board's `source:kind:id` form, while
+the server still returns the opaque actor ID and fails closed.
 
 The following live/fixture files exist for later integration evidence but are
 **not run in CI** and must not be counted as passing: `tests/atlas/board_cli_sdk.py`,
@@ -218,6 +228,21 @@ Entrypoint checks: `deploy/oci/plasma-entrypoint.sh` executes
 neither relies on `--help` or `--version`. The repository references
 `plasmactl` only as a consumer of the OCI artifact in `docs/ci/jobs.md`; no
 in-repo plasmactl step invokes `plasma --help` or `plasma --version`.
+
+Hooks marker handling: Board `packages/board/src/cli/hooks.ts:44-46` matches any
+command containing ` hook stop --agent (?:claude|codex|cursor|pi)(?:\s|$)` and
+`cliOf` takes everything before the first ` hook stop `. The native
+implementation uses that exact predicate, so it removes hooks installed by
+`vercel board`, `vb`, `plasma`, or a Node invocation only when Board's own
+`hooks uninstall` would remove them, and it never removes lookalikes. Allow
+rules follow `cliOf` (Claude `Bash(<cli> ...:*)`; Cursor `Shell(vb)` only when
+`<cli>` is exactly `vb`). Symlinked parent directories and final files are
+followed (edits go to the target and keep the link; deletion of a symlinked Pi
+extension removes the link as Board does); config unreadable/non-regular files
+and malformed JSON/shape are refused before anything changes, while every Pi
+read/parse error counts as "not installed" like Board's `installedHook` catch.
+Unrelated JSON bytes and existing file permission bits are preserved, writes
+are atomic, and tests never touch the real home (temporary HOME only).
 
 Plain `http://` token transport: pinned Board does not restrict `BOARD_TOKEN`
 to HTTPS or loopback. `packages/board/src/client/node.ts:411-415` reads
