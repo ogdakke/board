@@ -232,3 +232,4 @@ try {
 
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
+await import("./stale-cursor.mjs");
