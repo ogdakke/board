@@ -187,7 +187,11 @@ Candidate hosted runs start only through the two local helpers; do not run
    the module and importing file named. Compile or environment failures during
    a suite still write a red record; after fixing the environment, re-run the
    same commit and binary with `--from-suite <suite-id>` to reuse the cached
-   passing suites.
+   passing suites. The `fast-smoke` stage runs `ci.yml`'s fast-smoke commands
+   from the shared `.github/scripts/ci_fast_smoke.py` list (`native_cli`,
+   `config_cli`, `migrate_cli`, `test_harness`, and `bench.py board` with its
+   JSON assertion) using an owner-only 0700 scratch under the heavy root,
+   outside `/tmp`.
 2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
    a missing/red/stale-structure record (including a record not produced via
    heavy admission), a remote branch head that differs from local `HEAD`, or a

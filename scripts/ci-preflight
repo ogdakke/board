@@ -1688,6 +1688,34 @@ def main(argv=None) -> int:
     if rc != 0:
         return finish(False)
 
+    fast_smoke_scratch = scratch_root / "fast-smoke"
+    fast_smoke_scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(fast_smoke_scratch, 0o700)
+    fast_smoke_out = run_dir / "fast-smoke.json"
+    fast_smoke_env = dict(base_env)
+    fast_smoke_env["LD_LIBRARY_PATH"] = str(vendor_so.parent) + (
+        ":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else ""
+    )
+    fast_smoke_env["D2_LIBPQ_INCLUDE"] = str(vendor_include)
+    fast_smoke_env["D2_LIBPQ_SO"] = str(vendor_so)
+    rc, _, _ = runner.run(
+        "fast-smoke",
+        [
+            sys.executable, ".github/scripts/ci_fast_smoke.py",
+            "--phase", "all",
+            "--binary", str(binary),
+            "--repo", str(ROOT),
+            "--revision", commit,
+            "--venv", str(tool_info["venv"]),
+            "--scratch", str(fast_smoke_scratch),
+            "--out", str(fast_smoke_out),
+        ],
+        ROOT,
+        fast_smoke_env,
+    )
+    if rc != 0:
+        return finish(False)
+
     if has_live_web:
         web_meta_path = build_dir / "preflight" / "web.json"
         web_dist = ROOT / "web/dist"
