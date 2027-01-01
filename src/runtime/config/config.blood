@@ -20,6 +20,7 @@ pub struct ServerConfig {
     pub max_header_bytes: u64,
     pub request_timeout_seconds: u64,
     pub stream_idle_seconds: u64,
+    pub stream_max_seconds: u64,
 }
 pub enum DatabaseConfig {
     Sqlite { path: str },
@@ -110,7 +111,7 @@ pub enum LoadResult {
 priv struct Field {
     key: str, env: str, low: u64, high: u64,
 }
-priv const FIELDS: [Field; 31] = [
+priv const FIELDS: [Field; 32] = [
     Field { key: "server.bind", env: "BOARD_BIND", low: 0, high: 0 },
     Field { key: "server.port", env: "BOARD_PORT", low: 1, high: 65535 },
     Field { key: "server.public_url", env: "BOARD_PUBLIC_URL", low: 0, high: 0 },
@@ -119,6 +120,7 @@ priv const FIELDS: [Field; 31] = [
     Field { key: "server.max_header_bytes", env: "BOARD_MAX_HEADER_BYTES", low: 1024, high: 65536 },
     Field { key: "server.request_timeout_seconds", env: "BOARD_REQUEST_TIMEOUT_SECONDS", low: 1, high: 300 },
     Field { key: "server.stream_idle_seconds", env: "BOARD_STREAM_IDLE_SECONDS", low: 5, high: 3600 },
+    Field { key: "server.stream_max_seconds", env: "BOARD_STREAM_MAX_SECONDS", low: 1, high: 3600 },
     Field { key: "runtime.mode", env: "BOARD_MODE", low: 0, high: 0 },
     Field { key: "runtime.data_dir", env: "BOARD_DATA_DIR", low: 0, high: 0 },
     Field { key: "runtime.migrations", env: "BOARD_MIGRATIONS", low: 0, high: 0 },
@@ -392,6 +394,7 @@ priv fn server(m: Map<str,str>) -> ServerConfig fails { ConfigError } {
         max_header_bytes: number(m,"server.max_header_bytes",32768)?,
         request_timeout_seconds: number(m,"server.request_timeout_seconds",30)?,
         stream_idle_seconds: number(m,"server.stream_idle_seconds",60)?,
+        stream_max_seconds: number(m,"server.stream_max_seconds",280)?,
     }
 }
 priv fn db_config(m: Map<str,str>, e: Map<str,str>, cwd: str, dir: str, mode: Mode) -> DatabaseConfig needs { std.sys.Fs } fails { ConfigError } {

@@ -6,8 +6,9 @@ namespace plasma.runtime.limits
 // aggregate decoded request body budget is enforced per request at head time
 // in plasma.runtime.http.Control, not by rejecting idle/long-poll sockets.
 // Agreed listener budget with the SSE branch: 16 request connections here;
-// its 16 stream connections and 8 headroom slots make 40 native slots total,
-// fitting the 768 MiB production container beside a 512 MiB body budget.
+// 16 live web stream connections, 8 Board-compatible SSE connections and 8
+// headroom slots make 48 native slots total, fitting the 768 MiB production
+// container beside a 512 MiB body budget.
 pub const REQUEST_CONNECTIONS: u64 = 16u64;
 
 pub fn connections_for(max_request_bytes: u64) -> Option<u64> {
@@ -32,6 +33,7 @@ pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtim
         max_header_bytes: s.max_header_bytes,
         request_ms: s.request_timeout_seconds * 1000u64,
         stream_idle_ms: s.stream_idle_seconds * 1000u64,
+        stream_max_ms: s.stream_max_seconds * 1000u64,
         max_connections: count,
         max_stream_connections: STREAM_CONNECTIONS,
         connection_headroom: CONNECTION_HEADROOM,
@@ -61,7 +63,7 @@ test "connection pool stays at least sixteen within request body budget" {
     assert with_streams.valid()
     assert try {
         let native = plasma.runtime.http.Limits.native(with_streams)?
-        native.max_conns == 40u64
+        native.max_conns == 48u64
     } catch { plasma.runtime.http.LimitError.Invalid => false }
     let too_many = plasma.runtime.http.Limits { max_connections: 240u64, max_stream_connections: 16u64, connection_headroom: 8u64 }
     assert !too_many.valid()

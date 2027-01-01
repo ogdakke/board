@@ -1,0 +1,530 @@
+namespace plasma.api.plasma
+
+// Board-compatible Server-Sent Events on /events and /me/inbox/events.
+//
+// The first page is read before response headers, so authentication, query and
+// cursor failures answer as ordinary JSON errors. Later pages are read by a
+// pump with the current session, claims and profile rechecked on wake and while
+// idle; the reactor pull only drains parked text. This pool is separate from
+// /events/stream so these routes cannot starve the browser live stream.
+pub const SSE_CAP_TOTAL:u64=8u64
+pub const SSE_CAP_PER_USER:u64=4u64
+pub const SSE_DEFAULT_LIFETIME_NS:u64=280_000_000_000u64
+pub const SSE_PING_NS:u64=15_000_000_000u64
+pub const SSE_PUMP_NAP_MS:u64=100u64
+pub const SSE_TICK_NS:u64=250_000_000u64
+// Half the live stream's one-second CHECK_NS, so a rejected session or expired
+// credential closes an idle SSE stream inside the accepted one-second bound
+// even with pump scheduling jitter.
+pub const SSE_RECHECK_NS:u64=plasma.events.stream.CHECK_NS/2u64
+pub const SSE_PROBE_WAIT_NS:u64=300_000_000_000u64
+
+pub fn sse_accepts(req:http.Request) -> bool {
+    match header(req,"accept") {
+        .Value{value}=>std.text.contains(value,"text/event-stream"),
+        _=>false,
+    }
+}
+
+pub fn sse_wants(route_id:u32) -> bool {
+    route_id==EVENTS_ROUTE || route_id==INBOX_EVENTS_ROUTE
+}
+
+priv struct Claims {
+    profile:Option<str>,
+    can:Option<str>,
+}
+
+priv struct Plan {
+    is_inbox:bool,
+    ws:str,
+    filter:plasma.messages.FeedFilter,
+}
+
+priv struct Frame {
+    cursor:str,
+    data:str,
+}
+
+priv struct SsePage {
+    events:Vec<Frame>,
+    cursor:str,
+    position:plasma.messages.InboxPosition,
+    last_event_pos:Option<plasma.messages.InboxPosition>,
+}
+
+priv struct Stream {
+    key:u64,
+    actor_id:str,
+    user_id:str,
+    token:str,
+    ws:str,
+    is_inbox:bool,
+    filter:plasma.messages.FeedFilter,
+    claims:Claims,
+    scan_pos:plasma.messages.InboxPosition,
+    after_pos:plasma.messages.InboxPosition,
+    scan_cursor:str,
+    deadline_ns:u64,
+    wait_until_ns:u64,
+    next_ns:u64,
+    last_recheck_ns:u64,
+    last_write_ns:u64,
+    pending:str,
+    ended:bool,
+}
+priv struct State {streams:Vec<Stream>,closing:bool}
+
+pub struct SseRegistry {priv inner:std.sync.Shared<std.sync.Mutex<State>>}
+
+pub fn SseRegistry.new() -> SseRegistry {
+    SseRegistry {inner:std.sync.Shared.new(std.sync.Mutex.new(State{streams:Vec.new(),closing:false}))}
+}
+pub fn SseRegistry.release(move r:SseRegistry) {
+    let SseRegistry {inner}=move r
+    std.sync.Shared.release_with(move inner,|move m:std.sync.Mutex<State>|{let _=std.sync.Mutex.into_inner(move m)})
+}
+pub fn sse_closing(r:SseRegistry) -> bool {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {s.closing})
+}
+
+pub struct SseJob {
+    key:u64,actor_id:str,token:str,ws:str,is_inbox:bool,
+    filter:plasma.messages.FeedFilter,claims:Claims,
+    scan_pos:plasma.messages.InboxPosition,after_pos:plasma.messages.InboxPosition,
+    scan_cursor:str,deadline_ns:u64,wait_until_ns:u64,last_recheck_ns:u64,
+}
+pub struct SseDrain {pub found:bool,pub text:str,pub done:bool}
+
+priv fn same_position(a:plasma.messages.InboxPosition,b:plasma.messages.InboxPosition)->bool {
+    a.seq==b.seq && a.ms==b.ms
+}
+
+priv fn capture_claims(req:http.Request) -> Claims {
+    let profile:Option<str>=match header(req,"x-board-profile") {
+        .Value{value}=>if std.text.trim(value)=="" {.None} else {.Some(value.clone())},
+        _=>.None,
+    }
+    let can:Option<str>=match header(req,"x-board-can") {
+        .Value{value}=>.Some(value.clone()),
+        _=>.None,
+    }
+    Claims{profile,can}
+}
+
+priv fn apply_claims(ws:str,p:plasma.auth.accounts.Principal,claims:Claims) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+    let who=p.clone()
+    if claims.profile is .Some(value) {
+        let said=plasma.auth.profile.parse_header(value) ?? fail Error.InvalidProfile
+        who=try {plasma.auth.accounts.act_as(p.clone(),ws,said.name,said.avatar,false)?} catch {
+            plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,
+            plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidProfile,
+            _=>?,
+        }
+    }
+    if claims.can is .Some(value) {
+        who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail Error.InvalidScope)
+    }
+    who
+}
+
+priv fn no_filter() -> plasma.messages.FeedFilter {
+    plasma.messages.FeedFilter{channel:.None,re:.None,by:.None,mentions:.None,labels:[],from:.None,text:.None,all:false}
+}
+
+priv fn read_page(c:Config,plan:Plan,p:plasma.auth.accounts.Principal,rid:str,first:bool,last:Option<i64>,after:Option<str>,from:Option<plasma.messages.InboxPosition>)
+    -> SsePage needs {sql.Db,plasma.auth.trust.Native}
+    fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if plan.is_inbox {
+        let me=plasma.auth.accounts.acting(p)
+        let start:Option<plasma.messages.InboxPosition>=if first {open_inbox(c,plan.ws.clone(),me.clone(),after)?} else {from}
+        let page=plasma.messages.inbox_events(p,rid,plan.ws.clone(),start)?
+        let frames:Vec<Frame>=Vec.new()
+        let last_pos:Option<plasma.messages.InboxPosition>=.None
+        for e in page.events {
+            let at=e.at.clone()
+            let cur=seal_inbox(c,plan.ws,me,at.clone())?
+            let w=std.json.Writer.new()
+            w.begin_object();w.field_str("cursor",cur.clone())
+            if e.entry is .Some(x) {
+                w.field_str("type","inbox.item");w.field_str("change",e.change);w.key("item");entry(mut w,x,me)?
+            } else {
+                w.field_str("type","inbox.removed");w.field_i64("version",e.version);w.field_str("thread",e.thread);w.field("message",e.message);w.field_str("reader",me)
+            }
+            w.end_object()
+            frames.push(Frame{cursor:cur,data:w.finish()})
+            last_pos=.Some(at)
+        }
+        SsePage{events:frames,cursor:seal_inbox(c,plan.ws,me,page.position.clone())?,position:page.position,last_event_pos:last_pos}
+    } else {
+        let start:plasma.messages.FeedStart=if first {
+            if last is .Some(n) {.Last(n)}
+            else if after is .Some(wire) {
+                match after_position(c,p.clone(),rid.clone(),plan.ws.clone(),.Some(wire.clone()))? {
+                    .Some(at)=>.After(at),.None=>.Now,
+                }
+            } else {.Now}
+        } else {
+            match from {
+                .Some(at)=>.After(at.seq),
+                .None=>.Now,
+            }
+        }
+        let page=plasma.messages.feed(p,rid,plan.ws.clone(),plan.filter,start)?
+        let frames:Vec<Frame>=Vec.new()
+        let last_pos:Option<plasma.messages.InboxPosition>=.None
+        for e in page.events {
+            let seq=e.seq
+            let cur=seal_position(c,plan.ws,seq)?
+            let w=std.json.Writer.new()
+            event_at(mut w,c,plan.ws,e,cur.clone())?
+            frames.push(Frame{cursor:cur,data:w.finish()})
+            last_pos=.Some(plasma.messages.InboxPosition{seq:seq,ms:0i64})
+        }
+        SsePage{events:frames,cursor:seal_position(c,plan.ws,page.position)?,position:plasma.messages.InboxPosition{seq:page.position,ms:0i64},last_event_pos:last_pos}
+    }
+}
+
+// Board's bare `id:` rule: the page cursor is sent only when the page moved
+// past the last event sent (or past the previous after when no event showed),
+// including the first page, whose previous after is absent.
+priv fn frames_text(page:SsePage,kind:str,after:Option<plasma.messages.InboxPosition>) -> str {
+    let out=""
+    for f in page.events {
+        out.push("id: ${f.cursor}\nevent: ${kind}\ndata: ${f.data}\n\n")
+    }
+    let reference:Option<plasma.messages.InboxPosition>=if page.last_event_pos is .Some(lp) {.Some(lp)} else {after}
+    if reference is .Some(ref_pos) {
+        if !same_position(page.position,ref_pos) {out.push("id: ${page.cursor}\n\n")}
+    } else {
+        out.push("id: ${page.cursor}\n\n")
+    }
+    out
+}
+
+pub fn sse_register(r:SseRegistry,key:u64,who:plasma.auth.accounts.Principal,claims:Claims,ws:str,is_inbox:bool,filter:plasma.messages.FeedFilter,scan_pos:plasma.messages.InboxPosition,scan_cursor:str,pending:str,token:str,now:u64,deadline_ns:u64) -> bool {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let live=0u64
+        let mine=0u64
+        for st in s.streams {
+            if !st.ended {
+                live+=1u64
+                if st.user_id==who.user_id {mine+=1u64}
+            }
+        }
+        if s.closing || live>=SSE_CAP_TOTAL || mine>=SSE_CAP_PER_USER {return false}
+        let wait_until=if deadline_ns>now {
+            let left=deadline_ns-now
+            if left<SSE_PROBE_WAIT_NS {deadline_ns} else {now+SSE_PROBE_WAIT_NS}
+        } else {now}
+        s.streams.push(Stream{
+            key:key,actor_id:who.actor_id.clone(),user_id:who.user_id.clone(),token:token.clone(),
+            ws:ws.clone(),is_inbox:is_inbox,filter:filter.clone(),claims:claims.clone(),
+            scan_pos:scan_pos.clone(),after_pos:scan_pos.clone(),scan_cursor:scan_cursor.clone(),
+            deadline_ns:deadline_ns,wait_until_ns:wait_until,next_ns:now+SSE_TICK_NS,last_recheck_ns:now,last_write_ns:now,
+            pending:pending.clone(),ended:false,
+        })
+        true
+    })
+}
+
+pub fn sse_close(r:SseRegistry) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        s.closing=true
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {
+            if st.ended {next.push(st)} else {
+                let step=Step{text:st.pending.clone(),scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),wait_until_ns:st.wait_until_ns,next_ns:st.next_ns,last_recheck_ns:st.last_recheck_ns,ended:true}
+                next.push(settle(st,step))
+            }
+        }
+        s.streams=next
+        true
+    })
+}
+
+pub fn sse_forget(r:SseRegistry,key:u64) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {if st.key!=key {next.push(st)}}
+        s.streams=next
+        true
+    })
+}
+
+pub fn sse_drain(r:SseRegistry,key:u64,now:u64) -> SseDrain {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->SseDrain {
+        let next:Vec<Stream>=Vec.new()
+        let out=SseDrain{found:false,text:"",done:true}
+        for st in move std.mem.take(mut s.streams) {
+            if st.key==key {
+                let (kept,d)=drain_one(st,now)
+                let done=d.done
+                out=d
+                if !done {next.push(kept)}
+            } else {next.push(st)}
+        }
+        s.streams=next
+        out
+    })
+}
+priv fn drain_one(move st:Stream,now:u64) -> (Stream,SseDrain) {
+    let expire=!st.ended && now>=st.deadline_ns
+    let ended=st.ended || expire
+    let text=st.pending.clone()
+    if expire && !same_position(st.scan_pos,st.after_pos) {
+        text.push("id: ${st.scan_cursor}\n\n")
+    }
+    let last=if text.len>0u64 {now} else {st.last_write_ns}
+    if text.len==0u64 && !ended && now>=last && now-last>=SSE_PING_NS {
+        text=": ping\n\n"
+        last=now
+    }
+    let done=ended && text.len==0u64
+    let kept=Stream{
+        key:st.key,actor_id:st.actor_id.clone(),user_id:st.user_id.clone(),token:st.token.clone(),
+        ws:st.ws.clone(),is_inbox:st.is_inbox,filter:st.filter.clone(),claims:st.claims.clone(),
+        scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),
+        deadline_ns:st.deadline_ns,wait_until_ns:st.wait_until_ns,next_ns:st.next_ns,
+        last_recheck_ns:st.last_recheck_ns,last_write_ns:last,pending:"",ended:ended,
+    }
+    (kept,SseDrain{found:true,text:text,done:done})
+}
+
+pub fn sse_due(r:SseRegistry,now:u64) -> Vec<SseJob> {
+    std.sync.Shared.with_mutex(r.inner,|mut s:State|->Vec<SseJob> {
+        let out:Vec<SseJob>=Vec.new()
+        for st in s.streams {
+            if !st.ended && st.pending.len==0u64 && st.next_ns<=now && now<st.deadline_ns {
+                out.push(SseJob{
+                    key:st.key,actor_id:st.actor_id.clone(),token:st.token.clone(),ws:st.ws.clone(),
+                    is_inbox:st.is_inbox,filter:st.filter.clone(),claims:st.claims.clone(),
+                    scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),
+                    deadline_ns:st.deadline_ns,wait_until_ns:st.wait_until_ns,last_recheck_ns:st.last_recheck_ns,
+                })
+            }
+        }
+        out
+    })
+}
+
+priv struct Step {
+    text:str,
+    scan_pos:plasma.messages.InboxPosition,
+    after_pos:plasma.messages.InboxPosition,
+    scan_cursor:str,
+    wait_until_ns:u64,
+    next_ns:u64,
+    last_recheck_ns:u64,
+    ended:bool,
+}
+
+priv fn apply(r:SseRegistry,key:u64,move step:Step) {
+    let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
+        let next:Vec<Stream>=Vec.new()
+        for st in move std.mem.take(mut s.streams) {
+            if st.key==key {next.push(settle(st,step.clone()))} else {next.push(st)}
+        }
+        s.streams=next
+        true
+    })
+}
+
+priv fn settle(move st:Stream,move step:Step) -> Stream {
+    if st.ended {
+        return st
+    }
+    Stream{
+        key:st.key,actor_id:st.actor_id.clone(),user_id:st.user_id.clone(),token:st.token.clone(),
+        ws:st.ws.clone(),is_inbox:st.is_inbox,filter:st.filter.clone(),claims:st.claims.clone(),
+        scan_pos:step.scan_pos,after_pos:step.after_pos,scan_cursor:step.scan_cursor,
+        deadline_ns:st.deadline_ns,wait_until_ns:step.wait_until_ns,next_ns:step.next_ns,
+        last_recheck_ns:step.last_recheck_ns,last_write_ns:st.last_write_ns,
+        pending:step.text,ended:step.ended,
+    }
+}
+
+priv fn wait_until(now:u64,deadline:u64) -> u64 {
+    if deadline<=now {return now}
+    let left=deadline-now
+    if left<SSE_PROBE_WAIT_NS {deadline} else {now+SSE_PROBE_WAIT_NS}
+}
+
+priv fn check_stream(c:Config,job:SseJob,now:u64) -> Step needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let recheck=now>=job.last_recheck_ns+SSE_RECHECK_NS
+    let wait_expired=now>=job.wait_until_ns
+    let moved=plasma.messages.moved(job.ws.clone(),job.scan_pos.seq)?
+    if !(moved || recheck || wait_expired) {
+        return Step{text:"",scan_pos:job.scan_pos.clone(),after_pos:job.after_pos.clone(),scan_cursor:job.scan_cursor.clone(),wait_until_ns:job.wait_until_ns,next_ns:now+SSE_TICK_NS,last_recheck_ns:job.last_recheck_ns,ended:false}
+    }
+    let base=plasma.api.admin.revalidate(c.admin.clone(),job.token.clone())?
+    if base.actor_id!=job.actor_id {fail Error.Internal}
+    let p=apply_claims(job.ws.clone(),base,job.claims.clone())?
+    let rid=plasma.auth.trust.new_token()?
+    let plan=Plan{is_inbox:job.is_inbox,ws:job.ws.clone(),filter:job.filter.clone()}
+    let page=read_page(c,plan,p,rid,false,.None,.None,.Some(job.scan_pos.clone()))?
+    let count=page.events.len()
+    let pos=page.position.clone()
+    let cursor=page.cursor.clone()
+    let kind=if job.is_inbox {"inbox"} else {"board"}
+    let deliver=count>0u64 || wait_expired
+    let text=if deliver {frames_text(page,kind,.Some(job.after_pos.clone()))} else {""}
+    let after_pos=if deliver {pos.clone()} else {job.after_pos.clone()}
+    let wait=if deliver {wait_until(now,job.deadline_ns)} else {job.wait_until_ns}
+    Step{text:text,scan_pos:pos,after_pos:after_pos,scan_cursor:cursor,wait_until_ns:wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:now,ended:false}
+}
+
+pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec<SseJob>,now:u64) needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+    for job in move jobs {
+        let k=job.key
+        let saved_scan=job.scan_pos.clone()
+        let saved_after=job.after_pos.clone()
+        let saved_cursor=job.scan_cursor.clone()
+        let saved_wait=job.wait_until_ns
+        let saved_last=job.last_recheck_ns
+        let cfg=Config{admin:admin.clone(),cursor_key:key.clone()}
+        let step:Step=try {check_stream(cfg,job,now)?} catch {
+            Error.InvalidRequest | Error.GrantLockout | Error.GrantInvalid | Error.GrantEmpty | Error.GrantMissingPrincipal | Error.GrantNotFound | Error.Unsupported | Error.InvalidCursor | Error.WrongOrigin | Error.InvalidPost | Error.NotTask | Error.InvalidProfile | Error.InvalidScope | Error.Internal
+            | plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable
+            | plasma.auth.agents.Error.InvalidInput | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.AuthUnavailable | plasma.auth.agents.Error.Conflict
+            | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.Conflict | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.policy.AuthError.AuthUnavailable
+            | plasma.workspaces.Error.InvalidPath | plasma.workspaces.Error.InvalidPage | plasma.workspaces.Error.ChannelExists | plasma.workspaces.Error.ChannelNotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.Forbidden | plasma.workspaces.Error.AuthUnavailable
+            | plasma.messages.Error.InvalidRequest | plasma.messages.Error.TextTooLong | plasma.messages.Error.MessageNotFound | plasma.messages.Error.InvalidAfter | plasma.messages.Error.NewerMessage | plasma.messages.Error.RevisionConflict | plasma.messages.Error.MessageDeleted | plasma.messages.Error.Corrupt | plasma.messages.Error.UnsupportedFeature | plasma.messages.Error.ReactionProjectionTooLarge | plasma.messages.Error.AttachmentNotFound | plasma.messages.Error.NotInInbox | plasma.messages.Error.LabelConflict | plasma.messages.Error.ReservedLabel | plasma.messages.Error.TooManyLabels | plasma.messages.Error.InvalidBlock | plasma.messages.Error.SchemaNotFound
+            | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt
+            | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation
+            | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal
+            =>Step{text:"",scan_pos:saved_scan,after_pos:saved_after,scan_cursor:saved_cursor,wait_until_ns:saved_wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:saved_last,ended:true},
+        }
+        apply(r,k,step)
+    }
+}
+
+pub fn sse_start(config:Config,reg:SseRegistry,meta:http.RequestMeta,req:http.Request,now:u64,lifetime_ns:u64) -> http.Outcome
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
+    let res:Result<Prepared,StartError>=try start_checked(config,req,now,lifetime_ns)
+    match res {
+        .Ok(prep)=>{
+            if !sse_register(reg,meta.request_id,prep.p,prep.claims,prep.ws,prep.is_inbox,prep.filter,prep.scan_pos,prep.scan_cursor,prep.pending,prep.token,now,prep.deadline) {
+                // Board clients retry 5xx (except 501) with backoff, never 4xx.
+                return .Reply(err(503u16,"rate_limited").with_header("Retry-After","1"))
+            }
+            let head=http.ResponseHead.sse()
+            head.headers.set("Content-Type","text/event-stream") ?? ()
+            head.headers.set("Cache-Control","no-cache, no-transform") ?? ()
+            head.headers.set("X-Accel-Buffering","no") ?? ()
+            head.headers.set("Connection","keep-alive") ?? ()
+            .Pull{head:head,flight:http.FlightId.new(meta.request_id)}
+        },
+        .Err(StartError.InvalidRequest)=>.Reply(err(400u16,"invalid_request")),
+        .Err(StartError.InvalidCursor)=>.Reply(err(400u16,"invalid_cursor")),
+        .Err(StartError.InvalidProfile)=>.Reply(err(400u16,"invalid_profile")),
+        .Err(StartError.InvalidScope)=>.Reply(err(400u16,"invalid_scope")),
+        .Err(StartError.CursorExpired)=>.Reply(err(410u16,"cursor_expired")),
+        .Err(StartError.Forbidden)=>.Reply(err(403u16,"forbidden")),
+        .Err(StartError.Unauthorized)=>.Reply(err(401u16,"unauthorized")),
+        .Err(StartError.NotFound)=>.Reply(err(404u16,"not_found")),
+        .Err(StartError.Internal)=>.Reply(err(500u16,"internal")),
+        .Err(StartError.Unavailable)=>.Reply(err(503u16,"unavailable").with_header("Retry-After","1")),
+        .Err(StartError.Limited)=>.Reply(err(503u16,"rate_limited").with_header("Retry-After","1")),
+    }
+}
+
+priv enum StartError { InvalidRequest, InvalidCursor, InvalidProfile, InvalidScope, CursorExpired, Forbidden, Unauthorized, NotFound, Internal, Unavailable, Limited }
+
+priv struct Prepared {
+    p:plasma.auth.accounts.Principal,
+    claims:Claims,
+    ws:str,
+    is_inbox:bool,
+    filter:plasma.messages.FeedFilter,
+    scan_pos:plasma.messages.InboxPosition,
+    scan_cursor:str,
+    pending:str,
+    token:str,
+    deadline:u64,
+}
+
+priv fn start_checked(config:Config,req:http.Request,now:u64,lifetime_ns:u64)
+    -> Prepared needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} fails {StartError} {
+    try {
+        origin(config,req)?
+        let ws=path_arg(req,0u64,128u64)?
+        let p=principal(config,req,ws.clone(),false)?
+        let rid=plasma.auth.trust.new_token()?
+        let is_inbox=req.route_id==INBOX_EVENTS_ROUTE
+        let qs=if is_inbox {query(req,["after","wait"],[])?} else {query(req,["channel","re","by","mentions","label","from","text","after","wait","all","last"],[],["label"])?}
+        if req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+        let filter=if is_inbox {no_filter()} else {feed_filter(qs.clone())?}
+        let initial_last:Option<i64>=if is_inbox {.None} else {whole(qs.clone(),"last",1i64,100i64)?}
+        let _wait=whole(qs.clone(),"wait",0i64,MAX_WAIT_S)?
+        if initial_last is .Some(_) && (q(qs.clone(),"after").is_some() || q(qs.clone(),"wait").is_some()) {fail Error.InvalidRequest}
+        let header_after=header(req,"last-event-id")
+        let mut_after=q(qs.clone(),"after")
+        let mut_last=initial_last
+        if mut_after is .None {
+            match header_after {
+                .Value{value}=>if value.len>=1u64 && value.len<=128u64 {
+                    mut_after=.Some(value.clone())
+                    if !is_inbox {mut_last=.None}
+                },
+                _=>(),
+            }
+        }
+        let plan=Plan{is_inbox:is_inbox,ws:ws.clone(),filter:filter.clone()}
+        let page=read_page(config,plan,p.clone(),rid,true,mut_last,mut_after,.None)?
+        let scan_pos=page.position.clone()
+        let scan_cursor=page.cursor.clone()
+        let kind=if is_inbox {"inbox"} else {"board"}
+        let pending=": connected\n\n"
+        pending.push(frames_text(page,kind,.None))
+        let claims=capture_claims(req)
+        let token=plasma.api.admin.session_handle(config.admin.clone(),req)?
+        let deadline=if lifetime_ns==0u64 {now+SSE_DEFAULT_LIFETIME_NS} else {now+lifetime_ns}
+        Prepared{p:p,claims:claims,ws:ws,is_inbox:is_inbox,filter:filter,scan_pos:scan_pos,scan_cursor:scan_cursor,pending:pending,token:token,deadline:deadline}
+    } catch {
+        Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.auth.accounts.Error.InvalidInput | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.agents.Error.InvalidInput=>fail StartError.InvalidRequest,
+        Error.InvalidCursor=>fail StartError.InvalidCursor,
+        Error.InvalidProfile=>fail StartError.InvalidProfile,
+        Error.InvalidScope=>fail StartError.InvalidScope,
+        plasma.db.sqlite.Error.CursorExpired=>fail StartError.CursorExpired,
+        Error.WrongOrigin | plasma.workspaces.Error.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.agents.Error.Forbidden=>fail StartError.Forbidden,
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>fail StartError.Unauthorized,
+        plasma.auth.accounts.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>fail StartError.NotFound,
+        Error.Internal | plasma.messages.Error.Corrupt | plasma.db.sqlite.Error.Corrupt | plasma.auth.agents.Error.Conflict=>fail StartError.Internal,
+        plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.policy.AuthError.AuthUnavailable | plasma.auth.agents.Error.AuthUnavailable | plasma.workspaces.Error.AuthUnavailable | plasma.db.sqlite.Error.CommitUnknown | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal | plasma.messages.Error.TextTooLong | plasma.messages.Error.MessageNotFound | plasma.messages.Error.InvalidAfter | plasma.messages.Error.NewerMessage | plasma.messages.Error.RevisionConflict | plasma.messages.Error.MessageDeleted | plasma.messages.Error.UnsupportedFeature | plasma.messages.Error.ReactionProjectionTooLarge | plasma.messages.Error.AttachmentNotFound | plasma.messages.Error.NotInInbox | plasma.messages.Error.LabelConflict | plasma.messages.Error.ReservedLabel | plasma.messages.Error.TooManyLabels | plasma.messages.Error.InvalidBlock | plasma.messages.Error.SchemaNotFound | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.InvalidInput | plasma.auth.policy.AuthError.Conflict | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.Conflict | Error.GrantLockout | Error.GrantInvalid | Error.GrantEmpty | Error.GrantMissingPrincipal | Error.GrantNotFound | Error.Unsupported | Error.InvalidPost | Error.NotTask | plasma.workspaces.Error.InvalidPath | plasma.workspaces.Error.InvalidPage | plasma.workspaces.Error.ChannelExists | plasma.workspaces.Error.ChannelNotFound=>fail StartError.Unavailable,
+    }
+}
+
+pub layer SsePulls(reg:SseRegistry): http.Exchange needs {http.Exchange,std.sys.Clock} {
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {http.Exchange.routes(mut b)?}
+    fn check_head(meta:http.RequestMeta,req:http.Request)->http.ExchangeHeadVerdict {http.Exchange.check_head(meta,req)}
+    fn handle(meta:http.RequestMeta,mut req:http.Request,body:http.CompletedBody)->http.Outcome {http.Exchange.handle(meta,mut req,body)}
+    fn on_send(meta:http.RequestMeta,mut head:http.ResponseHead) {http.Exchange.on_send(meta,mut head)}
+    fn pull(meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep {
+        let d=sse_drain(reg,flight.raw(),std.sys.Clock.now())
+        if !d.found {return http.Exchange.pull(meta,flight,mut out)}
+        let bytes:[u8]=d.text
+        out.push_bytes(bytes)
+        if d.done {return http.PullStep.Done}
+        if bytes.len>0u64 {http.PullStep.More} else {http.PullStep.Wait}
+    }
+    fn on_close(meta:http.RequestMeta,reason:http.StreamCloseReason) {
+        if meta.route_id==EVENTS_ROUTE || meta.route_id==INBOX_EVENTS_ROUTE {sse_forget(reg,meta.request_id)} else {http.Exchange.on_close(meta,reason)}
+    }
+    ..
+}
+
+test "bare id is sent for an empty first page and when a page advances past its last event" {
+    let zero=plasma.messages.InboxPosition{seq:0i64,ms:0i64}
+    let one=plasma.messages.InboxPosition{seq:1i64,ms:0i64}
+    let empty=SsePage{events:[],cursor:"p0",position:zero.clone(),last_event_pos:.None}
+    assert frames_text(empty,"board",.None)=="id: p0\n\n"
+    let same=SsePage{events:[Frame{cursor:"e1",data:"{}"}],cursor:"p1",position:one.clone(),last_event_pos:.Some(one.clone())}
+    assert frames_text(same,"board",.None)=="id: e1\nevent: board\ndata: {}\n\n"
+    let behind=SsePage{events:[Frame{cursor:"e1",data:"{}"}],cursor:"p2",position:plasma.messages.InboxPosition{seq:2i64,ms:0i64},last_event_pos:.Some(one.clone())}
+    assert frames_text(behind,"board",.None)=="id: e1\nevent: board\ndata: {}\n\nid: p2\n\n"
+    let later_empty=SsePage{events:[],cursor:"p2",position:plasma.messages.InboxPosition{seq:2i64,ms:0i64},last_event_pos:.None}
+    assert frames_text(later_empty,"inbox",.Some(one.clone()))=="id: p2\n\n"
+    let later_same=SsePage{events:[],cursor:"p2",position:one.clone(),last_event_pos:.None}
+    assert frames_text(later_same,"inbox",.Some(one))==""
+}

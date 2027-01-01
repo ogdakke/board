@@ -52,3 +52,54 @@ Observed gaps:
   that built UI; server-side work is complete and tested independently.
 - A failed initial stream handshake does not trigger a refresh when a later
   reconnect first opens; this is frontend delivery policy, tracked with Window.
+
+
+## Board-compatible SSE on `/events` and `/me/inbox/events`
+
+`GET /workspaces/{workspace}/events` and
+`GET /workspaces/{workspace}/me/inbox/events` speak Board's SSE only when
+`Accept` contains `text/event-stream`. Other requests keep the existing JSON
+long-poll and reply shapes. `/events/stream` above is unchanged and remains
+the browser UI's live stream.
+
+- First page before headers: authentication, query, Last-Event-ID and cursor
+  errors answer as ordinary JSON. With `last`, the first page is that newest
+  page (then follows from its cursor); otherwise the first read does not wait.
+  A malformed `Last-Event-ID` (empty or over 128 characters) is ignored; a
+  Ref-shaped header is used as `after` only when the query has no `after` and
+  clears `last`. A malformed query `after` still errors.
+- Frames: `: connected\n\n`; each event as `id: <event cursor>\nevent: board|inbox\ndata: <event JSON>\n\n`;
+  a bare `id: <page cursor>\n\n` exactly when the page cursor differs from the
+  last event's cursor in that page (or from the previous page's cursor when no
+  event showed; the first page has no previous cursor, so an empty first page
+  always sends its bare id); `: ping\n\n` every 15 s. The stream closes after
+  280 s by default (`BOARD_STREAM_MAX_SECONDS`, 1..3600, Board's
+  `streamMaxMs`), with no terminal frame.
+- Headers: `content-type: text/event-stream`, `cache-control: no-cache, no-transform`,
+  and `x-accel-buffering: no`. The pinned native HTTP transport writes
+  `connection: close` for pull streams (it rejects keep-alive framing for
+  `Outcome.Pull`), so the status wire header is not Board's
+  `connection: keep-alive`; all other status headers match.
+- Each later page revalidates the browser session, claims and profile before
+  emitting; an idle stream rechecks every 500 ms (`RECHECK_NS`, half the live
+  stream's 1 s `CHECK_NS`) with a 100 ms pump nap and 250 ms tick. Revocation
+  or expiry closes an idle stream within about one second; a held read that
+  wakes rechecks before its page. Denied channels still advance the cursor
+  without exposing events.
+- Separate pool: 8 streams total, 4 per principal (signed-in user), so these
+  routes cannot starve `/events/stream`. Within the native connection budget
+  (16 ordinary + 16 `/events/stream` + 8 new SSE + 8 headroom = 48), the
+  worst case is 16 + 16 + 8 + 8 remaining headroom = 48. Slots release on
+  client close, deadline, write error and revocation. Over-cap answers 503
+  `rate_limited` with `Retry-After: 1` before any stream bytes, because Board
+  clients retry 5xx but stop for good on 4xx.
+- Browser session cookie only today (no bearer acceptance is added or
+  prepared). Board's CLI/SDK send bearer tokens and therefore cannot use these
+  routes yet; these routes are **not client-level parity** until Keyring bearer
+  approval and server bearer support land.
+- Tests: `tests/beacon/test_events_sse_native.py` (SQLite/PostgreSQL: headers,
+  frames, filters, `last`, resume, malformed header/query, hidden channel,
+  revoke/narrow during held read, pool fill with live `/events/stream` and
+  ordinary request, deadline/close slot release) and
+  `tests/beacon/test_events_sse_differential.py` (scripted frames versus pinned
+  Board with `streamMaxMs`, SQLite/PostgreSQL).
