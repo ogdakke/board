@@ -16,6 +16,7 @@ import pathlib
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -80,11 +81,15 @@ class RecorderHolder:
     pass
 
 
+TLS_ENV = {}
+
+
 class Server:
-    def __init__(self, rec, name, peer=None):
+    def __init__(self, rec, name, peer=None, tls_cert=None, tls_key=None):
         self.rec = rec
         self.name = name
         self.peer = peer
+        self.tls_peer = None
         self.rec_holder = None
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -166,6 +171,22 @@ class Server:
                     return
                 if att == "redirect-rel":
                     self._send(302, b"", "text/plain", {"Location": "ok"})
+                    return
+                if att == "redirect-upper-https":
+                    self._send(302, b"", "text/plain",
+                               {"Location": f"HTTPS://{srv.tls_peer.authority}/steal"})
+                    return
+                if att == "redirect-ftp":
+                    self._send(302, b"", "text/plain",
+                               {"Location": f"ftp://{srv.peer.authority}/steal"})
+                    return
+                if att == "redirect-ftp-upper":
+                    self._send(302, b"", "text/plain",
+                               {"Location": f"FTP://{srv.peer.authority}/steal"})
+                    return
+                if att == "redirect-downgrade":
+                    self._send(302, b"", "text/plain",
+                               {"Location": f"{srv.peer.origin}/steal"})
                     return
                 m = re.fullmatch(r"hop(\d+)", att)
                 if m:
@@ -302,7 +323,14 @@ class Server:
         self.port = free_port()
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         self.httpd.owner = self
-        self.origin = f"http://127.0.0.1:{self.port}"
+        self.authority = f"127.0.0.1:{self.port}"
+        if tls_cert:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(str(tls_cert), str(tls_key))
+            self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
+            self.origin = f"https://{self.authority}"
+        else:
+            self.origin = f"http://{self.authority}"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
@@ -374,6 +402,7 @@ def run_once(cmd, args, cwd, server_origin, timeout=120):
         "BOARD_TOKEN": TOKEN,
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
+        **TLS_ENV,
     }
     started = time.monotonic()
     r = subprocess.run([*cmd, *args, "--url", server_origin], cwd=str(cwd), env=env,
@@ -388,11 +417,12 @@ def run_once(cmd, args, cwd, server_origin, timeout=120):
 
 def compare_case(name, reference, plasma, server, case, args_for, raw_stdout=False):
     rows = []
+    origin = case.get("origin", server.origin)
     for side, cmd in (("ref", reference), ("plasma", plasma)):
         cwd = pathlib.Path(tempfile.mkdtemp(prefix=f"clifiles-{side}-"))
         seed_files(case, cwd)
         server.rec.reset(**case.get("server", {}))
-        res = run_once(cmd, args_for(cwd), cwd, server.origin)
+        res = run_once(cmd, args_for(cwd), cwd, origin)
         res["requests"] = normalize_requests(server.rec.log)
         res["files"] = file_state(cwd)
         rows.append((side, cwd, res))
@@ -426,8 +456,9 @@ def compare_case(name, reference, plasma, server, case, args_for, raw_stdout=Fal
             return {k: (v[0], v[1][:80] if v[0] == "file" else v[1] if len(v) > 1 else None) for k, v in files.items()}
         failures.append(f"files differ:\nREF {brief(ref['files'])}\nPLA {brief(plas['files'])}")
     if case.get("require_second"):
+        second = case.get("second_server", "B")
         for label, res in (("ref", ref), ("plasma", plas)):
-            hits = [e for e in res["requests"] if e["server"] == "B"]
+            hits = [e for e in res["requests"] if e["server"] == second]
             if not hits:
                 failures.append(f"{label}: second origin was not reached")
             if any(e["authorization"] for e in hits):
@@ -438,8 +469,9 @@ def compare_case(name, reference, plasma, server, case, args_for, raw_stdout=Fal
             if len(a_hits) < 2 or not a_hits[0]["authorization"] or a_hits[-1]["authorization"]:
                 failures.append(f"{label}: A->B->A token was not dropped and kept dropped: {a_hits}")
     if case.get("require_no_second"):
+        second = case.get("second_server", "B")
         for label, res in (("ref", ref), ("plasma", plas)):
-            if any(e["server"] == "B" for e in res["requests"]):
+            if any(e["server"] == second for e in res["requests"]):
                 failures.append(f"{label}: second origin was unexpectedly reached")
     status = "PASS" if not failures else "FAIL"
     print(f"{status} {name} ({ref['seconds']:.2f}s/{plas['seconds']:.2f}s, {len(ref['requests'])} requests)")
@@ -456,14 +488,38 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--big-download", action="store_true")
     a = ap.parse_args()
-    plasma = [str(a.plasma_binary.resolve())]
+    tls_dir = pathlib.Path(tempfile.mkdtemp(prefix="clifiles-tls-"))
+    cert = tls_dir / "cert.pem"
+    key = tls_dir / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", str(key), "-out", str(cert), "-days", "2",
+                    "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-addext", "basicConstraints=critical,CA:TRUE"],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    real_plasma = str(a.plasma_binary.resolve())
+    bwrap = shutil.which("bwrap")
+    if bwrap:
+        wrapper = tls_dir / "plasma-wrap"
+        wrapper.write_text("#!/bin/sh\nexec " + bwrap + " --bind / / --ro-bind '" +
+                           str(cert) + "' /etc/ssl/certs/ca-certificates.crt -- '" +
+                           real_plasma + "' \"$@\"\n")
+        wrapper.chmod(0o755)
+        plasma = [str(wrapper)]
+    else:
+        plasma = [real_plasma]
+    TLS_ENV.update({"NODE_EXTRA_CA_CERTS": str(cert), "SSL_CERT_FILE": str(cert),
+                    "CURL_CA_BUNDLE": str(cert)})
     reference = [a.node, str(a.reference.resolve())]
 
     rec = Recorder()
     server_a = Server(rec, "A")
     server_b = Server(rec, "B")
+    server_tls = Server(rec, "TLS", tls_cert=cert, tls_key=key)
     server_a.peer = server_b
     server_b.peer = server_a
+    server_tls.peer = server_b
+    server_a.tls_peer = server_tls
 
     big = b"b" * (FOUR_MIB + 1)
     cases = []
@@ -495,6 +551,18 @@ def main():
     cases.append(("redirect A->B->A keeps token dropped", {"require_second": True, "require_dropped": True}, lambda cwd: ["download", "redirect-aba"]))
     cases.append(("redirect relative Location", {}, lambda cwd: ["download", "redirect-rel"]))
     cases.append(("redirect 21 hops too_many_redirects", {}, lambda cwd: ["download", "hop0"]))
+    cases.append(("redirect uppercase HTTPS drops token",
+                  {"require_second": True, "second_server": "TLS"},
+                  lambda cwd: ["download", "redirect-upper-https"]))
+    cases.append(("redirect ftp scheme is not followed",
+                  {"require_no_second": True},
+                  lambda cwd: ["download", "redirect-ftp"]))
+    cases.append(("redirect uppercase FTP scheme is not followed",
+                  {"require_no_second": True},
+                  lambda cwd: ["download", "redirect-ftp-upper"]))
+    cases.append(("redirect https to http downgrade drops token",
+                  {"require_second": True, "second_server": "B", "origin": server_tls.origin},
+                  lambda cwd: ["download", "redirect-downgrade"]))
     # Small upload path cases (<= 4 MiB uses POST /attachments).
     small_cases = [
         ("small upload zero bytes refused", {"files": {"zero.bin": b""}}, lambda cwd: ["post", "dev", "zero", "--attach", "zero.bin"]),
@@ -595,6 +663,7 @@ def main():
             "BOARD_URL": server_a.origin,
             "BOARD_TOKEN": TOKEN,
             "LANG": "C.UTF-8",
+            **TLS_ENV,
         }
         timefile = cwd / "time.txt"
         r = subprocess.run(["/usr/bin/time", "-f", "elapsed=%e maxrss_kb=%M", "-o", str(timefile),
@@ -608,6 +677,8 @@ def main():
 
     server_a.close()
     server_b.close()
+    server_tls.close()
+    shutil.rmtree(tls_dir, ignore_errors=True)
     sys.exit(0 if ok else 1)
 
 

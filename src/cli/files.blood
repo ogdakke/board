@@ -350,6 +350,19 @@ priv fn bfiles_upload_failure(r:BResp,doing:str,path:str,media:str,base:str)->BF
 
 // ---------- raw HTTP ----------
 
+priv fn bfiles_unreachable(base:str)->BFailure {
+    let detail="the board didn't answer: fetch failed"
+    let hint="Check that this machine can reach it (a sandbox may block network access), then run it again"
+    let f=bf_class("network","network_error","Couldn't reach the board.")
+    f.details.push(detail.clone())
+    f.details.push("Board           ${base}")
+    f.details.push("")
+    f.details.push(hint.clone())
+    f.hint=hint
+    f.data_code="unreachable"; f.data_message=detail; f.data_status=502i64
+    f
+}
+
 priv fn bfiles_send_raw(target:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64,capture:bool)->BHttp needs {Native} fails {BFailure} {
     let status=0i32; let flags=0i32; let retry=0i32; let frame=0u64; let n=0u64
     let req_limit=if capture {limit | bfiles_capture_header} else {limit}
@@ -409,10 +422,34 @@ priv fn bfiles_strip_fragment(url:str)->str {
     }
 }
 
+// RFC 3986 scheme, case-insensitive; empty when the location is relative.
+priv fn bfiles_scheme(loc:str)->str {
+    let b:[u8]=loc
+    if b.len==0u64 { return "" }
+    let first=b[0]
+    if !((first>=65u8&&first<=90u8)||(first>=97u8&&first<=122u8)) { return "" }
+    let i=1u64
+    while i<b.len {
+        let c=b[i]
+        if c==58u8 {
+            let raw=std.text.from_utf8_slice(b[..i]) ?? return ""
+            return std.text.lower(raw)
+        }
+        let ok=(c>=48u8&&c<=57u8)||(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||c==43u8||c==45u8||c==46u8
+        if !ok { return "" }
+        i+=1u64
+    }
+    ""
+}
+
 priv fn bfiles_resolve_location(base:str,location:str)->str {
     let loc=bfiles_strip_fragment(location)
-    if std.text.starts_with(loc.clone(),"http://") || std.text.starts_with(loc.clone(),"https://") {
-        return bfiles_strip_fragment(loc)
+    let scheme=bfiles_scheme(loc.clone())
+    if scheme!="" {
+        if scheme!="http" && scheme!="https" { return "" }
+        let b:[u8]=loc
+        let rest=std.text.from_utf8_slice(b[scheme.len..]) ?? return ""
+        return "${scheme}${rest}"
     }
     let origin=bfiles_origin(base.clone())
     if origin=="" { return loc }
@@ -490,6 +527,7 @@ priv fn bfiles_request(ctx:BCtx,method:str,path:str,query:str,body:[u8],auth:boo
             fail f
         }
         let next=bfiles_resolve_location(target.clone(),got.location.clone())
+        if next=="" { fail bfiles_unreachable(ctx.url??"") }
         if !(std.text.starts_with(next.clone(),"http://") || std.text.starts_with(next.clone(),"https://")) { return got }
         if bfiles_origin(next.clone())!=bfiles_origin(target.clone()) { include_auth=false }
         target=next
@@ -785,6 +823,17 @@ fn bcmd_download(words:Vec<str>,typed:Vec<str>,flags:BFlags)->u8 needs {std.sys.
         bwrite_raw("${bfmt_terminal_text(path.clone())}\n")
     }
     0u8
+}
+
+test "redirect locations recognize schemes case-insensitively and do not follow others" {
+    assert bfiles_resolve_location("http://a/x","HTTPS://b/y")=="https://b/y"
+    assert bfiles_resolve_location("http://a/x","HTTP://b/y")=="http://b/y"
+    assert bfiles_resolve_location("https://a/x","http://a/y")=="http://a/y"
+    assert bfiles_resolve_location("http://a/x","ftp://b/y")==""
+    assert bfiles_resolve_location("http://a/x","FTP://b/y")==""
+    assert bfiles_resolve_location("http://a/x","mailto:x@y")==""
+    assert bfiles_resolve_location("http://a/x","//b/y")=="http://b/y"
+    assert bfiles_resolve_location("http://a/x","/y")=="http://a/y"
 }
 
 test "attachment ids match Board's download parser shape" {

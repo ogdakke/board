@@ -69,10 +69,23 @@ priv fn origin(c:plasma.api.admin.Config,req:http.Request) fails {plasma.attachm
 priv fn error(status:u16,code:str)->http.Response {
     http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
 }
-// Keyring caller narrowing headers are refused until profiles/delegation are
-// wired for these routes, matching /events rather than silently widening.
+// Keyring caller narrowing headers are refused on the signed transfer routes
+// until profiles/delegation are wired there, matching /events rather than
+// silently widening.
 priv fn refused_caller_headers(req:http.Request)->bool {
     !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing)
+}
+// The upload route applies the caller's x-board-can narrowing before any
+// upload intent; it only ever takes away permissions.
+priv fn claim_can(req:http.Request,p:plasma.auth.accounts.Principal)->plasma.auth.accounts.Principal fails {plasma.attachments.Error} {
+    let who=p.clone()
+    if !(header(req,"x-board-scope") is .Missing) {fail plasma.attachments.Error.InvalidScope}
+    match header(req,"x-board-can") {
+        .Invalid=>fail plasma.attachments.Error.InvalidScope,
+        .Missing=>{},
+        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail plasma.attachments.Error.InvalidScope)},
+    }
+    who
 }
 priv fn number(s:str)->u64 fails {plasma.attachments.Error} {
     let bytes:[u8]=s
@@ -226,8 +239,9 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
     }
     let post=req.route_id==FIRST
     if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && req.method()!=http.Method.Get) {fail plasma.attachments.Error.InvalidRequest}
-    let p=plasma.api.admin.authenticate(c,req,post)?
+    let base=plasma.api.admin.authenticate(c,req,post)?
     let ws=param(req,0u64)?
+    let p=claim_can(req,base)?
     let rid=plasma.auth.trust.new_token()?
     if post {
         if !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
@@ -366,6 +380,7 @@ pub fn handle_master(via:Via,master:str,access:plasma.attachments.BlobAccess,req
         plasma.attachments.Error.NotUploaded=>error(409u16,"not_uploaded"),
         plasma.attachments.Error.Conflict=>error(409u16,"conflict"),
         plasma.attachments.Error.InvalidRequest | plasma.auth.accounts.Error.InvalidInput | plasma.workspaces.Error.InvalidPath | plasma.db.sqlite.Error.InvalidInput=>error(400u16,"invalid_request"),
+        plasma.attachments.Error.InvalidScope=>error(400u16,"invalid_scope"),
         plasma.attachments.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.accounts.Error.NotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.ChannelNotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>error(404u16,"attachment_not_found"),
         plasma.attachments.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.agents.Error.Forbidden=>error(403u16,"forbidden"),
         plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential=>error(401u16,"unauthorized"),

@@ -209,10 +209,13 @@ Still blocked/open:
   stays in the bearer-command help listing with the same unavailable suffix.
   `tests/atlas/cli_files_differential.py` runs both flows against a fake Board
   HTTP contract server with pinned Board CLI (requests, files, stdout/stderr,
-  exit code), including small one-request and direct uploads, redirects,
-  upload-URL Authorization and a leaked-header negative control.
+  exit code), including small one-request and direct uploads, redirects with
+  case-insensitive schemes and an HTTPS-to-HTTP downgrade, upload-URL
+  Authorization and a leaked-header negative control.
   `tests/atlas/cli_files_server.py` checks Plasma's own `POST /attachments`
-  accepts the channel-less Board one-request upload shape (SQLite and PostgreSQL).
+  accepts the channel-less Board one-request upload shape and refuses read-only
+  or narrowed callers, foreign staged links, revoked uploads, and restricted
+  channel files (SQLite and PostgreSQL).
   `tail`/`wait` stay with Beacon; `sync`/`sources` wait for Bridge.
 - The "not available in this version" help suffix stays per command until that
   command works against a real server.

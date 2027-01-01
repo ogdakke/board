@@ -4,7 +4,7 @@ namespace plasma.attachments
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
 pub const MAX_FILE:u64=104857600u64
 @derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
+pub enum Error {InvalidRequest,InvalidAttachment,InvalidScope,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
 @derive(std.Json)
@@ -390,10 +390,23 @@ pub fn upload_unplaced(p:Caller,rid:str,ws:str,name:str,media:str,data:[u8],acce
     }
     if !same(i,actual) {fail Error.UnknownCommit}
     if cancelled() {mark_orphan(p,ws,id);fail Error.Cancelled}
-    write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->AttachmentView {
-        if !plasma.db.sqlite.finalize_upload(scope,id.clone(),owner.clone(),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
-        view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
-    })?
+    try {
+        write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->AttachmentView {
+            let ctx=context(scope,p,rid)?
+            let actor=plasma.workspaces.consume(ctx,"attachment.upload_anywhere",plasma.workspaces.workspace_target(scope)?)?
+            let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
+            if actor.actor_id!=owner || a.owner_actor_id!=owner {fail Error.NotFound}
+            if a.status!="pending" || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+            let .Some(ch)=plasma.db.sqlite.direct_channel(scope)? else {fail Error.NotFound}
+            if a.channel_id!=ch.channel_id {fail Error.NotFound}
+            if !same(i,expected(a)?) {fail Error.UnknownCommit}
+            if !plasma.db.sqlite.finalize_upload(scope,id.clone(),actor.actor_id,i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
+            view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
+        })?
+    } catch {
+        plasma.db.sqlite.Error.CommitUnknown=>fail Error.UnknownCommit,
+        e=>{mark_orphan(p,ws,id);fail e},
+    }
 }
 
 pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
