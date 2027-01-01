@@ -527,7 +527,16 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=if req.body_bytes().len()==0u64 {std.json.object().finish()} else {body(req,["revision"],[],8192u64)?}
+            let empty=req.body_bytes().len()==0u64
+            if empty {
+                match header(req,"content-type") {
+                    .Missing=>(),
+                    .Invalid=>fail Error.InvalidRequest,
+                    .Value{value}=>{if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}},
+                }
+            }
+            if !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
+            let v=if empty {std.json.object().finish()} else {body(req,["revision"],[],8192u64)?}
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
             let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
             let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;out.end_object()

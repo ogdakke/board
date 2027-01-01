@@ -249,6 +249,32 @@ def suite(owner, base, port, connection):
     bare_headers.pop("Content-Type", None)
     st, raw, _ = bench.request(port, posts + "/" + bare["id"] + "/delete", "POST", None, bare_headers, 30)
     assert st == 200 and json.loads(raw)["ok"] is True and json.loads(raw)["message"]["deleted"] is True, (st, raw[:200])
+    # Bodyless delete must keep every origin/CSRF/header check it has with a body.
+    guard = owner.json_call(posts, "POST", {"channel": "alpha", "text": "delete guards"})["message"]
+    def raw_delete(headers, body=None):
+        status, raw, _ = bench.request(port, posts + "/" + guard["id"] + "/delete", "POST", body, headers, 30)
+        return status, raw
+    def assert_still_live():
+        assert owner.json_call(posts + "/" + guard["id"])["message"]["deleted"] is False
+    full_headers = owner.headers(True)
+    bodyless_headers = {k: v for k, v in full_headers.items() if k.lower() != "content-type"}
+    def without(headers, name):
+        return {k: v for k, v in headers.items() if k.lower() != name.lower()}
+    guard_cases = [
+        ("missing csrf", without(bodyless_headers, "X-Board-CSRF"), without(full_headers, "X-Board-CSRF"), 403, "forbidden"),
+        ("wrong csrf", {**bodyless_headers, "X-Board-CSRF": "A" * 43}, {**full_headers, "X-Board-CSRF": "A" * 43}, 403, "forbidden"),
+        ("foreign origin", {**bodyless_headers, "Origin": "https://evil.example"}, {**full_headers, "Origin": "https://evil.example"}, 403, "forbidden"),
+        ("unexpected content-type", {**full_headers, "Content-Type": "text/plain"}, {**full_headers, "Content-Type": "text/plain"}, 400, "invalid_request"),
+        ("content-encoding", {**full_headers, "Content-Encoding": "gzip"}, {**full_headers, "Content-Encoding": "gzip"}, 400, "invalid_request"),
+    ]
+    for label, h_none, h_body, want_status, want_code in guard_cases:
+        bodyless_answer = raw_delete(h_none, None)
+        assert_still_live()
+        with_body_answer = raw_delete(h_body, b"{}")
+        assert_still_live()
+        assert bodyless_answer == with_body_answer, (label, bodyless_answer, with_body_answer)
+        assert bodyless_answer[0] == want_status, (label, bodyless_answer)
+        assert json.loads(bodyless_answer[1])["error"]["code"] == want_code, (label, bodyless_answer)
     # Repeat delete with no revision is a no-op; stale observed revision conflicts; no new event.
     ev_before_repeat = events()
     repeat = owner.json_call(posts + "/" + reply["id"] + "/delete", "POST", {})["message"]
