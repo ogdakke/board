@@ -39,6 +39,7 @@ priv struct BFlags {
     values: Map<str,Vec<str>>,
     present: Vec<str>,
     ordered: Vec<(str,str)>,
+    warnings: Vec<std.json.Value>,
 }
 
 priv struct BCtx {
@@ -49,6 +50,7 @@ priv struct BCtx {
     token: str,
     profile: str,
     source: str,
+    warnings: Vec<std.json.Value>,
 }
 
 priv fn bf_usage(message: str, reason: str)->BFailure {
@@ -275,10 +277,150 @@ priv fn bprobe_words(meta: std.json.Value, args: Vec<str>)->Vec<str> {
     }
     words
 }
+priv fn bshort_name(meta: std.json.Value, letter: str)->Option<BOpt> {
+    bshort_def(meta, letter)
+}
+priv fn ballowed_names(meta: std.json.Value, cmd_name: str, sub_name: str)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    let all=get(meta,"options")
+    if all is .Object{keys, values:_} {
+        for i in 0u64..keys.len() {
+            let name=keys.get(i).clone()
+            if ballowed(meta,cmd_name,sub_name,name.clone()) is .Some(_) { out.push(name) }
+        }
+    }
+    out
+}
+priv fn vec_of(s: str)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    if s!="" { out.push(s.clone()) }
+    out
+}
+priv fn bexpand_shorts(meta: std.json.Value, argv: Vec<str>)->Vec<str> fails {BFailure} {
+    let out: Vec<str>=Vec.new()
+    let after_dash=false
+    for raw in argv {
+        if after_dash { out.push(raw.clone()); continue }
+        if raw=="--" { after_dash=true; out.push(raw.clone()); continue }
+        if raw.len()>2u64 && std.text.starts_with(raw,"-") && !std.text.starts_with(raw,"--") {
+            let bs:[u8]=raw
+            let i=1u64
+            let expanded_group=false
+            while i<bs.len {
+                let letter=std.text.from_utf8_slice(bs[i..i+1u64]) ?? fail bf_usage("Unknown option ${raw} for plasma.", "unknown_option")
+                let def=bshort_def(meta,letter)
+                if def is .None {
+                    fail bf_usage("Unknown option -${letter} for plasma.", "unknown_option")
+                }
+                let o=def??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
+                out.push("--${o.name}")
+                expanded_group=true
+                if o.kind=="string" {
+                    if i+1u64<bs.len {
+                        let mut_val=std.text.from_utf8_slice(bs[i+1u64..]) ?? ""
+                        if mut_val.len()>0u64 && std.text.starts_with(mut_val,"=") { mut_val=std.text.strip_prefix(mut_val,"=")??mut_val }
+                        out.push(mut_val)
+                    }
+                    i=bs.len
+                } else {
+                    i+=1u64
+                }
+            }
+            if expanded_group { continue }
+        }
+        out.push(raw.clone())
+    }
+    out
+}
+priv fn bjson_before_dash(argv: Vec<str>)->bool {
+    for a in argv {
+        if a=="--" { break }
+        if a=="--json" { return true }
+    }
+    false
+}
+priv fn bbare_mentions(meta: std.json.Value, argv: Vec<str>, word: str)->Option<str> {
+    let end=argv.len()
+    for i in 0u64..argv.len() {
+        if argv[i]=="--" { end=i; break }
+    }
+    if end==0u64 { return .None }
+    let at=0u64
+    while at+1u64<end {
+        let next=argv[at+1u64].clone()
+        if argv[at]=="--mentions" && !bmention_value(.Some(next.clone())) && !std.text.starts_with(next,"-") && bcommand_canon(meta,next.clone())!=word {
+            return .Some(next)
+        }
+        at+=1u64
+    }
+    .None
+}
+priv fn bedits(a: str, b: str)->u64 {
+    let ab:[u8]=a
+    let bb:[u8]=b
+    let alen=ab.len; let blen=bb.len
+    if alen==0u64 { return blen }
+    if blen==0u64 { return alen }
+    let prev: Vec<u64>=Vec.new()
+    for j in 0u64..blen+1u64 { prev.push(j) }
+    let i=1u64
+    while i<=alen {
+        let curv: Vec<u64>=Vec.new()
+        curv.push(i)
+        let j=1u64
+        while j<=blen {
+            let cost=if ab[i-1u64]==bb[j-1u64] {0u64} else {1u64}
+            let del=prev[j]+1u64
+            let ins=curv[j-1u64]+1u64
+            let sub=prev[j-1u64]+cost
+            let best=if del<ins {del} else {ins}
+            let val=if best<sub {best} else {sub}
+            curv.push(val)
+            j+=1u64
+        }
+        let k=0u64
+        while k<curv.len() { prev[k]=curv[k]; k+=1u64 }
+        i+=1u64
+    }
+    prev[blen]
+}
+priv fn bclosest(word: str, known: Vec<str>)->Option<str> {
+    let best=""
+    let distance=100000u64
+    let lower=std.text.lower(word)
+    let lenb:[u8]=word
+    let threshold: u64=if lenb.len>=6u64 {2u64} else {1u64}
+    for candidate in known {
+        let d=bedits(lower,std.text.lower(candidate.clone()))
+        if d<distance { best=candidate.clone(); distance=d }
+    }
+    if best!="" && distance>0u64 && distance<=threshold { .Some(best) } else { .None }
+}
+priv fn bhelp_recovery(words: Vec<str>)->(Vec<str>, Vec<str>) {
+    let cmd=if words.len()>0u64 { words[0].clone() } else { "" }
+    let why: Vec<str>=Vec.new(); why.push("See how to use it")
+    let argv: Vec<str>=Vec.new(); argv.push("plasma")
+    if cmd!="" { argv.push(cmd) }
+    argv.push("--help")
+    (why, argv)
+}
+priv fn busage_with_help(words: Vec<str>, message: str, reason: str)->BFailure {
+    let f=bf_usage(message,reason)
+    let rec=bhelp_recovery(words)
+    f.next_why.push(rec.0[0u64].clone()); f.next_cmd.push(rec.1.clone())
+    f
+}
 priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {BFailure} {
-    let args=bwith_mentions(argv)
+    let expanded=bexpand_shorts(meta,argv.clone())?
+    let args=bwith_mentions(expanded)
     let probed=bprobe_words(meta,args)
-    let cmd_name=if probed.len()>0u64 { bcommand_canon(meta,probed[0].clone()) } else { "".clone() }
+    let cmd_name=if probed.len()>0u64 { bcommand_canon(meta,probed[0].clone()) } else { "" }
+    let warnings: Vec<std.json.Value>=Vec.new()
+    if bbare_mentions(meta,argv.clone(),cmd_name.clone()) is .Some(bare) {
+        let w=std.json.object(); w.push("reason",text("bare_mentions"))
+        w.push("message",text("--mentions ${bare} means mentions of you, with ${bare} as a channel or ID: for mentions of ${bare}, write --mentions @${bare}."))
+        warnings.push(w.finish())
+    }
     let cmd=bcommand(meta,cmd_name)
     // Determine the subcommand from the first two non-option words, after canonicalizing the command.
     let sub=""
@@ -324,7 +466,12 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                     inline=.Some(std.text.from_utf8_slice(bs[2u64..]) ?? "")
                 }
             } else {
-                fail bf_usage("Unknown option ${a} for plasma.", "unknown_option")
+                let known: Vec<str>=Vec.new()
+                for opt_name in ballowed_names(meta,cmd_name,sub) { known.push(opt_name.clone()) }
+                let guess=bclosest(a.clone(),known)
+                let msg=if guess is .Some(g) {"Unknown option ${a} for plasma. Did you mean --${g.clone()}?"} else {"Unknown option ${a} for plasma."}
+                let f=busage_with_help(vec_of(if cmd_name!="" {cmd_name.clone()} else {""}),msg,"unknown_option")
+                fail f
             }
         }
         let def=ballowed(meta,cmd_name,sub,name)
@@ -333,7 +480,18 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
             // rejected by the subcommand's own dispatch; truly unknown options fail here.
             let other: Option<BOpt> = if cmd is .Some(c) { bcommand_opt(c,name) } else { .None }
             if other is .None {
-                fail bf_usage("Unknown option --${name} for plasma${if cmd_name!="" {" ${cmd_name}"} else {""}}.", "unknown_option")
+                let known: Vec<str>=Vec.new()
+                for opt_name in ballowed_names(meta,cmd_name,sub) { known.push(opt_name.clone()) }
+                let guess=bclosest(name.clone(),known)
+                let msg=if guess is .Some(g) {"Unknown option --${name} for plasma${if cmd_name!="" {" ${cmd_name}"} else {""}}. Did you mean --${g.clone()}?"} else {"Unknown option --${name} for plasma${if cmd_name!="" {" ${cmd_name}"} else {""}}."}
+                let h: Vec<str>=Vec.new()
+                if cmd_name!="" { h.push(cmd_name.clone()) }
+                let f=bf_usage(msg,"unknown_option")
+                let argv: Vec<str>=Vec.new(); argv.push("plasma")
+                for w in h { argv.push(w.clone()) }
+                argv.push("--help")
+                f.next_why.push("See all options"); f.next_cmd.push(argv)
+                fail f
             }
             let o=other??BOpt{name:"",kind:"string",short:"",multiple:false,optional_value:false,hidden:false}
             let vals=values.get_cloned_str(name)??[]
@@ -341,7 +499,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                 if inline.is_some() { fail bf_usage("--${name} takes no value.", "invalid_arguments") }
                 if !o.multiple { vals=[] }
                 vals.push("true")
-                ordered.push((name.clone(),"true".clone()))
+                ordered.push((name.clone(),"true"))
             } else if inline is .Some(v) {
                 if !o.multiple { vals=[] }
                 vals.push(v.clone())
@@ -363,7 +521,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
             if inline.is_some() { fail bf_usage("--${name} takes no value.", "invalid_arguments") }
             if !o.multiple { vals=[] }
             vals.push("true")
-            ordered.push((name.clone(),"true".clone()))
+            ordered.push((name.clone(),"true"))
         } else if inline is .Some(v) {
             if !o.multiple { vals=[] }
             vals.push(v.clone())
@@ -371,7 +529,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         } else if o.optional_value && (pos+1u64>=args.len() || std.text.starts_with(args[pos+1u64],"-")) {
             if !o.multiple { vals=[] }
             vals.push("me")
-            ordered.push((name.clone(),"me".clone()))
+            ordered.push((name.clone(),"me"))
         } else {
             pos+=1u64
             if pos>=args.len() { fail bf_usage("--${name} needs a value.", "missing_value") }
@@ -388,7 +546,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         positional[0]=cmd_name.clone()
         if sub!="" && positional.len()>1u64 { positional[1]=sub.clone() }
     }
-    (positional, BFlags{values, present, ordered})
+    (positional, BFlags{values, present, ordered, warnings})
 }
 priv fn bflag(b: BFlags, name: str)->Option<str> {
     let xs=b.values.get_cloned_str(name)??[]
@@ -450,7 +608,7 @@ priv fn bboard_failure(r: BResp, doing: str)->BFailure {
     let f: BFailure=if status==400 && code=="invalid_profile" {
         bf_class("usage", "invalid_profile", "Can't ${doing}. The board doesn't take that profile.")
     } else if status==400 {
-        let reason=if code=="invalid_request" {"invalid_arguments".clone()} else {code.clone()}
+        let reason=if code=="invalid_request" {"invalid_arguments"} else {code.clone()}
         bf_class("usage", reason, "Can't ${doing}.")
     } else if status==401 {
         bf_class("auth", "login_required", "The board didn't accept your credentials.")
@@ -459,17 +617,17 @@ priv fn bboard_failure(r: BResp, doing: str)->BFailure {
     } else if status==403 {
         bf_class("permission", "permission_denied", "You can't ${doing}.")
     } else if status==404 {
-        let reason=if code=="not_found" {"not_found".clone()} else {code.clone()}
+        let reason=if code=="not_found" {"not_found"} else {code.clone()}
         bf_class("not_found", reason, "Can't ${doing}.")
     } else if status==409 {
-        let reason=if code=="invalid_request" {"conflict".clone()} else {code.clone()}
+        let reason=if code=="invalid_request" {"conflict"} else {code.clone()}
         bf_class("conflict", reason, "Can't ${doing}.")
     } else if status==413 {
         bf_class("limit", "payload_too_large", "Can't ${doing}. It's too large for the board.")
     } else if status==429 {
         bf_class("rate_limit", "rate_limited", "Can't ${doing}. Too many requests to the board.")
     } else if status==501 {
-        let reason=if code=="unsupported_feature" {"not_supported".clone()} else {code.clone()}
+        let reason=if code=="unsupported_feature" {"not_supported"} else {code.clone()}
         bf_class("platform", reason, "Can't ${doing}. This board doesn't support it.")
     } else {
         bf_class("platform", "api_error", "Failed to ${doing}.")
@@ -477,7 +635,7 @@ priv fn bboard_failure(r: BResp, doing: str)->BFailure {
     let f2=f
     if !f2.message.starts_with("You can't ") || !(err is .Some(_)) { if msg!="" && msg!=code { f2.details.push(msg.clone()) } }
     if hint!="" { f2.hint=hint }
-    f2.data_code=code.clone(); f2.data_message=if err is .Some(_) {msg.clone()} else {"".clone()}; f2.data_status=status
+    f2.data_code=code.clone(); f2.data_message=if err is .Some(_) {msg.clone()} else {""}; f2.data_status=status
     f2
 }
 priv fn bcall(ctx: BCtx, method: str, path: str, query: str, body: std.json.Value, auth: bool, doing: str)->std.json.Value needs {Native} fails {BFailure} {
@@ -566,7 +724,7 @@ priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails
         fail f
     }
     let token=benv("BOARD_TOKEN")
-    let source=if token!="" { "BOARD_TOKEN".clone() } else { "".clone() }
+    let source=if token!="" { "BOARD_TOKEN" } else { "" }
     let raw_url=url??""
     let trimmed=std.text.trim_end(raw_url)
     let url2=std.text.strip_suffix(trimmed,"/") ?? trimmed
@@ -576,7 +734,7 @@ priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails
     if token=="" {
         fail bf_class("auth", "token_unavailable", "No token to reach the board: set BOARD_TOKEN.")
     }
-    BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source}
+    BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source, warnings:flags.warnings.clone()}
 }
 
 // ---------- help and failures ----------
@@ -590,7 +748,7 @@ priv fn bwrite_out(s: str) needs {std.sys.Stdio} {
 priv fn bwrite_raw(s: str) needs {std.sys.Stdio} {
     let _=(try std.sys.Stdio.write_out(s))
 }
-priv fn bfailure_doc(f: BFailure)->std.json.Value {
+priv fn bfailure_doc(f: BFailure, warnings: Vec<std.json.Value>)->std.json.Value {
     let rows: Vec<std.json.Value> = Vec.new()
     for i in 0u64..f.next_cmd.len() {
         let argv: Vec<std.json.Value> = Vec.new()
@@ -612,6 +770,7 @@ priv fn bfailure_doc(f: BFailure)->std.json.Value {
         err.push("code",text(f.data_code)); err.push("message",text(f.data_message)); err.push("status",number(f.data_status))
         let data=std.json.object(); data.push("error",err.finish()); o.push("data",data.finish())
     }
+    if warnings.len()>0u64 { o.push("warnings",blist(warnings)) }
     o.finish()
 }
 priv fn brender_failure(f: BFailure) needs {std.sys.Stdio} {
@@ -633,8 +792,8 @@ priv fn brender_failure(f: BFailure) needs {std.sys.Stdio} {
     }
     bwrite_err(out)
 }
-priv fn breport(f: BFailure, json: bool)->u8 needs {std.sys.Stdio} {
-    if json { bwrite_err(std.json.encode(bfailure_doc(f))) } else { brender_failure(f) }
+priv fn breport(f: BFailure, json: bool, warnings: Vec<std.json.Value>)->u8 needs {std.sys.Stdio} {
+    if json { bwrite_err(std.json.encode(bfailure_doc(f,warnings))) } else { brender_failure(f) }
     f.exit
 }
 priv fn bhelp_text(meta: std.json.Value, key: str)->Option<str> {
@@ -705,8 +864,16 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
     } catch {
         BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
             let f=BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
-            let json=bstr_has(argv,"--json")
-            return breport(f,json)
+            let f2=f
+            if (f2.class=="usage" || f2.class=="missing_input") && f2.next_cmd.len()==0u64 {
+                let guess_words=bprobe_words(meta,argv.clone())
+                let cmd_guess=if guess_words.len()>0u64 { bcommand_canon(meta,guess_words[0].clone()) } else { "" }
+                let rec=bhelp_recovery(vec_of(cmd_guess))
+                f2.next_why.push(rec.0[0u64].clone()); f2.next_cmd.push(rec.1.clone())
+            }
+            let json=bjson_before_dash(argv.clone())
+            let empty: Vec<std.json.Value>=Vec.new()
+            return breport(f2,json,empty)
         },
     }
     let words=parsed.0
@@ -725,7 +892,7 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
             .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 },
             .None=>{
                 let w=if words.len()>0u64 {words[0]} else {""}
-                return breport(bf_usage("Unknown command ${w} for plasma.", "unknown_command"),json)
+                return breport(bf_usage("Unknown command ${w} for plasma.", "unknown_command"),json,flags.warnings.clone())
             },
         }
     }
@@ -741,15 +908,20 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
         }
         match bhelp_page(meta,target) {
             .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 },
-            .None=>return breport(bf_usage("Unknown command ${target[0]} for plasma.", "unknown_command"),json),
+            .None=>return breport(bf_usage("Unknown command ${target[0]} for plasma.", "unknown_command"),json,flags.warnings.clone()),
         }
     }
     try {
-        bdispatch(meta, cmd, words, flags, argv)?
+        bdispatch(meta, cmd, words.clone(), flags.clone(), argv.clone())?
     } catch {
         BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
             let f=BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
-            breport(f,json)
+            let f2=f
+            if (f2.class=="usage" || f2.class=="missing_input") && f2.next_cmd.len()==0u64 {
+                let rec=bhelp_recovery(words.clone())
+                f2.next_why.push(rec.0[0u64].clone()); f2.next_cmd.push(rec.1.clone())
+            }
+            breport(f2,json,flags.warnings.clone())
         },
         _=>?,
     }
@@ -780,14 +952,13 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
 pub fn is_board_cli()->bool needs {std.sys.Env} {
     let .Some(bytes)=std.sys.Env.arg_bytes(0u64) else { return false }
     let first=std.text.from_utf8_slice(bytes.view_of()) ?? return false
-    if first=="client" || first=="serve" || first=="check-config" || first=="migrate" || first=="bootstrap-owner" || first=="--config" || first=="--transport" { return false }
+    if first=="client" || first=="serve" || first=="check-config" || first=="migrate" || first=="bootstrap-owner" || first=="--config" || first=="--transport" || std.text.starts_with(first.clone(),"--config=") || std.text.starts_with(first.clone(),"--transport=") { return false }
     let meta=bmeta()
     if bcommand(meta,first.clone()) is .Some(_) { return true }
     if first=="help" || first=="--help" || first=="-h" || first=="--version" || first=="-v" { return true }
-    if std.text.starts_with(first.clone(),"--") {
-        let raw=std.text.strip_prefix(first.clone(),"--")??first.clone()
-        let key=match (try std.text.split_once(raw.clone(),"=")).ok() { .Some(p)=>p.before.clone(), .None=>raw.clone() }
-        if bjson_has_str(get(meta,"globals"),key.clone()) { return true }
-    }
+    // Global/board options (including grouped short options and typos) belong
+    // to the Board CLI; the legacy root config CLI owns only its exact commands
+    // and --config/--transport above.
+    if first.len()>1u64 && std.text.starts_with(first.clone(),"-") { return true }
     false
 }

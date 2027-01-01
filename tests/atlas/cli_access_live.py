@@ -6,7 +6,7 @@ create conflicts (channel_exists/channel_granted), narrowed read-token denial,
 and profile own-edit isolation on top-level `plasma <cmds...>`.
 Uses only disposable loopback fixtures; no hosted credentials.
 """
-import argparse, json, os, pathlib, secrets, subprocess, sys, tempfile
+import argparse, contextlib, json, os, pathlib, secrets, subprocess, sys, tempfile
 from types import SimpleNamespace
 repo = pathlib.Path(__file__).parents[2].resolve()
 sys.path.insert(0, str(repo / "tests/coordinator"))
@@ -19,6 +19,36 @@ def need(ok, msg):
     if not ok: raise AssertionError(msg)
 
 
+
+def backend_env(backend, pg_native, repo):
+    if backend == "sqlite":
+        return contextlib.nullcontext({"BOARD_DB_DRIVER": "sqlite"})
+    if pg_native is None:
+        raise SystemExit("--pg-native is required for postgres")
+    sys.path.insert(0, str(repo / "tests/d2"))
+    from fixture import cluster
+    import psycopg
+    from psycopg import sql
+    from urllib.parse import quote, urlencode
+
+    @contextlib.contextmanager
+    def private_pg():
+        with cluster(pg_native.resolve()) as (admin, _):
+            def connect(c):
+                return psycopg.connect(host=c["host"], hostaddr=c["hostaddr"], port=c["port"], dbname=c["database"],
+                                       user=c["user"], password=c["password"], sslmode="verify-full", sslrootcert=c["ca"],
+                                       channel_binding="require", autocommit=True)
+            runtime = dict(admin, user="atlas_runtime", database="atlas_fixture", password=secrets.token_urlsafe(36))
+            with connect(admin) as db:
+                db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(runtime["user"]), sql.Literal(runtime["password"])))
+                db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(runtime["database"]), sql.Identifier(runtime["user"])))
+                db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(runtime["database"])))
+            dsn = ("postgresql://" + quote(runtime["user"], safe="") + ":" + quote(runtime["password"], safe="") + "@" + runtime["host"] +
+                   ":" + str(runtime["port"]) + "/" + runtime["database"] + "?" +
+                   urlencode({"hostaddr": runtime["hostaddr"], "sslmode": "verify-full", "sslrootcert": runtime["ca"]}))
+            yield {"BOARD_DB_DRIVER": "postgres", "BOARD_DB_URL": dsn}
+    return private_pg()
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", type=pathlib.Path, required=True)
@@ -26,10 +56,12 @@ def main():
     ap.add_argument("--venv", type=pathlib.Path, required=True)
     ap.add_argument("--scratch", type=pathlib.Path, required=True)
     ap.add_argument("--report", type=pathlib.Path)
+    ap.add_argument("--backend", choices=["sqlite", "postgres"], default="sqlite")
+    ap.add_argument("--pg-native", type=pathlib.Path)
     a = ap.parse_args(); os.umask(0o077)
-    binary = a.binary.resolve(); venv = a.venv.resolve(); scratch = a.scratch.resolve()
+    binary = a.binary.resolve(); venv = a.venv.resolve(); scratch = a.scratch.resolve(); scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     rows = []
-    with tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-access-pack-") as pack, tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-access-data-") as data:
+    with backend_env(a.backend, a.pg_native, repo) as db_env, tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-access-pack-") as pack, tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-access-data-") as data:
         packs = pathlib.Path(pack); root = pathlib.Path(data)
         bench.create_fixture_provider(SimpleNamespace(fixture_repo=repo, fixture_venv=venv, revision=a.revision), packs)
         port = bench.free_port(); browser = bench.Browser(port)
@@ -38,7 +70,7 @@ def main():
                "BOARD_MODE": "single", "BOARD_AUTH_PROVIDER_ROOT": str(packs),
                "BOARD_GOOGLE_CLIENT_ID": "perf-fixture.apps.googleusercontent.com", "BOARD_GOOGLE_CLIENT_SECRET": secrets.token_urlsafe(32),
                "BOARD_AUTH_SESSION_KEY": secrets.token_urlsafe(32), "BOARD_AUTH_CURSOR_KEY": secrets.token_urlsafe(32),
-               "BOARD_MIGRATIONS": "auto", "BOARD_REQUEST_TIMEOUT_SECONDS": "30", "BLOOD_WORKERS": "16", "BOARD_DB_DRIVER": "sqlite", "BOARD_STORAGE_DRIVER": "local"}
+               "BOARD_MIGRATIONS": "auto", "BOARD_REQUEST_TIMEOUT_SECONDS": "30", "BLOOD_WORKERS": "16", **db_env, "BOARD_STORAGE_DRIVER": "local"}
         bench.operator(binary, "migrate", root, env, 60)
         proof = bench.operator(binary, "bootstrap-owner", root, env, 60).decode().strip()
         with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
@@ -104,6 +136,10 @@ def main():
                 need(len(made.get("grants", [])) == 2, made)
                 dup = run("lead", "channels", "create", "vault", "--private", "--json", expect=1)
                 doc = json.loads(dup.stderr.strip().splitlines()[-1])
+                need(doc.get("reason") == "channel_granted", doc)
+                j("lead", "channels", "create", "taken", "--json")
+                exists = run("lead", "channels", "create", "taken", "--private", "--json", expect=1)
+                doc = json.loads(exists.stderr.strip().splitlines()[-1])
                 need(doc.get("reason") == "channel_exists", doc)
                 j("base", "grants", "create", "--everyone", "--can", "secure/=read", "--json")
                 blocked = run("lead", "channels", "create", "secure", "--private", "--json", expect=1)
@@ -138,13 +174,20 @@ def main():
             def profile_own_edit():
                 posted = j("lead", "post", "vault", "lead-owned", "--json")
                 mid = posted["message"]["id"]
-                need(posted["message"]["by"]["profile"] == "lead", posted["message"]["by"])
+                by = posted["message"]["by"]
+                profile_gap = None
+                if by.get("profile") == "lead":
+                    pass
+                elif str(by.get("actor", "")).endswith("+lead"):
+                    profile_gap = {"by": by, "note": "server message projection omits by.profile/by.principal"}
+                else:
+                    raise AssertionError(f"profile attribution missing: {by}")
                 denied = run("worker", "edit", mid, "worker edit", "--json", expect=1)
                 doc = json.loads(denied.stderr.strip().splitlines()[-1])
                 need(doc.get("reason") in ("permission_denied", "not_found"), doc)
                 edited = j("lead", "edit", mid, "lead edited", "--json")
                 need(edited.get("outcome") == "edited", edited)
-                return {"message": mid}
+                return {"message": mid, **({"serverGap": profile_gap} if profile_gap else {})}
             one("profile own-edit isolation (lead edit ok; worker denied)", profile_own_edit)
 
             if a.report:

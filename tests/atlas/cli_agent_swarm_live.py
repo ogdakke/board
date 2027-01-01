@@ -7,6 +7,7 @@ agents only (no paid model, no external network). Exercises the agent-swarm
 workflow with unchanged Board CLI arguments, replacing only the prefix.
 """
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -66,6 +67,36 @@ def need(ok, msg):
         raise Fail(msg)
 
 
+
+def backend_env(backend, pg_native, repo):
+    if backend == "sqlite":
+        return contextlib.nullcontext({"BOARD_DB_DRIVER": "sqlite"})
+    if pg_native is None:
+        raise SystemExit("--pg-native is required for postgres")
+    sys.path.insert(0, str(repo / "tests/d2"))
+    from fixture import cluster
+    import psycopg
+    from psycopg import sql
+    from urllib.parse import quote, urlencode
+
+    @contextlib.contextmanager
+    def private_pg():
+        with cluster(pg_native.resolve()) as (admin, _):
+            def connect(c):
+                return psycopg.connect(host=c["host"], hostaddr=c["hostaddr"], port=c["port"], dbname=c["database"],
+                                       user=c["user"], password=c["password"], sslmode="verify-full", sslrootcert=c["ca"],
+                                       channel_binding="require", autocommit=True)
+            runtime = dict(admin, user="atlas_runtime", database="atlas_fixture", password=secrets.token_urlsafe(36))
+            with connect(admin) as db:
+                db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(runtime["user"]), sql.Literal(runtime["password"])))
+                db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(runtime["database"]), sql.Identifier(runtime["user"])))
+                db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(runtime["database"])))
+            dsn = ("postgresql://" + quote(runtime["user"], safe="") + ":" + quote(runtime["password"], safe="") + "@" + runtime["host"] +
+                   ":" + str(runtime["port"]) + "/" + runtime["database"] + "?" +
+                   urlencode({"hostaddr": runtime["hostaddr"], "sslmode": "verify-full", "sslrootcert": runtime["ca"]}))
+            yield {"BOARD_DB_DRIVER": "postgres", "BOARD_DB_URL": dsn}
+    return private_pg()
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=pathlib.Path, required=True)
@@ -73,11 +104,14 @@ def main():
     parser.add_argument("--venv", type=pathlib.Path, required=True)
     parser.add_argument("--scratch", type=pathlib.Path, required=True)
     parser.add_argument("--report", type=pathlib.Path)
+    parser.add_argument("--backend", choices=["sqlite", "postgres"], default="sqlite")
+    parser.add_argument("--pg-native", type=pathlib.Path)
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve()
     venv = args.venv.resolve()
     scratch = args.scratch.resolve()
+    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     rows = []
 
     def check(name, fn):
@@ -88,7 +122,8 @@ def main():
             rows.append({"name": name, "status": "failed", "detail": f"{type(error).__name__}: {error}"})
             raise
 
-    with tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-swarm-pack-") as pack, \
+    with backend_env(args.backend, args.pg_native, repo) as db_env, \
+         tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-swarm-pack-") as pack, \
          tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-swarm-data-") as data:
         packs = pathlib.Path(pack)
         root = pathlib.Path(data)
@@ -114,7 +149,7 @@ def main():
             "BOARD_MIGRATIONS": "auto",
             "BOARD_REQUEST_TIMEOUT_SECONDS": "30",
             "BLOOD_WORKERS": "16",
-            "BOARD_DB_DRIVER": "sqlite",
+            **db_env,
             "BOARD_STORAGE_DRIVER": "local",
         }
         bench.operator(binary, "migrate", root, env, 60)
