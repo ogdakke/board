@@ -1,6 +1,7 @@
 /** Independent browser regression checks against disposable UI fixture, not H1/H2. */
 import {createRequire} from "node:module";
 import {makeFixture} from "../ui/fixture-server.mjs";
+import {settleFiniteAnimations} from "../axe-settle.mjs";
 import {mkdir} from "node:fs/promises";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
 const {chromium}=require("@playwright/test");
@@ -14,7 +15,7 @@ const check=(label,ok,details)=>{console.log(ok?"PASS":"FAIL",label,JSON.stringi
 const go=(page,path)=>page.goto(fixture.origin+path,{waitUntil:"domcontentloaded"});
 const base="/board/channel?workspace=w1&path=engineering";
 async function shot(p,n){if(out)await p.screenshot({path:out+"/"+n+".png"})}
-async function axe(p,label){let result=await new AxeBuilder({page:p}).analyze();check(label,result.violations.length===0,result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)})))}
+async function axe(p,label){await settleFiniteAnimations(p,label);let result=await new AxeBuilder({page:p}).analyze();check(label,result.violations.length===0,result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>n.target)})))}
 try {
  const c=await browser.newContext({viewport:{width:1280,height:850},reducedMotion:"reduce"});
  const p=await c.newPage(); const errors=[];const outside=[];

@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 import crypto from "node:crypto";
+import { settleFiniteAnimations } from "../axe-settle.mjs";
 
 const require = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -249,6 +250,7 @@ try {
 
   for (const { page } of pages) assert.deepEqual(page._errors, [], "no uncaught browser errors");
   assert.deepEqual(tab2._errors, [], "no uncaught browser errors in second tab");
+  await settleFiniteAnimations(b.page, "accessible direct thread after live updates");
   const axe = await new AxeBuilder({ page: b.page }).analyze();
   assert.deepEqual(axe.violations.map(v => v.id), [], "accessible direct thread after live updates");
   console.log("PASS: window native live direct-thread two-session suite");

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
+import {settleFiniteAnimations} from "../axe-settle.mjs";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
 const {chromium}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
@@ -72,6 +73,7 @@ try {
  await p.getByRole("button",{name:"Snoozed",exact:true}).click();await p.getByRole("button",{name:/^End snooze:/}).click();
  await p.getByRole("button",{name:"All",exact:true}).click();await p.getByRole("button",{name:/^Remove:/}).click();
  await p.getByRole("button",{name:/^Remove:/}).waitFor({state:"detached"});
+ await settleFiniteAnimations(p,"native live web");
  const axe=await new AxeBuilder({page:p}).analyze();
  assert.deepEqual(axe.violations.map(v=>v.id),[]);
  assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
 import {makeFixture} from "./fixture-server.mjs";
+import {settleFiniteAnimations} from "../axe-settle.mjs";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
 const {chromium,expect}=require("@playwright/test"),{AxeBuilder}=require("@axe-core/playwright");
 const output=process.env.UI_SCREENSHOTS;
@@ -11,7 +12,7 @@ if(output)await mkdir(output,{recursive:true});
 const fixture=await makeFixture();
 function session(canCreate=true){return {state:"signedIn",actor:{id:"fixture-1",name:"Test user",kind:"person"},workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations:["channels","threads",...(canCreate?["createChannel"]:[])]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}}
 let browser;
-async function axe(page,label){const a=await new AxeBuilder({page}).analyze();assert.deepEqual(a.violations.map(v=>({id:v.id,targets:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),[],label)}
+async function axe(page,label){await settleFiniteAnimations(page,label);const a=await new AxeBuilder({page}).analyze();assert.deepEqual(a.violations.map(v=>({id:v.id,targets:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),[],label)}
 try{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
  for(const width of [2048,390,320]){

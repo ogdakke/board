@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
 import {makeFixture} from "./fixture-server.mjs";
+import {settleFiniteAnimations} from "../axe-settle.mjs";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
 const {chromium}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
@@ -12,7 +13,7 @@ const output=process.env.UI_SCREENSHOTS;
 if(output)await mkdir(output,{recursive:true});
 async function checkOverflow(page,width){assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,"horizontal overflow")}
 // Code colors come from the highlighter's own theme, which does not reach 4.5:1 everywhere.
-async function axe(page,label){const a=await new AxeBuilder({page}).exclude(".code-frame").exclude(".diff-frame").analyze();if(a.violations.length)console.log(label,JSON.stringify(a.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),null,2));assert.deepEqual(a.violations.map(v=>v.id),[],label)}
+async function axe(page,label){await settleFiniteAnimations(page,label);const a=await new AxeBuilder({page}).exclude(".code-frame").exclude(".diff-frame").analyze();if(a.violations.length)console.log(label,JSON.stringify(a.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),null,2));assert.deepEqual(a.violations.map(v=>v.id),[],label)}
 try {
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
  const ctx=await browser.newContext({viewport:{width:1280,height:850}});

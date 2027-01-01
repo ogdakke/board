@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { settleFiniteAnimations } from '../../axe-settle.mjs'
 
 const dist = path.resolve('dist')
 const server = createServer(async (req, res) => {
@@ -31,6 +32,7 @@ try {
     await page.keyboard.press('Enter')
     assert.equal(await page.getByRole('status').textContent(),'1 selected')
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+    await settleFiniteAnimations(page,`build fixture ${width}px`)
     const result=await new AxeBuilder({page}).analyze()
     assert.deepEqual(result.violations.map(v=>v.id),[])
     console.log(`fixture ${width}px: keyboard, live status, no horizontal overflow, zero axe violations`)

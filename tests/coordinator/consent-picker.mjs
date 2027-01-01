@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {randomBytes,createHash} from "node:crypto";
 import {join} from "node:path";
+import {settleFiniteAnimations} from "../axe-settle.mjs";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
 const {chromium}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
@@ -64,6 +65,7 @@ try{
   async function checkLayout(){
     const x=await bounds();assert(x.html<=x.viewport,"horizontal overflow");
     const box=await group.locator(".channel-list").boundingBox();assert(box.height<=300,"unbounded channel list");
+    await settleFiniteAnimations(page,"oauth consent "+count+" channels");
     assert.deepEqual((await new AxeBuilder({page}).analyze()).violations.map(v=>v.id),[]);
   }
   assert.equal(await group.locator("[data-channel]").count(),count);
@@ -112,6 +114,7 @@ try{
   assert.match(reviewText,/This channel only[\s\S]*Post/);
   assert.match(reviewText,/Channel and descendants[\s\S]*Read/);
   assert.deepEqual(await currentGrants(),[0,0]);assert.equal(posts.length,0);
+  await settleFiniteAnimations(page,"oauth consent review "+count+" channels");
   assert.deepEqual((await new AxeBuilder({page}).analyze()).violations.map(v=>v.id),[]);
   assert((await bounds()).html<=(await bounds()).viewport);
   if(process.env.CONSENT_SCREENSHOTS)await page.screenshot({path:join(process.env.CONSENT_SCREENSHOTS,"review-"+count+".png"),fullPage:true,animations:"disabled"});
