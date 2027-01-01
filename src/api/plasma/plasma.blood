@@ -385,8 +385,8 @@ priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Erro
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
-    let p=plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?
     let ws=path_arg(req,0u64,128u64)?
+    let p=claim_can(req,plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
@@ -676,6 +676,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
         plasma.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        plasma.schemas.Error.InvalidRequest=>err(400u16,"invalid_request"),
         plasma.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
         plasma.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
         plasma.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),
@@ -804,6 +805,7 @@ priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Proces
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
         plasma.schemas.Error.InvalidId=>err(400u16,"invalid_schema_id"),
+        plasma.schemas.Error.InvalidRequest=>err(400u16,"invalid_request"),
         plasma.schemas.Error.InvalidSchema=>err(400u16,"invalid_schema"),
         plasma.schemas.Error.Immutable=>err(409u16,"schema_immutable"),
         plasma.schemas.Error.ReservedSchema=>err(409u16,"reserved_schema"),

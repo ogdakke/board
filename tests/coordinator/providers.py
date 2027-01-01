@@ -104,8 +104,8 @@ def main():
                         headers=browser.headers(True)
                         headers.update({"Content-Type":"application/octet-stream","X-Board-Channel":"integration","X-Board-Filename":"probe.bin"})
                         status,raw,_=bench.request(port,base+"/attachments","POST",payload,headers,30)
-                        assert status==200, f"upload status {status}"
-                        attachment=json.loads(raw)
+                        assert status==201, f"upload status {status}"
+                        attachment=json.loads(raw)["attachment"]
                         assert set(attachment)=={"id","name","type","size"} and attachment["size"]==len(payload)
                         attachment_url=base+"/attachments/"+quote(attachment["id"],safe="")
                         status,data,_=bench.request(port,attachment_url,headers=browser.headers(),timeout=30)
