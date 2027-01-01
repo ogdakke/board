@@ -1,6 +1,7 @@
 /** Disposable native browser test for human workflows: labels on messages
  * and new threads, queue label/channel filters, follows management, workspace
- * grants and typing presence against the real native routes, with no production access. */
+ * grants, typing presence and the go-to/jump dialog against the real native
+ * routes, with no production access. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { cpSync, readdirSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync } from "node:fs";
@@ -10,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 import crypto from "node:crypto";
+import "../ui/places.mjs";
 
 const require = createRequire(new URL("../../web/package.json", import.meta.url));
 const { chromium } = require("@playwright/test");
@@ -26,6 +28,8 @@ chmodSync(root, 0o700);
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on("error", reject); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 const key = () => crypto.randomBytes(32).toString("base64url");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const screenshotDir = process.env.WINDOW_SCREENSHOTS || "";
+if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
 const log = (...a) => console.log("[window-human]", ...a);
 const web = path.join(root, "web");
 cpSync(path.join(repo, "web", "dist"), web, { recursive: true });
@@ -245,8 +249,125 @@ try {
   assert.equal(await page.locator(".typing-indicator").count(), 0, "own typing presence is excluded from the indicator");
   await page.getByRole("textbox", { name: "Write a reply" }).fill("");
   await axeFor(page, "native typing presence");
+  // Go-to/jump dialog: place ordering, matching, shortcuts, IME guard, focus
+  // return, keyboard selection, light/dark contrast and real navigation.
+  for (const path of ["deploys", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]) {
+    await ok("POST", "/channels", { path });
+  }
+  await page.goto(origin + `/board/channel?workspace=${encodeURIComponent(ws.id)}&path=general`);
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  const jumpButton = page.getByRole("button", { name: "Go to a channel" });
+  await jumpButton.waitFor();
+  const focusTarget = page.getByRole("link", { name: "general", exact: true }).first();
+  await focusTarget.focus();
+  assert(await focusTarget.evaluate(el => document.activeElement === el), "focus starts on the channel link");
+  // An IME composition must keep its keys: neither isComposing nor keyCode 229 opens jump.
+  await page.evaluate(() => {
+    const target = document.activeElement || document.body;
+    for (const mark of ["isComposing", "keyCode229"]) {
+      const event = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true });
+      if (mark === "isComposing") Object.defineProperty(event, "isComposing", { value: true });
+      else Object.defineProperty(event, "keyCode", { value: 229 });
+      target.dispatchEvent(event);
+    }
+  });
+  await page.waitForTimeout(50);
+  assert.equal(await page.getByRole("dialog", { name: /^Go to/ }).count(), 0, "IME composition must not open jump");
+  await page.keyboard.press("Control+k");
+  const jump = page.getByRole("dialog", { name: /^Go to/ });
+  await jump.waitFor();
+  const jumpField = jump.getByRole("combobox", { name: "Go to a channel" });
+  await jumpField.waitFor();
+  assert(await jumpField.evaluate(el => document.activeElement === el), "jump field receives focus");
+  assert.equal(await jumpField.getAttribute("placeholder"), "Go to a channel…");
+  assert.equal(await jumpField.getAttribute("aria-expanded"), "true");
+  assert.equal(await jumpField.getAttribute("aria-controls"), "jump-list");
+  const jumpOptions = async () => jump.getByRole("option").allInnerTexts();
+  assert.deepEqual(await jumpOptions(), ["Inbox", "Channels", "Tasks", "Search", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"], "jump lists views then sorted channels");
+  const cases = [
+    ["deploys", ["deploys", "ops/deploys", "teams/web/deploys", "redeploys"]],
+    ["twd", ["teams/web/deploys"]],
+    ["ts", ["incidents", "Tasks", "Settings", "teams/web/bugs", "teams/web/deploys"]],
+    ["web bugs", ["teams/web/bugs"]],
+    ["Web DEP", ["teams/web/deploys"]],
+    ["task", ["Tasks"]],
+    ["zzz", []],
+  ];
+  for (const [typed, expected] of cases) {
+    await jumpField.fill(typed);
+    assert.deepEqual(await jumpOptions(), expected, `jump results for ${JSON.stringify(typed)}`);
+    if (expected.length === 0) {
+      await jump.getByRole("status").getByText("Nothing by that name", { exact: true }).waitFor();
+      assert.equal(await jumpField.getAttribute("aria-activedescendant"), null, "empty result has no active option");
+    } else {
+      const activeId = await jump.getByRole("option").first().getAttribute("id");
+      assert.equal(await jumpField.getAttribute("aria-activedescendant"), activeId, "combobox points at the active option");
+      assert.equal(await jump.getByRole("option").first().getAttribute("aria-selected"), "true");
+    }
+  }
+  await page.keyboard.press("Escape");
+  await jump.waitFor({ state: "hidden" });
+  assert(await focusTarget.evaluate(el => document.activeElement === el), "Escape closes jump and returns focus");
+  // Ctrl+P overrides the browser print shortcut because Board maps both keys to jump.
+  await page.keyboard.press("Control+p");
+  await jump.waitFor();
+  assert(await jumpField.evaluate(el => document.activeElement === el), "Ctrl+P opens jump");
+  await jumpField.fill("zzz");
+  await jump.getByText("Nothing by that name", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await jump.waitFor({ state: "hidden" });
+  assert(await focusTarget.evaluate(el => document.activeElement === el), "Ctrl+P close returns focus");
+  await jumpButton.click();
+  await jump.waitFor();
+  await page.keyboard.press("Escape");
+  await jump.waitFor({ state: "hidden" });
+  assert(await jumpButton.evaluate(el => document.activeElement === el), "sidebar button closes back to itself");
+  // Arrows loop and Enter navigates to the selected channel.
+  await page.keyboard.press("Control+k");
+  await jump.waitFor();
+  await jumpField.fill("deploys");
+  const selected = async () => jump.locator('[role="option"][aria-selected="true"]').innerText();
+  assert.equal(await selected(), "deploys");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "ops/deploys");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await selected(), "deploys");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await selected(), "redeploys");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "deploys");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await selected(), "teams/web/deploys");
+  await page.keyboard.press("Enter");
+  await jump.waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: /teams\/web\/deploys/ }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("path"), "teams/web/deploys", "jump navigates to the selected channel");
+  // A view is found and opened like a channel.
+  await page.keyboard.press("Control+k");
+  await jump.waitFor();
+  await jumpField.fill("tasks");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+  assert(new URL(page.url()).pathname.endsWith("/board/tasks"), "jump navigates to a view");
+  // Light and dark dialog contrast, selected option and screenshots.
+  await page.goto(origin + `/board/channel?workspace=${encodeURIComponent(ws.id)}&path=general`);
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  for (const scheme of ["light", "dark"]) {
+    await page.getByRole("button", { name: /Account menu/ }).click();
+    await page.getByLabel("Appearance").selectOption(scheme);
+    await page.keyboard.press("Escape");
+    await page.locator(".account-popup").waitFor({ state: "detached" });
+    await page.keyboard.press("Control+k");
+    await jump.waitFor();
+    await jumpField.fill("deploys");
+    await axeFor(page, `native jump dialog ${scheme}`);
+    if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `jump-${scheme}.png`) });
+    await page.keyboard.press("Escape");
+    await jump.waitFor({ state: "hidden" });
+  }
   assert.deepEqual(errors, [], "no uncaught browser errors");
-  log("PASS: native browser labels, queue filters, task lifecycle management, follows management, workspace grants and typing presence");
+  log("PASS: native browser labels, queue filters, task lifecycle management, follows management, workspace grants, typing presence and go-to/jump dialog");
 } catch (e) {
   console.error("FAIL: window native human workflows\n" + serverLog.split("\n").slice(-30).join("\n"));
   throw e;
