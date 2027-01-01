@@ -1,0 +1,970 @@
+{
+  "schemaVersion": 1,
+  "placeholders": [
+    "python",
+    "venv_python",
+    "binary",
+    "repo",
+    "revision",
+    "scratch",
+    "venv",
+    "pg_native",
+    "weed"
+  ],
+  "suites": [
+    {
+      "id": "ci-workflow",
+      "shard": "live-web",
+      "paths": [
+        "^\\.github/",
+        "^tests/gauge/",
+        "^scripts/"
+      ],
+      "flags": [],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "tests/gauge/test_ci_plan.py",
+          "tests/gauge/test_ci_workflows.py"
+        ]
+      ],
+      "postgres": []
+    },
+    {
+      "id": "build-provenance",
+      "shard": "live-web",
+      "paths": [
+        "^package\\.blood$",
+        "^package\\.lock$",
+        "^toolchain/",
+        "^verification/",
+        "^skills/",
+        "^deploy/",
+        "^src/contracts/"
+      ],
+      "flags": [
+        "build"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{python}",
+          "tests/coordinator/test_root_artifact.py"
+        ],
+        [
+          "{python}",
+          "toolchain/gen-consent-assets.py",
+          "--check"
+        ],
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests/c2",
+          "-p",
+          "test_*.py"
+        ],
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests/c8",
+          "-p",
+          "test_*.py"
+        ]
+      ],
+      "postgres": []
+    },
+    {
+      "id": "auth-keyring",
+      "shard": "live-web",
+      "paths": [
+        "^src/auth/",
+        "^src/api/admin/",
+        "^src/api/mcp_auth/",
+        "^src/mcp/auth/",
+        "^src/api/plasma/plasma\\.blood$",
+        "^src/api/plasma/(governance|explain)\\.blood$",
+        "^src/contracts/auth/",
+        "^tests/keyring/"
+      ],
+      "flags": [
+        "auth"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        [
+          "{venv_python}",
+          "tests/coordinator/mcp_oauth_root.py",
+          "--revision",
+          "{revision}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/mcp-oauth-sqlite.json",
+          "--scratch",
+          "{scratch}",
+          "--repo",
+          "{repo}",
+          "--backend",
+          "sqlite",
+          "--build-kind",
+          "optimized",
+          "--sha256",
+          "{binary_sha256}"
+        ],
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "sqlite"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "sqlite"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/keyring/test_grants_authz.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/keyring/test_grants_authz.py"
+        }
+      ],
+      "postgres": [
+        [
+          "{venv_python}",
+          "tests/coordinator/mcp_oauth_root.py",
+          "--revision",
+          "{revision}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/mcp-oauth-postgres.json",
+          "--scratch",
+          "{scratch}",
+          "--repo",
+          "{repo}",
+          "--backend",
+          "postgres",
+          "--pg-native",
+          "{pg_native}",
+          "--build-kind",
+          "optimized",
+          "--sha256",
+          "{binary_sha256}"
+        ],
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/keyring/test_grants_authz.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/keyring/test_grants_authz.py"
+        }
+      ]
+    },
+    {
+      "id": "protocol-mcp",
+      "shard": "live-web",
+      "paths": [
+        "^src/mcp/",
+        "^src/contracts/mcp/",
+        "^src/api/plasma/routes"
+      ],
+      "flags": [
+        "protocol"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        [
+          "{venv_python}",
+          "tests/coordinator/mcp_oauth_root.py",
+          "--revision",
+          "{revision}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/mcp-protocol-sqlite.json",
+          "--scratch",
+          "{scratch}",
+          "--repo",
+          "{repo}",
+          "--backend",
+          "sqlite",
+          "--build-kind",
+          "optimized",
+          "--sha256",
+          "{binary_sha256}"
+        ],
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests/c2",
+          "-p",
+          "test_*.py"
+        ],
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests/c8",
+          "-p",
+          "test_*.py"
+        ]
+      ],
+      "postgres": [
+        [
+          "{venv_python}",
+          "tests/coordinator/mcp_oauth_root.py",
+          "--revision",
+          "{revision}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/mcp-protocol-postgres.json",
+          "--scratch",
+          "{scratch}",
+          "--repo",
+          "{repo}",
+          "--backend",
+          "postgres",
+          "--pg-native",
+          "{pg_native}",
+          "--build-kind",
+          "optimized",
+          "--sha256",
+          "{binary_sha256}"
+        ]
+      ]
+    },
+    {
+      "id": "events-beacon",
+      "shard": "live-web",
+      "paths": [
+        "^src/events/",
+        "^src/contracts/events/",
+        "^src/runtime/http/",
+        "^src/api/plasma/plasma\\.blood$",
+        "^tests/beacon/"
+      ],
+      "flags": [
+        "protocol"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_sse_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_sse_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_backpressure_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_backpressure_native.py"
+        },
+        [
+          "{python}",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests/c8",
+          "-p",
+          "test_*.py"
+        ]
+      ],
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_sse_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_sse_native.py"
+        }
+      ]
+    },
+    {
+      "id": "migration-db",
+      "shard": "live-web",
+      "paths": [
+        "^src/db/",
+        "^src/contracts/db/",
+        "^src/contracts/runtime/",
+        "^src/runtime/config\\.blood$",
+        "^tests/coordinator/migrate_cli\\.py$",
+        "^tests/d[0-9]/",
+        "^src/runtime/config/",
+        "^src/runtime/pg_config\\.blood$"
+      ],
+      "flags": [
+        "migration"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "sqlite-local"
+        ],
+        [
+          "{python}",
+          "tests/coordinator/migrate_cli.py",
+          "{binary}"
+        ]
+      ],
+      "postgres": [
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "pg-local"
+        ]
+      ]
+    },
+    {
+      "id": "catalog-uploads",
+      "shard": "live-web",
+      "paths": [
+        "^src/attachments/",
+        "^src/storage/",
+        "^src/schemas/",
+        "^src/contracts/blob/",
+        "^src/messages/search",
+        "^src/db/searchnorm/",
+        "^tests/catalog/",
+        "^tests/c5/",
+        "^tests/s3/",
+        "^tests/coordinator/providers\\.py$",
+        "^src/db/sqlite/direct_uploads\\.blood$",
+        "^src/runtime/http/lifecycle\\.blood$",
+        "^src/runtime/limits\\.blood$",
+        "^tests/coordinator/attachment_conn\\.py$"
+      ],
+      "flags": [
+        "data_safety"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/catalog/test_native.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/catalog/test_native.py"
+        },
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "sqlite-local"
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
+      ],
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/catalog/test_native.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/catalog/test_native.py"
+        },
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "pg-local"
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--engine",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
+      ]
+    },
+    {
+      "id": "core-domain",
+      "shard": "core-domain",
+      "paths": [
+        "^src/tasks/",
+        "^src/messages/",
+        "^src/workspaces/",
+        "^src/runtime/server\\.blood$",
+        "^src/runtime/limits\\.blood$",
+        "^src/api/plasma/",
+        "^src/contracts/domain/",
+        "^src/[^/]+\\.blood$",
+        "^tests/queue/",
+        "^tests/intake/",
+        "^src/runtime/",
+        "^src/api/",
+        "^tests/m4/"
+      ],
+      "flags": [
+        "domain"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "sqlite-local"
+        ],
+        {
+          "argv": [
+            "sh",
+            "tests/queue/run.sh"
+          ],
+          "if_file": "tests/queue/run.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "sqlite",
+            "LANE_BIN": "{fixture_queue_bin}",
+            "LANE_HELPER": "{fixture_queue_helper}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/intake/run.sh"
+          ],
+          "if_file": "tests/intake/run.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "sqlite",
+            "LANE_BIN": "{fixture_intake_bin}",
+            "LANE_HELPER": "{fixture_intake_helper}"
+          }
+        }
+      ],
+      "postgres": [
+        [
+          "{venv_python}",
+          "tests/coordinator/providers.py",
+          "--binary",
+          "{binary}",
+          "--revision",
+          "{revision}",
+          "--google-venv",
+          "{venv}",
+          "--s3-venv",
+          "{venv}",
+          "--pg-native",
+          "{pg_native}",
+          "--weed",
+          "{weed}",
+          "--scratch",
+          "{scratch}",
+          "--only",
+          "pg-local"
+        ],
+        {
+          "argv": [
+            "sh",
+            "tests/queue/run.sh"
+          ],
+          "if_file": "tests/queue/run.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "postgres",
+            "LANE_BIN": "{fixture_queue_bin}",
+            "LANE_HELPER": "{fixture_queue_helper}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/intake/run.sh"
+          ],
+          "if_file": "tests/intake/run.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "postgres",
+            "LANE_BIN": "{fixture_intake_bin}",
+            "LANE_HELPER": "{fixture_intake_helper}"
+          }
+        }
+      ]
+    },
+    {
+      "id": "live-web",
+      "shard": "live-web",
+      "paths": [
+        "^web/",
+        "^design/",
+        "^tests/ui/",
+        "^tests/window/",
+        "^src/interactions/",
+        "^src/typing/",
+        "^tests/coordinator/live_web\\.py$"
+      ],
+      "flags": [
+        "web"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{python}",
+          "tests/coordinator/live_web.py",
+          "{binary}",
+          "{venv}",
+          "{revision}",
+          "{scratch}"
+        ],
+        [
+          "{venv_python}",
+          "tests/window/run_native_human.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}",
+          "--backend",
+          "sqlite",
+          "--fixture-venv",
+          "{venv}"
+        ]
+      ],
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/window/run_native_human.py",
+            "--binary",
+            "{binary}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}",
+            "--fixture-venv",
+            "{venv}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cli-u4",
+      "shard": "live-web",
+      "paths": [
+        "^src/cli/",
+        "^src/mcp/tools/",
+        "^src/mcp/guide/",
+        "^tests/coordinator/u4_cli\\.py$",
+        "^src/tasks/",
+        "^tests/queue/",
+        "^src/db/sqlite/tasks\\.blood$"
+      ],
+      "flags": [
+        "cli"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{venv_python}",
+          "tests/coordinator/u4_cli.py",
+          "--revision",
+          "{revision}",
+          "--sha256",
+          "{binary_sha256}",
+          "--build-kind",
+          "optimized",
+          "--backend",
+          "sqlite",
+          "--repo",
+          "{repo}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/u4-sqlite.json",
+          "--scratch",
+          "{scratch}"
+        ]
+      ],
+      "postgres": [
+        [
+          "{venv_python}",
+          "tests/coordinator/u4_cli.py",
+          "--revision",
+          "{revision}",
+          "--sha256",
+          "{binary_sha256}",
+          "--build-kind",
+          "optimized",
+          "--backend",
+          "postgres",
+          "--pg-native",
+          "{pg_native}",
+          "--repo",
+          "{repo}",
+          "--binary",
+          "{binary}",
+          "--venv",
+          "{venv}",
+          "--out",
+          "{scratch}/u4-postgres.json",
+          "--scratch",
+          "{scratch}"
+        ]
+      ]
+    },
+    {
+      "id": "bridge-sync",
+      "shard": "live-web",
+      "paths": [
+        "^src/sync/",
+        "^tests/bridge/"
+      ],
+      "flags": [
+        "data_safety"
+      ],
+      "highRisk": true,
+      "sqlite": [
+        {
+          "argv": [
+            "sh",
+            "tests/bridge/model/run.sh"
+          ],
+          "if_file": "tests/bridge/model/run.sh"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/bridge/native/probe.py",
+            "--binary",
+            "{binary}",
+            "--revision",
+            "{revision}",
+            "--auth-venv",
+            "{venv}",
+            "--pg-native",
+            "{pg_native}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/bridge/native/probe.py"
+        }
+      ],
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/bridge/native/probe.py",
+            "--binary",
+            "{binary}",
+            "--revision",
+            "{revision}",
+            "--auth-venv",
+            "{venv}",
+            "--pg-native",
+            "{pg_native}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/bridge/native/probe.py"
+        }
+      ]
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "queue",
+      "suite": "core-domain",
+      "if_file": "tests/queue/run.sh",
+      "argv": [
+        "sh",
+        "tests/queue/run.sh"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "LANE_BUILD_ONLY": "1",
+        "LANE_OUT": "{fixture_out}/queue"
+      },
+      "outputs": {
+        "binary": "queue/queue",
+        "helper": "queue/helper_fixture.py",
+        "provider": "queue/provider.py"
+      }
+    },
+    {
+      "id": "intake",
+      "suite": "core-domain",
+      "if_file": "tests/intake/run.sh",
+      "argv": [
+        "sh",
+        "tests/intake/run.sh"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "INTAKE_SKIP_TESTS": "1",
+        "INTAKE_OUT": "{fixture_out}/intake"
+      },
+      "outputs": {
+        "binary": "intake/intake",
+        "helper": "intake/helper_fixture.py",
+        "provider": "intake/provider.py"
+      }
+    }
+  ]
+}
