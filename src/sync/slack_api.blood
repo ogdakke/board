@@ -146,7 +146,7 @@ pub fn valid_slack_channel_id(s:str) -> bool {
     let bs:[u8]=s
     for b in bs {
         let n=b.to_u32()
-        let ok=(n>=65u32&&n<=90u32)||(n>=48u32&&n<=57u32)||(n>=97u32&&n<=122u32)
+        let ok=(n>=65u32&&n<=90u32)||(n>=48u32&&n<=57u32)||(n>=97u32&&n<=122u32)||n==95u32||n==45u32
         if !ok {return false}
     }
     true

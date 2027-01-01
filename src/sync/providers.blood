@@ -66,6 +66,9 @@ pub fn read_source_route(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str
     if cfg.slack is .Some(s) {
         if s.key==key {return .Some(slack_read_source(s,target,limit,after))}
     }
+    if cfg.linear is .Some(l) {
+        if l.key==key {return .Some(linear_read_source(l,target,limit,after))}
+    }
     .Some(perr(501u16,"unsupported_feature".clone(),"this provider doesn't support source reads on demand".clone()))
 }
 
@@ -295,8 +298,232 @@ pub fn slack_join_source(cfg:SlackConfig,target:str)->http.Response needs {Nativ
     resp_json(200u16,w.finish())
 }
 
-// Linear source read/join are not implemented yet in this checker; permission
-// checks are enforced before reaching here and an explicit 501 is returned.
+// Linear source read: teams and projects list issues newest first, and one
+// issue returns its description followed by its comments, oldest first.
+
+priv fn linear_read_target(cfg:LinearConfig,target:str)->http.Response needs {Native} {
+    let t=std.text.trim(target).clone()
+    if t=="" {return perr(400u16,"invalid_target".clone(),"not a Linear team, issue, or project link".clone())}
+    if (try std.text.find(t.clone(),"/project/")).ok() is .Some(at) {
+        let bs:[u8]=t
+        let rest=(try std.text.from_utf8_slice(bs[at+9u64..])).ok()??""
+        let slash=(try std.text.find(rest.clone(),"/")).ok()??rest.len
+        let qm=(try std.text.find(rest.clone(),"?")).ok()??rest.len
+        let end=if slash<qm {slash} else {qm}
+        let rbs:[u8]=rest
+        let seg=(try std.text.from_utf8_slice(rbs[..end])).ok()??""
+        let hyphen=(try std.text.find(seg.clone(),"-")).ok()
+        let sbs:[u8]=seg
+        let slug=if hyphen is .Some(h) {(try std.text.from_utf8_slice(sbs[h+1u64..])).ok()??seg.clone()} else {seg.clone()}
+        if slug.len<8u64 {return perr(400u16,"invalid_target".clone(),"not a Linear project link".clone())}
+        return linear_read_project(cfg,slug)
+    }
+    let issue_id:Option<str>=if (try std.text.find(t.clone(),"/issue/")).ok() is .Some(at) {
+        let bs:[u8]=t
+        let rest=(try std.text.from_utf8_slice(bs[at+7u64..])).ok()??""
+        let slash=(try std.text.find(rest.clone(),"/")).ok()??rest.len
+        let qm=(try std.text.find(rest.clone(),"?")).ok()??rest.len
+        let end=if slash<qm {slash} else {qm}
+        let rbs:[u8]=rest
+        let cand=(try std.text.from_utf8_slice(rbs[..end])).ok()??""
+        if cand!="" {.Some(std.text.upper(cand))} else {.None}
+    } else if std.text.contains(t.clone(),"-") && !std.text.contains(t.clone(),"/") {
+        .Some(std.text.upper(t.clone()))
+    } else {.None}
+    if issue_id is .Some(id) {return linear_read_issue(cfg,id.clone())}
+    let team=std.text.upper(t.clone())
+    if team=="" || std.text.contains(team.clone(),"/") || std.text.contains(team.clone(),"-") {return perr(400u16,"invalid_target".clone(),"not a Linear team, issue, or project link".clone())}
+    linear_read_team(cfg,team)
+}
+
+priv fn linear_issue_fields()->str {
+    "id identifier title description url createdAt priority priorityLabel state { name } assignee { name displayName url } creator { name displayName url } project { name } labels(first: 10) { nodes { name } }"
+}
+
+priv fn linear_issue_labels_text(issue:std.json.Value)->str {
+    let props=""
+    if cfield(issue.clone(),"state") is .Some(st) {
+        let n=str_from(st,"name")
+        if n!="" {if props!="" {props.push(" · ")};props.push(n)}
+    }
+    let pr=int_from(issue.clone(),"priority",0i64)
+    if pr!=0i64 {
+        let pl=str_from(issue.clone(),"priorityLabel")
+        if pl!="" {if props!="" {props.push(" · ")};props.push(pl)}
+    }
+    if cfield(issue.clone(),"assignee") is .Some(a) {
+        let h=linear_author(a).handle
+        if props!="" {props.push(" · ")}
+        props.push("assigned to ${h}")
+    } else {if props!="" {props.push(" · ")};props.push("unassigned")}
+    if cfield(issue.clone(),"project") is .Some(proj) {
+        let pn=str_from(proj,"name")
+        if pn!="" {if props!="" {props.push(" · ")};props.push(pn)}
+    }
+    if cfield(issue.clone(),"labels") is .Some(lx) {
+        let label_items:Vec<std.json.Value>=[]
+        if cfield(lx.clone(),"nodes") is .Some(nx) {if nx is .List{items} {for it in items.view_of() {label_items.push(it.clone())}}}
+        else if lx is .List{items} {for it in items.view_of() {label_items.push(it.clone())}}
+        for it in label_items {
+            let n=str_from(it.clone(),"name")
+            if n!="" {if props!="" {props.push(" · ")};props.push(n)}
+        }
+    }
+    props
+}
+
+priv fn linear_issue_message_text(issue:std.json.Value,description_max:Option<u64>)->str {
+    let ident=str_from(issue.clone(),"identifier")
+    let title=str_from(issue.clone(),"title")
+    let url=str_from(issue.clone(),"url")
+    let props=linear_issue_labels_text(issue.clone())
+    let desc=str_from(issue.clone(),"description")
+    let shown=if description_max is .Some(n) {
+        if desc.len>n {let bs:[u8]=desc;let cut=(try std.text.from_utf8_slice(bs[..n])).ok()??desc.clone();cut.push("…");cut}
+        else {desc.clone()}
+    } else {desc.clone()}
+    let head="${ident}: ${title}\n${props}\n${url}"
+    if shown!="" {"${head}\n\n${shown}"} else {head}
+}
+
+priv fn linear_issue_json(mut w:std.json.Writer,issue:std.json.Value,description_max:Option<u64>,replies:i64) {
+    let ident=str_from(issue.clone(),"identifier")
+    let creator=cfield(issue.clone(),"creator")
+    let author=if creator is .Some(c) {linear_author(c).handle} else {"unknown".clone()}
+    let created=str_from(issue.clone(),"createdAt")
+    w.begin_object()
+    w.field_str("id",ident.clone())
+    w.field_str("thread",ident.clone())
+    w.field_str("author",author)
+    w.field_str("text",clip(linear_issue_message_text(issue,description_max),10000u64))
+    if created!="" {w.field_str("createdAt",created)} else {w.field_null("createdAt")}
+    w.field_i64("replies",replies)
+    w.key("files");w.begin_array();w.end_array()
+    w.end_object()
+}
+
+priv fn linear_read_project(cfg:LinearConfig,slug:str)->http.Response needs {Native} {
+    let pq="query BoardReadProject($$slugId: String!) { projects(filter: { slugId: { eq: $$slugId } }, first: 1) { nodes { id name url } } }"
+    let pv=std.json.object();pv.push("slugId",std.json.Value.Str{value:slug.clone()})
+    let pr=linear_graphql(cfg.clone(),pq,pv.finish())
+    if !pr.ok || pr.data is .None {return perr(502u16,"provider_unavailable".clone(),"Linear didn't answer the project read".clone())}
+    let pd=pr.data??return perr(502u16,"provider_unavailable".clone(),"Linear returned no project".clone())
+    let proj_nodes=cfield(pd,"projects") ?? return perr(502u16,"provider_unavailable".clone(),"Linear returned no project".clone())
+    let .Some(nodes)=cfield(proj_nodes,"nodes") else {return perr(502u16,"provider_unavailable".clone(),"Linear returned no project".clone())}
+    let .List{items}=nodes else {return perr(404u16,"channel_not_found".clone(),"no Linear project ${slug}".clone())}
+    if items.len()==0u64 {return perr(404u16,"channel_not_found".clone(),"no Linear project ${slug}".clone())}
+    let proj=items.get(0u64).clone()
+    let pid=str_from(proj.clone(),"id")
+    let pname=str_from(proj.clone(),"name")
+    let purl=str_from(proj,"url")
+    let filter=std.json.object();let pid_obj=std.json.object();let pid_eq=std.json.object()
+    pid_eq.push("eq",std.json.Value.Str{value:pid})
+    pid_obj.push("id",pid_eq.finish())
+    filter.push("project",pid_obj.finish())
+    linear_read_issues_with(cfg,filter.finish(),purl,pname,.Null)
+}
+
+priv fn linear_read_team(cfg:LinearConfig,team:str)->http.Response needs {Native} {
+    let tq="query BoardReadTeam($$key: String!) { teams(filter: { key: { eq: $$key } }) { nodes { id key name } } }"
+    let tv=std.json.object();tv.push("key",std.json.Value.Str{value:team.clone()})
+    let tr=linear_graphql(cfg.clone(),tq,tv.finish())
+    if !tr.ok || tr.data is .None {return perr(502u16,"provider_unavailable".clone(),"Linear didn't answer the team read".clone())}
+    let td=tr.data??return perr(502u16,"provider_unavailable".clone(),"Linear returned no team".clone())
+    let tnodes=cfield(td,"teams") ?? return perr(502u16,"provider_unavailable".clone(),"Linear returned no team".clone())
+    let .Some(nodes)=cfield(tnodes,"nodes") else {return perr(404u16,"channel_not_found".clone(),"no Linear team ${team}".clone())}
+    let .List{items}=nodes else {return perr(404u16,"channel_not_found".clone(),"no Linear team ${team}".clone())}
+    if items.len()==0u64 {return perr(404u16,"channel_not_found".clone(),"no Linear team ${team}".clone())}
+    let filter=std.json.object();let team_obj=std.json.object();let key_obj=std.json.object();let key_eq=std.json.object()
+    key_eq.push("eq",std.json.Value.Str{value:team.clone()})
+    key_obj.push("key",key_eq.finish())
+    team_obj.push("team",key_obj.finish())
+    filter.push("team",team_obj.finish())
+    linear_read_issues_with(cfg,filter.finish(),team,"".clone(),.Null)
+}
+
+priv fn null_json()->std.json.Value {.Null}
+
+priv fn linear_read_issues_with(cfg:LinearConfig,filter:std.json.Value,channel:str,project_name:str,after:std.json.Value)->http.Response needs {Native} {
+    let _=after
+    let q="query BoardReadIssues($$filter: IssueFilter, $$first: Int!, $$after: String) { issues(filter: $$filter, first: $$first, after: $$after) { nodes { id identifier title description url createdAt priority priorityLabel state { name } assignee { name displayName url } creator { name displayName url } project { name } labels(first: 10) { nodes { name } } comments(first: 20) { nodes { id createdAt } } } pageInfo { hasNextPage endCursor } } }"
+    let vars=std.json.object();vars.push("filter",filter);vars.push("first",std.json.Value.from_i64(100i64))
+    let r=linear_graphql(cfg,q,vars.finish())
+    if !r.ok || r.data is .None {return perr(502u16,"provider_unavailable".clone(),"Linear didn't answer the issue read".clone())}
+    let d=r.data??return perr(502u16,"provider_unavailable".clone(),"Linear returned no issues".clone())
+    let .Some(issues)=cfield(d,"issues") else {return perr(502u16,"provider_unavailable".clone(),"Linear returned no issues".clone())}
+    let nodes:Vec<std.json.Value>=[]
+    if cfield(issues.clone(),"nodes") is .Some(nx) {if nx is .List{items} {for it in items.view_of() {nodes.push(it.clone())}}}
+    let more=bool_from(cfield(issues.clone(),"pageInfo") ?? .Null,"hasNextPage",false)
+    let next=str_from(cfield(issues,"pageInfo") ?? .Null,"endCursor")
+    let w=std.json.Writer.new()
+    w.begin_object()
+    w.field_str("channel",channel)
+    if project_name!="" {w.field_str("name",project_name)} else {w.field_null("name")}
+    w.field_null("thread")
+    w.key("messages");w.begin_array()
+    for it in nodes.view_of() {
+        let issue=it.clone()
+        let comments_n=if cfield(issue.clone(),"comments") is .Some(cx) {
+            if cfield(cx,"nodes") is .Some(cn) {match cn {.List{items}=>items.len(),_=>0u64}} else {0u64}
+        } else {0u64}
+        linear_issue_json(mut w,issue,.Some(1500u64),comments_n.to_i64())
+    }
+    w.end_array()
+    w.field_bool("more",more)
+    if more && next!="" {w.field_str("next",next)} else {w.field_null("next")}
+    w.end_object()
+    resp_json(200u16,w.finish())
+}
+
+priv fn linear_read_issue(cfg:LinearConfig,ident:str)->http.Response needs {Native} {
+    let fields=linear_issue_fields()
+    let q="query BoardReadIssue($$id: String!, $$first: Int!, $$after: String) { issue(id: $$id) { ${fields} comments(first: $$first, after: $$after) { nodes { id body createdAt user { name displayName url } } pageInfo { hasNextPage endCursor } } } }"
+    let vars=std.json.object();vars.push("id",std.json.Value.Str{value:ident.clone()});vars.push("first",std.json.Value.from_i64(100i64))
+    let r=linear_graphql(cfg.clone(),q,vars.finish())
+    if !r.ok || r.data is .None {return perr(502u16,"provider_unavailable".clone(),"Linear didn't answer the issue read".clone())}
+    let d=r.data??return perr(502u16,"provider_unavailable".clone(),"Linear returned no issue".clone())
+    let .Some(issue)=cfield(d.clone(),"issue") else {return perr(404u16,"channel_not_found".clone(),"no Linear issue ${ident}".clone())}
+    if issue.is_null() {return perr(404u16,"channel_not_found".clone(),"no Linear issue ${ident}".clone())}
+    let comments:Vec<std.json.Value>=[]
+    if cfield(issue.clone(),"comments") is .Some(cx) {
+        if cfield(cx,"nodes") is .Some(nodes) {
+            if nodes is .List{items} {for it in items.view_of() {comments.push(it.clone())}}
+        }
+    }
+    let w=std.json.Writer.new()
+    w.begin_object()
+    let channel=linear_team_from_identifier(ident.clone())
+    w.field_str("channel",if channel!="" {channel} else {ident.clone()})
+    w.field_null("name")
+    w.field_str("thread",ident.clone())
+    w.key("messages");w.begin_array()
+    linear_issue_json(mut w,issue.clone(),.None,comments.len().to_i64())
+    let i=0u64
+    for c in comments {
+        let user=cfield(c.clone(),"user") ?? .Null
+        let author=linear_author(user).handle
+        let body=str_from(c.clone(),"body")
+        let created=str_from(c.clone(),"createdAt")
+        w.begin_object()
+        w.field_str("id",str_from(c.clone(),"id"))
+        w.field_str("thread",ident.clone())
+        w.field_str("author",if author=="" {"unknown".clone()} else {author})
+        w.field_str("text",clip(body,10000u64))
+        if created!="" {w.field_str("createdAt",created)} else {w.field_null("createdAt")}
+        w.field_i64("replies",0i64)
+        w.key("files");w.begin_array();w.end_array()
+        w.end_object()
+        i+=1u64
+    }
+    w.end_array();w.field_bool("more",false);w.field_null("next");w.end_object()
+    resp_json(200u16,w.finish())
+}
+
+pub fn linear_read_source(cfg:LinearConfig,target:str,limit:i64,after:Option<str>)->http.Response needs {Native} {
+    let _=limit
+    let _=after
+    linear_read_target(cfg,target)
+}
 
 pub fn managed_outcome_response(o:HttpOutcome)->http.Response {
     http.Response{status:o.status,content_type:"application/json".clone(),headers:"Cache-Control: private, no-store\r\n".clone(),body:http.Body.Text(o.body.clone())}

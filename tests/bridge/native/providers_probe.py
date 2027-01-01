@@ -142,7 +142,15 @@ class Fixture:
                         q=js.get("query","")
                         f.linear_calls.append((q,js.get("variables",{}),self.headers.get("Authorization")))
                         if "teams(filter" in q:
-                            return self.reply(200,{"data":{"teams":{"nodes":[{"id":"team-eng-id","key":"ENG"}]}}})
+                            return self.reply(200,{"data":{"teams":{"nodes":[{"id":"team-eng-id","key":"ENG","name":"Engineering"}]}}})
+                        if "BoardReadProject" in q:
+                            return self.reply(200,{"data":{"projects":{"nodes":[{"id":"project-id-1","name":"Checkout","url":"https://linear.app/acme/project/checkout-abc123"}]}}})
+                        if "BoardReadIssues" in q:
+                            issue={"id":"issue-uuid-7","identifier":"ENG-7","title":"Fix login","description":"Details here","url":"https://linear.app/acme/issue/ENG-7","createdAt":"2027-01-01T00:00:00.000Z","priority":1,"priorityLabel":"Urgent","state":{"name":"In Progress"},"assignee":{"name":"Ada","displayName":"Ada","url":"https://linear.app/acme/profiles/ada"},"creator":{"name":"Ada","displayName":"Ada","url":"https://linear.app/acme/profiles/ada"},"project":{"name":"Checkout"},"labels":{"nodes":[{"name":"bug"}]},"comments":{"nodes":[{"id":"c1","createdAt":"2027-01-01T00:01:00.000Z"}]}}
+                            return self.reply(200,{"data":{"issues":{"nodes":[issue],"pageInfo":{"hasNextPage":False,"endCursor":None}}}})
+                        if "BoardReadIssue" in q:
+                            issue={"id":"issue-uuid-7","identifier":"ENG-7","title":"Fix login","description":"Full description here","url":"https://linear.app/acme/issue/ENG-7","createdAt":"2027-01-01T00:00:00.000Z","priority":1,"priorityLabel":"Urgent","state":{"name":"In Progress"},"assignee":{"name":"Ada","displayName":"Ada","url":"https://linear.app/acme/profiles/ada"},"creator":{"name":"Ada","displayName":"Ada","url":"https://linear.app/acme/profiles/ada"},"project":{"name":"Checkout"},"labels":{"nodes":[{"name":"bug"}]},"comments":{"nodes":[{"id":"c1","body":"first comment","createdAt":"2027-01-01T00:01:00.000Z","user":{"name":"Grace","displayName":"Grace","url":"https://linear.app/acme/profiles/grace"}}],"pageInfo":{"hasNextPage":False,"endCursor":None}}}
+                            return self.reply(200,{"data":{"issue":issue}})
                         if "issueCreate" in q:
                             f.issue_counter+=1
                             iid=f"issue-uuid-{f.issue_counter}"
@@ -394,13 +402,32 @@ def main():
                 ups=[c for c in fixture.linear_calls if "issueUpdate" in c[0]]
                 assert ups and ups[-1][1]["input"]["description"].endswith("Edited body"),ups[-1:]
                 ok(browser,base+"/messages/"+quote(lnew_id,safe="")+"/delete","POST",{"revision":2})
-                # linear source read permission enforced (501 for now)
-                err(browser,base+"/sources/linear/read?target=ENG", "GET", 501, "unsupported_feature")
+                # linear source read team and issue
+                lread=ok(browser,base+"/sources/linear/read?target=ENG")
+                assert lread["channel"]=="ENG" and len(lread["messages"])==1 and lread["messages"][0]["id"]=="ENG-7",lread
+                assert "Fix login" in lread["messages"][0]["text"] and "assigned to ada" in lread["messages"][0]["text"] and "bug" in lread["messages"][0]["text"],lread
+                iread=ok(browser,base+"/sources/linear/read?target=ENG-7")
+                assert iread["thread"]=="ENG-7" and len(iread["messages"])==2 and iread["messages"][1]["text"]=="first comment" and iread["messages"][1]["author"]=="grace",iread
                 # raw events are recorded for routed webhooks
                 inbox=ok(browser,base+"/inbox/slack")
                 assert any(e["raw"].get("event_id")=="Ev1" for e in inbox["events"]),inbox
+                # slash stop by non-member is refused; by member pauses it
+                ts=str(int(time.time()))
+                form=f"command=%2Fvercel&text=board+sync+stop+{sid}&channel_id=C0ALERTS&user_id=U_OUTSIDE"
+                st,raw,_=webhook(port,base+"/webhooks/slack",form,{"X-Slack-Request-Timestamp":ts,"X-Slack-Signature":"v0="+slack_sign(SLACK_SECRET,ts,form)},"application/x-www-form-urlencoded")
+                assert st==200 and ok(browser,base+"/syncs")["syncs"][0]["state"]=="active",(st,raw)
+                form=f"command=%2Fvercel&text=board+sync+stop+{sid}&channel_id=C0ALERTS&user_id=U_MEMBER"
+                st,raw,_=webhook(port,base+"/webhooks/slack",form,{"X-Slack-Request-Timestamp":ts,"X-Slack-Signature":"v0="+slack_sign(SLACK_SECRET,ts,form)},"application/x-www-form-urlencoded")
+                assert st==200 and ok(browser,base+"/syncs")["syncs"][0]["state"]=="paused",(st,raw,ok(browser,base+"/syncs"))
+                # asking again replaces the paused mirror with a new pending one; slash confirm activates it
+                again=ok(browser,base+"/syncs","POST",{"channel":"alerts","source":"slack","slack":{"app":"slack/vercel","channel":"#alerts"}})["sync"]
+                sid2=again["id"]; assert sid2!=sid and again["state"]=="pending" and len(ok(browser,base+"/syncs")["syncs"])==1,again
+                ts=str(int(time.time()))
+                form=f"command=%2Fvercel&text=board+sync+accept+{sid2}+confirm&channel_id=C0ALERTS&user_id=U_MEMBER"
+                st,raw,_=webhook(port,base+"/webhooks/slack",form,{"X-Slack-Request-Timestamp":ts,"X-Slack-Signature":"v0="+slack_sign(SLACK_SECRET,ts,form)},"application/x-www-form-urlencoded")
+                assert st==200 and ok(browser,base+"/syncs")["syncs"][0]["state"]=="active",(st,raw,ok(browser,base+"/syncs"))
                 # remove managed sync leaves imported content
-                st,raw,_=browser.call(base+"/syncs/"+sid+"/remove","POST",{})
+                st,raw,_=browser.call(base+"/syncs/"+sid2+"/remove","POST",{})
                 assert st==200,(st,raw)
                 assert ok(browser,base+"/syncs")["syncs"]==[]
                 # outbound failure 5 attempts -> sync_failed, root stays on board

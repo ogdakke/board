@@ -201,10 +201,13 @@ fn parse_linear(v:std.json.Value) -> Option<LinearConfig> {
 }
 
 fn workspace_node(root:std.json.Value,ws:str) -> Option<std.json.Value> {
-    let mut_base:std.json.Value=root.clone()
-    if cfield(root.clone(),"workspaces") is .Some(w) {mut_base=w.clone()}
-    if cfield(mut_base.clone(),ws) is .Some(x) {return .Some(x.clone())}
-    cfield(mut_base,"*")
+    let base:std.json.Value=root.clone()
+    if cfield(root.clone(),"workspaces") is .Some(w) {base=w.clone()}
+    if cfield(base.clone(),ws) is .Some(x) {return .Some(x.clone())}
+    if cfield(base.clone(),"*") is .Some(x) {return .Some(x.clone())}
+    // Also accept a single-provider-set document without a workspace wrapper.
+    if cfield(base.clone(),"slack").is_some() || cfield(base.clone(),"github").is_some() || cfield(base.clone(),"linear").is_some() {return .Some(base.clone())}
+    .None
 }
 
 pub fn load_config(ws:str) -> WorkspaceConfig needs { Native } {
