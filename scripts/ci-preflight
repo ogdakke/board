@@ -517,20 +517,25 @@ def main(argv=None) -> int:
     build_meta_path = build_dir / "build.json"
     native_hash = plan.get("nativeInputHash")
     build_reused = False
+    meta = {}
     if build_meta_path.is_file() and binary.is_file():
         try:
             meta = json.loads(build_meta_path.read_text(encoding="utf-8"))
             build_reused = (
                 meta.get("schemaVersion") == 1
-                and meta.get("commit") == commit
-                and meta.get("tree") == tree
                 and meta.get("nativeInputHash") == native_hash
                 and meta.get("binarySha256") == sha256_file(binary)
             )
         except Exception:
             build_reused = False
+            meta = {}
     if build_reused:
-        runner.reused("build", "existing exact-commit binary", binarySha256=sha256_file(binary))
+        runner.reused(
+            "build",
+            f"existing native-input-matched binary from {meta.get('commit')}",
+            binarySha256=sha256_file(binary),
+            builtFromCommit=meta.get("commit"),
+        )
     else:
         staged = build_dir / "plasma.new"
         if staged.exists():
@@ -557,7 +562,13 @@ def main(argv=None) -> int:
         write_json_atomic(build_meta_path, meta, mode=0o600)
         runner.add_result("build", "pass", reused=False, binarySha256=meta["binarySha256"])
     binary_sha = sha256_file(binary)
-    record["build"] = {"binarySha256": binary_sha, "reused": build_reused, "path": str(binary)}
+    record["build"] = {
+        "binarySha256": binary_sha,
+        "reused": build_reused,
+        "builtFromCommit": meta.get("commit"),
+        "nativeInputHash": native_hash,
+        "path": str(binary),
+    }
 
     rc, _, _ = docker_run("native-unit-tests", ["blood", "--frozen", "test", "--engine", "native"])
     if rc != 0:
@@ -567,28 +578,29 @@ def main(argv=None) -> int:
         web_meta_path = build_dir / "preflight" / "web.json"
         web_dist = ROOT / "web/dist"
         web_reused = False
+        web_meta = {}
         if web_meta_path.is_file() and (web_dist / "index.html").is_file():
             try:
-                meta = json.loads(web_meta_path.read_text(encoding="utf-8"))
+                web_meta = json.loads(web_meta_path.read_text(encoding="utf-8"))
                 web_reused = (
-                    meta.get("schemaVersion") == 1
-                    and meta.get("commit") == commit
-                    and meta.get("tree") == tree
-                    and meta.get("webInputHash") == plan.get("webInputHash")
+                    web_meta.get("schemaVersion") == 1
+                    and web_meta.get("webInputHash") == plan.get("webInputHash")
                 )
             except Exception:
                 web_reused = False
+                web_meta = {}
         if web_reused:
-            runner.reused("web-build", "existing exact-commit web output")
+            runner.reused("web-build", f"existing web-input-matched output from {web_meta.get('commit')}", builtFromCommit=web_meta.get("commit"))
         else:
             script = (
                 "set -eu\n"
-                "lock=$(sha256sum web/package-lock.json | awk '{print $1}')\n"
-                "if [ ! -f web/node_modules/.preflight-lock ] || "
-                "[ \"$(cat web/node_modules/.preflight-lock 2>/dev/null || true)\" != \"$lock\" ] || "
-                "[ ! -d web/node_modules/@playwright/test ] || [ ! -d web/node_modules/vite ]; then\n"
+                "cd web\n"
+                "lock=$(sha256sum package-lock.json | awk '{print $1}')\n"
+                "if [ ! -f node_modules/.preflight-lock ] || "
+                "[ \"$(cat node_modules/.preflight-lock 2>/dev/null || true)\" != \"$lock\" ] || "
+                "[ ! -d node_modules/@playwright/test ] || [ ! -d node_modules/vite ]; then\n"
                 "  npm ci --ignore-scripts --no-audit --no-fund\n"
-                "  printf '%s\\n' \"$lock\" > web/node_modules/.preflight-lock\n"
+                "  printf '%s\\n' \"$lock\" > node_modules/.preflight-lock\n"
                 "fi\n"
                 "npm run check\n"
                 "npm run build\n"
@@ -604,7 +616,7 @@ def main(argv=None) -> int:
                 "webInputHash": plan.get("webInputHash"),
                 "builtAt": now_iso(),
             }, mode=0o600)
-            runner.add_result("web-build", "pass", reused=False)
+            runner.add_result("web-build", "pass", reused=False, builtFromCommit=commit)
 
     fixtures = list(plan.get("fixtures") or [])
     fixtures_root = build_dir / "preflight" / "fixtures" / commit
