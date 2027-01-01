@@ -18,13 +18,13 @@ try {
   await page.goto(fixture.origin + "/board/inbox?workspace=w1");
   await page.getByRole("heading", { name: "Inbox", exact: true }).waitFor();
   // The first unread item opens automatically and is marked read.
-  await page.locator(".inbox-detail h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
+  await page.locator(".inbox-detail-header h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("item"), "r1", "first unread opens in the URL");
   await until(async () => fixture.inboxState().r1.unread === 0, 5000, "auto-read marks the open item read");
   await page.getByText("1 unread", { exact: true }).waitFor();
   // Right arrow goes to the next unread item and reads it too.
   await page.keyboard.press("ArrowRight");
-  await page.locator(".inbox-detail h2").filter({ hasText: "Native HTTP transport" }).waitFor();
+  await page.locator(".inbox-detail-header h2").filter({ hasText: "Native HTTP transport" }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("item"), "r2");
   await until(async () => fixture.inboxState().r2.unread === 0, 5000, "next item auto-read");
   await page.getByText("0 unread", { exact: true }).waitFor();
@@ -34,11 +34,11 @@ try {
   await until(async () => fixture.inboxState().r2.unread > 0, 5000, "keep unread restores the unread item");
   // Up/down walk the list without changing read state.
   await page.goto(fixture.origin + "/board/inbox?workspace=w1&item=r1");
-  await page.locator(".inbox-detail h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
+  await page.locator(".inbox-detail-header h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
   await page.keyboard.press("ArrowDown");
-  await page.locator(".inbox-detail h2").filter({ hasText: "Native HTTP transport" }).waitFor();
+  await page.locator(".inbox-detail-header h2").filter({ hasText: "Native HTTP transport" }).waitFor();
   await page.keyboard.press("ArrowUp");
-  await page.locator(".inbox-detail h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
+  await page.locator(".inbox-detail-header h2").filter({ hasText: "Release notes · Winter build" }).waitFor();
   // Typing anywhere outside a field focuses the open thread's composer and enters the text.
   await page.locator("h1").filter({ hasText: "Inbox" }).click();
   await page.keyboard.type("Typed from the inbox");
