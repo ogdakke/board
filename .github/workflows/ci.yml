@@ -204,7 +204,6 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,7 +420,7 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
+      BLOOD_JOBS: "4"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -543,7 +542,7 @@ jobs:
       actions: read
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
+      BLOOD_JOBS: "4"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

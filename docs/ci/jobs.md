@@ -46,7 +46,12 @@ source/release flags, peak RSS from child rusage): default RAM/cgroup workers
 all three produced byte-identical binary SHA-256
 `0c97a73eb5b257824fbda37281f0f39cd69add5f22c765ee85ec39ad302292a5`.
 The fast build job therefore uses the compiler default with >8 GiB headroom;
-`BLOOD_JOBS=1` is retained elsewhere where unmeasured. Release flags unchanged.
+unit tests now also use the default (probe run 53160357944: 56s job / 56 tests
+passed vs 71-102s with one worker). Risk fixture scripts default to one worker
+when unset, so fast-risk/fast-risk-postgres pass `BLOOD_JOBS=4` explicitly:
+probe run 53160357944 cut SQLite Queue fixture+suite 111.3s -> 60.4s and
+PostgreSQL job 296-313s -> 207s with identical coverage. Release flags
+unchanged; outer jobs retain one worker until separately measured.
 
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;
