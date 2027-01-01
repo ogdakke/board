@@ -3,8 +3,8 @@
   "src/db/postgres/tasks.blood": "47cc6605e8cdda8265c555152594837cdb4058e20856da615b388e6f4d2108b2",
   "src/db/postgres/transaction.blood": "1093e367d56c050253ba234f041780b29e08a15329904e41c6c5b9d1440d6284",
   "src/db/sqlite/events.blood": "df0e5fd963dff72bf19eea3e7ad1697b701bd4445d81a7e685900aaf7e8dbd5e",
-  "src/db/sqlite/tasks.blood": "a3cdbb5410a6edc8aef06f573c4cc02ff06fa5daedb416466e18ff3edc5d72c3",
-  "src/db/sqlite/transaction.blood": "d11018a70571dac2a2655be98e9224abd4381aed9ab2abb163bf4d2977fc788b",
+  "src/db/sqlite/tasks.blood": "f1bc354e16bf6635c11fbe9e0f74733fd9c9cfbca695d0bddb5cca369326daff",
+  "src/db/sqlite/transaction.blood": "3e57971b5c443cf205e3474e7af6e4bcc81f6cf028c90a4cfa986231bd7dcb25",
   "src/events/log/tasks.blood": "d4c4149fb49aee769fd1003798550d4ba608b114a62fa39e9544ac0f9363d551",
-  "src/tasks/tasks.blood": "a30c95f0c2e5fc9446cd916e2e72e933a0729d3057f82fc19b265f61b489bd28"
+  "src/tasks/tasks.blood": "05b22ec135297898847e3aa9cab0c5a2304dc1a521a055f68ef8027509b7a570"
 }
