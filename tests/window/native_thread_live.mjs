@@ -63,6 +63,9 @@ const serverEnv = {
   BOARD_AUTH_CURSOR_KEY_FILE: secrets.cursor,
   BOARD_WEB_ROOT: web,
   BOARD_MIGRATIONS: "auto",
+  // Three pages plus two live SSE streams exceed the default 5-connection
+  // budget derived from the 100 MiB body cap; use 32 MiB (16 connections).
+  BOARD_MAX_REQUEST_BYTES: "33554432",
   BLOOD_WORKERS: "8",
 };
 let server = null;

@@ -402,5 +402,5 @@ test "native server write timeout preserves configured stream idle" {
     assert try {
         let s = Limits.native(Limits { stream_idle_ms: 60_000u64 })?
         s.config.write_ms == 60_000u64
-    } catch { _ => false }
+    } catch { LimitError.Invalid => false }
 }

@@ -265,13 +265,15 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
 
                 # Burst: 25 events cross event_limit=8 pages and arrive in order.
                 burst = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": fresh_id})
-                ids = []
+                # fresh_id was checkpointed before the after-bad event, so the
+                # replay begins with that event and then the burst.
+                ids = [bad_live_msg["id"]]
                 for i in range(25):
                     ids.append(owner.json_call(base + "/messages", "POST",
                                                {"re": root_msg["id"], "text": f"burst {i}", "id": f"burst-{i}"})["message"]["id"])
                 got = []
                 try:
-                    while len(got) < 25:
+                    while len(got) < 26:
                         f = burst.frame_with(lambda f: f["event"] in ("envelope", "reset", "closed"), timeout=8)
                         assert f["event"] == "envelope", f
                         got.append(json.loads(f["data"])["subject"]["id"])
