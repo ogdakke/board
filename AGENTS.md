@@ -28,14 +28,16 @@ or change production state without explicit authorization.
   at the trigger by an explicit markdown allowlist; every triggered run builds
   and uploads an image. Any non-docs path matching no suite turns on all risks.
 - **Suite selection is data, not workflow code.** `.github/ci/suites.json`
-  maps paths to behavior commands (SQLite and, where affected, PostgreSQL).
-  Lanes add suites there. Unmapped `src/**` is a test failure. PostgreSQL
-  suites run in a parallel job for auth, migration/db, tasks, messages, events
-  and data-safety changes. The SQLite job keeps SQLite classes; the PostgreSQL
-  job runs only PG classes. Active fixtures are built once in parallel fixture
-  jobs and reused as same-run artifacts; never rebuild a fixture per lane or
-  repeat SQLite classes in the PG lane. Blood unit tests run in a job parallel
-  to the build.
+  maps paths to behavior commands (SQLite and, where affected, PostgreSQL) and
+  a required `"shard"` field. Lanes add suites there; missing/invalid shards
+  fail the plan. Unmapped `src/**` is a test failure. Active shard:backend jobs
+  run in parallel from `risk-shard.yml` (currently core-domain and live-web
+  shards, SQLite and PostgreSQL); SQLite shards keep SQLite classes and PG
+  shards run only PG classes, with `fast-result` requiring every planned shard
+  to succeed and every unplanned one to skip. Active fixtures are built once in
+  parallel fixture jobs and reused as same-run artifacts; never rebuild a
+  fixture per lane or repeat SQLite classes in the PG lane. Blood unit tests
+  run in a job parallel to the build.
 - **Schema gate.** Print the target SQLite/PostgreSQL schema version (baseline
   10). Any different target fails unless `deploy/schema-approval.json` names
   the exact `targetSchemaVersion`, `approvedBy` and `reason`.
