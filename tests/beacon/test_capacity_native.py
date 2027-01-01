@@ -7,7 +7,7 @@ writes and an attachment upload/download while every stream stays open. Also
 proves the over-limit stream answer is 429 with Retry-After. SQLite and
 optional isolated PostgreSQL only; disposable data and fixture auth.
 """
-import argparse, contextlib, json, os, pathlib, secrets, sys, tempfile, threading, time
+import argparse, contextlib, json, os, pathlib, secrets, socket, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -20,8 +20,9 @@ import providers as fixtures
 
 STREAM_TOTAL = 16
 STREAM_PER_USER = 8
-REQ_CONNECTIONS = 5
+REQ_CONNECTIONS = 16
 HEADROOM = 8
+BODY_BUDGET_BYTES = 536_870_912
 
 
 class Stream:
@@ -121,7 +122,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 "BOARD_GOOGLE_CLIENT_SECRET": secrets.token_urlsafe(32),
                 "BOARD_AUTH_SESSION_KEY": secrets.token_urlsafe(32),
                 "BOARD_AUTH_CURSOR_KEY": secrets.token_urlsafe(32),
-                "BOARD_MIGRATIONS": "auto", "BOARD_REQUEST_TIMEOUT_SECONDS": "30",
+                "BOARD_MIGRATIONS": "auto", "BOARD_REQUEST_TIMEOUT_SECONDS": "5",
                 "BLOOD_WORKERS": "8", **db_env,
             }
             bench.operator(binary, "migrate", root, env, 60)
@@ -195,6 +196,38 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                         results = list(pool.map(ordinary, range(12)))
                     assert results == [i % 4 for i in range(12)], results
 
+                    # With all streams open, five worst-case upload reservations fill the
+                    # 512 MiB body budget; ordinary reads continue and the next upload gets
+                    # 503 + Retry-After. Closing mid-body holds release at the deadline.
+                    stalled = []
+                    try:
+                        for _ in range(5):
+                            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+                            s.settimeout(5)
+                            s.sendall((
+                                f"POST {base}/attachments HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                                f"Cookie: {owner_cookie}\r\nOrigin: {origin}\r\nX-Board-CSRF: {owner.csrf}\r\n"
+                                "Content-Type: application/octet-stream\r\nX-Board-Channel: general\r\n"
+                                "X-Board-Filename: stall.bin\r\nContent-Length: 104857600\r\n\r\n"
+                            ).encode())
+                            stalled.append(s)
+                        time.sleep(0.25)
+                        st, raw, _ = bench.request(port, base + "/channels", "GET", None, read_headers, 10)
+                        assert st == 200, ("read during body budget", st, raw[:120])
+                        st, raw, resp_headers = bench.request(port, base + "/attachments", "POST", b"", up_headers, 10)
+                        retry = next((v for k, v in resp_headers if k.lower() == "retry-after"), None)
+                        assert st == 503 and retry == "1", ("body budget refusal", st, retry, raw[:120])
+                    finally:
+                        for s in stalled:
+                            s.close()
+                    deadline = time.monotonic() + 8
+                    while True:
+                        st, raw, _ = bench.request(port, base + "/attachments", "POST", b"ok", up_headers, 10)
+                        if st == 201:
+                            break
+                        assert time.monotonic() < deadline, ("body budget did not release", st, raw[:120])
+                        time.sleep(0.1)
+
                     # Rejecting one more stream remains graceful after ordinary activity.
                     status, _, headers = bench.request(
                         port, base + "/events/stream", "GET", None,
@@ -205,12 +238,14 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                     for tab in owner_tabs + member_tabs:
                         tab.close()
                 mem = finish_memory()
-            print(f"PASS {tag} capacity: limits request_body_connections={REQ_CONNECTIONS} "
+            print(f"PASS {tag} capacity: limits ordinary_connections={REQ_CONNECTIONS} "
                   f"stream_connections={STREAM_TOTAL} per_user_streams={STREAM_PER_USER} "
                   f"headroom={HEADROOM} total_connections={REQ_CONNECTIONS + STREAM_TOTAL + HEADROOM} "
-                  f"max_request_bytes=104857600; opened={STREAM_TOTAL} streams + 12 concurrent "
-                  f"reads/writes/upload/download all 200; over-limit stream 429 Retry-After; "
-                  f"peak_rss={mem['peak_rss_kib']}KiB peak_pss={mem['peak_pss_kib']}KiB")
+                  f"max_request_bytes=104857600 body_budget={BODY_BUDGET_BYTES}; "
+                  f"opened={STREAM_TOTAL} streams + 12 concurrent reads/writes/upload/download all 200; "
+                  f"over-limit stream 429 Retry-After; 5 stalled uploads -> next 503 Retry-After "
+                  f"and release after deadline; peak_rss={mem['peak_rss_kib']}KiB "
+                  f"peak_pss={mem['peak_pss_kib']}KiB")
 
 
 def main():

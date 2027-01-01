@@ -4,7 +4,7 @@
 Uses only disposable local data, the established signed A2 fixture provider,
 SQLite and optional isolated PostgreSQL. No production host, account or data.
 """
-import argparse, contextlib, http.client, json, os, pathlib, secrets, sqlite3, sys, tempfile, time
+import argparse, contextlib, http.client, json, os, pathlib, secrets, socket, sqlite3, sys, tempfile, time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -349,6 +349,34 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                               "Last-Event-ID": "not-a-cursor"}, 429, "invalid resume must not retire a live tab")
                 for tab in member_tabs:
                     tab.close()
+                # With streams open, five worst-case upload reservations fill the
+                # 512 MiB body budget; ordinary reads stay 200 and the next body
+                # request gets 503 + Retry-After instead of exceeding the bound.
+                stalled = []
+                try:
+                    for _ in range(5):
+                        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+                        s.settimeout(5)
+                        s.sendall((
+                            f"POST {base}/attachments HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                            f"Cookie: {owner_cookie}\r\nOrigin: {origin}\r\nX-Board-CSRF: {owner.csrf}\r\n"
+                            "Content-Type: application/octet-stream\r\nX-Board-Channel: general\r\n"
+                            "X-Board-Filename: stall.bin\r\nContent-Length: 104857600\r\n\r\n"
+                        ).encode())
+                        stalled.append(s)
+                    time.sleep(0.25)
+                    status, body, _ = bench.request(
+                        port, base + "/channels", "GET", None, owner.headers(), 10)
+                    assert status == 200, ("read during body budget", status, body[:120])
+                    upload_headers = {**owner.headers(True), "Content-Type": "application/octet-stream",
+                                      "X-Board-Channel": "general", "X-Board-Filename": "over.bin"}
+                    status, body, resp_headers = bench.request(
+                        port, base + "/attachments", "POST", b"", upload_headers, 10)
+                    retry = next((v for k, v in resp_headers if k.lower() == "retry-after"), None)
+                    assert status == 503 and retry == "1", ("body budget", status, retry, body[:120])
+                finally:
+                    for s in stalled:
+                        s.close()
                 tab1_msg = owner.json_call(base + "/messages", "POST",
                                            {"re": root_msg["id"], "text": "cap tab one", "id": "cap-live-1"})["message"]
                 frames1 = []

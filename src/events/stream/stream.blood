@@ -166,7 +166,7 @@ pub fn close(r:Registry) {
         true
     })
 }
-// Shutdown ends every open stream with a terminal frame, after any text already parked.
+// Shutdown ends every open stream after any text already parked; no terminal frame is sent.
 // A reconnect is only the same logical stream when it presents the exact sealed cursor
 // that stream last resumed from, in the same session and workspace. Never take a healthy
 // peer tab's stream: a second tab must keep its independent read, and an invalid or stale
@@ -288,7 +288,10 @@ priv fn settle(move st:Stream,move text:str,move cursor:str,more:bool,ended:bool
     Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:resume,sent:sent,next_ns:if more {now} else {now+CHECK_NS},last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:ended,seen:if more {-1i64} else {head},replayed_ns:now}
 }
 
-// Settings for a browser stream. Small pages keep each pull under the 64 KiB reactor bound.
+// Settings for a browser stream. Small pages keep each pull under the 64 KiB reactor bound:
+// delivery allows sum(encoded envelope + 2) <= 32768 over at most 8 events, so
+// 32750 envelope bytes + 8*24 bytes of event framing + 5 bytes id prefix + the
+// 5500-byte maximum sealed cursor wire value = 38447 bytes worst case.
 priv fn config(key:str)->plasma.events.delivery.Config fails {plasma.events.delivery.Error} {
     plasma.events.delivery.Config.new(plasma.events.delivery.Settings{namespace_id:NAMESPACE,cursor_key:key.clone(),event_limit:8i64,byte_limit:32768u64})?
 }
@@ -312,6 +315,25 @@ priv fn frames(page:plasma.events.delivery.Page)->Option<str> {
     }
     if n==0u64 {out.push("id: ${page.cursor}\n\n")}
     .Some(out)
+}
+
+test "maximum stream page fits the 64 KiB reactor pull bound" {
+    // delivery.scan allows sum(encoded envelope + 2) <= 32768 over at most 8
+    // events, and open() accepts cursor wire values up to 5500 bytes. Fill
+    // both maxima and prove the framed SSE page stays below Gate.pull's 64 KiB.
+    let events:Vec<std.json.Value>=Vec.new()
+    let i=0u64
+    while i<8u64 {
+        let len=if i<6u64 {4092u64} else {4091u64}
+        events.push(std.json.Value.Str{value:std.text.repeat("x",len)})
+        i+=1u64
+    }
+    let cursor=std.text.repeat("c",5500u64)
+    let page=plasma.events.delivery.Page{events:events,cursor:cursor,internal_scan_pending:false,visible_more:false}
+    match frames(page) {
+        .Some(text)=>assert text.len==38447u64 && text.len<65536u64,
+        .None=>assert false,
+    }
 }
 
 priv fn replay_from(key:str,move who:plasma.auth.accounts.Principal,rid:str,ws:str,start:plasma.events.delivery.Start)->Result<plasma.events.delivery.Page,plasma.events.delivery.Error> needs {sql.Db,plasma.auth.trust.Native} {
@@ -412,7 +434,7 @@ pub fn check(key:str,admin:plasma.api.admin.Config,job:Job,rid:str)->Step needs 
             if page.events.len()==0u64 {return Step{text:"",cursor:cursor,more:more,ended:false}}
             match frames(page) {
                 .Some(text)=>Step{text:text,cursor:cursor,more:more,ended:false},
-                .None=>Step{text:"",cursor:"",more:false,ended:true},
+                .None=>closed("unavailable"),
             }
         },
         .Err(plasma.events.delivery.Error.CursorExpired)=>reset(key,job.who.clone(),rid,job.workspace,"cursor_expired"),
