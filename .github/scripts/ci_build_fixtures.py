@@ -76,10 +76,11 @@ def build_fixture(root: pathlib.Path, table: dict, plan: dict, fixture_id: str,
         "fixture_out": str(out.resolve()),
     }
     argv = substitute(spec["argv"], mapping)
+    fixture_env = substitute(spec.get("env") or {}, mapping)
     env = dict(os.environ)
-    env.update(substitute(spec.get("env") or {}, mapping))
+    env.update(fixture_env)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    left = unresolved(argv) + unresolved(spec.get("env") or {})
+    left = unresolved(argv) + unresolved(fixture_env)
     if left:
         raise RuntimeError(f"unresolved fixture placeholders: {sorted(set(left))}")
     print(f"BUILD fixture={fixture_id} cmd={' '.join(map(str, argv))}", flush=True)
