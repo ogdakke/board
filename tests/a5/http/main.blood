@@ -95,7 +95,7 @@ priv fn need(a:Option<str>) -> str fails {plasma.auth.accounts.Error} {
     s.clone()
 }
 
-priv layer Probe(c:plasma.api.mcp_auth.Config):http.App needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} {
+priv layer Probe(c:plasma.api.mcp_auth.Config):http.App needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,std.sys.Stdio} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         plasma.api.admin.routes(mut b)?
         plasma.api.mcp_auth.routes(mut b)?
@@ -103,8 +103,21 @@ priv layer Probe(c:plasma.api.mcp_auth.Config):http.App needs {std.sys.Process,s
     }
     fn handle(mut req:http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) {return res}
+        let api=plasma.api.plasma.Config{admin:c.admin.clone(),cursor_key:c.review_key.clone()}
         if plasma.api.mcp_auth.owns(req.route_id) {plasma.api.mcp_auth.handle(c,req)}
-        else if plasma.api.plasma.owns(req.route_id) {plasma.api.plasma.handle(plasma.api.plasma.Config{admin:c.admin.clone(),cursor_key:c.review_key.clone()},req)}
+        else if plasma.api.plasma.waits(req.route_id) {
+            match plasma.api.plasma.poll(api,req,.None,true) {
+                .Answer(r)=>r,
+                // This in-process fixture never parks a held poll.
+                .Hold{ws:_,position:_,seconds:_}=>http.Response.status(503u16),
+            }
+        }
+        else if plasma.api.plasma.is_typing(req.route_id) {
+            let presence=plasma.typing.Presence.new(64u64)
+            defer plasma.typing.Presence.release(move presence)
+            plasma.api.plasma.handle_typing(api,presence,http.RequestMeta{},30u64,req)
+        }
+        else if plasma.api.plasma.owns(req.route_id) {plasma.api.plasma.handle(api,req)}
         else {plasma.api.admin.handle(c.admin,req)}
     }
 }

@@ -12,7 +12,8 @@ case "$(blood --version)" in 'blood 0.0.28 '*) ;; *) echo "Blood 0.0.28 required
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 trap 'exit 1' HUP INT TERM
-mkdir -p "$temp/src/db"
+mkdir -p "$temp/src/auth" "$temp/src/db"
+cp -R "$source_root/src/auth/profile" "$temp/src/auth/"
 cp "$here/package.blood" "$here/package.lock" "$temp/"
 cp "$here/main.blood" "$temp/src/"
 cp -R "$source_root/src/db/sqlite" "$temp/src/db/"

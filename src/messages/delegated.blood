@@ -72,7 +72,7 @@ pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,target:PostT
         .Some(k)=>.Some(plasma.events.log.IdempotencyKey{key:k.clone(),digest:digest(target,text,extra)?}),
         .None=>.None,
     }
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedPost {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedPost {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         post_current(scope,ctx,target,text,idem,extra)?
     })?
@@ -153,7 +153,7 @@ pub fn edit_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,text:st
     valid_text(text)?
     let prepared=plasma.interactions.prepare_mentions(text)?
     let event_id=plasma.auth.trust.new_token()?
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let m=find_message(scope,id)?
         let _=delegated_allow(scope,ctx,m,"message.read")?
@@ -183,7 +183,7 @@ pub fn edit_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,text:st
 }
 pub fn delete_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,revision:i64) -> DelegatedChange needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     let event_id=plasma.auth.trust.new_token()?
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let m=find_message(scope,id)?
         let _=delegated_allow(scope,ctx,m,"message.read")?
@@ -209,7 +209,7 @@ pub fn delete_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,revis
 pub fn react_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,emoji:str,remove:bool) -> DelegatedChange needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.interactions.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     let canonical=plasma.interactions.normalize_emoji(emoji)?
     let event_id=plasma.auth.trust.new_token()?
-    plasma.db.sqlite.write_authorized(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),false,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let m=find_message(scope,id)?
         let _=delegated_allow(scope,ctx,m,"message.read")?
@@ -342,10 +342,10 @@ pub fn active_search_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,filte
     })?
 }
 // Unlike a reply, a typing signal changes only the root's ephemeral presence
-// and returns no thread contents. Its channel verb is post independently,
-// exactly as upstream. Resolve the parent/root relationship first, then bind
-// authorization to that one actual root. Do not treat the resolved parent as
-// a separately read reference: that would silently require the read verb.
+// and returns no thread contents. Board a2.ts:950-955 requires the channel to
+// be readable (404 otherwise) and then post (403 otherwise). Resolve the
+// parent/root relationship first, then bind authorization to that one actual
+// root; the resolved parent is not a separate read reference.
 pub fn typing_start_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,status:Option<str>,until:u64)->plasma.typing.Entry needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let ws=plasma.auth.agents.verified_workspace(v)
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.typing.Entry {
