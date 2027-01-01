@@ -83,20 +83,53 @@ try {
   await page.getByRole("button", { name: "Post", exact: true }).click();
   await firstStarted;
   await page.getByLabel("Post in channel").selectOption("engineering");
-  await activityEditor.fill("Typed while sending");
+  await activityEditor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" next");
   releaseFirst();
   await page.getByText("Chosen at submit", { exact: true }).waitFor();
   assert.equal(posts[0].channel, "general", "send goes to the channel chosen at submit");
-  assert.equal(await textOf(activityEditor), "Typed while sending", "text typed while sending is kept");
+  assert.equal(posts[0].text, "Chosen at submit", "first send keeps exactly what was submitted");
+  assert.equal(await textOf(activityEditor), "next", "only text typed after the sent text is kept");
   const activityDraft = (await draftKeys()).filter(k => decodeURIComponent(k).endsWith(":activity"));
   assert.equal(activityDraft.length, 1, "typed text stays stored for the activity composer");
   await page.getByRole("button", { name: "Post", exact: true }).click();
   await until(() => posts.length === 2, 5000, "second activity send");
-  await page.getByText("Typed while sending", { exact: true }).first().waitFor();
+  await page.getByText("next", { exact: true }).first().waitFor();
   assert.equal(posts[1].channel, "engineering", "the next send uses the channel chosen for it");
-  assert.equal(posts[1].text, "Typed while sending", "the next send carries the text typed during the first send");
+  assert.equal(posts[1].text, "next", "the next send posts only the new text, not the sent text again");
   await until(async () => (await draftKeys()).length === 0, 5000, "activity send clears only its own draft");
   await page.unroute("**/fixture/w1/messages", holdRoute);
+
+  // Changing place (channel A -> B) while a send is in flight clears the sent
+  // place's stored draft and leaves the new place alone.
+  await page.goto(fixture.origin + "/board/channel?workspace=w1&path=general");
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  await page.getByRole("button", { name: "New thread" }).click();
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("Sent from channel A");
+  let movedFirst, releaseMoved;
+  const movedStarted = new Promise(resolve => { movedFirst = resolve; });
+  const releaseMovedGate = new Promise(resolve => { releaseMoved = resolve; });
+  const channelPosts = [];
+  const heldChannel = async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    channelPosts.push(route.request().postDataJSON());
+    if (channelPosts.length === 1) { movedFirst(); await releaseMovedGate; }
+    return route.continue();
+  };
+  await page.route("**/fixture/w1/messages", heldChannel);
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await movedStarted;
+  const nav = page.getByRole("navigation", { name: "Workspace navigation" });
+  await nav.getByRole("link", { name: "engineering", exact: true }).click();
+  await page.getByRole("heading", { name: /engineering/ }).waitFor();
+  releaseMoved();
+  await nav.getByRole("link", { name: "general", exact: true }).click();
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Start a thread" }).count(), 0, "returning to channel A has no sent draft");
+  await page.getByRole("button", { name: "New thread" }).click();
+  assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "", "channel A composer is empty after switching places during send");
+  await page.unroute("**/fixture/w1/messages", heldChannel);
 
   // Signing out clears this app's drafts so another actor in the same tab starts empty.
   await page.goto(fixture.origin + "/board/channel?workspace=w1&path=general");

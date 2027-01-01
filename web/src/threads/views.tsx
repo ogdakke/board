@@ -80,7 +80,10 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const ownerKey=draftOwner.actorId+":"+draftOwner.workspaceId
   const [text,setText]=useState(()=>readDraft(draftOwner,place)),[editing,setEditing]=useState(()=>initialOpen||!!readDraft(draftOwner,place))
   const latestText=useRef(text)
-  const action=useAction(ctx.onSessionEnd)
+  const liveTarget=useRef({place,ownerKey})
+  liveTarget.current={place,ownerKey}
+  // A sent message finishes even if the view changes; success clears the sent place's draft.
+  const action=useAction(ctx.onSessionEnd,true)
   const pending=useRef<Draft|null>(null)
   // Sent, but the answer was lost, so it may be there already.
   const unsure=useRef<Draft|null>(null)
@@ -109,11 +112,23 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     setFileNote(files.length+chosen.length>MAX_FILES?`A message can have at most ${MAX_FILES} files.`:"")
     setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
   }
-  function finish(sent:Draft){
-    // Text typed while the send was in flight is the next message, never part of the sent one.
-    const keep=latestText.current.trim()!==""&&latestText.current!==sent.text
+  function finish(sent:Draft,sentPlace:string,sentOwner:{actorId:string;workspaceId:string}){
+    // Clear the draft that was actually sent, even if this composer now points elsewhere.
+    const sameTarget=liveTarget.current.place===sentPlace&&liveTarget.current.ownerKey===`${sentOwner.actorId}:${sentOwner.workspaceId}`
+    const latest=latestText.current
+    const remainder=latest.startsWith(sent.text)?latest.slice(sent.text.length).replace(/^\s+/,""):latest
+    const keep=sameTarget&&remainder.trim()!==""
     setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);action.clear();onSent()
-    if(!keep){setText("");latestText.current="";writeDraft(draftOwner,place,"");setEditing(false);restore.current=true;onClose?.()}
+    if(!sameTarget){
+      // The new place's text/draft belongs to it; only the sent place's draft is cleared.
+      writeDraft(sentOwner,sentPlace,"")
+      return
+    }
+    if(keep){
+      setText(remainder);latestText.current=remainder;writeDraft(sentOwner,sentPlace,remainder)
+      return
+    }
+    setText("");latestText.current="";writeDraft(sentOwner,sentPlace,"");setEditing(false);restore.current=true;onClose?.()
   }
   function changeText(value:string){latestText.current=value;setText(value);writeDraft(draftOwner,place,value);pending.current=null}
   // The same ID every time: a message that did arrive is answered with, not posted twice.
@@ -134,6 +149,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     if(!can||!filled||text.length>10000||action.busy)return
     // What others post meanwhile never holds a reply back, so no "after" is sent.
     const body=pending.current??{text,id:crypto.randomUUID(),...(thread?{re:replyTo??thread.message.id}:{channel}),...(!task&&Object.keys(labels).length?{labels}: {})}
+    const sentPlace=place,sentOwner={...draftOwner}
     pending.current=body
     action.run(async s=>{
       // Changed since a send whose answer was lost: if that one arrived, say so instead of posting both.
@@ -147,7 +163,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
       if(files.length&&!body.attachments){const ids:string[]=[];for(const f of files)ids.push((await ctx.api.upload(s,channel??thread!.message.channel,f)).id);body.attachments=ids}
       try{return await deliver(s,body)}
       catch(e){if(e instanceof ApiError&&(e.code==="attachment_not_found"||e.kind==="conflict"))pending.current=null;throw e}
-    },()=>finish(body))
+    },()=>finish(body,sentPlace,sentOwner))
   }
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
