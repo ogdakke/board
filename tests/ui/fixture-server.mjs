@@ -110,8 +110,9 @@ export async function makeFixture(){
         if(resource==="/messages"){
           // The creation key is the message ID: a repeated key returns what was already written.
           const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen});
-          if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments,labels:body.labels??{}}));return reply(res,{message:data[0]})}
-          if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,labels:body.labels??{},thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
+          const extra={...(body.noSync?{noSync:true}:{})}
+          if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments,labels:body.labels??{},...extra}));return reply(res,{message:data[0]})}
+          if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,labels:body.labels??{},thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re,...extra});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
         if(resource==="/me/inbox"&&req.method==="POST"){
           const target=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id)
           if(!target)return failure(res,404,"not_found")
@@ -131,7 +132,9 @@ export async function makeFixture(){
           return reply(res,{item:{thread:body.id}})
         }
         if(resource==="/tasks"){
-          const created=msg(body.id,body.channel,body.text,{task:{state:"ready",epoch:0,owner:actor.id,for:null,needs:[],claim:null}});data.push(created);return reply(res,{message:created})
+          const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen,task:seen});
+          const needs=Array.isArray(body.needs)?body.needs.filter(x=>typeof x==="string"&&x.trim()):[]
+          const created=msg(body.id,body.channel,body.text,{...(body.noSync?{noSync:true}:{}),task:{state:needs.length?"waiting":"ready",epoch:0,owner:actor.id,for:null,needs,claim:null}});data.push(created);return reply(res,{message:created,task:created})
         }
         const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release|fail|block|assign|needs|cancel|reopen|unblock)$/)
         if(taskMatch){const root=data.find(r=>r.id===taskMatch[1]);if(!root?.task)return failure(res,404,"not_found");const action=taskMatch[2];

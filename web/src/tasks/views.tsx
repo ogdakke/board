@@ -8,7 +8,7 @@ import { navigate } from "../lib/routes"
 import { ApiError,type ClaimProof,type Summary,type TaskState } from "../lib/api"
 import { useAction,useReconcile,useView } from "../lib/hooks"
 import { touches,useLiveListener } from "../lib/live"
-import { Composer,ThreadConversation,ThreadList,MessageTitle,type Context } from "../threads/views"
+import { Composer,PendingPosts,ThreadConversation,ThreadList,MessageTitle,type Context } from "../threads/views"
 import { LabelFilterBar } from "../components/labels"
 const filters=["open","ready","waiting","claimed","blocked","completed","failed","canceled","all"] as const
 export function TasksView({ctx,state="open",channels}:{ctx:Context;state?:string;channels:string[]}){
@@ -34,6 +34,7 @@ export function TasksView({ctx,state="open",channels}:{ctx:Context;state?:string
   </div>
   <LabelFilterBar labels={labels} onChange={setLabels} id="tasks-label-filter"/>
   {creating&&<div className="task-new"><label htmlFor="task-channel">Channel</label><select id="task-channel" disabled={!!channel} value={channel} onChange={e=>setChannel(e.target.value)}><option value="">Select a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select>{!channel&&<Button variant="ghost" onClick={()=>setCreating(false)}>Cancel</Button>}{channel&&<Composer key={channel} ctx={ctx} task initialOpen channel={channel} onSent={refresh} onClose={()=>{setCreating(false);setChannel("")}}/>}</div>}
+  <PendingPosts ctx={ctx} mode="tasks" onSent={refresh}/>
   <ViewState view={view} retry={reload}>{d=>{const rows=[...d.tasks,...extra.filter(e=>!d.tasks.some(x=>x.message.id===e.message.id))];const next=cursor??(d.tasks.length>=30?d.cursor:undefined);return <><div className="section-head list-heading"><h2>Work queue</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} compact/>:<Empty title={filter==="open"&&!labels.length&&!channelFilter&&!owner&&!assigned?"No open tasks":"No tasks match these filters"} description="Tasks will appear when created or when their state changes." icon={<IconListCheck size={24} aria-hidden="true"/>}/>}
   {next&&d.tasks.length>0&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.tasks(s,{...query,after:next}),r=>{setExtra(e=>[...e.filter(x=>!r.tasks.some(y=>y.message.id===x.message.id)),...r.tasks]);setCursor(r.tasks.length>=30?r.cursor:"")})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState></>
 }

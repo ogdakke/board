@@ -69,7 +69,9 @@ export default function ComposerEditor(props:EditorProps){
       if(latest.current.readOnly||latest.current.disabled)return false
       if(mentionRef.current){if(e.key==="ArrowDown"){cycle(1);return true}if(e.key==="ArrowUp"){cycle(-1);return true}if(e.key==="Escape"){closeMention();return true}if(e.key==="Enter"){if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&resultsRef.current[selectedRef.current])choose(resultsRef.current[selectedRef.current]);else closeMention();return true}}
       if(e.key==="ArrowUp"&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&v.state.doc.textContent.length===0&&latest.current.onEditLast){latest.current.onEditLast();return true}
-      if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==="Enter"){if(!latest.current.readOnly&&!latest.current.disabled)latest.current.onSubmit();return true}
+      // Enter sends, Shift+Enter breaks, Mod+Enter still sends; composition never submits.
+      // Ported from pinned Board inspector composer.tsx:187-223.
+      if(e.key==="Enter"){const mod=e.metaKey||e.ctrlKey;if(mod&&!e.shiftKey&&!e.altKey){if(!latest.current.readOnly&&!latest.current.disabled)latest.current.onSubmit();return true}if(!mod&&!e.shiftKey&&!e.altKey){if(insideList(v.state))return false;e.preventDefault();if(!latest.current.readOnly&&!latest.current.disabled)latest.current.onSubmit();return true}}
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){if(linkOpenRef.current)linkInput.current?.focus();else openLink();return true}return false
     },dispatchTransaction(tr){const current=viewRef.current;if(!current)return;if(tr.docChanged&&(latest.current.readOnly||latest.current.disabled))return;if(linkBookmark.current&&tr.docChanged)linkBookmark.current=linkBookmark.current.map(tr.mapping);const next=current.state.apply(tr);current.updateState(next);if(tr.docChanged){const value=serialize(next.doc);last.current=value;latest.current.onChange(value)}if(tr.docChanged||tr.selectionSet)updateMention(current)}})
     viewRef.current=view;if(latest.current.autoFocus)view.focus();return()=>{viewRef.current=null;view.destroy()}

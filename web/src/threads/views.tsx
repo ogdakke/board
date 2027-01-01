@@ -12,6 +12,7 @@ import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
 import { onDraftChange,readDraft,writeDraft } from "../lib/drafts"
+import { discardPending,retryPending,sendPending,usePendingPosts,type PendingPost } from "../lib/pending"
 import { navigate,parseRoute,useRoute } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
@@ -29,7 +30,7 @@ function ComposerEditor(props:EditorProps){const [Editor,setEditor]=useState<Com
 const MAX_FILES=10
 const Files=lazy(()=>import("./technical/files"))
 
-export type Context={api:BoardApi;actorId:string;dark:boolean;onSessionEnd:()=>void}
+export type Context={api:BoardApi;actorId:string;actorName:string;dark:boolean;onSessionEnd:()=>void}
 const rootRoute=(workspace:string,id:string,task=false)=>({page:task?"task" as const:"thread" as const,workspace,root:id})
 // Plain preview only. Never render user HTML or turn source into external links.
 const previewText=(text:string)=>text.replace(/```([^\n]*)\n[\s\S]*?```/g,(_match,lang)=>lang.trim()==="diff"||lang.trim()==="patch"?"[Diff]":`[Code${lang.trim()?" · "+lang.trim().slice(0,20):""}]`).replace(/!?(?:\[([^\]]{1,200})\])\([^)]{1,1000}\)/g,"$1").replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm,"").replace(/\*\*|__|~~|`/g,"").replace(/(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)/g,"").replace(/\s+/g," ").trim()
@@ -57,23 +58,41 @@ export function ThreadList({items,workspace,channelContext=false,compact=false}:
       <div className="thread-summary">
         <div className="row-title"><strong>{title}</strong>{m.task&&<StateBadge state={m.task.state}/>}</div>
         {!compact&&remainder&&<p>{remainder}</p>}
-        <div className="row-meta">{!channelContext&&<span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span>}<span>{isSubagent(m)&&<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{authorName(m)}</span>{row.replies>0&&<span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>}{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}<Time value={last.createdAt}/></div>
+        <div className="row-meta">{!channelContext&&<span className="channel-tag"><IconHash size={12} aria-hidden="true"/>{m.channel}</span>}<span>{isSubagent(m)&&<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{authorName(m)}</span>{row.replies>0&&<span className="row-replies"><IconComment size={12} aria-hidden="true"/>{row.replies} {row.replies===1?"reply":"replies"}</span>}{m.attachments.length>0&&<span className="row-replies"><IconPaperclip size={12} aria-hidden="true"/>{m.attachments.length} files</span>}{m.noSync&&<Badge variant="outline">Board only</Badge>}<Time value={last.createdAt}/></div>
       </div>
     </RouteLink></li>
   })}</ul>
 }
-const RETRY_MS=[1000,3000]
-type Draft={text:string;id:string;channel?:string;re?:string;attachments?:string[];labels?:Record<string,string>}
-class EarlierArrived extends Error{}
-const pause=(ms:number,s:AbortSignal)=>new Promise<void>((done,stop)=>{const t=setTimeout(done,ms);s.addEventListener("abort",()=>{clearTimeout(t);stop(s.reason)},{once:true})})
-/** The draft always stays, stays editable, and can be sent again. */
-function sendProblem(error:unknown,task:boolean):string{
-  if(error instanceof EarlierArrived)return "Your earlier version was already posted. Send again to post this one too."
-  if(error instanceof ApiError&&(error.kind==="unknownCommit"||error.kind==="unavailable"))return "Couldn’t reach Plasma. Your "+(task?"task":"message")+" is still here. Sending it again won’t post it twice."
-  if(error instanceof ApiError&&error.kind==="conflict")return "Plasma didn’t accept that. Your "+(task?"task":"message")+" is still here. Try sending it again."
-  if(error instanceof ApiError&&error.kind==="missing")return "This conversation is no longer available. Your "+(task?"task":"message")+" is still here."
-  return explain(error)
+const parseTaskNeeds=(value:string)=>[...new Set(value.split(/[\s,]+/).map(v=>v.trim().replace(/^#/,"")).filter(Boolean))]
+
+export function PendingPosts({ctx,mode,channel,root,onSent}:{ctx:Context;mode:"channel"|"activity"|"thread"|"tasks";channel?:string;root?:string;onSent:()=>void}){
+  const all=usePendingPosts(ctx.actorId,ctx.api.workspace.id)
+  const shown=all.filter(post=>{
+    if(mode==="channel")return !post.root&&post.channel===channel
+    if(mode==="activity")return !post.root
+    if(mode==="thread")return post.root===root
+    return !!post.task&&!post.root
+  })
+  if(!shown.length)return null
+  return <div className="pending-posts" aria-label="Pending posts">{shown.map(post=><PendingRow key={post.id} post={post} ctx={ctx} onSent={onSent}/>)}</div>
 }
+
+/** A post on its way, or one that didn't make it: Retry reuses the same key, Discard drops it.
+ * Ported from pinned Board inspector message.tsx:501-562 and board.ts:725-795. */
+function PendingRow({post,ctx,onSent}:{post:PendingPost;ctx:Context;onSent:()=>void}){
+  const status=post.error?"didn't send":"sending…"
+  return <article className="message-card pending-post" data-pending-id={post.id}>
+    <div className="message-content">
+      <div className="message-meta"><strong>{post.actorName}</strong><Time value={post.createdAt}/><span>{status}</span>{post.noSync&&<Badge variant="outline">Board only</Badge>}{post.task&&<Badge variant="outline">Task</Badge>}</div>
+      {post.text&&<div className="plain-text">{post.text}</div>}
+      {post.task&&post.task.needs.length>0&&<p className="muted text-xs">Needs: {post.task.needs.join(", ")}</p>}
+      {!!post.files?.length&&<ul className="attachments" aria-label="Files sending">{post.files.map((f,i)=><li key={i+f.name}><span className="attachment"><IconFile aria-hidden="true"/><span><strong>{f.name}</strong><small><FileSize size={f.size}/></small></span></span></li>)}</ul>}
+      {!!Object.keys(post.labels).length&&<p className="muted text-xs">{Object.entries(post.labels).map(([k,v])=>v?k+": "+v:k).join(" · ")}</p>}
+      {post.error&&<div className="notice pending-error" role="alert"><IconCircleBang aria-hidden="true"/><div><strong>{post.error}</strong><div className="button-row"><Button type="button" variant="outline" size="sm" disabled={post.sending} onClick={()=>retryPending(post.id,{api:ctx.api,onSent,onSessionEnd:ctx.onSessionEnd})}>Retry</Button><Button type="button" variant="ghost" size="sm" onClick={()=>discardPending(post.id)}>Discard</Button></div></div></div>}
+    </div>
+  </article>
+}
+
 export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,scope,onEditLast,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;scope?:string;onEditLast?:()=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
   const place=scope??(task?`task:${channel??""}`:thread?`thread:${thread.message.id}`:`channel:${channel??""}`)
   const draftOwner={actorId:ctx.actorId,workspaceId:ctx.api.workspace.id}
@@ -84,111 +103,85 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   liveTarget.current={place,ownerKey}
   const mounted=useRef(true)
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
-  // A sent message finishes even if the view changes; success clears the sent place's draft.
-  const action=useAction(ctx.onSessionEnd,true)
-  const pending=useRef<Draft|null>(null)
-  // Sent, but the answer was lost, so it may be there already.
-  const unsure=useRef<Draft|null>(null)
   const [files,setFiles]=useState<File[]>([]),[fileNote,setFileNote]=useState(""),picker=useRef<HTMLInputElement>(null)
   const [labels,setLabels]=useState<Record<string,string>>({}),[labelsOpen,setLabelsOpen]=useState(false)
+  const [noSync,setNoSync]=useState(false),[taskOn,setTaskOn]=useState(false),[needs,setNeeds]=useState("")
+  const asTask=task||taskOn
   const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
   const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
-  useEffect(()=>{const draft=readDraft(draftOwner,place);latestText.current=draft;setText(draft);pending.current=null;unsure.current=null;setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);onReplyTargetChange?.(undefined);if(!thread&&draft)setEditing(true)},[place,ownerKey])
+  useEffect(()=>{const draft=readDraft(draftOwner,place);latestText.current=draft;setText(draft);setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);setTaskOn(false);setNeeds("");onReplyTargetChange?.(undefined);if(!thread&&draft)setEditing(true)},[place,ownerKey])
   useEffect(()=>onDraftChange((owner,changedPlace,changedText)=>{
     if(owner.actorId!==draftOwner.actorId||owner.workspaceId!==draftOwner.workspaceId||changedPlace!==place)return
     latestText.current=changedText
     setText(changedText)
     if(!thread&&changedText)setEditing(true)
   }),[place,ownerKey,thread,draftOwner.actorId,draftOwner.workspaceId])
-  const op=task?"createTask":"post"
-  const can=ctx.api.canWrite(op)
-  useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
-  useEffect(()=>{if(!action.busy)pending.current=null},[replyTo])
+  const can=asTask?ctx.api.canWrite("createTask"):ctx.api.canWrite("post")
   const hasDraft=!!text.trim()
   useEffect(()=>{
-    if(!thread||!hasDraft||action.busy||!ctx.api.canWrite("typing"))return
+    if(!thread||!hasDraft||!ctx.api.canWrite("typing"))return
     const c=new AbortController()
     const ping=()=>{if(!c.signal.aborted)void ctx.api.typingStart(c.signal,thread.message.id,undefined,30).catch(()=>{})}
     ping();const timer=window.setInterval(ping,20000)
     return()=>{c.abort();window.clearInterval(timer)}
-  },[thread?.message.id,hasDraft,action.busy,ctx.api])
+  },[thread?.message.id,hasDraft,ctx.api])
   useEffect(()=>{if(!editing&&restore.current){trigger.current?.focus();restore.current=false}},[editing,thread])
   function addFiles(chosen:File[]){
-    if(action.busy||!chosen.length)return
+    if(!chosen.length)return
     if(!canAttach){setFileNote(task?"Files can’t be attached to a new task.":"You can’t attach files here.");return}
     setFileNote(files.length+chosen.length>MAX_FILES?`A message can have at most ${MAX_FILES} files.`:"")
-    setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
+    setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES))
   }
-  function finish(sent:Draft,sentPlace:string,sentOwner:{actorId:string;workspaceId:string}){
-    // Read the sent place's stored draft, not stale component text; this also
-    // preserves text typed after send when the composer moved or unmounted.
-    const stored=readDraft(sentOwner,sentPlace)
-    const remainder=stored.startsWith(sent.text)?stored.slice(sent.text.length).replace(/^\s+/,""):stored
-    const sameTarget=mounted.current&&liveTarget.current.place===sentPlace&&liveTarget.current.ownerKey===`${sentOwner.actorId}:${sentOwner.workspaceId}`
-    pending.current=null;unsure.current=null;action.clear();onSent()
-    if(!sameTarget){
-      writeDraft(sentOwner,sentPlace,remainder,true)
-      return
-    }
-    setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);onReplyTargetChange?.(undefined)
-    if(remainder.trim()!==""){
-      setText(remainder);latestText.current=remainder;writeDraft(sentOwner,sentPlace,remainder)
-      return
-    }
-    setText("");latestText.current="";writeDraft(sentOwner,sentPlace,"");setEditing(false);restore.current=true;onClose?.()
-  }
-  function changeText(value:string){latestText.current=value;setText(value);writeDraft(draftOwner,place,value);pending.current=null}
-  // The same ID every time: a message that did arrive is answered with, not posted twice.
-  async function deliver(s:AbortSignal,body:Draft){
-    for(let attempt=0;;attempt++){
-      try{return await (task?ctx.api.createTask(s,body.channel!,body.text,body.id):ctx.api.post(s,body))}
-      catch(e){
-        if(s.aborted||!(e instanceof ApiError)||e.kind!=="unknownCommit")throw e
-        unsure.current=body
-        if(attempt>=RETRY_MS.length)throw e
-        await pause(RETRY_MS[attempt],s)
-      }
-    }
-  }
+  function changeText(value:string){latestText.current=value;setText(value);writeDraft(draftOwner,place,value)}
   function submit(e?:FormEvent){
     e?.preventDefault()
-    // Keyboard shortcuts and native form submission share the same gate.
-    if(!can||!filled||text.length>10000||action.busy)return
-    // What others post meanwhile never holds a reply back, so no "after" is sent.
-    const body=pending.current??{text,id:crypto.randomUUID(),...(thread?{re:replyTo??thread.message.id}:{channel}),...(!task&&Object.keys(labels).length?{labels}: {})}
-    const sentPlace=place,sentOwner={...draftOwner}
-    pending.current=body
-    action.run(async s=>{
-      // Changed since a send whose answer was lost: if that one arrived, say so instead of posting both.
-      const earlier=unsure.current
-      if(earlier&&earlier.id!==body.id&&ctx.api.can("posted")){
-        const arrived=await ctx.api.posted(s,earlier.id)
-        unsure.current=null
-        if(arrived&&!arrived.deleted){onSent();throw new EarlierArrived()}
-      }
-      // Sent once per draft; a retry of an uncertain post links the same uploads.
-      if(files.length&&!body.attachments){const ids:string[]=[];for(const f of files)ids.push((await ctx.api.upload(s,channel??thread!.message.channel,f)).id);body.attachments=ids}
-      try{return await deliver(s,body)}
-      catch(e){if(e instanceof ApiError&&(e.code==="attachment_not_found"||e.kind==="conflict"))pending.current=null;throw e}
-    },()=>finish(body,sentPlace,sentOwner))
+    const sentText=latestText.current.trim()
+    if(!can||(!sentText&&!files.length)||sentText.length>10000)return
+    const sendingTask=task||taskOn
+    const id=crypto.randomUUID()
+    sendPending({
+      id,actorId:ctx.actorId,actorName:ctx.actorName,workspaceId:ctx.api.workspace.id,
+      channel:channel??thread?.message.channel??"",
+      ...(thread?{root:thread.message.id,parent:replyTo??thread.message.id}:{}),
+      text:sentText,noSync,
+      labels:sendingTask?{}:labels,
+      ...(sendingTask?{task:{needs:parseTaskNeeds(needs)}}:{}),
+      ...(files.length?{files}:{}),
+    },{
+      api:ctx.api,
+      onSessionEnd:ctx.onSessionEnd,
+      onSent,
+      onDone:()=>{
+        if(mounted.current&&liveTarget.current.place===place&&liveTarget.current.ownerKey===ownerKey&&!thread&&!readDraft(draftOwner,place).trim()){
+          setEditing(false);restore.current=true;onClose?.()
+        }
+      },
+    })
+    // Clear the composer at submit, as the pinned Board inspector does (composer.tsx:157-179);
+    // text typed after this belongs to the next draft.
+    latestText.current="";setText("");writeDraft(draftOwner,place,"")
+    setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);setNeeds("");setTaskOn(false)
+    onReplyTargetChange?.(undefined);onReplyTargetLock?.(false)
   }
   if(!can)return <p className="composer-unavailable muted">Writing is not available for this view.</p>
   if(!editing&&!thread)return <Button ref={trigger} className="compose-trigger" onPointerEnter={()=>{void editorLoad().catch(()=>{})}} onPointerDown={()=>{void editorLoad().catch(()=>{})}} onFocus={()=>{void editorLoad().catch(()=>{})}} onClick={()=>setEditing(true)}><IconPlus aria-hidden="true"/><span>{task?"New task":"New thread"}</span></Button>
   return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit} onPaste={e=>addFiles(incomingFiles(e.clipboardData))} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}} onDrop={e=>{const dropped=[...e.dataTransfer.files];if(dropped.length){e.preventDefault();addFiles(dropped)}}}>
-    {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
+    {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" onClick={()=>{onReplyTargetChange?.(undefined);latestText.current=text}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
     <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={false} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={changeText} onSubmit={()=>submit()} onEditLast={onEditLast}/>
+    {asTask&&<div className="composer-task"><label className="muted text-xs"><span>Needs</span><Input aria-label="Needs" value={needs} maxLength={2048} placeholder="Task IDs it waits for (optional)" onChange={e=>setNeeds(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")e.preventDefault()}}/></label></div>}
     {!task&&ctx.api.canWrite("label")&&<div className="composer-labels-row"><Button type="button" variant="ghost" aria-expanded={labelsOpen} aria-controls="composer-labels" onClick={()=>setLabelsOpen(v=>!v)}>Labels{Object.keys(labels).length?" ("+Object.keys(labels).length+")":""}</Button>{Object.keys(labels).length>0&&!labelsOpen&&<span className="muted text-xs">{Object.entries(labels).map(([k,v])=>v?k+": "+v:k).join(" · ")}</span>}</div>}
-    {labelsOpen&&!task&&<div id="composer-labels"><LabelEditor id="composer-label" labels={labels} busy={action.busy} onSave={(set,unset)=>{setLabels(prev=>{const next={...prev};for(const [k,v] of Object.entries(set))next[k]=v;for(const k of unset)delete next[k];return next});pending.current=null;setLabelsOpen(false)}} onCancel={()=>setLabelsOpen(false)}/></div>}
-    {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}>{drawable(f)?<ImagePreview source={f} load={()=>Promise.resolve(f)} name={"Preview of "+f.name}/>:<IconFile size={12} aria-hidden="true"/>}<span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={action.busy} onClick={()=>{setFileNote("");setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
+    {labelsOpen&&!task&&<div id="composer-labels"><LabelEditor id="composer-label" labels={labels} busy={false} onSave={(set,unset)=>{setLabels(prev=>{const next={...prev};for(const [k,v] of Object.entries(set))next[k]=v;for(const k of unset)delete next[k];return next});setLabelsOpen(false)}} onCancel={()=>setLabelsOpen(false)}/></div>}
+    {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}>{drawable(f)?<ImagePreview source={f} load={()=>Promise.resolve(f)} name={"Preview of "+f.name}/>:<IconFile size={12} aria-hidden="true"/>}<span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} onClick={()=>{setFileNote("");setFiles(a=>a.filter((_,n)=>n!==i))}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
     {fileNote&&<p role="status" className="muted text-xs">{fileNote}</p>}
-    {!!action.error&&<div className="notice" role="alert"><IconCircleBang aria-hidden="true"/><strong>{sendProblem(action.error,task)}</strong></div>}
     {text.length>10000&&<p role="status" className="muted text-xs">Maximum length is 10,000 characters.</p>}
     <div className="composer-footer"><div className="button-row">
-      {canAttach&&<><input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e=>{const chosen=[...(e.target.files??[])];e.target.value="";addFiles(chosen)}}/><Button variant="ghost" type="button" aria-label="Attach files" title={full?`At most ${MAX_FILES} files`:"Attach files"} disabled={action.busy||full} onClick={()=>picker.current?.click()}><IconPaperclip aria-hidden="true"/></Button></>}
-      {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);action.clear();restore.current=true;onClose?.()}} disabled={action.busy}>Cancel</Button>}
-      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!filled||text.length>10000||action.busy}>{!thread&&(action.busy?"Sending…":task?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
+      {canAttach&&<><input ref={picker} type="file" multiple hidden aria-label="Choose files" onChange={e=>{const chosen=[...(e.target.files??[])];e.target.value="";addFiles(chosen)}}/><Button variant="ghost" type="button" aria-label="Attach files" title={full?`At most ${MAX_FILES} files`:"Attach files"} disabled={full} onClick={()=>picker.current?.click()}><IconPaperclip aria-hidden="true"/></Button></>}
+      <Button type="button" variant={noSync?"secondary":"ghost"} size="sm" aria-pressed={noSync} aria-label="Board only" title={noSync?"Board only: this message stays off Slack and GitHub":"Syncs to Slack and GitHub (click to keep it on the board)"} onClick={()=>setNoSync(v=>!v)}>Board only</Button>
+      {!task&&!thread&&ctx.api.canWrite("createTask")&&<Button type="button" variant={taskOn?"secondary":"ghost"} size="sm" aria-pressed={taskOn} aria-label="Task" title={taskOn?"Starts as a task: a thread with a state, for agents to claim (click for a plain thread)":"Start it as a task"} onClick={()=>setTaskOn(v=>!v)}>Task</Button>}
+      {!thread&&<Button variant="ghost" type="button" onClick={()=>{setEditing(false);restore.current=true;onClose?.()}}>Cancel</Button>}
+      <Button type="submit" className={thread?"reply-send":undefined} aria-label={thread?"Reply":undefined} title={thread?"Send reply":undefined} disabled={!filled||text.length>10000}>{!thread&&(task?"Create task":asTask?"Create task":"Post")}<IconArrowRight aria-hidden="true"/></Button>
     </div></div>
   </form>
 }
@@ -229,12 +222,12 @@ export function ChannelView({ctx,path,channelsView,channelCount,onRefreshChannel
   useEffect(()=>{setExtra([]);setCursor(undefined)},[path,epoch,labelKey])
   return <><header className="channel-toolbar"><h1>{path?<><span className="heading-hash">#</span> {path}</>:"Channels"}</h1>{path&&ctx.api.canWrite("post")&&<Composer ctx={ctx} channel={path} onSent={refresh}/>}{path&&<FollowButton ctx={ctx} what={{channel:path}} label="this channel"/>}<Button className="toolbar-refresh" variant="ghost" onClick={path?reload:onRefreshChannels} aria-label={path?"Refresh":"Refresh channels"}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     {path&&ctx.api.can("threads")&&<LabelFilterBar labels={labels} onChange={setLabels} id={"channel-label-filter"}/>}
-    {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<ViewState view={view} retry={reload}>{data=>{
+    {!path?<div className="channel-empty-state"><ViewState view={channelsView} retry={onRefreshChannels}>{()=>{const hasChannels=channelCount>0;return <Empty title={hasChannels?"Select a channel":"No channels yet"} description={hasChannels?"Choose a channel from the workspace navigation.":onCreateChannel?"Create a channel to start conversations and organize work.":"Channels will appear here when you have access."} icon={<IconHash size={24} aria-hidden="true"/>} action={onCreateChannel&&<Button className="channel-empty-action" variant={hasChannels?"outline":"default"} size="sm" type="button" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/>Create channel</Button>}/>}}</ViewState></div>:<><ViewState view={view} retry={reload}>{data=>{
       const rows=[...data.threads,...extra.filter(e=>!data.threads.some(x=>x.message.id===e.message.id))]
       const older=cursor===undefined?data.older:cursor
       return <><div className="section-head list-heading"><h2>Threads</h2><span className="muted">{rows.length}</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id} channelContext/>:<Empty title="No threads yet" description="A new conversation will appear here when posted."/>}
       {older&&<div className="pagination"><Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.threads(s,{channel:path,labels,before:older}),r=>{setExtra(e=>[...e,...r.threads]);setCursor(r.older??null)})}>Load older</Button></div>}{!!load.error&&<ErrorNote error={load.error}/>}</>
-    }}</ViewState>}
+    }}</ViewState><PendingPosts ctx={ctx} mode="channel" channel={path} onSent={refresh}/></>}
   </>
 }
 // board.* labels repeat what the page already shows, such as the task state.
@@ -287,7 +280,7 @@ export function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,re
   const sameTitle=root&&firstLine.length<=120&&firstLine===titleOf(m)
   const displayText=sameTitle?m.text.split("\n").slice(1).join("\n").trimStart():m.text
   return <article className={"message-card"+(subagent?" subagent-message":"")} id={"message-"+m.id} tabIndex={-1}>
-    <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><SubagentWhen value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}{context}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>}
+    <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><SubagentWhen value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}{context}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}{m.noSync&&<Badge variant="outline">Board only</Badge>}</div>}
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {edit&&sent!==null&&m.text!==base&&<div className="notice" role="status"><strong>Changed while you were editing.</strong><p>Current version:</p><blockquote className="muted">{m.text}</blockquote></div>}
     {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea ref={editRef} id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
@@ -312,7 +305,7 @@ export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;re
   function chooseReply(id:string){if(replyLocked||!canReply)return;setTarget(id);requestAnimationFrame(()=>document.getElementById("compose-text")?.focus())}
   function loadEarlier(){if(!olderCursor||loader.busy)return;loader.run(s=>ctx.api.threadBefore(s,data.message.id,olderCursor),page=>{setEarlier(e=>[...page.replies.filter(r=>!e.some(x=>x.id===r.id)),...e]);setOlder(page.older)})}
   function editLast(){const mine=lastOwn([data.message,...replies],ctx.actorId);if(mine)setEditRequest(mine.id)}
-  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root requestEdit={editRequest===data.message.id} onRequestEditHandled={()=>setEditRequest(null)}/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked} requestEdit={editRequest===m.id} onRequestEditHandled={()=>setEditRequest(null)}/>)}</div>{typing.length>0&&<p className="typing-indicator" role="status" aria-live="polite">{typingText(typing)}</p>}{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onEditLast={editLast} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
+  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root requestEdit={editRequest===data.message.id} onRequestEditHandled={()=>setEditRequest(null)}/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked} requestEdit={editRequest===m.id} onRequestEditHandled={()=>setEditRequest(null)}/>)}<PendingPosts ctx={ctx} mode="thread" root={data.message.id} onSent={reload}/></div>{typing.length>0&&<p className="typing-indicator" role="status" aria-live="polite">{typingText(typing)}</p>}{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onEditLast={editLast} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
@@ -359,6 +352,7 @@ export function ActivityView({ctx,channels}:{ctx:Context;channels:string[]}){
     <ViewState view={view} retry={reload}>{()=><>
       {messages.length?<div className="activity-feed" aria-label="Messages across channels">{messages.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={refresh} replyTarget={m.replyTo?byId.get(m.replyTo):undefined} requestEdit={editRequest===m.id} onRequestEditHandled={()=>setEditRequest(null)} context={<span className="activity-where">{m.re===null?"in ":"replied in "}<RouteLink to={{page:"thread",workspace:ctx.api.workspace.id,root:m.re??m.id}}>#{m.channel}</RouteLink></span>}/>)}</div>:<Empty title={filtered?"Nothing matches these filters":"Nothing here yet"} description={filtered?"Try a different text or label filter.":"Start a thread below and it will appear across activity."} icon={<IconComment size={24} aria-hidden="true"/>}/>}
     </>}</ViewState>
+    {!filtered&&<PendingPosts ctx={ctx} mode="activity" onSent={refresh}/>}
     {channels.length>0?<section className="activity-composer" aria-label="Start a thread from activity">
       <div className="activity-composer-head"><label htmlFor="activity-channel">Post in channel</label><select id="activity-channel" aria-label="Post in channel" value={channel} onChange={e=>setChannel(e.target.value)}>{channels.map(c=><option key={c}>{c}</option>)}</select></div>
       <Composer key="activity" ctx={ctx} channel={channel} scope="activity" initialOpen onSent={refresh} onEditLast={editLast}/>

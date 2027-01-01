@@ -4,6 +4,7 @@ import { IconEllipsis } from "@pierre/icons"
 import { BoardApi,ApiError,getSession,signOut,signsInHere,type Session,type Workspace,type Channels,type Summary } from "./lib/api"
 import { clearGrantReturn,consumeGrantReturn,href,navigate,useRoute,type Route } from "./lib/routes"
 import { clearDrafts,syncDraftActor } from "./lib/drafts"
+import { clearPending } from "./lib/pending"
 import { fold,useFolded } from "./lib/folds"
 import { held,nest,type Group } from "./lib/nest"
 import { useAction,useView } from "./lib/hooks"
@@ -171,7 +172,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
     })
     return ()=>{cancelled=true;c.abort()}
   },[jump.open,more])
-  const ctx:Context={api,actorId:session.actor.id,dark:theme.dark,onSessionEnd}
+  const ctx:Context={api,actorId:session.actor.id,actorName:session.actor.name,dark:theme.dark,onSessionEnd}
   function openChannelCreator(trigger:HTMLElement){
     if(!api.canWrite("createChannel"))return
     if(drawer.current?.open){drawerRouteClose.current=true;drawer.current.close();channelCreatorTrigger.current=drawerTrigger.current}
@@ -218,8 +219,8 @@ export function App(){
   const theme=useTheme(),route=useRoute()
   const session=useView("session",getSession)
   const [revision,setRevision]=useState(0)
-  function reset(){setRevision(v=>v+1);session.reload()}
-  function endSession(){clearDrafts();reset()}
+  function reset(){clearPending();setRevision(v=>v+1);session.reload()}
+  function endSession(){clearDrafts();clearPending();reset()}
   const signed=session.view.kind==="value"&&session.view.data.state==="signedIn"?session.view.data:null
   const workspace=signed?.workspaces.find(w=>w.id===route.workspace)
   useEffect(()=>{
@@ -228,7 +229,7 @@ export function App(){
   },[signed,route.page])
   useEffect(()=>{
     if(session.view.kind!=="value")return
-    if(session.view.data.state==="signedOut")clearDrafts()
+    if(session.view.data.state==="signedOut"){clearDrafts();clearPending()}
     else syncDraftActor(session.view.data.actor.id)
   },[session.view])
   if(session.view.kind==="loading")return <main className="gate"><section className="gate-card" role="status"><img className="brand-mark large-mark" src="/board/board-logo.svg" alt=""/><h1>Loading Plasma…</h1><p>Checking your session.</p></section></main>

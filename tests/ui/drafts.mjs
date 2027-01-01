@@ -41,7 +41,7 @@ try {
   await page.getByRole("heading", { name: /general/ }).waitFor();
   assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "Workspace A draft", "reload keeps the draft");
 
-  // A failed send keeps the draft; a successful send clears it.
+  // A failed send moves into a pending row with Retry/Discard; its draft is cleared.
   let failedOne = false;
   const failRoute = async route => {
     if (route.request().method() === "POST" && !failedOne) {
@@ -53,11 +53,14 @@ try {
   await page.route("**/fixture/w1/messages", failRoute);
   await page.getByRole("button", { name: "Post", exact: true }).click();
   await page.getByRole("alert").waitFor();
-  assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "Workspace A draft", "failed send keeps the text");
-  assert.equal((await draftKeys()).length, 1, "failed send keeps the stored draft");
+  await page.locator(".pending-post").getByText("Workspace A draft", { exact: true }).waitFor();
+  assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "", "failed send clears the composer into the pending row");
+  assert.equal((await draftKeys()).length, 0, "failed send clears the stored draft");
   await page.unroute("**/fixture/w1/messages", failRoute);
-  await page.getByRole("button", { name: "Post", exact: true }).click();
-  await page.getByText("Workspace A draft", { exact: true }).waitFor();
+  await page.locator(".pending-post").getByRole("button", { name: "Retry", exact: true }).click();
+  await page.locator(".pending-post").waitFor({ state: "detached" });
+  await page.locator("main").getByText("Workspace A draft", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "New thread", exact: true }).waitFor();
   await until(async () => (await draftKeys()).length === 0, 5000, "successful send clears stored drafts");
   assert.equal(await page.getByRole("textbox", { name: "Start a thread" }).count(), 0, "successful send closes the cleared composer");
 
@@ -180,10 +183,9 @@ try {
   await openChannel("engineering");
   await openChannel("general");
   const remountedEditor = page.getByRole("textbox", { name: "Start a thread" });
-  assert.equal(await textOf(remountedEditor), "x next", "remounted A shows its stored draft before completion");
+  assert.equal(await textOf(remountedEditor), "next", "remounted A shows the text typed after submit while the sent post is pending");
   thirdHold.state.release();
   await until(() => thirdHold.state.posts.length === 1, 5000, "third held send released");
-  await until(async () => (await textOf(remountedEditor)) === "next", 5000, "remounted A receives the trimmed remainder");
   assert.equal(await textOf(remountedEditor), "next", "remounted A keeps only the new remainder");
   await page.unroute("**/fixture/w1/messages", thirdHold.state.route);
   await remountedEditor.fill("");

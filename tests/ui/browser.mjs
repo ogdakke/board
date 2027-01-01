@@ -30,10 +30,11 @@ try {
  await checkOverflow(page,1280);await axe(page,"desktop channel");
  if(output)await page.screenshot({path:output+"/desktop-channel.png",fullPage:true});
  await page.getByRole("button",{name:"New thread"}).click();const draft=page.getByRole("textbox",{name:"Start a thread"});await draft.fill("Browser fixture post");assert(await draft.evaluate(e=>document.activeElement===e));
- // A failed POST may have committed; it is sent again by itself with the same idempotency key.
+ // A failed POST may have committed; Retry sends the same pending post with the same idempotency key.
  const posts=[];await page.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){posts.push(route.request().postDataJSON());if(posts.length===1)return route.abort("connectionreset")}return route.continue()});
- await draft.press("ControlOrMeta+Enter");await draft.press("ControlOrMeta+Enter");for(let i=0;i<300&&posts.length<2;i++)await page.waitForTimeout(50);assert.equal(posts.length,2);
- await page.getByText("Browser fixture post",{exact:true}).first().waitFor();assert.deepEqual(posts[0],posts[1]);await page.unroute("**/fixture/w1/messages");
+ await draft.press("ControlOrMeta+Enter");await page.locator(".pending-post").getByRole("button",{name:"Retry",exact:true}).waitFor();assert.equal(posts.length,1);
+ await page.locator(".pending-post").getByRole("button",{name:"Retry",exact:true}).click();for(let i=0;i<300&&posts.length<2;i++)await page.waitForTimeout(50);assert.equal(posts.length,2);
+ await page.locator("main").getByText("Browser fixture post",{exact:true}).waitFor();assert.deepEqual(posts[0],posts[1]);await page.unroute("**/fixture/w1/messages");
  await page.locator("main").getByRole("link",{name:/Release notes · Winter build/}).click();await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
  await page.getByText("Pierre highlights",{exact:true}).waitFor();await page.getByText("Pierre diffs",{exact:true}).waitFor();
  await page.locator("span[class^=syntax-]").first().waitFor({state:"attached"});
@@ -45,7 +46,8 @@ try {
  // Files go up once with the post. An oversized one is refused before anything is posted.
  const choose=async(...files)=>page.getByLabel("Choose files").setInputFiles(files.map(([name,size])=>({name,mimeType:"text/plain",buffer:Buffer.alloc(size,97)})));
  const send=page.getByRole("button",{name:"Reply",exact:true});await choose(["huge.txt",2000]);await send.click();await page.getByText("This is larger than the connected Plasma allows.").waitFor();
- await page.getByRole("button",{name:"Remove huge.txt"}).click();await choose(["räport 1.txt",12],["two.txt",5]);await send.click();await page.getByRole("link",{name:/räport 1\.txt/}).waitFor();await page.getByRole("link",{name:/two\.txt/}).waitFor();assert.equal(await page.getByRole("list",{name:"Files to attach"}).count(),0);
+ await page.locator(".pending-post").getByRole("button",{name:"Discard",exact:true}).click();await page.locator(".pending-post").waitFor({state:"detached"});
+ await choose(["räport 1.txt",12],["two.txt",5]);await send.click();await page.getByRole("link",{name:/räport 1\.txt/}).waitFor();await page.getByRole("link",{name:/two\.txt/}).waitFor();assert.equal(await page.getByRole("list",{name:"Files to attach"}).count(),0);
  assert.deepEqual(await page.getByRole("list",{name:"Labels"}).allInnerTexts(),["status: planned"]);
  const bell=page.getByRole("button",{name:"Follow this thread"});assert.equal(await bell.getAttribute("aria-pressed"),"false");await bell.click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();await page.getByRole("button",{name:"Refresh thread"}).click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
  await checkOverflow(page,1280);await axe(page,"desktop thread");if(output)await page.screenshot({path:output+"/desktop-thread.png",fullPage:true});
