@@ -120,17 +120,31 @@
         ],
         {
           "argv": [
-            "{venv_python}",
-            "tests/keyring/test_http_profiles.py"
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "sqlite"
           ],
-          "if_file": "tests/keyring/test_http_profiles.py"
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
         },
         {
           "argv": [
-            "{venv_python}",
-            "tests/keyring/test_mcp_profiles.py"
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "sqlite"
           ],
-          "if_file": "tests/keyring/test_mcp_profiles.py"
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}"
+          }
         },
         {
           "argv": [
@@ -175,6 +189,36 @@
           "--sha256",
           "{binary_sha256}"
         ],
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "http",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
+        {
+          "argv": [
+            "sh",
+            "tests/keyring/run_profiles.sh",
+            "mcp",
+            "postgres"
+          ],
+          "if_file": "tests/keyring/run_profiles.sh",
+          "env": {
+            "A2_PYTHON": "{venv_python}",
+            "D2_LIBPQ_INCLUDE": "{libpq_include}",
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "D2_PG_NATIVE": "{pg_native}"
+          }
+        },
         {
           "argv": [
             "{venv_python}",
@@ -437,6 +481,8 @@
         "^tests/catalog/",
         "^tests/c5/",
         "^tests/s3/",
+        "^tests/coordinator/providers\\.py$",
+        "^src/db/sqlite/direct_uploads\\.blood$",
         "^src/runtime/http/lifecycle\\.blood$",
         "^src/runtime/limits\\.blood$",
         "^tests/coordinator/attachment_conn\\.py$"

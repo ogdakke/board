@@ -104,8 +104,9 @@ priv fn valid_host(req:http.Request,expected:str) -> bool {
     count==1u64
 }
 
-// `transfer_key` is present only when MCP is enabled.
-pub layer Routes(transfer_key:Option<str>,upload_limit:u64): http.Exchange needs {plasma.auth.trust.Native} {
+// `transfer_key` is present only when MCP is enabled; `upload_key` always signs
+// direct upload tickets.
+pub layer Routes(transfer_key:Option<str>,upload_key:Option<str>,upload_limit:u64): http.Exchange needs {plasma.auth.trust.Native,std.sys.Clock} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         plasma.api.admin.routes(mut b)?
         plasma.api.plasma.routes(mut b)?
@@ -121,7 +122,7 @@ pub layer Routes(transfer_key:Option<str>,upload_limit:u64): http.Exchange needs
         }
     }
     fn check_head(_meta:http.RequestMeta,req:http.Request) -> http.ExchangeHeadVerdict {
-        if plasma.attachments.http.head(transfer_key,req) is .Some(res) {return .Reply(res.clone())}
+        if plasma.attachments.http.head(transfer_key,upload_key,req) is .Some(res) {return .Reply(res.clone())}
         .Proceed
     }
     fn handle(_meta:http.RequestMeta, mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
@@ -226,11 +227,19 @@ priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.Work
     if plasma.api.plasma.is_typing(req.route_id) {return .Reply(plasma.api.plasma.handle_typing(config,typing,meta,timeout,req))}
     if plasma.api.plasma.waits(req.route_id) {return .Reply(hold_events(config,waits,timeout,meta,req))}
     if plasma.api.plasma.owns(req.route_id) {return .Reply(plasma.api.plasma.handle(config,req))}
-    if req.route_id>=plasma.attachments.http.FIRST && req.route_id<=plasma.attachments.http.LAST {
+    if (req.route_id>=plasma.attachments.http.FIRST && req.route_id<=plasma.attachments.http.LAST) || req.route_id==plasma.attachments.http.DIRECT_START || req.route_id==plasma.attachments.http.DIRECT_FINISH {
         let now=std.sys.Clock.now()
         let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
         if meta.cancelled || now>=deadline {return .Reply(http.Response.status(408u16))}
-        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {.Reply(plasma.attachments.http.handle(.Browser(config.admin.clone()),attachment_access(owner),req,upload_limit,deadline,{=>meta.cancelled}))})
+        let key=config.cursor_key.clone()
+        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {.Reply(plasma.attachments.http.handle_master(.Browser(config.admin.clone()),key,attachment_access(owner),req,upload_limit,deadline,{=>meta.cancelled}))})
+    }
+    if req.route_id==plasma.attachments.http.DIRECT_PUT {
+        let now=std.sys.Clock.now()
+        let deadline=if meta.start_ns>0u64 {meta.start_ns+timeout} else {now+timeout}
+        if meta.cancelled || now>=deadline {return .Reply(http.Response.status(408u16))}
+        let key=config.cursor_key.clone()
+        return std.sync.Shared.with_mutex(blob.inner,|mut owner:BlobOwner|->http.Outcome {.Reply(plasma.attachments.http.handle_master(.Direct{master:key.clone()},"",attachment_access(owner),req,upload_limit,deadline,{=>meta.cancelled}))})
     }
     if mcp is .Some(mc) {
         if plasma.api.mcp_auth.owns(req.route_id) {return .Reply(plasma.api.mcp_auth.handle(mc.auth,req))}

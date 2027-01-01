@@ -95,6 +95,13 @@ pub fn board_can_at(a:BoardAccess,ws:str,path:str)->i64 {
     if !a.admitted||a.workspace_id!=ws {return 0i64}
     resolve_lines(a.lines,path,"",CAN_ALL)
 }
+// Board's Access.anywhere: whether any matched rule gives the permission in
+// some channel, including future channels. Used by upload start parity.
+pub fn board_anywhere(a:BoardAccess,permission:i64)->bool {
+    if !a.admitted {return false}
+    for r in a.lines {if (r.permissions & permission)!=0i64 {return true}}
+    false
+}
 // A credential cannot acquire an operation from an implied read: scopes are
 // still checked verbatim at the OAuth and policy boundaries.
 pub fn can_from_scopes(scopes:Vec<str>)->i64 {

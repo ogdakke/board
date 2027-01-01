@@ -139,6 +139,19 @@ pub fn read_actor(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:st
 @derive(std.Json)
 pub struct Participant {pub id:str,pub kind:str,pub handle:str,pub name:str}
 pub struct Directory {pub actors:Vec<Participant>,pub next:Option<str>}
+priv fn reaches_prefix(prefix:str,actor_id:str,handle:str)->bool {
+    let Some(path)=plasma.auth.accounts.profile_path(actor_id) else {return true}
+    // Only a prefix running past the handle of the immediate parent lists a
+    // nested profile. A principal or first-level profile is always listed.
+    if !std.text.contains(path,"/") {return true}
+    let h=std.text.lower(handle)
+    let b:[u8]=h
+    let at=0u64
+    let seen=false
+    for i in 0u64..b.len {if b[i]==47u8 {at=i;seen=true}}
+    if !seen {return true}
+    prefix.len>at
+}
 priv fn participants(s:plasma.db.sqlite.Scope,ch:str,mode:str,term:str,after:Option<ActorCursor>,limit:i64)->Directory needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let pos=after ?? ActorCursor{handle_key:"",id:""}
     let actors:Vec<Participant>=[]
@@ -147,6 +160,7 @@ priv fn participants(s:plasma.db.sqlite.Scope,ch:str,mode:str,term:str,after:Opt
         let rows=plasma.db.sqlite.participant_candidates(s,mode,term,pos.handle_key,pos.id,64i64)?
         for row in rows {
             pos.handle_key=row.handle_key.clone();pos.id=row.actor_id.clone()
+            if mode=="prefix" && !reaches_prefix(term,row.actor_id,row.handle) {continue}
             if !plasma.auth.agents.inbox_recipient(s,ch,row.actor_id)? {continue}
             if actors.len()>=limit.to_u64() {return Directory{actors,next}}
             actors.push(Participant{id:row.actor_id.clone(),kind:row.kind.clone(),handle:row.handle.clone(),name:row.display_name.clone()})

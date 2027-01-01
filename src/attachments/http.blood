@@ -4,9 +4,15 @@ pub const FIRST:u32=24001u32
 pub const LAST:u32=24002u32
 pub const TRANSFER_PUT:u32=24003u32
 pub const TRANSFER_GET:u32=24004u32
+pub const DIRECT_START:u32=24005u32
+pub const DIRECT_FINISH:u32=24006u32
+pub const DIRECT_PUT:u32=24007u32
 pub fn routes(mut b:http.RouterBuilder,limit:u64) fails {http.RouteConflict} {
     b.add_with_plan(.Post,"/workspaces/{workspace}/attachments",FIRST,http.BodyPlan.Worker{max_bytes:.Some(limit)})?
     b.add_with_plan(.Get,"/workspaces/{workspace}/attachments/{id}",LAST,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/attachments/uploads",DIRECT_START,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
+    b.add_with_plan(.Post,"/workspaces/{workspace}/attachments/uploads/{id}",DIRECT_FINISH,http.BodyPlan.Worker{max_bytes:.Some(16384u64)})?
+    b.add_with_plan(.Put,"/workspaces/{workspace}/attachments/uploads/{id}/data",DIRECT_PUT,http.BodyPlan.Worker{max_bytes:.Some(limit)})?
 }
 pub fn transfer_routes(mut b:http.RouterBuilder,limit:u64) fails {http.RouteConflict} {
     b.add_with_plan(.Put,plasma.attachments.TRANSFER_PATH,TRANSFER_PUT,http.BodyPlan.Worker{max_bytes:.Some(limit)})?
@@ -62,6 +68,11 @@ priv fn origin(c:plasma.api.admin.Config,req:http.Request) fails {plasma.attachm
 }
 priv fn error(status:u16,code:str)->http.Response {
     http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
+}
+// Keyring caller narrowing headers are refused until profiles/delegation are
+// wired for these routes, matching /events rather than silently widening.
+priv fn refused_caller_headers(req:http.Request)->bool {
+    !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing)
 }
 priv fn number(s:str)->u64 fails {plasma.attachments.Error} {
     let bytes:[u8]=s
@@ -128,8 +139,91 @@ priv fn filename(s:str)->str {
 priv fn inline_type(media:str)->bool {
     media=="image/png"||media=="image/jpeg"||media=="image/gif"||media=="image/webp"||media=="image/avif"||media=="video/mp4"||media=="video/webm"||media=="text/plain"
 }
-priv fn inner(c:plasma.api.admin.Config,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn timestamp(ms:i64)->str fails {plasma.attachments.Error} {
+    if ms<0i64 || ms>9223372036854i64 {fail plasma.attachments.Error.InvalidRequest}
+    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+}
+priv fn utf16_units(s:str)->u64 {
+    let units=0u64
+    let b:[u8]=s
+    for c in b {
+        if c<128u8 || c>=192u8 {units+=if c>=240u8 {2u64} else {1u64}}
+    }
+    units
+}
+priv fn json_object(req:http.Request)->std.json.Value fails {plasma.attachments.Error} {
+    match header(req,"content-type") {
+        .Value{value}=>{if value!="application/json" && value!="application/json; charset=utf-8" {fail plasma.attachments.Error.InvalidRequest}},
+        _=>fail plasma.attachments.Error.InvalidRequest,
+    }
+    if req.body_bytes().len>16384u64 || !(header(req,"content-encoding") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
+    let v=try {std.json.decode_value_bytes(req.body_bytes(),8u64)?} catch {_=>fail plasma.attachments.Error.InvalidRequest}
+    if !v.is_object() {fail plasma.attachments.Error.InvalidRequest}
+    v
+}
+priv fn optional_text(v:std.json.Value,k:str,max:u64)->Option<str> fails {plasma.attachments.Error} {
+    let x=(try v.get(k)).ok() ?? return .None
+    if x.is_null() {return .None}
+    let .Some(s)=x.as_str() else {fail plasma.attachments.Error.InvalidRequest}
+    if utf16_units(s)>max {fail plasma.attachments.Error.InvalidRequest}
+    .Some(s.clone())
+}
+priv fn sha_b64_hex(raw:str)->str fails {plasma.attachments.Error} {
+    let b:[u8]=raw
+    if b.len!=44u64 || b[43]!=61u8 {fail plasma.attachments.Error.InvalidRequest}
+    for i in 0u64..43u64 {
+        let c=b[i]
+        if !((c>=48u8&&c<=57u8)||(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||c==43u8||c==47u8) {fail plasma.attachments.Error.InvalidRequest}
+    }
+    let decoded=std.enc.base64_decode_vec_with(raw,.Standard,.Strict) ?? fail plasma.attachments.Error.InvalidRequest
+    if decoded.len()!=32u64 {fail plasma.attachments.Error.InvalidRequest}
+    let out=std.bytes.Bytes.with_capacity(64)
+    for c in decoded {out.push_hex(c.to_u64(),2,.Lower)}
+    (try out.into_str()).ok() ?? fail plasma.attachments.Error.InvalidRequest
+}
+priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
+    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {return error(403u16,"forbidden")}
+    if req.route_id==DIRECT_START {
+        if req.method()!=http.Method.Post || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
+        let p=plasma.api.admin.authenticate(c,req,true)?
+        let ws=param(req,0u64)?
+        let rid=plasma.auth.trust.new_token()?
+        let v=json_object(req)?
+        let name=optional_text(v,"name",1024)?
+        let media=optional_text(v,"type",1024)?
+        let sx=(try v.get("size")).ok() ?? fail plasma.attachments.Error.InvalidRequest
+        if sx.is_null() {fail plasma.attachments.Error.InvalidRequest}
+        let .Some(n)=sx.as_i64() else {fail plasma.attachments.Error.InvalidRequest}
+        if n<=0i64 {fail plasma.attachments.Error.InvalidRequest}
+        if n.to_u64()>plasma.attachments.MAX_FILE {fail plasma.attachments.Error.TooLarge}
+        let sha:Option<str>=match optional_text(v,"sha256",1024)? {
+            .Some(raw)=>Option.Some(sha_b64_hex(raw)?),
+            .None=>Option.None,
+        }
+        let t=plasma.attachments.direct_start(.Human(p),rid,ws,name,media,n.to_u64(),sha,access,limit,c.google.public_origin,master,deadline,cancelled)?
+        let out=std.json.Writer.new()
+        out.begin_object()
+        out.field_str("id",t.id.clone())
+        out.field_str("url",t.url.clone())
+        out.key("headers");out.begin_object()
+        out.field_str("content-type",t.content_type.clone())
+        out.field_str("x-board-upload",t.token.clone())
+        out.end_object()
+        out.field_str("expiresAt",timestamp(t.expires_ms)?)
+        out.end_object()
+        return http.Response{status:200u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
+    }
+    if req.route_id==DIRECT_FINISH {
+        if req.method()!=http.Method.Post || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
+        let p=plasma.api.admin.authenticate(c,req,true)?
+        let ws=param(req,0u64)?
+        let rid=plasma.auth.trust.new_token()?
+        let a=plasma.attachments.direct_finish(.Human(p),rid,ws,param(req,1u64)?,access,deadline,cancelled)?
+        let out=std.json.Writer.new()
+        out.begin_object();out.field("attachment",a);out.end_object()
+        return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
+    }
     let post=req.route_id==FIRST
     if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && req.method()!=http.Method.Get) {fail plasma.attachments.Error.InvalidRequest}
     let p=plasma.api.admin.authenticate(c,req,post)?
@@ -168,9 +262,57 @@ priv fn send(who:plasma.attachments.Caller,rid:str,ws:str,id:str,access:plasma.a
     } else {200u16}
     http.Response{status,content_type:result.attachment.media_type.clone(),headers,body:http.Body.Bytes(std.bytes.Bytes.into_vec(move result.data))}
 }
+priv fn direct_put_http(master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.auth.trust.Error} {
+    if refused_caller_headers(req) {return error(403u16,"forbidden")}
+    if req.method()!=http.Method.Put || req.query().len()>0u64 || !(header(req,"content-encoding") is .Missing) || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
+    let ws=param(req,0u64)?
+    let id=param(req,1u64)?
+    let raw=match header(req,"x-board-upload") {
+        .Value{value}=>value.clone(),
+        _=>return error(403u16,"forbidden"),
+    }
+    let ct=optional(req,"content-type")?
+    if req.body_bytes().len>limit {fail plasma.attachments.Error.TooLarge}
+    plasma.attachments.direct_put(access,master,raw,ws,id,ct,req.body_bytes(),deadline,cancelled)?
+    http.Response{status:200u16,content_type:"application/octet-stream",headers:PRIVATE,body:http.Body.Text("")}
+}
 // Runs before the body is read, so an unsigned request never buffers a file.
-pub fn head(master:Option<str>,req:http.Request)->Option<http.Response> needs {plasma.auth.trust.Native} {
-    if req.route_id==FIRST {return if header(req,"cookie") is .Missing {.Some(error(401u16,"unauthorized"))} else {.None}}
+pub fn head(master:Option<str>,upload_key:Option<str>,req:http.Request)->Option<http.Response> needs {plasma.auth.trust.Native,std.sys.Clock} {
+    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {
+        return .Some(error(403u16,"forbidden"))
+    }
+    if req.route_id==FIRST || req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH {
+        return if header(req,"cookie") is .Missing {.Some(error(401u16,"unauthorized"))} else {.None}
+    }
+    if req.route_id==DIRECT_PUT {
+        let .Some(key)=upload_key else {return .Some(error(404u16,"not_found"))}
+        let raw=match header(req,"x-board-upload") {
+            .Value{value}=>value,
+            _=>return .Some(error(403u16,"forbidden")),
+        }
+        let .Some(t)=plasma.attachments.open_direct_ticket(key,raw) else {return .Some(error(403u16,"forbidden"))}
+        let now=std.sys.Clock.now()/1_000_000u64
+        if !plasma.attachments.direct_ticket_live(t,now) {return .Some(error(403u16,"forbidden"))}
+        match header(req,"content-type") {
+            .Value{value}=>{if value!=t.media {return .Some(error(400u16,"invalid_request"))}},
+            _=>return .Some(error(400u16,"invalid_request")),
+        }
+        // Board's signed URL binds exact bytes; a short or long body must not
+        // reserve the key and strand a later correct retry.
+        let length=match header(req,"content-length") {
+            .Value{value}=>value,
+            .Invalid=>return .Some(error(400u16,"invalid_request")),
+            .Missing=>return .Some(error(411u16,"length_required")),
+        }
+        let n=match (try std.num.parse_u64(length)).ok() {
+            .Some(n)=>n,
+            .None=>return .Some(error(400u16,"size_mismatch")),
+        }
+        if n>t.size {return .Some(error(413u16,"too_large"))}
+        if n<t.size {return .Some(error(400u16,"size_mismatch"))}
+        if !(header(req,"range") is .Missing) || req.query().len()>0u64 || !(header(req,"content-encoding") is .Missing) {return .Some(error(400u16,"invalid_request"))}
+        return .None
+    }
     if req.route_id!=TRANSFER_PUT {return .None}
     let .Some(key)=master else {return .Some(error(404u16,"attachment_not_found"))}
     let .Value{value:raw}=header(req,"x-board-transfer") else {return .Some(error(401u16,"unauthorized"))}
@@ -187,7 +329,7 @@ priv fn moved(c:plasma.api.mcp_auth.Config,master:str,access:plasma.attachments.
     let .Some(t)=plasma.attachments.open_ticket(master,raw,if put {.Upload} else {.Download}) else {return error(401u16,"unauthorized")}
     if !plasma.attachments.transfer_live(t)? {return error(401u16,"transfer_expired")}
     let rid=plasma.auth.trust.new_token()?
-    let access_proof=match plasma.api.mcp_auth.transfer_proof(c,t.credential,t.workspace,if put {"attachment:write"} else {"board:read"},rid) {
+    let access_proof=match plasma.api.mcp_auth.transfer_proof(c,t.credential,t.workspace,if put {"attachment:write"} else {"board:read"},rid,t.profile_name,t.profile_avatar) {
         .Valid{proof}=>proof,.Invalid=>return error(401u16,"unauthorized"),.Unavailable=>return error(503u16,"unavailable"),
     }
     let who:plasma.attachments.Caller=.Agent(access_proof)
@@ -200,16 +342,25 @@ priv fn moved(c:plasma.api.mcp_auth.Config,master:str,access:plasma.attachments.
     if req.body_bytes().len>0u64 {fail plasma.attachments.Error.InvalidRequest}
     send(who,rid,t.workspace,t.id,access,req,deadline,cancelled)?
 }
-// Who is asking: a browser session, or a ticket sealed for one agent and file.
-pub enum Via {Browser(plasma.api.admin.Config),Ticket{auth:plasma.api.mcp_auth.Config,master:str}}
+// Who is asking: a browser session, a sealed upload key, or a sealed transfer.
+pub enum Via {Browser(plasma.api.admin.Config),Ticket{auth:plasma.api.mcp_auth.Config,master:str},Direct{master:str}}
 pub fn handle(via:Via,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} {
+    handle_master(via,"",access,req,limit,deadline,cancelled)
+}
+pub fn handle_master(via:Via,master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} {
     try {
         match via {
-            .Browser(c)=>inner(c,access,req,limit,deadline,cancelled)?,
+            .Browser(c)=>inner(c,master,access,req,limit,deadline,cancelled)?,
             .Ticket{auth,master}=>moved(auth,master,access,req,limit,deadline,cancelled)?,
+            .Direct{master}=>direct_put_http(master,access,req,limit,deadline,cancelled)?,
         }
     } catch {
         plasma.attachments.Error.InvalidAttachment=>error(400u16,"invalid_attachment"),
+        plasma.attachments.Error.SizeMismatch=>error(400u16,"size_mismatch"),
+        plasma.attachments.Error.ChecksumMismatch=>error(400u16,"checksum_mismatch"),
+        plasma.attachments.Error.UploadNotFound=>error(404u16,"upload_not_found"),
+        plasma.attachments.Error.NotUploaded=>error(409u16,"not_uploaded"),
+        plasma.attachments.Error.Conflict=>error(409u16,"conflict"),
         plasma.attachments.Error.InvalidRequest | plasma.auth.accounts.Error.InvalidInput | plasma.workspaces.Error.InvalidPath | plasma.db.sqlite.Error.InvalidInput=>error(400u16,"invalid_request"),
         plasma.attachments.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.accounts.Error.NotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.workspaces.Error.ChannelNotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>error(404u16,"attachment_not_found"),
         plasma.attachments.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.agents.Error.Forbidden=>error(403u16,"forbidden"),
