@@ -485,8 +485,8 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 let m=message(scope,id)?
                 let t=target(scope,ctx,m)?
                 let _=plasma.workspaces.consume(ctx,"task.create",t)?
-                let op=if m.actor_id==plasma.auth.accounts.acting(p) {"message.edit_self"} else {"message.moderate"}
-                let _=plasma.workspaces.consume(ctx,op,t)?
+                t.label_kind=.Some(plasma.auth.policy.LabelKind.Ordinary)
+                let _=plasma.workspaces.consume(ctx,"label.write",t)?
                 if plasma.db.sqlite.task(scope,id)? is .Some(_) {fail Error.AlreadyTask}
                 if idem is .Some(k) {
                     let bs:[u8]=k.key
