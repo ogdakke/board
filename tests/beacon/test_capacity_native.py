@@ -278,7 +278,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                   f"stream_connections={STREAM_TOTAL} per_user_streams={STREAM_PER_USER} "
                   f"headroom={HEADROOM} total_connections={REQ_CONNECTIONS + STREAM_TOTAL + HEADROOM} "
                   f"max_request_bytes=104857600 body_budget={BODY_BUDGET_BYTES}; "
-                  f"opened={STREAM_TOTAL} streams + 12 concurrent reads/writes/upload/download all expected; "
+                  f"opened={STREAM_TOTAL} streams + 12 concurrent reads/writes/upload/download all expected statuses (reads/downloads 200, writes/uploads 201); "
                   f"over-limit stream 429 Retry-After; 5 stalled uploads -> next 503 Retry-After "
                   f"and release after deadline; peak_rss={mem['peak_rss_kib']}KiB "
                   f"peak_pss={mem['peak_pss_kib']}KiB")

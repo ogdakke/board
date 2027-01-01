@@ -218,7 +218,10 @@ pub fn finish_message(scope:plasma.db.sqlite.Scope,plan:MessagePlan,changed:bool
             if (plan.op==.Updated || plan.op==.Deleted) && after.revision<=old.revision { fail Error.Integrity }
         }
         let e=encode_message(plan.op,facts(after),plan.actor,event_id)?
-        record_state(scope,append_sqlite(scope,e)?,plan.id,plan.labels,plan.emoji,plan.removed)?
+        let text:Option<str>=if plan.op==.Created || plan.op==.Updated {.Some(after.text.clone())} else {.None}
+        let before_text:Option<str>=if plan.op==.Updated {if plan.before is .Some(b) {.Some(b.text.clone())} else {.None}} else {.None}
+        record_state(scope,append_sqlite(scope,e)?,plan.id,plan.labels,plan.emoji,plan.removed,text,before_text)?
+        if plan.op==.Deleted {scrub_text(scope,plan.id)?}
     } else {
         if plan.op!=.ReactionChanged && plan.op!=.LabelChanged { fail Error.Integrity }
         if plan.before is .Some(old) {

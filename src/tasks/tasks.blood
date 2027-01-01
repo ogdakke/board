@@ -371,7 +371,7 @@ priv fn emit(scope:plasma.db.sqlite.Scope,op:plasma.events.log.TaskOp,id:str,act
     let _=plasma.db.sqlite.set_label(scope,id,"board.task",t.state)?
     if touch {if !plasma.db.sqlite.touch_message(scope,id,m.version)? {fail Error.Corrupt}}
     let seq=plasma.events.log.append_task(scope,op,id,actor,plasma.auth.trust.new_token()?)?
-    plasma.events.log.record_state(scope,seq,id,before,.None,false)?
+    plasma.events.log.record_state(scope,seq,id,before,.None,false,.None,.None)?
     if op==.Created || op==.Assigned {
         if t.assigned_actor_id is .Some(recipient) {
             if recipient!=actor {task_badge(scope,id,recipient,actor,"assigned",["task"])?}
