@@ -213,13 +213,14 @@ try {
   await b.page.goto(origin + `/board/inbox?workspace=${encodeURIComponent(wsId)}`);
   await b.page.getByRole("heading", { name: "Inbox" }).waitFor();
   await sse;
-  assert.equal(await b.page.getByRole("link", { name: rootTitle }).count(), 0, "removed inbox item absent before add");
+  const inboxRows = b.page.locator(".inbox-list").getByRole("link", { name: rootTitle });
+  assert.equal(await inboxRows.count(), 0, "removed inbox item absent before add");
   const inboxDocBase = b.page._docRequests;
   await ok(a.page, "POST", "/me/inbox", { id: root.id });
-  await b.page.getByRole("link", { name: rootTitle }).waitFor({ timeout: 15000 });
+  await inboxRows.waitFor({ timeout: 15000 });
   assert.equal(b.page._docRequests, inboxDocBase, "no document reload for inbox add");
   await ok(a.page, "POST", "/me/inbox/remove", { id: root.id });
-  await b.page.getByRole("link", { name: rootTitle }).waitFor({ state: "detached", timeout: 15000 });
+  await inboxRows.waitFor({ state: "detached", timeout: 15000 });
   console.log("PASS: inbox add and remove live without reload");
 
   // Reconnect: restart the disposable native service; the open direct thread

@@ -12,7 +12,7 @@ import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
 import { onDraftChange,readDraft,writeDraft } from "../lib/drafts"
-import { navigate,useRoute } from "../lib/routes"
+import { navigate,parseRoute,useRoute } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
 import { LabelEditor,LabelFilterBar } from "../components/labels"
@@ -403,10 +403,10 @@ export function InboxView({ctx}:{ctx:Context}){
   const selectedId=route.item
   const found=selectedId&&selectedId!=="end"?rows.find(item=>inboxItemId(item)===selectedId):undefined
   const shown=useRef<InboxItem|null>(null)
-  if(found)shown.current=found
-  if(!selectedId||selectedId==="end")shown.current=null
-  const current=found??(selectedId&&selectedId!=="end"&&shown.current&&inboxItemId(shown.current)===selectedId?shown.current:undefined)
-  const displayRows=current&&!rows.some(item=>inboxItemId(item)===inboxItemId(current))?[current,...rows]:rows
+  if(found&&(shown.current===null||inboxItemId(shown.current)!==selectedId))shown.current=found
+  if(!found)shown.current=null
+  const current=found
+  const displayRows=rows
   const kept=useRef<string|null>(null)
   useEffect(()=>{if(kept.current!==selectedId)kept.current=null},[selectedId])
   // On a desktop the inbox opens at the first unread item, or the list's first, like Board.
@@ -426,7 +426,7 @@ export function InboxView({ctx}:{ctx:Context}){
     ctx.api.markInbox(c.signal,openId,false).then(()=>{if(!stopped)quiet()}).catch(e=>{if(!stopped&&e instanceof ApiError&&e.kind==="signedOut")ctx.onSessionEnd()})
     return()=>{stopped=true;c.abort()}
   },[openId,openUnread,quiet])
-  function goTo(id:string|null){navigate({...route,item:id??"end"})}
+  function goTo(id:string|null){navigate({...parseRoute(),item:id??"end"})}
   function nextUnread(signal:AbortSignal,exclude:string|undefined){
     return ctx.api.inbox(signal,"unread",undefined,label||undefined).then(list=>{
       const pick=list.items.find(item=>inboxItemId(item)!==exclude)

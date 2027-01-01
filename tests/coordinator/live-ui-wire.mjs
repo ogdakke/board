@@ -139,17 +139,17 @@ try {
    await post("/messages",{re:detail.id,id:crypto.randomUUID(),text:"Document the deployment command and verify the backup before release."});
    return detail.id;
  },{base:ws.apiBase,csrf:session.csrf});
- await p.reload();await p.getByRole("link",{name:/Workspace delivery · December review/}).waitFor();
+ await p.reload();await p.locator("main").getByRole("link",{name:/Workspace delivery · December review/}).waitFor();
  assert.equal(await p.getByRole("button",{name:"Load older"}).count(),0);
  await shot(p,"08-populated-channel-light");await setTheme(p,"dark");await shot(p,"09-populated-channel-dark");await setTheme(p,"light");
- await p.getByRole("link",{name:/Workspace delivery · December review/}).click();
+ await p.locator("main").getByRole("link",{name:/Workspace delivery · December review/}).click();
  await p.getByRole("heading",{name:"Workspace delivery · December review"}).waitFor();
  await p.locator(".code-frame span[class^=syntax-]").first().waitFor({state:"visible"});
  await shot(p,"10-populated-thread-light");await setTheme(p,"dark");await shot(p,"11-populated-thread-dark");
  await p.setViewportSize({width:390,height:844});await shot(p,"12-populated-thread-mobile-dark");assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
  await p.evaluate(()=>localStorage.setItem("board-theme","light"));await p.reload();await p.getByRole("heading",{name:"Workspace delivery · December review"}).waitFor();
  await shot(p,"13-populated-thread-mobile-light");
- await p.locator(".breadcrumb-back").click();await p.getByRole("link",{name:/Workspace delivery · December review/}).waitFor();await shot(p,"14-populated-channel-mobile-light");assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
+ await p.locator(".breadcrumb-back").click();await p.locator("main").getByRole("link",{name:/Workspace delivery · December review/}).waitFor();await shot(p,"14-populated-channel-mobile-light");assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),390);
 
 
  assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
