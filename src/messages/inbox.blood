@@ -9,7 +9,17 @@ pub struct Notification {
     pub unread_count:i64,pub unread_task:Option<str>,pub snoozed_until_ms:Option<i64>,pub at_ms:i64,pub version:i64,
 }
 pub struct InboxPage {pub items:Vec<Notification>,pub next:Option<str>}
-pub struct InboxQuery {pub state:str,pub label:Option<plasma.db.sqlite.LabelMatch>}
+// Upstream filters are independent flags: unread/read select the unread state,
+// snoozed selects only live snoozes (false only awake items), and every label
+// must be on the thread's root. `state` remains the MCP single-state shorthand.
+pub struct InboxQuery {
+    pub state:str,
+    pub label:Option<plasma.db.sqlite.LabelMatch>,
+    pub labels:Vec<plasma.db.sqlite.LabelMatch>=[],
+    pub unread:bool=false,
+    pub read:bool=false,
+    pub snoozed:bool=false,
+}
 // A thread is any message in it. A channel ending in / is its whole subtree.
 pub enum FollowTarget {Channel(str),Thread(str)}
 @derive(std.Json)
@@ -51,12 +61,35 @@ priv fn visible_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.s
     let _=plasma.workspaces.consume(r.ctx,"message.read",own_target(s,r,m)?)?
     m
 }
+priv fn has_scope(xs:Vec<str>,want:str)->bool {
+    for x in xs {if x==want {return true}}
+    false
+}
+priv fn inbox_scope_present(r:Reader)->bool {
+    let .Some(p)=r.ctx.principal else {return false}
+    if !has_scope(p.scopes,"inbox:read") {return false}
+    let .Some(c)=r.ctx.credential else {return false}
+    if !has_scope(c.scopes,"inbox:read") {return false}
+    if r.ctx.grant is .Some(g) {if !has_scope(g.scopes,"inbox:read") {return false}}
+    true
+}
 // Inbox tools expose notification metadata, not message content. Require the
 // inbox read scope on the actual channel/message and retain the independent
 // recipient check in notification. Other message consumers still use message.read.
+// A narrowed caller (x-board-can) that may not read there sees the same 404 as
+// a missing message, as Board's readable() hides inaccessible channels.
+priv fn follow_read(s:plasma.db.sqlite.Scope,r:Reader,t:plasma.auth.policy.Target) needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    try {let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?; ()} catch {
+        plasma.auth.policy.AuthError.Forbidden=>{
+            if r.ctx.can is .Some(_) && inbox_scope_present(r) {fail plasma.auth.policy.AuthError.NotFound}
+            fail plasma.auth.policy.AuthError.Forbidden
+        },
+        _=>?,
+    }
+}
 priv fn inbox_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.Message needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     let m=find_message(s,id)?
-    let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+    follow_read(s,r,own_target(s,r,m)?)?
     m
 }
 priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
@@ -113,11 +146,18 @@ priv fn known_state(state:str) fails {Error} {
 pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 {fail Error.InvalidRequest}
     known_state(q.state)?
+    let unread=q.unread || q.state=="unread"
+    let read=q.read || q.state=="read"
+    let snoozed=q.snoozed || q.state=="snoozed"
+    if unread && read {fail Error.InvalidRequest}
+    let wants:Vec<plasma.db.sqlite.LabelMatch>=[]
+    for l in q.labels {wants.push(l.clone())}
+    if wants.len()==0u64 {if q.label is .Some(l) {wants.push(l.clone())}}
     plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> InboxPage {
         let r=reader(s,.Delegated(v.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
+        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let items:Vec<Notification>=[]
         let next:Option<str>=.None
         for row in rows {
@@ -133,12 +173,19 @@ pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,
 pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     known_state(q.state)?
+    let unread=q.unread || q.state=="unread"
+    let read=q.read || q.state=="read"
+    let snoozed=q.snoozed || q.state=="snoozed"
+    if unread && read {fail Error.InvalidRequest}
+    let wants:Vec<plasma.db.sqlite.LabelMatch>=[]
+    for l in q.labels {wants.push(l.clone())}
+    if wants.len()==0u64 {if q.label is .Some(l) {wants.push(l.clone())}}
     if before is .Some(k) {if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}}
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxView {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
+        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
         let items:Vec<InboxEntry>=[]
         let next:Option<ThreadCursor>=.None
         let more=false
@@ -297,19 +344,21 @@ priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follo
     match what {
         .Thread(id)=>{
             let m=find_message(s,id)?
-            let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+            follow_read(s,r,own_target(s,r,m)?)?
             let root=root_of(s,m)?
             if root.deleted {fail Error.MessageDeleted}
             Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
         },
         .Channel(given)=>{
-            let path=std.text.strip_suffix(given,"/") ?? given
+            let path=(std.text.strip_suffix(given,"/") ?? given).clone()
             if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
             let ch=plasma.db.sqlite.channel_path(s,path)? ?? fail plasma.workspaces.Error.ChannelNotFound
             let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
             let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,r.ctx,ch)?} else {plasma.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
             let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?
-            Followed{kind:if path==given {"channel"} else {"subtree"},key:ch.channel_id.clone(),channel:given.clone(),thread:.None}
+            // Follows name paths, not mutable channel IDs: a rename moves the
+            // channel, not what its old path follows.
+            Followed{kind:if path==given {"channel"} else {"subtree"},key:path,channel:given.clone(),thread:.None}
         },
     }
 }
@@ -339,18 +388,27 @@ pub fn following(who:plasma.events.delivery.Access,rid:str,ws:str,what:FollowTar
     })?
 }
 pub fn list_following(who:plasma.events.delivery.Access,rid:str,ws:str,before:Option<ThreadCursor>,limit:i64)->FollowPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
-    if limit<1 || limit>100 {fail Error.InvalidRequest}
+    if limit<1 || limit>500 {fail Error.InvalidRequest}
     own_workspace(who,ws)?
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> FollowPage {
         let r=reader(s,who,rid)?
         own_inbox(s,r,"inbox.read_self")?
-        let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.follow_page(s,r.viewer,r.actor,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let follows:Vec<FollowView>=[]
+        // Channels are named on the first page only and do not consume the
+        // thread page limit, matching Board's follows contract.
+        if before is .None {
+            for row in plasma.db.sqlite.follow_channels(s,r.viewer,r.actor)? {
+                follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:.None,followed_ms:row.followed_ms,by:row.how.clone()})
+            }
+        }
+        let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
+        let rows=plasma.db.sqlite.follow_threads(s,r.viewer,r.actor,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let next:Option<ThreadCursor>=.None
+        let shown=0u64
         for row in rows {
-            if follows.len()>=limit.to_u64() {return FollowPage{follows,next}}
-            follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:if row.kind=="thread" {.Some(row.root_id.clone())} else {.None},followed_ms:row.followed_ms,by:row.how.clone()})
+            if shown>=limit.to_u64() {return FollowPage{follows,next}}
+            follows.push(FollowView{kind:row.kind.clone(),channel:row.path.clone(),thread:.Some(row.root_id.clone()),followed_ms:row.followed_ms,by:row.how.clone()})
+            shown+=1u64
             next=.Some(ThreadCursor{ms:row.followed_ms,id:row.key.clone()})
         }
         FollowPage{follows,next:.None}
