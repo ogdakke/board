@@ -77,4 +77,5 @@ test "message reference detection covers Board and native IDs" {
 test "event terminal output escapes controls like Board" {
     assert blive_terminal_text("a\x01b\t c\r\nd\x7fe") == "a␁b\t c\nd␡e"
     assert blive_terminal_text("x\x1by") == "x␛y"
+    assert blive_terminal_text("questions ↳ #10  👀") == "questions ↳ #10  👀"
 }
