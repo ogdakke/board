@@ -20,7 +20,7 @@ priv fn body_code(r:Response)->str {
     if e.is_object() {return member(e,"code")}
     ""
 }
-priv fn http_error(r:Response,transfer:bool) fails {Failure} {
+priv fn http_error(r:Response,transfer:bool,profile_selected:bool) fails {Failure} {
     let status=r.status
     if status==200 {return}
     if status==401 && (transfer || r.flags>=4) {fail Failure{status:77u8,code:"unauthorized",message:"Credential rejected or expired."}}
@@ -33,9 +33,10 @@ priv fn http_error(r:Response,transfer:bool) fails {Failure} {
     if status>=500 || status==408 {fail uncertain()}
     if transfer && status==404 {fail missing()}
     if transfer && status==413 {fail tool_error("too_large")}
-    if status==400 && r.flags%4==1 {
-        let code=body_code(r)
+    if status==400 {
+        let code=if r.flags%4==1 {body_code(r)} else {""}
         if code=="invalid_profile" || code=="invalid_scope" || code=="invalid_request" {fail tool_error(code)}
+        if profile_selected && code=="" {fail tool_error("invalid_profile")}
     }
     fail protocol()
 }
@@ -66,7 +67,7 @@ priv fn rpc(c:Connection,method:str,name:str,args:std.json.Value)->std.json.Valu
     let remaining=c.deadline-now
     let ceiling=if method=="tools/call" {15000u64} else {10000u64}
     let response=request("${c.origin}/mcp","POST",headers,body,cap,if remaining<ceiling {remaining} else {ceiling})?
-    http_error(response,false)?
+    http_error(response,false,c.profile!="")?
     let v=json_response(response)?
     if v.len()!=3u64 || member(v,"jsonrpc")!="2.0" || get(v,"id").as_i64()!=.Some(id) {fail protocol()}
     let result=get(v,"result")

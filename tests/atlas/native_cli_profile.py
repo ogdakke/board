@@ -87,6 +87,14 @@ class Fixture(BaseHTTPRequestHandler):
             "body": message,
         })
         mode = self.server.error_mode
+        if mode == "http_400_plain":
+            body = b"Bad Request\n"
+            self.send_response(400)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if mode.startswith("http_400"):
             code = mode.rsplit("_", 2)[-2] + "_" + mode.rsplit("_", 1)[-1]
             self.send_json(400, {"error": {"code": code, "message": code}})
@@ -249,6 +257,7 @@ class CliProfileTest(unittest.TestCase):
             ("tool_invalid_scope", "invalid_scope"),
             ("http_400_invalid_profile", "invalid_profile"),
             ("http_400_invalid_scope", "invalid_scope"),
+            ("http_400_plain", "invalid_profile"),
         ]:
             self.server.requests.clear()
             self.server.error_mode = mode
