@@ -19,7 +19,7 @@ Package {
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
     grants: [
-        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] },
         Grant { source: .Blood, via: ["http", "tls"], caps: [.Fs] },
         Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] },
         Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] }
