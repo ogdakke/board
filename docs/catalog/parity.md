@@ -75,8 +75,21 @@ safe inline disposition, normalized names and empty-file refusal.
   descendants alongside the new folded forms. Raw variants are added only for
   the caller or a workspace-visible resolved actor; hidden actors do not resolve
   through handle aliases.
-  - Direct upload compatibility endpoints (`POST /attachments/uploads` and
-    finish) remain unimplemented.
+  - Direct upload compatibility implements Board's three-step flow under the
+    workspace API base: `POST /attachments/uploads`, signed `PUT` to the returned
+    URL with its headers, then `POST /attachments/uploads/:id` returning the
+    attachment. Start validates name/media, positive size up to the 100 MiB
+    direct cap, and optional base64 SHA-256, and expires after 30 minutes.
+    Finish is owner-only, verifies stored size and any supplied SHA-256, rejects
+    wrong owner/expired pending uploads as `upload_not_found`, returns
+    `not_uploaded` before bytes, `size_mismatch`/`checksum_mismatch` on wrong
+    content, and answers the same attachment on double completion. Pending and
+    finished rows reuse the existing attachment quarantine lifecycle in a
+    hidden workspace channel (no schema migration); posting links the row to
+    the target channel. Expired abandoned uploads are orphaned on the next
+    start and their object bytes are removed before the row is marked deleted.
+    Unlike upstream `local()` (which answers `no_direct_uploads`), both Plasma
+    storage drivers sign and verify direct uploads.
 - Literal/filter/search pagination behavior (same-message filters, root label
   fallback, filter-bound older cursor, forward activity-after cursor) remains
   the B5 design and is exercised by the new black-box test.

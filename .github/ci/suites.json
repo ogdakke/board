@@ -399,7 +399,9 @@
         "^src/db/searchnorm/",
         "^tests/catalog/",
         "^tests/c5/",
-        "^tests/s3/"
+        "^tests/s3/",
+        "^tests/coordinator/providers\\.py$",
+        "^src/db/sqlite/direct_uploads\\.blood$"
       ],
       "flags": [
         "data_safety"

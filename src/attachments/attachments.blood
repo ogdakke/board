@@ -4,7 +4,7 @@ namespace plasma.attachments
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
 pub const MAX_FILE:u64=104857600u64
 @derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
+pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
 @derive(std.Json)

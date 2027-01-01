@@ -20,6 +20,7 @@ pub struct ChannelPage {
 
 // Strict ASCII C2 concrete paths; no wildcard, normalization or traversal.
 pub fn valid_path(path:str) -> bool {
+    if path==plasma.db.sqlite.DIRECT_CHANNEL_PATH { return false }
     let bs:[u8]=path
     if bs.len==0u64 || bs.len>2048u64 { return false }
     let first=true

@@ -103,7 +103,7 @@ pub fn channel_path(scope: Scope,path: str) -> Option<Channel> needs { sql.Db } 
 pub fn list_channels(scope: Scope, after_path: str, limit: i64) -> Vec<Channel> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path>$after_path ORDER BY path LIMIT $limit")?
+    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path<>'plasma-direct-uploads' AND path>$after_path ORDER BY path LIMIT $limit")?
 }
 
 pub fn insert_channel(scope:Scope,id:str,path:str,visibility:str) needs { sql.Db } fails { sql.Error,Error } {
@@ -313,7 +313,7 @@ pub fn list_visible_channels(scope:Scope,authorized_channels:Vec<str>,after_path
     if authorized_channels.len()==0u64 { return [] }
     if authorized_channels.len()>500u64 { fail Error.InvalidInput }
     let ws=scope.workspace_id
-    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(authorized_channels)} AND path>$after_path ORDER BY path LIMIT $limit")?
+    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(authorized_channels)} AND path<>'plasma-direct-uploads' AND path>$after_path ORDER BY path LIMIT $limit")?
 }
 
 // Only browser-human or independently verified human principal projections.
@@ -322,7 +322,7 @@ pub fn list_visible_channels(scope:Scope,authorized_channels:Vec<str>,after_path
 pub fn list_visible_human_channels(scope:Scope,user_id:str,actor_id:str,prefix:str,after_path:str,limit:i64) -> Vec<Channel> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Channel>(scope,sql"SELECT c.channel_id,c.path,c.created_ms,c.visibility FROM channels c JOIN memberships m ON m.workspace_id=c.workspace_id AND m.user_id=$user_id AND m.active=TRUE JOIN users u ON u.user_id=m.user_id AND u.active=TRUE JOIN actors a ON a.actor_id=$actor_id AND a.user_id=u.user_id AND a.kind='human' AND a.active=TRUE WHERE c.workspace_id=$ws AND c.path>$after_path AND ($prefix='' OR c.path=$prefix OR (right($prefix,1)='/' AND substr(c.path,1,length($prefix))=$prefix)) AND (c.visibility='workspace' OR EXISTS(SELECT 1 FROM channel_access ca WHERE ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id)) ORDER BY c.path LIMIT $limit")?
+    select<Channel>(scope,sql"SELECT c.channel_id,c.path,c.created_ms,c.visibility FROM channels c JOIN memberships m ON m.workspace_id=c.workspace_id AND m.user_id=$user_id AND m.active=TRUE JOIN users u ON u.user_id=m.user_id AND u.active=TRUE JOIN actors a ON a.actor_id=$actor_id AND a.user_id=u.user_id AND a.kind='human' AND a.active=TRUE WHERE c.workspace_id=$ws AND c.path<>'plasma-direct-uploads' AND c.path>$after_path AND ($prefix='' OR c.path=$prefix OR (right($prefix,1)='/' AND substr(c.path,1,length($prefix))=$prefix)) AND (c.visibility='workspace' OR EXISTS(SELECT 1 FROM channel_access ca WHERE ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=a.actor_id)) ORDER BY c.path LIMIT $limit")?
 }
 
 // Newest bounded slices are returned in ascending display order. Scope caller

@@ -187,11 +187,18 @@ pub fn attach_new_task_root(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.
 priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,channel:plasma.auth.policy.Target,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     for id in ids {
         let row=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
-        if row.owner_actor_id!=b.actor.actor_id || row.channel_id!=b.channel_id || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
+        let quarantine=plasma.db.sqlite.direct_channel(scope)?
+        let direct=if quarantine is .Some(q) {row.channel_id==q.channel_id} else {false}
+        if row.owner_actor_id!=b.actor.actor_id || (!direct && row.channel_id!=b.channel_id) || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
         let t=channel.clone()
         t.object_id=.Some(id.clone());t.owner_actor_id=.Some(row.owner_actor_id.clone())
         let actor=plasma.workspaces.consume(ctx,"attachment.upload",t)?
-        if actor.actor_id!=b.actor.actor_id || !plasma.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)? {fail Error.AttachmentNotFound}
+        let linked=if direct {
+            plasma.db.sqlite.link_direct_attachment(scope,id,actor.actor_id,message_id,row.channel_id.clone(),b.channel_id.clone())?
+        } else {
+            plasma.db.sqlite.link_attachment(scope,id,actor.actor_id,message_id)?
+        }
+        if actor.actor_id!=b.actor.actor_id || !linked {fail Error.AttachmentNotFound}
     }
 }
 
