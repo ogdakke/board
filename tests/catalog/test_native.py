@@ -7,6 +7,8 @@ import argparse, contextlib, json, os, pathlib, secrets, sqlite3, subprocess, sy
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlencode, urlparse
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'perf'))
+import bench
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
@@ -19,7 +21,6 @@ def main():
     a=ap.parse_args(); repo=a.repo.resolve(); binary=a.binary.resolve(); os.umask(0o077)
     assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()==a.revision
     assert not subprocess.check_output(['git','-C',str(repo),'status','--porcelain'],text=True).strip()
-    sys.path.insert(0,str(repo/'tests/perf')); import bench
     vectors=json.loads((Path(__file__).with_name('vectors.json')).read_text())
     a.scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=a.scratch,prefix='catalog-provider-') as pdir, tempfile.TemporaryDirectory(dir=a.scratch,prefix='catalog-data-') as ddir:
