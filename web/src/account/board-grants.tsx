@@ -1,5 +1,5 @@
 import {useMemo,useState,type FormEvent,type ReactNode} from "react"
-import {IconArrowsClockwise,IconPlus,IconTrash} from "@pierre/icons/beta"
+import {IconArrowsClockwise,IconCircleBang,IconPlus,IconTrash} from "@pierre/icons/beta"
 import {Button} from "../components/ui/button"
 import {Input} from "../components/ui/input"
 import {Badge} from "../components/ui/badge"
@@ -16,14 +16,18 @@ function principalOf(p:BoardPrincipal):BoardPrincipalInput{return p.kind==="user
 function principalName(p:BoardPrincipal){if(p.kind==="user")return p.email||p.userId;if(p.kind==="app")return p.name||p.clientId;if(p.kind==="all-users")return "every user";if(p.kind==="all-apps")return "every app";return "everyone"}
 function canRules(can:Record<string,BoardCanValue>):Rule[]{return Object.entries(can).sort(([a],[b])=>a<b?-1:1).map(([pattern,value])=>({pattern,verbs:value==="all"?[...VERBS]:[...value].sort((a,b)=>VERBS.indexOf(a as typeof VERBS[number])-VERBS.indexOf(b as typeof VERBS[number]))}))}
 function rulesCan(rules:Rule[]):Record<string,BoardCanValue>{const out:Record<string,BoardCanValue>={};for(const r of rules)out[r.pattern]=r.verbs.length===VERBS.length?"all":[...r.verbs].sort((a,b)=>VERBS.indexOf(a as typeof VERBS[number])-VERBS.indexOf(b as typeof VERBS[number]));return out}
+const canonicalCan=(can:Record<string,BoardCanValue>)=>JSON.stringify(Object.entries(can).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([p,v])=>[p,v==="all"?"all":[...v].sort()]))
+const grantRulesKey=(principals:BoardPrincipalInput[],can:Record<string,BoardCanValue>)=>JSON.stringify([principals.map(principalKey).sort(),canonicalCan(can)])
+const isLockout=(error:unknown)=>error instanceof ApiError&&error.code==="grant_lockout"
+const isGrantChanged=(error:unknown)=>error instanceof ApiError&&error.code==="grant_changed"
 function ruleText(r:Rule){return r.pattern+": "+(r.verbs.length?r.verbs.join(", "):"no access")}
 
 export function BoardGrantPanel({session,workspace,onSessionEnd}:{session:Extract<Session,{state:"signedIn"}>;workspace:Workspace;onSessionEnd:()=>void}){
   const grants=useView("workspace-grants|"+workspace.id,s=>getBoardGrants(session,workspace,s),onSessionEnd)
-  const [creating,setCreating]=useState(false),[editing,setEditing]=useState<string|null>(null)
+  const [creating,setCreating]=useState(false),[editing,setEditing]=useState<string|null>(null),[pendingCreate,setPendingCreate]=useState<GrantInput|null>(null)
   const create=useAction(onSessionEnd)
-  function after(){setCreating(false);setEditing(null);grants.reload()}
-  const createBody=(input:GrantInput)=>create.run(s=>createBoardGrant(session,workspace,{principals:input.principals,can:input.can},s),after)
+  function after(){setCreating(false);setEditing(null);setPendingCreate(null);grants.reload()}
+  const createBody=(input:GrantInput,allowLockout=false)=>{setPendingCreate(input);create.run(s=>createBoardGrant(session,workspace,{principals:input.principals,can:input.can,...(allowLockout?{lockMeOut:true}:{})},s),after)}
   if(grants.view.kind==="error"){const denied=grants.view.error instanceof ApiError&&grants.view.error.kind==="denied";return <div className="muted">{denied?"Only workspace owners and admins can manage workspace grants.":"Workspace grant settings are unavailable."}{!denied&&<ErrorNote error={grants.view.error} retry={grants.reload}/>}</div>}
   if(grants.view.kind!=="value")return <p>Loading workspace grants…</p>
   const rows=grants.view.data
@@ -31,30 +35,72 @@ export function BoardGrantPanel({session,workspace,onSessionEnd}:{session:Extrac
     <h3 id="workspace-grants-heading">Workspace grants</h3>
     <p className="muted">Who may read, post, react or label in each channel pattern. OAuth consent and workspace roles still apply independently.</p>
     {!rows.length?<p className="muted">No workspace grants yet.</p>:<ul className="board-grant-list">{rows.map(grant=><BoardGrantRow key={grant.id} grant={grant} session={session} workspace={workspace} editing={editing===grant.id} onEdit={()=>{setEditing(editing===grant.id?null:grant.id);setCreating(false)}} onDone={after} onSessionEnd={onSessionEnd}/>)}</ul>}
-    {creating?<GrantForm submitLabel="Create grant" busy={create.busy} onSubmit={createBody} onCancel={()=>{setCreating(false);create.clear()}}>{!!create.error&&<ErrorNote error={create.error}/>}</GrantForm>:<div className="button-row"><Button type="button" variant="outline" onClick={()=>{setCreating(true);create.clear();setEditing(null)}}><IconPlus aria-hidden="true"/> New grant</Button><Button type="button" variant="ghost" onClick={grants.reload} aria-label="Refresh workspace grants"><IconArrowsClockwise aria-hidden="true"/> Refresh</Button></div>}
+    {creating?<GrantForm submitLabel="Create grant" busy={create.busy} onSubmit={(input)=>createBody(input,false)} onCancel={()=>{setCreating(false);create.clear();setPendingCreate(null)}}>{isLockout(create.error)?<LockoutChoice confirmLabel="Create anyway" busy={create.busy} onConfirm={()=>{if(pendingCreate)createBody(pendingCreate,true)}} onCancel={()=>{create.clear();setPendingCreate(null)}}/>:create.error?<ErrorNote error={create.error}/>:null}</GrantForm>:<div className="button-row"><Button type="button" variant="outline" onClick={()=>{setCreating(true);create.clear();setPendingCreate(null);setEditing(null)}}><IconPlus aria-hidden="true"/> New grant</Button><Button type="button" variant="ghost" onClick={grants.reload} aria-label="Refresh workspace grants"><IconArrowsClockwise aria-hidden="true"/> Refresh</Button></div>}
     <ExplainPanel session={session} workspace={workspace} onSessionEnd={onSessionEnd}/>
   </div>
 }
 
 function BoardGrantRow({grant,session,workspace,editing,onEdit,onDone,onSessionEnd}:{grant:BoardGrant;session:Extract<Session,{state:"signedIn"}>;workspace:Workspace;editing:boolean;onEdit:()=>void;onDone:()=>void;onSessionEnd:()=>void}){
-  const [confirm,setConfirm]=useState(false)
+  const [confirm,setConfirm]=useState(false),[pending,setPending]=useState<BoardGrantUpdate|null>(null)
   const action=useAction(onSessionEnd),update=useAction(onSessionEnd)
   const rules=useMemo(()=>canRules(grant.can),[grant.can])
+  const expectedKey=grantRulesKey(grant.principals.map(principalOf),grant.can)
+  const revoke=(allowLockout=false)=>action.run(s=>revokeBoardGrant(session,workspace,grant.id,allowLockout,s),()=>{setConfirm(false);action.clear();onDone()})
   const updateBody=(input:GrantInput)=>{
-    const old= grant.principals.map(principalOf)
+    const old=grant.principals.map(principalOf)
     const add=input.principals.filter(p=>!old.some(x=>samePrincipal(x,p)))
     const remove=old.filter(p=>!input.principals.some(x=>samePrincipal(p,x)))
-    const patch:BoardGrantUpdate={can:input.can,...(add.length?{add}:{}),...(remove.length?{remove}:{})}
-    update.run(s=>updateBoardGrant(session,workspace,grant.id,patch,s),onDone)
+    // Send only what changed: principals and can are separate server patches, so a
+    // concurrent edit to the other half is not overwritten by a stale copy of it.
+    const rulesChanged=canonicalCan(input.can)!==canonicalCan(grant.can)
+    const patch:BoardGrantUpdate={...(rulesChanged?{can:input.can}:{}),...(add.length?{add}:{}),...(remove.length?{remove}:{})}
+    if(!Object.keys(patch).length){update.clear();setPending(null);onEdit();return}
+    setPending(patch)
+    update.run(async s=>{
+      // The grant API has no If-Match/version precondition: by/at are read-only
+      // last-change metadata, and update applies patches to the stored grant.
+      // Compare a fresh read before saving so a changed grant is never silently
+      // overwritten; only changed fields are sent once it still matches.
+      const fresh=await getBoardGrants(session,workspace,s)
+      const current=fresh.find(g=>g.id===grant.id)
+      if(!current||grantRulesKey(current.principals.map(principalOf),current.can)!==expectedKey)throw new ApiError("conflict","grant_changed")
+      return updateBoardGrant(session,workspace,grant.id,patch,s)
+    },()=>{setPending(null);onDone()})
   }
+  const retryUpdate=()=>{if(!pending)return;const patch=pending;update.run(s=>updateBoardGrant(session,workspace,grant.id,{...patch,lockMeOut:true},s),()=>{setPending(null);onDone()})}
   return <li className="board-grant-row">
     <div className="board-grant-head"><div className="grant-principal-list">{grant.principals.map((p,i)=><Badge key={i} variant="outline">{principalName(p)}</Badge>)}</div>{grant.capped&&<span className="muted text-xs">capped by role</span>}</div>
     <ul className="grant-rule-list">{rules.map(r=><li key={r.pattern}>{ruleText(r)}</li>)}</ul>
     <p className="muted text-xs">{grant.by?"Changed by "+grant.by:"Original grant"}{grant.at?" · "+new Date(grant.at).toLocaleString():""}</p>
-    {editing&&<GrantForm initial={{principals:grant.principals.map(principalOf),rules}} submitLabel="Save grant" busy={update.busy} onSubmit={updateBody} onCancel={()=>{update.clear();onEdit()}}>{!!update.error&&<ErrorNote error={update.error}/>}</GrantForm>}
+    {editing&&<GrantForm initial={{principals:grant.principals.map(principalOf),rules}} submitLabel="Save grant" busy={update.busy} onSubmit={updateBody} onCancel={()=>{update.clear();setPending(null);onEdit()}}>{isLockout(update.error)?<LockoutChoice confirmLabel="Save grant anyway" busy={update.busy} onConfirm={retryUpdate} onCancel={()=>{update.clear();setPending(null)}}/>:isGrantChanged(update.error)?<GrantChangedNotice onReload={()=>{update.clear();setPending(null);onDone()}}/>:update.error?<ErrorNote error={update.error}/>:null}</GrantForm>}
     {!editing&&<div className="grant-actions"><Button type="button" variant="outline" size="sm" disabled={action.busy||update.busy} onClick={onEdit}>Edit grant</Button></div>}
-    {!editing&&<div className="grant-revoke"><label className="grant-checkbox"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)} disabled={action.busy}/><span>Revoke this workspace grant and remove its channel rules.</span></label>{!!action.error&&<ErrorNote error={action.error}/>}<Button type="button" variant="outline" size="sm" disabled={!confirm||action.busy} onClick={()=>action.run(s=>revokeBoardGrant(session,workspace,grant.id,false,s),()=>{setConfirm(false);onDone()})}>{action.busy?"Revoking…":"Revoke grant"}</Button></div>}
+    {!editing&&<div className="grant-revoke"><label className="grant-checkbox"><input type="checkbox" checked={confirm} onChange={e=>setConfirm(e.target.checked)} disabled={action.busy}/><span>Revoke this workspace grant and remove its channel rules.</span></label>{isLockout(action.error)?<LockoutChoice confirmLabel="Revoke anyway" busy={action.busy} onConfirm={()=>revoke(true)} onCancel={()=>action.clear()}/>:action.error?<ErrorNote error={action.error}/>:null}<Button type="button" variant="outline" size="sm" disabled={!confirm||action.busy} onClick={()=>revoke(false)}>{action.busy?"Revoking…":"Revoke grant"}</Button></div>}
   </li>
+}
+
+function LockoutChoice({confirmLabel,busy,onConfirm,onCancel}:{confirmLabel:string;busy:boolean;onConfirm:()=>void;onCancel:()=>void}){
+  return <div className="notice grant-lockout" role="alert">
+    <IconCircleBang aria-hidden="true"/>
+    <div>
+      <strong>This change would lock you out of managing workspace grants.</strong>
+      <p className="muted text-xs">After it is saved you may no longer be able to create, edit or revoke workspace grants. Choose whether to save it anyway.</p>
+      <div className="button-row">
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onCancel}>Go back</Button>
+        <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={onConfirm}>{busy?"Saving…":confirmLabel}</Button>
+      </div>
+    </div>
+  </div>
+}
+
+function GrantChangedNotice({onReload}:{onReload:()=>void}){
+  return <div className="notice grant-conflict" role="alert">
+    <IconCircleBang aria-hidden="true"/>
+    <div>
+      <strong>This workspace grant changed since you opened the editor. Your changes were not saved.</strong>
+      <p className="muted text-xs">Reload the current grant before editing it, so you do not overwrite someone else's change.</p>
+      <div className="button-row"><Button type="button" variant="outline" size="sm" onClick={onReload}>Reload current grant</Button></div>
+    </div>
+  </div>
 }
 
 function GrantForm({initial,submitLabel,busy,onSubmit,onCancel,children}:{initial?:{principals:BoardPrincipalInput[];rules:Rule[]};submitLabel:string;busy:boolean;onSubmit:(input:GrantInput)=>void;onCancel:()=>void;children?:ReactNode}){

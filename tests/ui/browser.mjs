@@ -230,6 +230,80 @@ try {
   } finally {outage.setSnooze(null);await ob?.close();await outage.close()}
 }
 
+// Workspace grants: a stale edit is refused rather than overwriting a
+// concurrent change, and a lockout answer offers an explicit choice.
+{
+  const grantsUi=await makeFixture();
+  grantsUi.setSession(null);grantsUi.setSigned(true);grantsUi.setInject(true);grantsUi.setDelay(false);
+  let gb;
+  try {
+    gb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await gb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(grantsUi.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    await page.getByRole("button",{name:/Account menu/}).click();
+    await page.getByRole("link",{name:"Settings",exact:true}).click();
+    await page.getByRole("heading",{name:"Workspace grants"}).waitFor();
+    const defaultRow=()=>page.locator(".board-grant-row").filter({hasText:"every user"});
+    await defaultRow().getByRole("button",{name:"Edit grant",exact:true}).click();
+    let form=defaultRow().locator("form.board-grant-form");
+    // Someone else adds a rule while this edit form is open.
+    const raced=await page.evaluate(async()=>{
+      const list=await (await fetch("/fixture/w1/grants")).json();
+      const grant=list.grants.find(g=>g.id==="default");
+      const r=await fetch("/fixture/w1/grants/"+encodeURIComponent(grant.id)+"/update",{method:"POST",headers:{"Content-Type":"application/json","X-Board-CSRF":"fixture-only-csrf"},body:JSON.stringify({can:{"*":"all","ops/":["read"]}})});
+      return {status:r.status,body:await r.json()};
+    });
+    assert.equal(raced.status,200,"concurrent fixture grant update applied");
+    await form.getByLabel("Channel pattern").fill("ops/read");
+    await form.getByRole("button",{name:"Add rule",exact:true}).click();
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    const changed=defaultRow().locator(".grant-conflict");
+    await changed.waitFor();
+    assert.match(await changed.innerText(),/changed since you opened the editor\. Your changes were not saved/);
+    const afterConflict=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.deepEqual(Object.keys(afterConflict.can).sort(),["*","ops/"],"stale form did not overwrite concurrent rule");
+    assert.equal(afterConflict.can["ops/read"],undefined);
+    await changed.getByRole("button",{name:"Reload current grant",exact:true}).click();
+    await defaultRow().getByText("ops/: read",{exact:true}).waitFor();
+    assert.equal(await defaultRow().locator("form.board-grant-form").count(),0);
+    // A change that would lock the caller out is presented as an explicit choice.
+    await defaultRow().getByRole("button",{name:"Edit grant",exact:true}).click();
+    form=defaultRow().locator("form.board-grant-form");
+    await form.getByRole("button",{name:"Remove rule *",exact:true}).click();
+    await form.getByLabel("Channel pattern").fill("*");
+    await form.getByRole("button",{name:"Add rule",exact:true}).click();
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    let lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    assert.match(await lockout.innerText(),/would lock you out of managing workspace grants/);
+    await lockout.getByRole("button",{name:"Go back",exact:true}).click();
+    await lockout.waitFor({state:"detached"});
+    let saved=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.equal(saved.can["*"],"all","Go back leaves the grant unchanged");
+    await form.getByRole("button",{name:"Save grant",exact:true}).click();
+    lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    await lockout.getByRole("button",{name:"Save grant anyway",exact:true}).click();
+    await defaultRow().getByText("*: read",{exact:true}).waitFor();
+    assert.equal(await defaultRow().locator(".grant-lockout").count(),0);
+    saved=await page.evaluate(async()=> (await (await fetch("/fixture/w1/grants")).json()).grants.find(g=>g.id==="default"));
+    assert.deepEqual(saved.can["*"],["read"],"Save anyway sends lockMeOut and saves");
+    // Revoking without lockMeOut shows the same explicit choice.
+    await defaultRow().getByLabel(/Revoke this workspace grant/).check();
+    await defaultRow().getByRole("button",{name:"Revoke grant",exact:true}).click();
+    lockout=defaultRow().locator(".grant-lockout");
+    await lockout.waitFor();
+    assert.match(await lockout.innerText(),/would lock you out/);
+    await lockout.getByRole("button",{name:"Go back",exact:true}).click();
+    await lockout.waitFor({state:"detached"});
+    await axe(page,"grant conflict and lockout choices");
+    assert.deepEqual(errors,[],"no page errors in grant conflict/lockout suite");
+    console.log("PASS: stale grant edits are refused without overwriting concurrent changes; lockout answers show an explicit go-back/save-anyway or revoke-anyway choice.");
+  } finally {await gb?.close();await grantsUi.close()}
+}
+
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
 

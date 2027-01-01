@@ -65,7 +65,12 @@ export async function makeFixture(){
         }
         const m=pathname.match(/^\/fixture\/w1\/grants\/([^/]+)\/(update|revoke)$/);if(!m)return failure(res,404,"not_found");
         const g=boardGrants.find(x=>x.id===decodeURIComponent(m[1]));if(!g)return failure(res,404,"grant_not_found");
-        if(m[2]==="revoke"){if(body.lockMeOut!==true&&g.can["*"]==="all"&&g.principals.some(p=>p.kind==="all-users"))return failure(res,409,"grant_lockout");if(g.id==="default"&&boardGrants.length===1)return failure(res,409,"grant_lockout");boardGrants=boardGrants.filter(x=>x!==g);return reply(res,{revoked:true})}
+        if(m[2]==="revoke"){if(body.lockMeOut!==true&&(g.id==="default"||g.can["*"]==="all"&&g.principals.some(p=>p.kind==="all-users")))return failure(res,409,"grant_lockout");boardGrants=boardGrants.filter(x=>x!==g);return reply(res,{revoked:true})}
+        if(m[2]==="update"&&body.lockMeOut!==true){
+          const nextCan=body.can??g.can;
+          const givesManage=Object.entries(nextCan).some(([,v])=>v==="all"||Array.isArray(v)&&v.includes("manage"));
+          if(g.id==="default"&&!givesManage)return failure(res,409,"grant_lockout");
+        }
         if(body.can){if(typeof body.can!=="object"||!body.can||!Object.keys(body.can).length)return failure(res,400,"invalid_grant");g.can=body.can}
         if(Array.isArray(body.remove)){g.principals=g.principals.filter(p=>!body.remove.some(r=>sameGrantPrincipal(p,grantInput(r))));if(!g.principals.length)return failure(res,400,"grant_empty")}
         if(Array.isArray(body.add)){for(const r of body.add){const p=grantInput(r);if(!g.principals.some(x=>sameGrantPrincipal(x,p)))g.principals.push(p)}}
