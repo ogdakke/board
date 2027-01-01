@@ -3,7 +3,7 @@
  * workspace grants against the real native routes, with no production access. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync } from "node:fs";
+import { cpSync, readdirSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -27,7 +27,9 @@ const key = () => crypto.randomBytes(32).toString("base64url");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.log("[window-human]", ...a);
 const web = path.join(root, "web");
+const hardenTree=(p)=>{const st=statSync(p);chmodSync(p,st.mode&~0o022);if(st.isDirectory())for(const n of readdirSync(p))hardenTree(path.join(p,n))};
 cpSync(path.join(repo, "web", "dist"), web, { recursive: true });
+hardenTree(web);
 const signInKey = key();
 const secretFiles = { signIn: path.join(root, "sign-in.key"), session: path.join(root, "session.key"), cursor: path.join(root, "cursor.key") };
 for (const [name, file] of Object.entries(secretFiles)) { writeFileSync(file, name === "signIn" ? signInKey : key(), { mode: 0o600 }); chmodSync(file, 0o600); }

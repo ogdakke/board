@@ -395,3 +395,26 @@ await import("./channel-empty.mjs");
     console.log("PASS: browser labels (existing message and composer), channel/queue filters, follows list/unfollow, and workspace grants create/edit/explain/revoke in settings.");
   } finally {await hb?.close();await human.close()}
 }
+
+// A stream that fails before its first open recovers with one refresh, so
+// writes made during the failed handshake are not missed.
+{
+  const boot=await makeFixture();
+  let bb;
+  try {
+    boot.stream.refuse(503);
+    bb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(boot.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    await page.waitForTimeout(400);
+    const navs=await page.evaluate(()=>performance.getEntriesByType("navigation").length);
+    boot.addRoot("during-fail","engineering","Arrived during failed stream");
+    boot.stream.refuse(0);
+    await page.getByText("Arrived during failed stream",{exact:true}).waitFor({timeout:10000});
+    assert.equal(await page.evaluate(()=>performance.getEntriesByType("navigation").length),navs,"no reload for recovered stream refresh");
+    assert.deepEqual(errors,[],"no page errors during initial stream recovery");
+    console.log("PASS: a stream that failed before its first open refreshes once after recovery and shows writes made meanwhile.");
+  } finally {boot.stream.refuse(0);await bb?.close();await boot.close()}
+}
