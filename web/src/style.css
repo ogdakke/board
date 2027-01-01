@@ -741,3 +741,6 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .activity-composer-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--muted-foreground)}
 .activity-composer-head select{height:36px;font-size:13px;min-width:180px;max-width:100%}
 @media(max-width:900px){.activity-composer-head select{height:44px;font-size:16px}}
+
+/* Keep long message action rows wrapped on very narrow screens. */
+@media(max-width:900px){.message-actions{flex-wrap:wrap}}
