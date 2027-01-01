@@ -376,8 +376,8 @@ class Intake(unittest.TestCase):
         self.assertIsNone(rest["older"])
 
     def test_board_inbox_snooze_beyond_two_years(self):
-        # inbox.test.ts:1280: upstream snooze has no two-year maximum; times
-        # already past are still invalid.
+        # inbox.test.ts:1280: upstream snooze has no upper maximum; 1100 days
+        # exceeds the old 730-day (two-year) cap, while past times stay invalid.
         posts = self.route("/messages"); inbox = self.route("/me/inbox")
         self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
@@ -385,7 +385,7 @@ class Intake(unittest.TestCase):
         root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] snooze me"})["message"]["id"]
         self.switch(member)
         self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
-        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
         self.assertEqual(sn["snoozed"], until)
         self.assertEqual(self.req(inbox)["items"], [])
