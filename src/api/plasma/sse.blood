@@ -375,6 +375,7 @@ priv fn check_stream(c:Config,job:SseJob,now:u64) -> Step needs {std.sys.Process
 }
 
 pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec<SseJob>,now:u64) needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+    let cfg=Config{admin:admin.clone(),cursor_key:key.clone()}
     for job in move jobs {
         let k=job.key
         let saved_scan=job.scan_pos.clone()
@@ -382,7 +383,6 @@ pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec
         let saved_cursor=job.scan_cursor.clone()
         let saved_wait=job.wait_until_ns
         let saved_last=job.last_recheck_ns
-        let cfg=Config{admin:admin.clone(),cursor_key:key.clone()}
         let step:Step=try {check_stream(cfg,job,now)?} catch {
             Error.InvalidRequest | Error.GrantLockout | Error.GrantInvalid | Error.GrantEmpty | Error.GrantMissingPrincipal | Error.GrantNotFound | Error.Unsupported | Error.InvalidCursor | Error.WrongOrigin | Error.InvalidPost | Error.NotTask | Error.InvalidProfile | Error.InvalidScope | Error.Internal
             | plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable

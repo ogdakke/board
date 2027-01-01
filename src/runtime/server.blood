@@ -358,7 +358,7 @@ priv fn pump_sse_sqlite(path: str, streams: plasma.api.plasma.SseRegistry, key: 
             let done:Result<(),sql.Error>=try {
                 provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                     plasma.db.sqlite.configure()?
-                    plasma.api.plasma.sse_run(streams,key.clone(),admin.clone(),move jobs,std.sys.Clock.now())
+                    plasma.api.plasma.sse_run(streams,key,admin,move jobs,std.sys.Clock.now())
                 }
             }
             // A failed batch leaves the due streams in place for the next round.
@@ -370,7 +370,7 @@ priv fn pump_sse_sqlite(path: str, streams: plasma.api.plasma.SseRegistry, key: 
 priv fn pump_sse_pg_batch(pg: plasma.db.postgres.Config, streams: plasma.api.plasma.SseRegistry, key: str, admin: plasma.api.admin.Config, move jobs: Vec<plasma.api.plasma.SseJob>) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
     let done:Result<(),sql.Error>=try {
         provide {plasma.db.postgres.Open(pg.clone())} {
-            plasma.api.plasma.sse_run(streams,key.clone(),admin.clone(),move jobs,std.sys.Clock.now())
+            plasma.api.plasma.sse_run(streams,key,admin,move jobs,std.sys.Clock.now())
         }
     }
     let _=done
@@ -380,7 +380,7 @@ priv fn pump_sse_postgres(pg: plasma.db.postgres.Config, flag: PgFlag, streams: 
         let now=std.sys.Clock.now()
         let jobs=plasma.api.plasma.sse_due(streams,now)
         if jobs.len()>0u64 && flag.get()==1u64 {
-            pump_sse_pg_batch(pg,streams,key.clone(),admin.clone(),move jobs)
+            pump_sse_pg_batch(pg,streams,key,admin,move jobs)
         }
         nap(plasma.api.plasma.SSE_PUMP_NAP_MS)
     }
