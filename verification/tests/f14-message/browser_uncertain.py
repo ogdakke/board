@@ -6,7 +6,7 @@ outer fresh join must never admit these fixture bytes as release evidence."""
 import argparse,copy,hashlib,importlib.util,io,json,pathlib,re,subprocess,sys,tarfile,tempfile
 P=pathlib.Path;ROOT=P(__file__).resolve().parents[2];HANDLER=ROOT/'Replay/browser_uncertain_refresh.py'
 S='f14.sqlite.browser.uncertain-refresh';G='f14.postgres.browser.uncertain-refresh'
-PIN={'C2':'aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20','C3':'d6f8933986d73882b138b9b4d6aecfeaa465a70b00f04403da25d50ada4e004e','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'28413700ede39da08e2c146e793a80309fdadc812b7db8384e69bed9209dc6bc','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
+PIN={'C2':'aa60471099508861d4b553c8a3b2e679ee09675824a754c1fc36e923f7466c20','C3':'7f57aa141ce9f071c560ce7c0b560c372fa8c918c7f5766741e98bda172a321a','C4':'4ada0dcb6535f8b39359d616e35f3a750c9f9ee2d28bb166b212c17afe44ffeb','C6':'223f3c3bcf2b0a755de0e07145fe43d7890bb7ca6c4997f3a43abfd1acaff553','C8':'e436a8a06ed6bcc3aa9956717b1cb4d42468b8cfcfa95236ec1416071c9c0f26'}
 PG={'serverVersion':180007,'tls':True,'channelBinding':'require','readOnly':True,'isolation':'repeatable read','independentPrivilegedObserver':True,'runtimeScramVerified':True}
 ATTR={'credentialActor':11,'credentialKind':'browser-session','credentialSymbol':1,'grantAbsent':True,'hasBrowserSession':True,'onBehalfAbsent':True,'onBehalfIsOwner':False}
 OWNER={'principal':1,'actor':11,'role':'owner','active':True};channel={'id':1,'path':'f14-live','visibility':'workspace'}
