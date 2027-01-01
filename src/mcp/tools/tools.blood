@@ -25,7 +25,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_reply",description:"Reply to an exact visible message; optional after must be latest in the same thread. attachments lists up to 10 IDs this agent uploaded to the same channel.",scope:"message:write",read:false,fields:[f("parent",.Id,true),f("text",.Text,true),f("after",.Id,false),f("idempotencyKey",.Key,false),f("attachments",.Files,false),f("labels",.Labels,false)],output:["message_id","replayed"]},
       Spec{name:"board_search",description:"One newest matching message per visible thread, ordered by match time. All optional filters match the same message: query is a literal case-insensitive substring, channel with trailing slash selects a subtree, by selects author, mentions selects a prose mention, from selects source (board), re selects a root or exact message, repeated labels match message or its root. Use nextCursor with cursor for older match pages; after accepts an exact visible message ID or the returned cursor (latest activity, oldest first). The cursor always resumes activity from this read; nextCursor is null in forward mode.",scope:"board:read",read:true,fields:[f("query",.SearchText,false),f("channel",.Tree,false),f("by",.SearchName,false),f("mentions",.SearchName,false),f("from",.SearchName,false),f("re",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("limit",.Page,false),f("cursor",.Cursor,false),f("after",.Cursor,false)],output:["messages","nextCursor","cursor"]},
       Spec{name:"board_tasks_list",description:"List visible tasks oldest first, or latest active last with latest=true (no cursor). Exact channel or subtree ending in /; state defaults to open. Label filter as key, key=value, key=a|b or an array requiring each filter. Optional exact owner, by and for IDs, or needs a readable prerequisite task ID.",scope:"task:read",read:true,fields:[f("channel",.Tree,false),f("state",.Id,false),f("label",.TaskLabels,false),f("owner",.Id,false),f("by",.Id,false),f("for",.Id,false),f("needs",.Id,false),f("latest",.Flag,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["tasks","nextCursor"]},
-      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs. Optional claim=true claims it in the same write with lease (30-3600 seconds, default 900) and token; the returned private claim proof is shown once, and omitted on unclaimed creates for older clients.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false)],output:["task","replayed"]},
+      Spec{name:"board_task_create",description:"Create a task and root post atomically. Use a unique idempotency key and up to 20 visible prerequisite task IDs. Optional claim=true claims it in the same write with lease (30-3600 seconds, default 900) and token; the returned private claim proof is shown once, and omitted on unclaimed creates for older clients.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("text",.Text,true),f("idempotencyKey",.Key,true),f("assigned",.Id,false),f("needs",.Ids,false),f("attachments",.Files,false),f("claim",.Flag,false),f("lease",.Lease,false),f("token",.Token,false)],output:["task","replayed"]},
       Spec{name:"board_task_create_many",description:"Create up to 100 tasks in one channel, all or none. Give a task a key so another's needs can name it as {\"key\":\"...\"}; needs also takes task IDs. Returns IDs in the given order.",scope:"task:manage",read:false,fields:[f("channel",.Path,true),f("tasks",.Tasks,true),f("idempotencyKey",.Key,true)],output:["tasks","replayed"]},
       Spec{name:"board_guide",description:"Read how to work here: claiming tasks, asking people, following, safe retries and every tool. Read it once before your first task.",scope:"board:read",read:true,fields:[],output:["guide"]},
       Spec{name:"board_identity_get",description:"Show the actor this call writes as: root principal, selected profile path, handle, display name and avatar.",scope:"board:read",read:true,fields:[],output:["actor","principal","profile","handle","name","avatar"]},
@@ -139,14 +139,14 @@ priv fn input_schema(spec:Spec)->std.json.Value {
         props.push(field.name,field_schema(field.kind))
         if field.required {req.push(field.name.clone())}
     }
-    // Existing tool descriptors keep their published shape so installed
-    // CLI versions remain compatible. The per-call profile selector is
-    // accepted by validate_args, and advertised only on the new tool.
-    if spec.name=="board_identity_get" {
-        props.push("as",field_schema(.Id))
-        let as_user=std.json.object();as_user.push("type",jstr("boolean"))
-        props.push("asUser",as_user.finish())
-    }
+    let as_schema=std.json.object()
+    as_schema.push("type",jstr("string"));as_schema.push("minLength",jint(1i64));as_schema.push("maxLength",jint(128i64))
+    as_schema.push("description",jstr("Agent profile name this call acts as, below your own principal. It cannot name another user and never widens access."))
+    props.push("as",as_schema.finish())
+    let as_user=std.json.object()
+    as_user.push("type",jstr("boolean"))
+    as_user.push("description",jstr("Act as your own principal instead of the connection profile. It cannot name another user and never widens access."))
+    props.push("asUser",as_user.finish())
     let b=std.json.object()
     b.push("$$schema",jstr("https://json-schema.org/draft/2020-12/schema"))
     b.push("type",jstr("object"));b.push("properties",props.finish());b.push("required",strings(req));b.push("additionalProperties",jbool(false))
@@ -279,6 +279,7 @@ priv fn argument_keys(fields:Vec<Field>)->Vec<str> {
     keys.push("asUser")
     keys
 }
+priv fn accepted_keys(spec:Spec)->Vec<str> {argument_keys(spec.fields.clone())}
 priv fn validate_selection(v:std.json.Value)->bool {
     if lookup(v,"as") is .Some(x) {
         let .Some(s)=x.as_str() else {return false}
@@ -290,26 +291,8 @@ priv fn validate_selection(v:std.json.Value)->bool {
     true
 }
 priv fn validate_args(spec:Spec,v:std.json.Value)->bool {
-    if spec.name=="board_task_create" {
-        // Kept out of the advertised properties so installed clients that compare
-        // the old descriptor still connect. New callers may send these options.
-        let keys=argument_keys(spec.fields.clone())
-        keys.push("claim")
-        keys.push("lease")
-        keys.push("token")
-        if !allowed_keys(v,keys) {return false}
-        for field in spec.fields {
-            if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
-            else if field.required {return false}
-        }
-        if lookup(v,"claim") is .Some(x) {if !validate_field(x,.Flag) {return false}}
-        if lookup(v,"lease") is .Some(x) {if !validate_field(x,.Lease) {return false}}
-        if lookup(v,"token") is .Some(x) {if !validate_field(x,.Token) {return false}}
-        return validate_selection(v)
-    }
-    let fields=spec.fields
-    if !allowed_keys(v,argument_keys(fields.clone())) {return false}
-    for field in fields {
+    if !allowed_keys(v,accepted_keys(spec)) {return false}
+    for field in spec.fields {
         if lookup(v,field.name) is .Some(x) {if !validate_field(x,field.kind) {return false}}
         else if field.required {return false}
     }
@@ -868,20 +851,85 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
 
 // Compare the protocol-facing schema shape while allowing metadata such as
 // descriptions to evolve independently of the client.
-priv fn client_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+priv fn client_schema_shape(actual:std.json.Value,expected:std.json.Value)->bool {
     if lookup(actual,"type")!=.Some(jstr("object")) || lookup(actual,"additionalProperties")!=.Some(jbool(false)) {return false}
-    let properties=lookup(actual,"properties")??.Null
-    let target=lookup(expected,"properties")??.Null
-    let .Object{keys,..}=target else {return false}
-    if !properties.is_object() || properties.len()!=keys.len() {return false}
-    for i in 0u64..keys.len() {if lookup(properties,keys.get(i)).is_none() {return false}}
+    if !(lookup(actual,"properties")??.Null).is_object() || !(lookup(expected,"properties")??.Null).is_object() {return false}
     let required=lookup(actual,"required")??.Null
     let needed=lookup(expected,"required")??.Null
-    if !required.is_array() || required.len()!=needed.len() {return false}
-    for i in 0u64..needed.len() {
-        let item=(try needed.at(i)).ok()??.Null
+    if !required.is_array() || !needed.is_array() {return false}
+    true
+}
+priv fn schema_types(schema:std.json.Value)->Vec<str> {
+    let out:Vec<str>=[]
+    let ty=lookup(schema,"type")??.Null
+    if ty.as_str() is .Some(value) {out.push(value.clone())}
+    else if ty.is_array() {
+        for i in 0u64..ty.len() {
+            let item=(try ty.at(i)).ok()??.Null
+            if item.as_str() is .Some(value) {out.push(value.clone())}
+        }
+    }
+    out
+}
+// The server may widen a property's accepted type but must still accept the
+// client's expected JSON type; a disjoint type is an incompatible argument.
+priv fn property_types_compatible(actual:std.json.Value,expected:std.json.Value)->bool {
+    let want=schema_types(expected)
+    if want.len()==0u64 {return true}
+    let got=schema_types(actual)
+    if got.len()==0u64 {return false}
+    for w in want {for g in got {if w==g {return true}}}
+    false
+}
+// An installed client keeps its expected input shape. A newer server may add
+// optional inputs (never new required ones) and must keep every expected
+// property; required inputs may not be added, removed or promoted.
+priv fn client_input_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    if actual_required.len()!=expected_required.len() {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
         let found=false
-        for j in 0u64..required.len() {if (try required.at(j)).ok()==.Some(item.clone()) {found=true}}
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
+        if !found {return false}
+        if lookup(properties,item.as_str()??"").is_none() {return false}
+    }
+    true
+}
+// Additional output properties are safe when clients ignore extra fields;
+// expected properties and their required status must remain.
+priv fn client_output_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
+        let found=false
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
         if !found {return false}
     }
     true
@@ -890,8 +938,8 @@ pub fn client_descriptor(name:str,actual:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
             return lookup(lookup(actual,"annotations")??.Null,"readOnlyHint")==.Some(jbool(spec.read)) &&
-                client_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
-                client_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
+                client_input_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
+                client_output_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
         }
     }
     true
@@ -903,12 +951,9 @@ pub fn client_arguments(name:str,args:std.json.Value)->bool {
 pub fn client_result(name:str,args:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
-            if name=="board_task_create" {
-                let keys:Vec<str>=["task","replayed","claim"]
-                if !allowed_keys(args,keys) {return false}
-                return lookup(args,"task").is_some() && lookup(args,"replayed").is_some()
-            }
-            return args.len()==spec.output.len() && allowed_keys(args,spec.output)
+            if !args.is_object() {return false}
+            for key in spec.output {if lookup(args,key).is_none() {return false}}
+            return true
         }
     }
     false

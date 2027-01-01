@@ -152,6 +152,19 @@ checks passed.
 
 ## Remaining gaps (explicit)
 
+- **MCP optional schema fields wait for this client version to ship.** The
+  client descriptor check now accepts additional optional input properties,
+  additional output properties and unknown additional tools, and requires
+  expected argument/property types to stay compatible. CLI result validation
+  ignores unknown extra result fields, while still refusing missing expected
+  properties, removed or new required inputs, incompatible types, and changed
+  `readOnlyHint`; a missing or incompatible required argument is reported as a
+  clear protocol error. Advertising the Queue `board_task_create`
+  `claim`/`lease`/`token` inputs (and other newly optional MCP fields such as
+  Keyring's `as`/`asUser`) is intentionally held until this tolerant client
+  version has shipped, because older exact-shape clients reject any added
+  schema property. The Queue branch still accepts those options server-side
+  and omits `claim` from unclaimed results.
 - Upstream wire event kind `task.needs_changed` maps to Plasma's internal
   `task.dependencies.changed` on the JSON feed (`messages/feed.blood`) and the
   HTTP feed was verified by the pinned conformance check, but the MCP events

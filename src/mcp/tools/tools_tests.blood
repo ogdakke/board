@@ -1,0 +1,90 @@
+namespace plasma.mcp.tools
+
+fn tj(text:str) -> std.json.Value fails {std.json.Bad} {std.json.decode<std.json.Value>(text)?}
+
+// Exact-shape check used by already installed clients before schema tolerance.
+priv fn legacy_client_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if lookup(actual,"type")!=.Some(jstr("object")) || lookup(actual,"additionalProperties")!=.Some(jbool(false)) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys,..}=target else {return false}
+    if !properties.is_object() || properties.len()!=keys.len() {return false}
+    for i in 0u64..keys.len() {if lookup(properties,keys.get(i)).is_none() {return false}}
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    if !required.is_array() || required.len()!=needed.len() {return false}
+    for i in 0u64..needed.len() {
+        let item=(try needed.at(i)).ok()??.Null
+        let found=false
+        for j in 0u64..required.len() {if (try required.at(j)).ok()==.Some(item.clone()) {found=true}}
+        if !found {return false}
+    }
+    true
+}
+
+test "MCP client accepts newer optional inputs and extra outputs, refuses missing properties" {
+    let old_in=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"}},\"required\":[\"channel\"]}")?
+    let new_in=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"claim\":{\"type\":\"boolean\"}},\"required\":[\"channel\"]}")?
+    assert client_input_schema(new_in,old_in)
+    assert !client_input_schema(old_in,new_in)
+    let old_out=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"task\":{\"type\":\"object\"}},\"required\":[\"task\"]}")?
+    let new_out=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"task\":{\"type\":\"object\"},\"claim\":{\"type\":\"object\"}},\"required\":[\"task\"]}")?
+    assert client_output_schema(new_out,old_out)
+    assert !client_output_schema(old_out,new_out)
+}
+
+test "MCP client refuses changed required inputs and readOnlyHint" {
+    let old_in=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"channel\"]}")?
+    let added_required=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"claim\":{\"type\":\"boolean\"}},\"required\":[\"channel\",\"claim\"]}")?
+    let removed_required=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[]}")?
+    let promoted_required=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"channel\",\"text\"]}")?
+    let missing_property=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"}},\"required\":[\"channel\"]}")?
+    assert !client_input_schema(added_required,old_in)
+    assert !client_input_schema(removed_required,old_in)
+    assert !client_input_schema(promoted_required,old_in)
+    assert !client_input_schema(missing_property,old_in)
+    let good=Spec{name:"board_guide",description:"guide",scope:"board:read",read:true,fields:[],output:["guide"]}
+    let changed=Spec{name:"board_guide",description:"guide",scope:"board:read",read:false,fields:[],output:["guide"]}
+    assert client_descriptor("board_guide",descriptor(good))
+    assert !client_descriptor("board_guide",descriptor(changed))
+}
+
+test "MCP client works with new server and old server descriptors" {
+    let old=Spec{name:"board_guide",description:"guide",scope:"board:read",read:true,fields:[],output:["guide"]}
+    // New tolerant client against an old server descriptor.
+    assert client_descriptor("board_guide",descriptor(old))
+    // New tolerant client against a newer server adding an optional input and an extra output.
+    let newer=Spec{name:"board_guide",description:"guide",scope:"board:read",read:true,fields:[Field{name:"claim",kind:.Flag,required:false}],output:["guide","future"]}
+    assert client_descriptor("board_guide",descriptor(newer))
+    // Old exact-shape client against the same newer server rejects it, which is
+    // why optional schema advertisement waits for the tolerant client to ship.
+    let old_expected_in=input_schema(old)
+    let old_expected_out=output_schema(old)
+    let newer_descriptor=descriptor(newer)
+    assert legacy_client_schema(lookup(descriptor(old),"inputSchema")??.Null,old_expected_in)
+    assert legacy_client_schema(lookup(descriptor(old),"outputSchema")??.Null,old_expected_out)
+    assert !legacy_client_schema(lookup(newer_descriptor,"inputSchema")??.Null,old_expected_in)
+    assert !legacy_client_schema(lookup(newer_descriptor,"outputSchema")??.Null,old_expected_out)
+}
+
+test "MCP client ignores extra tools and refuses incompatible argument types" {
+    let old_in=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"}},\"required\":[\"channel\"]}")?
+    let wrong_type=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"integer\"}},\"required\":[\"channel\"]}")?
+    let widened=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"channel\"]}")?
+    let extra_property=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":\"string\"},\"future\":{\"type\":\"object\"}},\"required\":[\"channel\"]}")?
+    assert !client_input_schema(wrong_type,old_in)
+    assert client_input_schema(widened,old_in)
+    assert client_input_schema(extra_property,old_in)
+    let nullable_in=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"channel\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"channel\"]}")?
+    assert client_input_schema(old_in,nullable_in)
+    let old_out=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"task\":{\"type\":\"object\"}},\"required\":[\"task\"]}")?
+    let wrong_out=tj("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"task\":{\"type\":\"string\"}},\"required\":[\"task\"]}")?
+    assert !client_output_schema(wrong_out,old_out)
+    assert client_descriptor("future_tool",tj("{\"name\":\"future_tool\",\"inputSchema\":{}}")?)
+}
+
+test "MCP client result ignores extra fields and requires expected ones" {
+    assert client_result("board_post",tj("{\"message_id\":\"m\",\"replayed\":false,\"future\":true}")?)
+    assert !client_result("board_post",tj("{\"message_id\":\"m\"}")?)
+    assert !client_result("board_post",tj("[]")?)
+}

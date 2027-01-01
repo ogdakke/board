@@ -96,7 +96,7 @@ class Fixture(BaseHTTPRequestHandler):
             schema = {
                 "id": "test-block@1", "name": "test-block", "version": 1,
                 "description": None, "schema": {"type": "object"},
-                "builtIn": False, "by": "actor", "at": "2027-01-01T12:00:00Z",
+                "builtIn": False, "by": "actor", "at": "2027-01-01T12:00:00.000Z",
             }
             task = {
                 "id": "test-task", "channel": "public", "channel_id": "channel",

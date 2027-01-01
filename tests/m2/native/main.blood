@@ -8,6 +8,7 @@ priv struct PgInput {
 @derive(std.Json)
 priv struct Input {
     pg:Option<PgInput>,
+    files_root:Option<str>,
     action:str,
     port:Option<u32>,
     rpc:Option<str>,
@@ -320,20 +321,55 @@ priv layer NativeRoutes(c:plasma.mcp.http.WorkerConfig):http.Exchange {
         .Reply(http.Response.status(503u16))
     }
 }
-priv layer NativeWorker(c:plasma.mcp.http.WorkerConfig,s:plasma.mcp.http.TransportState,path:str,pg:Option<plasma.db.postgres.Config>):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,plasma.auth.trust.Native,plasma.db.postgres.Native} {
+priv enum FixtureBlobOwner {Local(plasma.storage.local.Store)}
+priv struct FixtureBlob {inner:std.sync.Shared<std.sync.Mutex<FixtureBlobOwner>>}
+priv fn FixtureBlob.new(move owner:FixtureBlobOwner)->FixtureBlob {FixtureBlob {inner:std.sync.Shared.new_mutex(move owner)}}
+priv fn FixtureBlob.close(move blob:FixtureBlob) needs {plasma.storage.local.Native} {
+    let FixtureBlob {inner}=move blob
+    std.sync.Shared.release_with(move inner,|move mutex:std.sync.Mutex<FixtureBlobOwner>| {
+        match move std.sync.Mutex.into_inner(move mutex) {.Local(store)=>plasma.storage.local.close_store(move store)}
+    })
+}
+priv fn fixture_blob_access(owner:view FixtureBlobOwner)->plasma.attachments.BlobAccess from {owner} {
+    match owner {.Local(store)=>.Local(plasma.storage.local.borrow_store(store))}
+}
+priv layer FixtureFiles(blob:FixtureBlob,enabled:bool,limit:u64,deadline:u64,meta:http.RequestMeta,key:str,origin:str):plasma.attachments.Files needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} {
+    fn available()->bool {enabled}
+    fn upload(v:plasma.auth.agents.VerifiedAccess,rid:str,path:str,name:str,media:str,data:[u8])->plasma.attachments.AttachmentView fails {plasma.attachments.Error} {
+        if !enabled {fail plasma.attachments.Error.Unavailable}
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:FixtureBlobOwner|->Result<plasma.attachments.AttachmentView,plasma.attachments.Error> {try {plasma.attachments.upload_tool(v,rid,path,name,media,data,fixture_blob_access(owner),limit,deadline,{=>meta.cancelled})?}})
+        match move r {.Ok(x)=>move x,.Err(e)=>fail e}
+    }
+    fn chunk(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,offset:u64)->plasma.attachments.Download fails {plasma.attachments.Error} {
+        if !enabled {fail plasma.attachments.Error.Unavailable}
+        let r=std.sync.Shared.with_mutex(blob.inner,|mut owner:FixtureBlobOwner|->Result<plasma.attachments.Download,plasma.attachments.Error> {try {plasma.attachments.chunk_tool(v,rid,id,offset,fixture_blob_access(owner),deadline,{=>meta.cancelled})?}})
+        match move r {.Ok(x)=>move x,.Err(e)=>fail e}
+    }
+    fn transfer(v:plasma.auth.agents.VerifiedAccess,rid:str,what:plasma.attachments.Mint)->plasma.attachments.Transfer fails {plasma.attachments.Error} {
+        if !enabled {fail plasma.attachments.Error.Unavailable}
+        plasma.attachments.mint(v,rid,what,limit,key,origin)?
+    }
+}
+priv layer NativeWorker(c:plasma.mcp.http.WorkerConfig,s:plasma.mcp.http.TransportState,path:str,pg:Option<plasma.db.postgres.Config>,blob:FixtureBlob,enabled:bool):http.WorkerHandler needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,plasma.auth.trust.Native,plasma.db.postgres.Native,plasma.storage.local.Native} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody)->http.Outcome {
+        let deadline=std.sys.Clock.now()+30_000_000_000u64
         let result=try {
             match pg {
-                .Some(cfg)=>{provide {plasma.db.postgres.Open(cfg),plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable} {plasma.mcp.http.handle_worker(c,s,meta,req)}},
-                .None=>{provide {sql.sqlite.Open(path,busy_ms:5000u64),plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable} {plasma.db.sqlite.configure()?;plasma.mcp.http.handle_worker(c,s,meta,req)}},
+                .Some(cfg)=>{provide {plasma.db.postgres.Open(cfg),FixtureFiles(blob,enabled,8388608u64,deadline,meta,c.cursor_key,c.auth.oauth.origin),plasma.typing.Port.Unavailable} {plasma.mcp.http.handle_worker(c,s,meta,req)}},
+                .None=>{provide {sql.sqlite.Open(path,busy_ms:5000u64),FixtureFiles(blob,enabled,8388608u64,deadline,meta,c.cursor_key,c.auth.oauth.origin),plasma.typing.Port.Unavailable} {plasma.db.sqlite.configure()?;plasma.mcp.http.handle_worker(c,s,meta,req)}},
             }
         }
         result.ok()??.Reply(http.Response.status(503u16))
     }
 }
-priv fn native_listener(input:Input,installation:plasma.auth.google.Installation,path:str)->u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Signals,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Ticker,http.Exchange,http.WorkerHandler,http.WorkerLane} fails {std.sys.IoError,http.WorkerLimitExceeded,http.RouteConflict,plasma.mcp.http.InvalidSettings} {
+priv fn native_listener(input:Input,installation:plasma.auth.google.Installation,path:str)->u8 needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Signals,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native,plasma.db.postgres.Native,plasma.storage.local.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Ticker,http.Exchange,http.WorkerHandler,http.WorkerLane} fails {std.sys.IoError,http.WorkerLimitExceeded,http.RouteConflict,plasma.mcp.http.InvalidSettings} {
     let port=input.port??0u32
     if port<1024u32||port>65535u32 {return 64u8}
+    let root=input.files_root.clone()??"${path}.objects"
+    let store=try {plasma.storage.local.open_store(plasma.storage.local.Config{root_path:root,max_bytes:8388608u64,staging_quota_bytes:134217728u64,max_concurrent:4u64,chunk_bytes:65536u64,operation_timeout_seconds:60u64})?} catch {_=>return 70u8}
+    let blob=FixtureBlob.new(.Local(store))
+    defer FixtureBlob.close(move blob)
+    let files_enabled=input.files_root is .Some(_)
     let mc=plasma.auth.mcp.Config{origin:(input.mcp_origin??"https://board.example.invalid").clone(),local_development:false,token_ttl:3600u64}
     let c=plasma.mcp.http.WorkerConfig.new(plasma.mcp.http.WorkerConfig{
         transport:plasma.mcp.http.Config.new(plasma.mcp.http.Settings{public_origin:mc.origin.clone(),trusted_origins:["https://agent.example.test"]})?,
@@ -354,7 +390,7 @@ priv fn native_listener(input:Input,installation:plasma.auth.google.Installation
         defer {sig.close()??()}
         let (server,handle)=http.BoundServer.bind(http.ServerConfig{port:port.to_u16(),drain_ms:500u64,config:http.Config{max_body:262144u64,max_head:8192u64,idle_ms:30000u64,write_ms:30000u64}})?
         defer handle.release()
-        provide {NativeRoutes(c),NativeWorker(c,s,path,pg),http.WorkerLane.FromPool(pool)} {
+        provide {NativeRoutes(c),NativeWorker(c,s,path,pg,blob,files_enabled),http.WorkerLane.FromPool(pool)} {
             scope {
                 let t=fork {pool.run()}
                 let result:Option<bool>=try {server.run_on_signals(sig)?;true}
@@ -365,7 +401,7 @@ priv fn native_listener(input:Input,installation:plasma.auth.google.Installation
         }
 }
 pub fn main() -> u8 fails {std.sys.IoError,std.json.Bad,sql.Error,plasma.db.migrate.Error,http.WorkerLimitExceeded,http.RouteConflict,plasma.mcp.http.InvalidSettings} {
-    provide {std.sys.Host,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.Ticker.None,http.WorkerHandler.None,http.WorkerLane.None,EmptyRoutes} {
+    provide {std.sys.Host,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.PoolTasks,http.SseHub.None,http.PipeLane.None,http.Ticker.None,http.WorkerHandler.None,http.WorkerLane.None,EmptyRoutes} {
         let args=std.os.args()
         if args.len()!=3u64 {return 64u8}
         let input=std.json.decode_bytes<Input>(std.sys.Stdio.read_all_bytes(131072u64)?.view_of())?

@@ -27,7 +27,7 @@ priv fn definition(row:plasma.db.sqlite.RegisteredSchema)->std.json.Value fails 
 }
 priv fn view(row:plasma.db.sqlite.RegisteredSchema)->SchemaView fails {Error} {
     if !valid_name(row.name)||reserved(row.name)||row.version<1i64||row.version>99999i64||row.created_ms<0i64||row.created_ms>9223372036854i64 {fail Error.Corrupt}
-    SchemaView{id:schema_id(row.name,row.version),name:row.name.clone(),version:row.version,description:row.description.clone(),schema:definition(row)?,builtIn:false,by:.Some(row.by_actor_id.clone()),at:.Some(std.time.format_rfc3339(std.time.Timestamp{ns:row.created_ms*1000000i64}))}
+    SchemaView{id:schema_id(row.name,row.version),name:row.name.clone(),version:row.version,description:row.description.clone(),schema:definition(row)?,builtIn:false,by:.Some(row.by_actor_id.clone()),at:.Some(plasma.schemas.rfc3339_ms(row.created_ms))}
 }
 priv fn list_in(s:plasma.db.sqlite.Scope,a:Access,rid:str)->Listing needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let _=plasma.workspaces.consume(context(s,a,rid)?,"schema.read",plasma.workspaces.workspace_target(s)?)?
