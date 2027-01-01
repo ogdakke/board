@@ -144,3 +144,25 @@ pub fn actor_mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
     scan_mention_tokens(text,false)?
 }
 
+
+// Expected values below were produced by running pinned Board
+// packages/board/src/contract/mentions.ts extractMentions at 4909290.
+test "mention scanner matches pinned extractMentions boundary and exact cases" {
+    let backslash=mention_tokens("\\@ada")?
+    assert backslash.len()==1u64 && !backslash[0u64].exact && backslash[0u64].value=="ada"
+    let slash=mention_tokens("/@ada")?
+    assert slash.len()==1u64 && !slash[0u64].exact && slash[0u64].value=="ada"
+    let non_ascii=mention_tokens("\u{e9}@ada")?
+    assert non_ascii.len()==1u64 && !non_ascii[0u64].exact && non_ascii[0u64].value=="ada"
+    let colon=mention_tokens("@ada:@bob")?
+    assert colon.len()==1u64 && !colon[0u64].exact && colon[0u64].value=="bob"
+    let nested=mention_tokens("@[(@[abc]")?
+    assert nested.len()==1u64 && nested[0u64].exact && nested[0u64].value=="(@[abc"
+    let inline=mention_tokens("@[open `@ada` end")?
+    assert inline.len()==0u64
+    let fenced=mention_tokens("@[open\n```\n@ada\n```\nend")?
+    assert fenced.len()==0u64
+    let email=mention_tokens("@[Grace@acme.com]")?
+    assert email.len()==1u64 && email[0u64].exact && email[0u64].value=="Grace@acme.com"
+    assert actor_mention_tokens("@[Grace@acme.com]")?.len()==0u64
+}

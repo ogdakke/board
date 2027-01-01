@@ -75,6 +75,10 @@ safe inline disposition, normalized names and empty-file refusal.
   descendants alongside the new folded forms. Raw variants are added only for
   the caller or a workspace-visible resolved actor; hidden actors do not resolve
   through handle aliases.
+- Mention scanning matches pinned `extractMentions` boundaries, unclosed
+  exact openers, colon/dot endings and email exact atoms. Mention search terms
+  are stored on message write/edit; old messages keep the terms stored before
+  a scanner change until they are edited.
 - Direct upload compatibility implements Board's three-step flow under the
   workspace API base: `POST /attachments/uploads`, signed `PUT` to the returned
   URL with its headers, then `POST /attachments/uploads/:id` returning the
@@ -105,9 +109,13 @@ safe inline disposition, normalized names and empty-file refusal.
   `{id,url,headers,expiresAt}` (`server/blob.ts:151-171`,
   `api/routes.ts:875-876`), with malformed/non-positive body 400
   `invalid_request` (`api/routes.ts:868-873`), a well-formed size above the
-  maximum 413 `too_large` (`server/blob.ts:157`), and upload-start permission
-  denial 403 `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
-  `server/errors.ts:35-36`). Finish answers 201 `{attachment:{id,name,type,size}}`
+  100 MiB Board start cap 400 `invalid_request` (`api/routes.ts:868-873`;
+  `test/attachments.test.ts:274-278`; the 413 at `server/blob.ts:157` is not
+  reachable through that route), and upload-start permission denial 403
+  `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
+  `server/errors.ts:35-36`). A size above an operator-configured lower
+  `upload.max_bytes` has no Board equivalent and remains 413 `too_large`.
+  Finish answers 201 `{attachment:{id,name,type,size}}`
   (`server/serve.ts:96,1250`, `server/blob.ts:190-195`), missing/foreign/expired
   ticket 404 `upload_not_found` (`server/blob.ts:183`), no bytes yet 409
   `not_uploaded` (`server/blob.ts:185-186`), wrong size 400 `size_mismatch`
@@ -118,7 +126,8 @@ safe inline disposition, normalized names and empty-file refusal.
   Known limits: the effective direct maximum is
   `min(MAX_FILE, upload.max_bytes)`; `MAX_FILE` is 100 MiB like pinned Board's
   `DIRECT_UPLOAD_BYTES_MAX`, so an operator-configured lower `upload.max_bytes`
-  makes our maximum smaller than Board's constant. There is no background
+  makes our maximum smaller than Board's constant and answers 413 `too_large`
+  above that lower cap. There is no background
   attachment sweeper: expired pending/staged direct uploads are orphaned and
   their stored object bytes are removed only when the next direct upload starts
   in that workspace (the existing `orphan_uploads`/`orphan_expired_upload`

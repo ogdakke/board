@@ -69,7 +69,7 @@ priv fn stat_key(access:BlobAccess,key:str,deadline:u64,cancelled:()->bool from{
 
 pub fn direct_start(p:Caller,rid:str,ws:str,name:Option<str>,media:Option<str>,size:u64,expected_sha256:Option<str>,access:BlobAccess,limit:u64,origin:str,master:str,deadline:u64,cancelled:()->bool from{cancelled})->DirectUploadTicket needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if size==0u64 {fail Error.InvalidRequest}
-    if size>MAX_FILE {fail Error.TooLarge}
+    if size>MAX_FILE {fail Error.InvalidRequest}
     if limit==0u64 || size>limit {fail Error.TooLarge}
     let name=upload_name(name ?? "")?
     let media=normalize_media(media ?? "")

@@ -521,7 +521,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 let _=plasma.workspaces.consume(ctx,"message.create",plasma.workspaces.channel_target(scope,ctx,ch.channel)?)?
                 let .Proceed(plan)=plasma.events.log.begin_message(scope,.Created,id,idem,ch.actor.actor_id)? else {fail Error.Corrupt}
                 let prepared=plasma.interactions.prepare_mentions(text)?
-                let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared)?
+                let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared,.None)?
                 validate_text(resolved.text)?
                 plasma.messages.validate_structured(scope,resolved.text)?
                 plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?

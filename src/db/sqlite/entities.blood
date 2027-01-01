@@ -229,6 +229,16 @@ pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { s
     let ws=scope.workspace_id
     one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
 }
+@derive(sql.Row)
+priv struct ThreadWriter {pub actor_id:str}
+// Of duplicate-handle candidates, the one writer in this thread, if exactly one.
+pub fn thread_writer(scope:Scope,root_id:str,candidates:Vec<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if candidates.len()==0u64 {return .None}
+    let ws=scope.workspace_id
+    let rows=select<ThreadWriter>(scope,sql"SELECT DISTINCT actor_id FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) AND actor_id IN ${sql.list(candidates)}")?
+    if rows.len()!=1u64 {return .None}
+    .Some(rows[0u64].actor_id.clone())
+}
 
 // The trusted service must already authorize exact channel. All pagination is
 // bounded; tie breaks use created_ms/message_id from same transaction.

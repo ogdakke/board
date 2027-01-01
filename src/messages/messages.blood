@@ -314,7 +314,7 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
                     if latest[0].message_id!=observed {fail Error.NewerMessage}
                 }
             }
-            let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
+            let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared,b.root_id.clone())?
             valid_text_inner(resolved.text,ids.len()>0u64)?
             validate_structured(scope,resolved.text)?
             plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {
@@ -359,7 +359,11 @@ pub fn edit(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,text:s
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let msg=find_message(scope,id)?
         let r=revision_check(msg,revision)?
-        let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?
+        let thread_root:Option<str>=match msg.root_id {
+            .Some(root)=>.Some(root.clone()),
+            .None=>.Some(msg.message_id.clone()),
+        }
+        let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared,thread_root)?
         valid_text(resolved.text)?
         validate_structured(scope,resolved.text)?
             if !plasma.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}

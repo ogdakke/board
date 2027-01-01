@@ -395,10 +395,12 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         else:
             raise AssertionError("abandoned S3 object remained")
 
-    # Limits: well-formed over-limit size is 413 too_large; malformed,
-    # non-positive and bad checksum start bodies are 400 invalid_request.
+    # Limits: well-formed size over Board's 100 MiB start cap is 400
+    # invalid_request; malformed, non-positive and bad checksum start bodies
+    # are 400 invalid_request too. A lower operator upload.max_bytes cap stays
+    # an operator-only 413 too_large check.
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"too.bin","type":"application/octet-stream","size":100*1024*1024+1})
-    assert st==413 and error_code(raw)=="too_large",(st,raw)
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
     for bad in ({"size":0},{"size":-1},{"size":"100"},{"size":1.5},{"name":"missing.bin","type":"application/octet-stream"}):
         st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream",**bad})
         assert st==400 and error_code(raw)=="invalid_request",(bad,st,raw)

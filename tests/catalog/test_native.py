@@ -258,6 +258,22 @@ def check_search(browser,base,root,pg,ws):
     def pids(**q): return {t['message']['id'] for t in browser.json_call(base+'/threads?'+urlencode({'channel':'search','text':'ProfileNeedle',**q},doseq=True))['threads']}
     assert pids(mentions=actor+'/')=={m3['id']},(actor,pids(mentions=actor+'/'))
     assert pids(mentions=actor)==set() or m3['id'] not in pids(mentions=actor)
+    # Duplicate handle: fresh threads stay unresolved with candidates; a reply
+    # picks the one who wrote in that thread (pinned mentions-written.test.ts:52-64).
+    owner_handle=sql_query(root,pg,'SELECT handle FROM actors WHERE actor_id=?',(actor,))[0][0]
+    dup_user=actor+'-dup-user';dup_actor=actor+'-dup-actor'
+    sql_query(root,pg,'INSERT INTO users(user_id,active,display_name) VALUES(?,?,?)',(dup_user,True,'Dup User'))
+    sql_query(root,pg,'INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)',(dup_actor,'human',dup_user,owner_handle,'Dup Actor','',True))
+    sql_query(root,pg,'INSERT INTO memberships(workspace_id,user_id,membership_id,role,active) VALUES(?,?,?,?,?)',(ws,dup_user,actor+'-dup-membership','member',True))
+    fresh=browser.json_call(base+'/messages','POST',{'channel':'search','text':'DupMention @'+owner_handle+'?','id':'cat-dup-fresh'})
+    assert fresh['message']['text']=='DupMention @'+owner_handle+'?',fresh
+    assert len(fresh['mentions'])==1 and fresh['mentions'][0]['actor'] is None,fresh
+    assert {c['id'] for c in fresh['mentions'][0]['candidates']}=={actor,dup_actor},fresh
+    dup_root=post({'channel':'search','text':'DupThread root','id':'cat-dup-root'})
+    sql_query(root,pg,'UPDATE messages SET actor_id=? WHERE workspace_id=? AND message_id=?',(dup_actor,ws,dup_root['id']))
+    dup_reply=browser.json_call(base+'/messages','POST',{'re':dup_root['id'],'text':'DupReply @'+owner_handle+'?','id':'cat-dup-reply'})
+    assert dup_reply['message']['text']=='DupReply @['+dup_actor+']?',dup_reply
+    assert dup_reply['mentions']==[{'written':'@'+owner_handle,'actor':{'id':dup_actor,'handle':owner_handle,'name':'Dup Actor'},'candidates':[]}],dup_reply
 
 def check_profile_search(browser,base,root,pg,ws):
     session=browser.json_call('/api/session'); owner=session['actor']['id']
