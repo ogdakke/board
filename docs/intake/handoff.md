@@ -61,14 +61,14 @@ Locally with pinned Blood 0.0.28 in the `plasma-agent-build` image and an isolat
 provider fixture:
 
 - `blood --frozen check --all-errors` — ok.
-- `tests/intake/test_native.py` — 3/3 passed.
+- `tests/intake/test_native.py` — 4/4 passed.
 - `tests/h1/test_native.py` — 7/7 passed.
 
 The intake suite covers follow provenance (`asked`/`posted`/`mentioned`), own-post follow
 refresh, mention follow, left-thread suppression, subtree vs exact path rename behavior,
 follows page channels-first/thread-pagination, repeated-label AND filters,
 snooze/read/unread combinations, event coalescing for arrival-then-read, removal version,
-and snooze/unsnooze coalescing.
+snooze/unsnooze coalescing, and standalone profile mention materialization/delivery (unseen nested profile, ancestor relation, inbox item, mentioned follow, nonexistent root rejected).
 
 ## Remaining gaps and coordination
 

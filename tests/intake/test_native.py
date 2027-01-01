@@ -141,6 +141,28 @@ class Intake(unittest.TestCase):
         self.assertEqual([f.get("thread") for f in second["follows"]],[threads[0]])
         self.assertIsNone(second["older"])
 
+    def test_profile_mention_materialization_and_delivery(self):
+        channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner_actor=self.owner[2]
+        self.req(channels,{"path":"general"})
+        # An arbitrary unseen profile under a visible root is met on an exact mention,
+        # with its ancestor, and receives its own inbox item + mentioned follow.
+        nested=owner_actor+"+conformance/run"
+        root=self.req(posts,{"channel":"general","text":f"one for @[{nested}]"})["message"]["id"]
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(owner_actor+"+conformance",))[0][0],1)
+        profile=self.sql("SELECT kind,handle,display_name,active FROM actors WHERE actor_id=?",(nested,))
+        self.assertEqual(len(profile),1);self.assertEqual((profile[0][0],profile[0][3]),("agent",1))
+        self.assertEqual(self.sql("SELECT principal_id FROM workspace_profiles WHERE workspace_id=? AND actor_id=?",(self.ws,nested)),[(owner_actor,)])
+        rows=self.sql("SELECT reasons_json,unread_count,unread_from,snoozed_until_ms FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,nested,root))
+        self.assertEqual(rows,[('["mention"]',1,root,None)])
+        self.assertEqual(self.sql("SELECT target_type,how,excluded FROM follows WHERE workspace_id=? AND actor_id=? AND target_type='thread'",(self.ws,nested)),[("thread","mentioned",0)])
+        # The ancestor gets no item; the root author's inbox stays empty.
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=?",(self.ws,owner_actor+"+conformance"))[0][0],0)
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=?",(self.ws,owner_actor))[0][0],0)
+        # A made-up root that is no actor meets nobody.
+        self.req(posts,{"channel":"general","text":"nobody @[missing-root+ghost]"})['message']['id']
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",("missing-root+ghost",))[0][0],0)
+
     def test_filters_combinations_and_event_coalescing(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox");events=inbox+"/events"
         owner=self.owner
