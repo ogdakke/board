@@ -380,7 +380,7 @@ priv const OP_RULES:[OpRule;65]=[
     OpRule{op:"attachment.upload",scope:"attachment:write",min_role:2u8,delegates:true},
     OpRule{op:"attachment.upload_anywhere",scope:"attachment:write",min_role:2u8,delegates:true},
     OpRule{op:"channel.access.update",scope:"membership:manage",min_role:3u8,delegates:false},
-    OpRule{op:"channel.create",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"channel.create",scope:"message:write",min_role:2u8,delegates:true},
     OpRule{op:"channel.delete",scope:"workspace:manage",min_role:3u8,delegates:false},
     OpRule{op:"channel.list",scope:"board:read",min_role:1u8,delegates:true},
     OpRule{op:"channel.read",scope:"board:read",min_role:1u8,delegates:true},
@@ -693,15 +693,37 @@ fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> 
     .None
 }
 fn check_rule(ctx: AuthContext,p: Principal,t: Target,op: str) -> Option<AuthError> {
-    if !can_see(ctx,p,t,op) { return .Some(.NotFound) }
+    if !can_see(ctx,p,t,op) {
+        // Channel creation says only that the caller may not create there,
+        // never whether a path is visible, hidden or absent.
+        if op == "channel.create" { return .Some(.Forbidden) }
+        return .Some(.NotFound)
+    }
     let .Some(r) = rule(op) else { return .Some(.Forbidden) }
     if p.kind != PrincipalKind.Human && !r.delegates { return .Some(.Forbidden) }
     let rank = if global_operation(op) { 1u8 } else { effective_role(ctx,p,t.workspace_id ?? "") }
     if rank < r.min_role || !scope_permitted(ctx,p,r.scope) { return .Some(.Forbidden) }
+    // Board writes.ts:894-897: creation is a read and a post at the path.
+    // Every scope layer (credential, principal and delegated grant) must carry
+    // both; an existing token cannot gain creation from only one of them.
+    if op == "channel.create" && !scope_permitted(ctx,p,"board:read") { return .Some(.Forbidden) }
     // Both models must pass: the caller's own narrowing (x-board-can) and the
     // workspace grant and board access model.
     if narrowed(ctx,t,op) is .Some(e) { return .Some(e) }
-    if t.channel is .Some(ch) {
+    if op == "channel.create" {
+        let path=(t.path ?? "").clone()
+        if path=="" {if t.channel is .Some(ch) {path=ch.path.clone()}}
+        if path=="" { return .Some(.Forbidden) }
+        let ws=(t.workspace_id ?? "").clone()
+        if ws=="" { return .Some(.Forbidden) }
+        let access=board_can_at(ctx.board_access,ws,path)
+        if ctx.grant is .Some(g) {
+            if g.workspace_id != ws { return .Some(.Forbidden) }
+            access=access & can_resolve(g.can,path,"",CAN_ALL)
+        }
+        let required=CAN_READ | CAN_POST
+        if (access & required)!=required { return .Some(.Forbidden) }
+    } else if t.channel is .Some(ch) {
         let access=board_can_at(ctx.board_access,ch.workspace_id,ch.path)
         if ctx.grant is .Some(g) {access=access & can_resolve(g.can,ch.path,ch.id,CAN_ALL)}
         let required=operation_mask(op)

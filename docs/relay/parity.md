@@ -1,4 +1,6 @@
-# Relay messages-lane parity gaps
+# Relay parity gaps
+
+## Messages-lane gaps
 
 Comparison of `origin/main` `1461e05` against pinned Board
 `4909290067f3c647939959e795be4f6fce93d401` (`packages/board/src` and
@@ -44,3 +46,23 @@ behavior is stated by Board source with no direct local a2 test.
 `#15` (split label-filter validation from write validation so filter keys such
 as `constructor` and Board's value/alternative syntax are accepted while write
 keys remain strict) is the next smallest migration-free slice.
+
+## Channel-create notes
+
+## Channel create and first post
+
+- `POST /channels` follows Board `writes.ts:894-917`: stored authority
+  (role, board grants and delegated grant) and the caller's `x-board-can`
+  both need `read` and `post` at the destination path; an existing visible
+  channel returns `created: false`; refusal is identical for existing,
+  hidden and missing paths and writes no row.
+- A first post that creates a channel (`open_channel`) follows Board
+  `writes.ts:186`: stored authority still needs `read` and `post` at the
+  destination path, while the caller's own `x-board-can` narrowing only
+  needs `post` for the post operation. Thus `x-board-can: *=post` can start
+  a channel; read-only, other-path and empty narrowing cannot.
+- Known deliberate difference: a caller whose stored grant gives only
+  `post` at the destination path still cannot start a missing channel in
+  Plasma because stored `read+post` is required, while Board `writePost`
+  asks only `post`. Do not widen Plasma to stored post-only creation
+  without separate approval.

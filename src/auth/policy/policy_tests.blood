@@ -83,6 +83,20 @@ test "caller narrowing typing requires read and post" {
     assert narrowed(empty_context(.Some(ne)),channel_target("general"),"typing.write") is .Some(.NotFound)
 }
 
+test "narrowed channel create requires read and post, not manage" {
+    let .Some(rw)=parse_can("general=read,post",|_:str|->bool {true}) else { assert false }
+    let ctx=empty_context(.Some(rw))
+    let t=workspace_target()
+    t.path=.Some("general")
+    assert narrowed(ctx,t,"channel.create") is .None
+    let .Some(ro)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ro)),t,"channel.create") is .Some(.Forbidden)
+    let .Some(po)=parse_can("general=post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(po)),t,"channel.create") is .Some(.Forbidden)
+    let .Some(ne)=parse_can("other=read,post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ne)),t,"channel.create") is .Some(.Forbidden)
+}
+
 test "upload start anywhere follows Board post or sync rule" {
     let read_only=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ,level:3i64}]}
     assert !board_anywhere(read_only,CAN_POST)
@@ -100,4 +114,135 @@ test "narrowed upload start allows post or sync somewhere, not read alone" {
     assert narrowed(empty_context(.Some(post)),channel_target("general"),"attachment.upload_anywhere") is .None
     let .Some(sync)=parse_can("general=sync",|_:str|->bool {true}) else { assert false }
     assert narrowed(empty_context(.Some(sync)),channel_target("general"),"attachment.upload_anywhere") is .None
+}
+priv fn create_target(path:str) -> Target {
+    let t=workspace_target()
+    t.workspace_id=.Some("w")
+    t.resolved_workspace_id=.Some("w")
+    t.path=.Some(path.clone())
+    t
+}
+priv fn create_board(permissions:i64) -> BoardAccess {
+    BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:permissions,level:3i64}]}
+}
+priv fn create_context(kind:PrincipalKind, role:str, credential_scopes:Vec<str>, grant_scopes:Vec<str>, grant_can:Vec<CanLine>, board:BoardAccess, grant_revoked:bool) -> AuthContext {
+    let ctx=empty_context(.None)
+    ctx.now=1000i64
+    ctx.expected_audience="a"
+    ctx.board_access=board.clone()
+    let transport:Transport=if kind==.Human {.Browser} else {.Cli}
+    ctx.transport=transport
+    let credential_kind:CredentialKind=if kind==.Human {.BrowserSession} else {.LocalCli}
+    let actor=if kind==.Human {"a"} else if kind==.Agent {"ag"} else {"svc"}
+    let user_id:Option<str>=if kind==.Human {.Some("u")} else {.None}
+    let on_behalf:Option<str>=if kind==.Agent {.Some("u")} else {.None}
+    let grant_id:Option<str>=if kind==.Human {.None} else {.Some("g")}
+    ctx.principal=.Some(Principal{actor_id:actor.clone(),acts_as:.None,kind:kind,user_id:user_id,on_behalf_of_user_id:on_behalf,grant_id:grant_id,credential_id:"c",credential_kind:credential_kind,audience:"a",scopes:credential_scopes.clone(),expires_at:2000i64})
+    ctx.credential=.Some(Credential{id:"c",actor_id:actor.clone(),kind:credential_kind,audience:"a",scopes:credential_scopes.clone(),expires_at:2000i64,revoked:false})
+    if kind==.Human {
+        ctx.user=.Some(User{id:"u",active:true})
+        ctx.membership=.Some(Membership{id:"m",user_id:"u",workspace_id:"w",role:role.clone(),active:true})
+    } else if kind==.Agent {
+        ctx.user=.Some(User{id:"u",active:true})
+        ctx.membership=.Some(Membership{id:"m",user_id:"u",workspace_id:"w",role:role.clone(),active:true})
+        ctx.grant=.Some(Grant{id:"g",actor_id:actor.clone(),workspace_id:"w",owner_user_id:.Some("u"),service_actor_id:.None,scopes:grant_scopes.clone(),can:grant_can.clone(),expires_at:.Some(2000i64),revoked:grant_revoked})
+    } else {
+        ctx.service=.Some(ServiceIdentity{actor_id:actor.clone(),workspace_id:"w",role:role.clone(),active:true})
+        ctx.grant=.Some(Grant{id:"g",actor_id:actor.clone(),workspace_id:"w",owner_user_id:.None,service_actor_id:.Some("svc"),scopes:grant_scopes.clone(),can:grant_can.clone(),expires_at:.Some(2000i64),revoked:grant_revoked})
+    }
+    ctx
+}
+priv fn create_decision(ctx:AuthContext,path:str) -> Option<AuthError> {
+    match authorize(ctx,"channel.create",create_target(path)) {
+        .Allowed(_)=>.None,
+        .Denied(e)=>.Some(e),
+    }
+}
+priv fn decision_error(ctx:AuthContext,op:str,t:Target) -> Option<AuthError> {
+    match authorize(ctx,op,t) {
+        .Allowed(_)=>.None,
+        .Denied(e)=>.Some(e),
+    }
+}
+
+test "channel create requires read and post from board role and path" {
+    let both:Vec<CanLine>=[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]
+    let scopes:Vec<str>=["board:read","message:write"]
+    assert create_decision(create_context(.Human,"member",scopes,[],both,create_board(CAN_READ | CAN_POST),false),"general") is .None
+    assert create_decision(create_context(.Human,"member",scopes,[],both,create_board(CAN_READ),false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"member",scopes,[],both,create_board(CAN_POST),false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"member",scopes,[],both,create_board(0i64),false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"member",scopes,[],both,BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"other",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]},false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"viewer",scopes,[],both,create_board(CAN_READ | CAN_POST),false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"member",scopes,[],both,create_board(CAN_READ | CAN_POST),false),"") is .Some(.Forbidden)
+}
+
+test "channel create requires both read and write scopes and intersects x-board-can" {
+    let both:Vec<CanLine>=[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]
+    let board=create_board(CAN_READ | CAN_POST)
+    assert create_decision(create_context(.Human,"member",["board:read","message:write"],[],both,board,false),"general") is .None
+    assert create_decision(create_context(.Human,"member",["board:read"],[],both,board,false),"general") is .Some(.Forbidden)
+    assert create_decision(create_context(.Human,"member",["message:write"],[],both,board,false),"general") is .Some(.Forbidden)
+    let unrestricted=create_context(.Human,"member",["board:read","message:write"],[],both,board,false)
+    let .Some(read_only)=parse_can("*=read",|_:str|->bool {true}) else { assert false }
+    let rw=create_context(.Human,"member",["board:read","message:write"],[],both,board,false)
+    rw.can=.Some(read_only)
+    assert create_decision(rw,"general") is .Some(.Forbidden)
+    let .Some(post_only)=parse_can("*=post",|_:str|->bool {true}) else { assert false }
+    let po=create_context(.Human,"member",["board:read","message:write"],[],both,board,false)
+    po.can=.Some(post_only)
+    assert create_decision(po,"general") is .Some(.Forbidden)
+    let .Some(other)=parse_can("other=read,post",|_:str|->bool {true}) else { assert false }
+    let ot=create_context(.Human,"member",["board:read","message:write"],[],both,board,false)
+    ot.can=.Some(other)
+    assert create_decision(ot,"general") is .Some(.Forbidden)
+    let .Some(both_can)=parse_can("general=read,post",|_:str|->bool {true}) else { assert false }
+    let ok=create_context(.Human,"member",["board:read","message:write"],[],both,board,false)
+    ok.can=.Some(both_can)
+    assert create_decision(ok,"general") is .None
+    assert create_decision(unrestricted,"general") is .None
+}
+
+test "channel create delegated agent and service follow grant scope and can" {
+    let both:Vec<CanLine>=[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]
+    let board=create_board(CAN_READ | CAN_POST)
+    let scopes:Vec<str>=["board:read","message:write"]
+    for kind in [PrincipalKind.Agent,PrincipalKind.Service] {
+        assert create_decision(create_context(kind,"member",scopes,scopes,both,board,false),"general") is .None
+        assert create_decision(create_context(kind,"member",["board:read"],scopes,both,board,false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"member",scopes,["board:read"],both,board,false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"member",scopes,["message:write"],both,board,false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"member",scopes,scopes,[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ,level:3i64}],board,false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"member",scopes,scopes,both,create_board(CAN_POST),false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"viewer",scopes,scopes,both,board,false),"general") is .Some(.Forbidden)
+        assert create_decision(create_context(kind,"member",scopes,scopes,both,board,true),"general") is .Some(.RevokedCredential)
+        let expired=create_context(kind,"member",scopes,scopes,both,board,false)
+        expired.now=2000i64
+        assert create_decision(expired,"general") is .Some(.ExpiredCredential)
+        let scoped:Vec<CanLine>=[CanLine{pattern:"ci/",anchor_id:.None,permissions:CAN_READ | CAN_POST,level:3i64}]
+        assert create_decision(create_context(kind,"member",scopes,scopes,scoped,board,false),"ci/x") is .None
+        assert create_decision(create_context(kind,"member",scopes,scopes,scoped,board,false),"ops/x") is .Some(.Forbidden)
+        let read_only_grant:Vec<CanLine>=[CanLine{pattern:"ci/",anchor_id:.None,permissions:CAN_READ,level:3i64}]
+        assert create_decision(create_context(kind,"member",scopes,scopes,read_only_grant,board,false),"ci/x") is .Some(.Forbidden)
+        let post_only_grant:Vec<CanLine>=[CanLine{pattern:"ci/",anchor_id:.None,permissions:CAN_POST,level:3i64}]
+        assert create_decision(create_context(kind,"member",scopes,scopes,post_only_grant,board,false),"ci/x") is .Some(.Forbidden)
+    }
+}
+
+test "channel rename update delete and access update still need manage for a member" {
+    let full:Vec<CanLine>=[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_ALL,level:3i64}]
+    let member=create_context(.Human,"member",["board:read","message:write","workspace:manage"],[],full,create_board(CAN_ALL),false)
+    let t=workspace_target()
+    t.workspace_id=.Some("w")
+    t.resolved_workspace_id=.Some("w")
+    t.channel_id=.Some("c")
+    t.channel=.Some(Channel{workspace_id:"w",id:"c",path:"general",visibility:"workspace",explicit_users:[],explicit_services:[]})
+    // rename_channel authorizes the source path as channel.update before moving.
+    assert decision_error(member,"channel.update",t) is .Some(.Forbidden)
+    assert decision_error(member,"channel.delete",t) is .Some(.Forbidden)
+    assert decision_error(member,"channel.access.update",t) is .Some(.Forbidden)
+    let viewer=create_context(.Human,"viewer",["board:read","message:write","workspace:manage"],[],full,create_board(CAN_ALL),false)
+    assert create_decision(viewer,"general") is .Some(.Forbidden)
+    let reader=create_context(.Human,"member",["board:read","message:write"],[],full,create_board(CAN_READ),false)
+    assert create_decision(reader,"general") is .Some(.Forbidden)
 }

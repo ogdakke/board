@@ -110,7 +110,7 @@ class H1(unittest.TestCase):
         me=self.req("/api/session");self.assertEqual(me["state"],"signedIn");self.csrf=me["csrf"]
         self.assertEqual([x["path"] for x in self.req(ch)["channels"]],["alpha","beta"])
         self.error(ch+"?after="+quote(cursor),400,"invalid_cursor")
-        self.error(ch,403,"forbidden",{"path":"not-admin"})
+        self.assertEqual(self.req(ch,{"path":"not-admin"})["channel"]["path"],"not-admin")
         self.error(posts+"/"+hidden["id"],404,"message_not_found")
         self.error(posts+"/missing",404,"message_not_found")
         hidden_page=self.req(posts+"?channel=secret");self.assertEqual(hidden_page["messages"],[]);self.assertIsInstance(hidden_page["cursor"],str);self.assertTrue(hidden_page["cursor"])
