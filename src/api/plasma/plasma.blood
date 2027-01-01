@@ -196,26 +196,35 @@ priv fn binding(p:plasma.auth.accounts.Principal,ws:str,op:str,filter:str) -> st
     let values:Vec<str>=["board.h1.page.v1",p.user_id.clone(),p.actor_id.clone(),p.credential_id.clone(),ws.clone(),op.clone(),filter.clone()]
     plasma.auth.trust.sha256(std.json.encode(values))?
 }
-priv fn encode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+// Cursor payload carries the query binding plus the exact workspace and
+// principal scope, so a sealed cursor from another caller or workspace can be
+// refused without trusting the caller to keep it private.
+priv fn cursor_scope(p:plasma.auth.accounts.Principal,ws:str) -> Vec<str> {
+    [p.user_id.clone(),p.actor_id.clone(),p.credential_id.clone(),ws.clone()]
+}
+priv fn encode_cursor(c:Config,p:plasma.auth.accounts.Principal,ws:str,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
     let .Some(k)=key else {return .None}
     let data:Vec<str>=[b.clone(),k.clone()]
+    for part in cursor_scope(p,ws) {data.push(part.clone())}
     .Some(plasma.auth.trust.seal_cursor(c.cursor_key,std.json.encode(data))?)
 }
-priv fn decode_cursor(c:Config,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {Error} {
+priv fn decode_cursor(c:Config,p:plasma.auth.accounts.Principal,ws:str,b:str,key:Option<str>) -> Option<str> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
     let raw=try {plasma.auth.trust.open_cursor(c.cursor_key,k)?} catch {_=>fail Error.InvalidCursor}
     let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
-    if values.len()!=2u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
+    if values.len()!=6u64 || values[0u64]!=b || !valid_key(values[1u64],2048u64) {fail Error.InvalidCursor}
+    let scope=cursor_scope(p,ws)
+    if values[2u64]!=scope[0u64] || values[3u64]!=scope[1u64] || values[4u64]!=scope[2u64] || values[5u64]!=scope[3u64] {fail Error.InvalidCursor}
     .Some(values[1u64].clone())
 }
 // A thread may be read after any of its exact message IDs. The domain
 // validates the anchor's thread/channel in the same authorized snapshot.
 // A sealed page cursor is longer than a domain ID (64-hex binding plus
 // authenticated envelope); never treat a malformed sealed cursor as an ID.
-priv fn decode_thread_after(c:Config,b:str,key:Option<str>)->Option<str> needs {plasma.auth.trust.Native} fails {Error} {
+priv fn decode_thread_after(c:Config,p:plasma.auth.accounts.Principal,ws:str,b:str,key:Option<str>)->Option<str> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(k)=key else {return .None}
     if valid_key(k,128u64) {return .Some(k.clone())}
-    decode_cursor(c,b,key)?
+    decode_cursor(c,p,ws,b,key)?
 }
 @derive(std.Json)
 priv struct SignedThreadCursor {binding:str,ms:i64,id:str}
@@ -439,11 +448,11 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let qs=query(req,["prefix","limit","after"],[])?
             let filter=q(qs,"prefix") ?? ""
             let b=binding(p,ws,"channels",filter)?
-            let after=decode_cursor(c,b,q(qs,"after"))? ?? ""
+            let after=decode_cursor(c,p,ws,b,q(qs,"after"))? ?? ""
             let page=plasma.workspaces.list_channels(p,rid,ws,filter,after,page_limit(qs,100i64)?)?
             w.begin_object();w.key("channels");w.begin_array()
             for ch in page.channels {channel(mut w,ch)?}
-            w.end_array();w.field_str("cursor",seal_position(c,ws,page.event_head)?);w.field("next",encode_cursor(c,b,page.next_path)?);w.end_object()
+            w.end_array();w.field_str("cursor",seal_position(c,ws,page.event_head)?);w.field("next",encode_cursor(c,p,ws,b,page.next_path)?);w.end_object()
             reply(200u16,w.finish())
         },
         CREATE_CHANNEL=>{
@@ -466,12 +475,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let b=binding(p,ws,"channelMessages",std.json.encode(filters))?
             let bb=binding(p,ws,"channelMessagesBefore",std.json.encode(filters))?
             let after:Option<str>=if q(qs,"after") is .Some(raw) {
-                if raw_message_id(raw.clone()) {.Some(raw.clone())} else {decode_cursor(c,b,.Some(raw.clone()))?}
+                if raw_message_id(raw.clone()) {.Some(raw.clone())} else {decode_cursor(c,p,ws,b,.Some(raw.clone()))?}
             } else {.None}
             let page=plasma.messages.list_channel_page(p,rid,ws,path,wanted_label(qs)?,after,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("messages");w.begin_array()
             for m in page.messages {message(mut w,m)?}
-            w.end_array();w.field("cursor",encode_cursor(c,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()
+            w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,page.next_after)?);w.field("older",seal_before(c,bb,page.older)?);w.end_object()
             reply(200u16,w.finish())
         },
         CREATE_MESSAGE=>{
@@ -496,10 +505,10 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let b=binding(p,ws,"message",id)?
             let bb=binding(p,ws,"messageBefore",id)?
-            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,500i64)?)?
+            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,500i64)?)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
-            w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)
+            w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)
             w.key("schedules");w.begin_array();w.end_array();w.end_object()
             reply(200u16,w.finish())
         },

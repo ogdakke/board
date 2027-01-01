@@ -552,8 +552,10 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
     if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Page {
         let .Some(auth)=channel_read_auth(scope,p,request_id,path)? else {
-            let tail=plasma.db.sqlite.latest_message_key(scope)?
-            return Page{messages:[],next_after:.Some(timeline_text(tail)),older:.None,event_head:plasma.db.sqlite.head(scope)?.last_seq}
+            // A channel that wasn't there has no messages yet: its cursor
+            // starts before any message, as Board's cursorOf({t:0}) does.
+            // The workspace latest key would skip same-ms smaller IDs/clock-back.
+            return Page{messages:[],next_after:.Some(timeline_text(plasma.db.sqlite.TimelineKey{ms:-1i64,id:""})),older:.None,event_head:plasma.db.sqlite.head(scope)?.last_seq}
         }
         let rows=if after is .Some(raw) {
             let key=if parse_timeline_key(raw.clone()) is .Some(k) {k} else {
@@ -570,8 +572,10 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         let oldest:Option<plasma.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(plasma.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
         let out=page(scope,p,request_id,rows,reaction_budget())?
         if out.next_after is .None {
-            let tail=plasma.db.sqlite.latest_message_key(scope)?
-            out.next_after=.Some(timeline_text(tail))
+            // Pinned Board's page cursor is a monotonic position, never a
+            // wall-clock/message-id tail; start here so a follower cannot miss
+            // a same-ms lower-id or clock-stepped message posted later.
+            out.next_after=.Some(timeline_text(plasma.db.sqlite.TimelineKey{ms:-1i64,id:""}))
         }
         if oldest is .Some(key) {
             if plasma.db.sqlite.list_channel_messages_before(scope,auth.channel.channel_id,want,key,1i64)?.len()>0u64 {out.older=.Some(ThreadCursor{ms:key.ms,id:key.id.clone()})}

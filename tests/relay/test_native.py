@@ -304,6 +304,51 @@ def suite(owner, base, port, connection):
     assert events() == tev + 2  # typed_post create + delete; no durable typing events
     error(tint, 400, "invalid_request", "POST", {"lease": 0})
     error(tint, 400, "invalid_request", "POST", {"status": " "})
+
+    # Pinned Board (a2.ts channelMessages cursor, backend-vercel.ts missing
+    # channel t:0) uses a monotonic position cursor, not a workspace wall-clock
+    # tail. A follower reading an empty/missing channel cursor must still see a
+    # later message created in the same millisecond with a smaller random ID,
+    # and one whose wall clock stepped back. Direct fixture writes create those
+    # rows through the real listener's database so both engines exercise it.
+    owner.json_call(chans, "POST", {"path": "tail-seed"})
+    owner.json_call(chans, "POST", {"path": "race-empty"})
+    with connection() as (db, mark):
+        def one(sql, params):
+            return db.execute(sql, params).fetchone()[0]
+        seed_ch = one(f"SELECT channel_id FROM channels WHERE workspace_id={mark} AND path={mark}", (ws, "tail-seed"))
+        empty_ch = one(f"SELECT channel_id FROM channels WHERE workspace_id={mark} AND path={mark}", (ws, "race-empty"))
+        cred = one(f"SELECT credential_id FROM messages WHERE workspace_id={mark} AND actor_id={mark} LIMIT 1", (ws, owner_id))
+        max_ms = int(one(f"SELECT COALESCE(MAX(created_ms),0) FROM messages WHERE workspace_id={mark}", (ws,)))
+    tail_ms = max_ms + 1000
+    seed_id = "z" * 43
+    def insert_direct(mid, ch, ms, text):
+        with connection() as (db, mark):
+            db.execute(
+                f"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) "
+                f"VALUES({mark},{mark},{mark},{mark},NULL,NULL,{mark},{mark},NULL,NULL,{mark},{mark},NULL,{mark},1,1)",
+                (ws, mid, ch, mid, owner_id, cred, text, ms, False))
+    insert_direct(seed_id, seed_ch, tail_ms, "tail seed")
+    empty_before = owner.json_call(posts + "?channel=race-empty")
+    missing_before = owner.json_call(posts + "?channel=race-missing")
+    assert empty_before["messages"] == [] and missing_before["messages"] == []
+    owner.json_call(chans, "POST", {"path": "race-missing"})
+    with connection() as (db, mark):
+        missing_ch = db.execute(f"SELECT channel_id FROM channels WHERE workspace_id={mark} AND path={mark}", (ws, "race-missing")).fetchone()[0]
+    empty_same, empty_back = "a" * 43, "b" * 43
+    missing_same, missing_back = "c" * 43, "d" * 43
+    insert_direct(empty_same, empty_ch, tail_ms, "same ms smaller id")
+    insert_direct(empty_back, empty_ch, tail_ms - 1, "clock stepped back")
+    insert_direct(missing_same, missing_ch, tail_ms, "same ms smaller id")
+    insert_direct(missing_back, missing_ch, tail_ms - 1, "clock stepped back")
+    empty_after = owner.json_call(posts + "?channel=race-empty&after=" + quote(empty_before["cursor"]))
+    assert [m["id"] for m in empty_after["messages"]] == [empty_back, empty_same]
+    missing_after = owner.json_call(posts + "?channel=race-missing&after=" + quote(missing_before["cursor"]))
+    assert [m["id"] for m in missing_after["messages"]] == [missing_back, missing_same]
+    # An empty/missing channel's cursor belongs to its principal and workspace;
+    # another principal's events read refuses it as invalid_cursor.
+    assert owner.json_call(base + "/events?channel=race-empty&after=" + quote(empty_before["cursor"]))["events"] == []
+    error(base + "/events?channel=race-empty&after=" + quote(empty_before["cursor"]), 400, "invalid_cursor", browser=member)
     print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():
