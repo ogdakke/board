@@ -3,8 +3,8 @@ namespace plasma.attachments
 // One file is held in memory while it moves. This is the storage contract's
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
 pub const MAX_FILE:u64=104857600u64
-@derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
+@derive(Eq, Show)
+pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch,Detailed{status:u16,code:str,message:str}}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
 @derive(std.Json)
@@ -102,7 +102,14 @@ priv fn name_ok(s:str)->bool {
 // New uploads take Board's normalized basename and reject dotfiles/invisible marks.
 pub fn upload_name(raw:str)->str fails {Error} {
     let name=normalize_name(raw)
-    if std.text.starts_with(name,".") || has_invisible(name) {fail Error.InvalidAttachment}
+    if std.text.starts_with(name,".") {
+        let quoted=std.json.encode(name)
+        fail Error.Detailed{status:400u16,code:"invalid_attachment",message:"attachment names can't start with a dot: ${quoted}"}
+    }
+    if has_invisible(name) {
+        let quoted=std.json.encode(name)
+        fail Error.Detailed{status:400u16,code:"invalid_attachment",message:"attachment names can't hold invisible formatting characters: ${quoted}"}
+    }
     name
 }
 priv fn media_ok(s:str)->bool {
@@ -145,6 +152,10 @@ priv fn ticket_name(raw:str)->str fails {Error} {
         .Err(Error.InvalidAttachment)=>{
             if legacy_ticket_name_valid(raw) {return raw.clone()}
             fail Error.InvalidAttachment
+        },
+        .Err(Error.Detailed{status:s,code,message})=>{
+            if code=="invalid_attachment"&&legacy_ticket_name_valid(raw) {return raw.clone()}
+            fail Error.Detailed{status:s,code:code.clone(),message:message.clone()}
         },
         .Err(e)=>fail e,
     }

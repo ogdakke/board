@@ -69,6 +69,11 @@ priv fn origin(c:plasma.api.admin.Config,req:http.Request) fails {plasma.attachm
 priv fn error(status:u16,code:str)->http.Response {
     http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
 }
+priv fn detailed(status:u16,code:str,message:str)->http.Response {
+    let quoted_code=std.json.encode(code)
+    let quoted_message=std.json.encode(message)
+    http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":${quoted_code},\"message\":${quoted_message}}}")}
+}
 // Keyring caller narrowing headers are refused until profiles/delegation are
 // wired for these routes, matching /events rather than silently widening.
 priv fn refused_caller_headers(req:http.Request)->bool {
@@ -355,6 +360,7 @@ pub fn handle_master(via:Via,master:str,access:plasma.attachments.BlobAccess,req
             .Direct{master}=>direct_put_http(master,access,req,limit,deadline,cancelled)?,
         }
     } catch {
+        plasma.attachments.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         plasma.attachments.Error.InvalidAttachment=>error(400u16,"invalid_attachment"),
         plasma.attachments.Error.SizeMismatch=>error(400u16,"size_mismatch"),
         plasma.attachments.Error.ChecksumMismatch=>error(400u16,"checksum_mismatch"),

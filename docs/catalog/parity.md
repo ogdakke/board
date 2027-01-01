@@ -13,6 +13,8 @@ names and media types:
 - `upload_name` takes the basename after `/` or `\`, strips ASCII controls,
   trims ECMAScript whitespace, bounds to 255 UTF-16 units, and defaults to
   `file`; it rejects dotfiles and Unicode `Cf`/U+2028/U+2029 invisible marks.
+  The `invalid_attachment` response carries Board's reason and quoted stored
+  name, such as `attachment names can't start with a dot: ".npmrc"`.
   One deliberate edge difference: an astral character straddling the 255-unit
   cut is omitted instead of storing a lone surrogate.
 - `normalize_media` strips parameters, trims/lowercases, checks the media-type
@@ -54,6 +56,13 @@ safe inline disposition, normalized names and empty-file refusal.
   non-object schema, unknown field) returns `invalid_request`; only structural
   definition validation returns `invalid_schema`. Reserved, immutable,
   too-many-schemas and not-found codes are unchanged.
+- Schema, block and attachment-name errors include the pinned human-readable
+  `message` for the drop-in client: schema definition problems name the
+  keyword and path, immutable versions say whether the `definition` or
+  `description` differs, block errors quote the fence problem or the field
+  path and rule (for example `action must be "started" or "stopped"`), and a
+  missing block schema says `the <id> block names a schema this board doesn't
+  have`.
 - Built-in definitions, structural keyword/depth/size limits, block fences
   and value evaluation already match the pinned differential suite in
   `tests/schemas`. No workspace-wide schema event transport is claimed.

@@ -5,6 +5,16 @@ priv fn name_rejected(s:str)->bool fails {Error} {
     match result {
         .Ok(_)=>false,
         .Err(Error.InvalidAttachment)=>true,
+        .Err(Error.Detailed{status:_,code,message:_})=>code=="invalid_attachment",
+        .Err(e)=>fail e,
+    }
+}
+
+priv fn name_problem(s:str)->str fails {Error} {
+    let result:Result<str,Error>=try { upload_name(s)? }
+    match result {
+        .Ok(_)=>"",
+        .Err(Error.Detailed{status:_,code:_,message})=>message.clone(),
         .Err(e)=>fail e,
     }
 }
@@ -31,6 +41,9 @@ test "attachment upload names reject dotfiles and invisible formatting" {
     assert name_rejected("invoice\u{202e}fdp.exe")?
     assert name_rejected("shot\u{200b}.png")?
     assert name_rejected("two\u{2028}lines.png")?
+    assert name_problem(".npmrc")?=="attachment names can't start with a dot: \".npmrc\""
+    assert name_problem("config/.envrc")?=="attachment names can't start with a dot: \".envrc\""
+    assert std.text.contains(name_problem("invoice\u{202e}fdp.exe")?,"attachment names can't hold invisible formatting characters")
 }
 test "attachment media types strip parameters, lowercase, and fall back to octet-stream" {
     assert normalize_media("Video/MP4; codecs=avc1")=="video/mp4"
@@ -46,6 +59,7 @@ priv fn ticket_name_rejected(s:str)->bool fails {Error} {
     match result {
         .Ok(_)=>false,
         .Err(Error.InvalidAttachment)=>true,
+        .Err(Error.Detailed{status:_,code,message:_})=>code=="invalid_attachment",
         .Err(e)=>fail e,
     }
 }

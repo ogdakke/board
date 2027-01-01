@@ -57,6 +57,11 @@ priv fn reply(status:u16,body:str) -> http.Response {
 priv fn err(status:u16,code:str) -> http.Response {
     reply(status,"{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")
 }
+priv fn detailed(status:u16,code:str,message:str) -> http.Response {
+    let quoted_code=std.json.encode(code)
+    let quoted_message=std.json.encode(message)
+    reply(status,"{\"error\":{\"code\":${quoted_code},\"message\":${quoted_message}}}")
+}
 priv fn contains(items:Vec<str>,s:str) -> bool {
     for i in items {if i==s {return true}}
     false
@@ -759,6 +764,8 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
+        plasma.schemas.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
@@ -888,6 +895,8 @@ priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Proces
         Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
+        plasma.schemas.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),

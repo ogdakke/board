@@ -2,8 +2,8 @@ namespace plasma.messages
 
 // Browser-human slice only. A2 must authenticate unsafe requests (including
 // origin + CSRF) before this service; B1 revalidates the principal in D1.
-@derive(Copy, Eq, Show)
-pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound }
+@derive(Eq, Show)
+pub enum Error { InvalidRequest, TextTooLong, MessageNotFound, InvalidAfter, NewerMessage, RevisionConflict, MessageDeleted, Corrupt, UnsupportedFeature, ReactionProjectionTooLarge, AttachmentNotFound, NotInInbox, LabelConflict, ReservedLabel, TooManyLabels, InvalidBlock, SchemaNotFound, Detailed { status:u16, code:str, message:str } }
 
 pub enum PostTarget {
     Channel(str),
