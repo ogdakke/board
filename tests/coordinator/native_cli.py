@@ -241,13 +241,21 @@ class CliTest(unittest.TestCase):
     def test_leading_dash_ids_follow_board_flag_rules(self):
         self.cli("task", "show", "-x", code=64, error="usage")
         self.cli("task", "show", "--unknown", code=64, error="usage")
-        self.cli("task", "show", "--", "-test-task")
-        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
         old_id = "-" + "a" * 42
         self.cli("task", "show", old_id)
         self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": old_id})
         self.cli("task", "show", "--" + "a" * 41)
         self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "--" + "a" * 41})
+        # `--` ends options, so global options must precede it.
+        dash = subprocess.run(
+            [self.binary, "client", "--credential-file", str(self.credential),
+             "--server", self.server.origin, "--local-development", "--json",
+             "task", "show", "--", "-test-task"],
+            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+            capture_output=True, timeout=15, text=True,
+        )
+        self.assertEqual(dash.returncode, 0, dash.stdout + dash.stderr)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
         output = self.root / "dash-download"
         self.cli("file", "get", old_id, "--output", output)
         self.assertEqual(output.read_bytes(), PAYLOAD)
