@@ -390,6 +390,108 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
     0u8
 }
 
+// ---------- schedule cancel and typing ----------
+
+priv fn bschedule_id(raw: str)->str fails {BFailure} {
+    if raw=="" { fail bf_usage("Missing the schedule ID, like s12.", "missing_arguments") }
+    let bs:[u8]=raw
+    for c in bs {
+        if c==47u8 || c==32u8 || c==9u8 || c==10u8 || c==13u8 {
+            fail bf_usage("${raw} isn't a schedule ID like s12.", "invalid_arguments")
+        }
+    }
+    raw.clone()
+}
+
+fn bcmd_schedule_cancel(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let id=bschedule_id(words[2].clone())?
+    let ctx=bconnect(typed,flags)?
+    let body=std.json.object()
+    let resp=bcall(ctx,"POST","/schedules/${bpct(id)}/cancel","",body.finish(),true,"cancel schedule ${id}")?
+    let schedule=get(resp,"schedule")
+    let canceled=bjson_bool(resp,"canceled",false)
+    if ctx.json {
+        bprint_json(ctx, bfmt_schedule_cancel_result(schedule,canceled))
+    } else {
+        bwrite_raw("${bfmt_schedule_cancel_human(schedule,canceled)}\n")
+    }
+    0u8
+}
+
+priv fn btyping_lease(raw: str)->i64 fails {BFailure} {
+    let s=std.text.trim(raw)
+    let bs:[u8]=s
+    let duration_msg="--lease takes a duration like 30s or 10m, and ${raw} isn't one."
+    if bs.len<2u64 { fail bf_usage(duration_msg, "invalid_arguments") }
+    let unit=bchar(s.clone(),bs.len-1u64)
+    let mult: i64=if unit=="s" {1i64} else if unit=="m" {60i64} else if unit=="h" {3600i64} else if unit=="d" {86400i64} else {0i64}
+    if mult==0i64 { fail bf_usage(duration_msg, "invalid_arguments") }
+    let num=std.text.from_utf8_slice(bs[..bs.len-1u64])??""
+    let nbs:[u8]=num
+    if nbs.len==0u64 { fail bf_usage(duration_msg, "invalid_arguments") }
+    let dot=-1i64
+    for i in 0u64..nbs.len {
+        let c=nbs[i]
+        if c==46u8 {
+            if dot>=0i64 || i==0u64 || i+1u64==nbs.len { fail bf_usage(duration_msg, "invalid_arguments") }
+            dot=i.to_i64()
+        } else if c<48u8 || c>57u8 { fail bf_usage(duration_msg, "invalid_arguments") }
+    }
+    let whole_str=if dot>=0i64 { std.text.from_utf8_slice(nbs[..dot.to_u64()])??"" } else { num.clone() }
+    let whole=(try std.text.parse_i64(whole_str)).ok() ?? fail bf_usage(duration_msg, "invalid_arguments")
+    if dot<0i64 {
+        let total=whole*mult
+        if total<1i64 || total>120i64 { fail bf_usage("--lease takes 1s to 2m, and ${raw} isn't in it.", "invalid_arguments") }
+        return total
+    }
+    let frac_str=std.text.from_utf8_slice(nbs[dot.to_u64()+1u64..])??""
+    let frac=(try std.text.parse_i64(frac_str)).ok() ?? fail bf_usage(duration_msg, "invalid_arguments")
+    let mut_denom=1i64
+    for i in 0u64..frac_str.len { mut_denom*=10i64 }
+    let num_total=(whole*mut_denom+frac)*mult
+    if num_total%mut_denom!=0i64 { fail bf_usage("--lease takes whole seconds, and ${raw} isn't.", "invalid_arguments") }
+    let total=num_total/mut_denom
+    if total<1i64 || total>120i64 { fail bf_usage("--lease takes 1s to 2m, and ${raw} isn't in it.", "invalid_arguments") }
+    total
+}
+
+fn bcmd_typing(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    if words.len()>1u64 && words[1]=="list" {
+        if words.len()>3u64 { fail bf_usage("typing list takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
+        let channel=if words.len()>2u64 { words[2].clone() } else { "" }
+        let ctx=bconnect(typed,flags)?
+        let q=""
+        if channel!="" { bquery_add(mut q,"channel",channel.clone()) }
+        let resp=bcall(ctx,"GET","/typing",q,std.json.Value.Null,true,if channel=="" {"list who's typing"} else {"list who's typing in ${channel}"})?
+        let arr=get(resp,"typing")
+        if ctx.json {
+            let o=std.json.object(); o.push("typing",arr); bprint_json(ctx, o.finish())
+        } else if !arr.is_array() || arr.len()==0u64 {
+            bwrite_raw("no one is typing\n")
+        } else {
+            let vs: Vec<std.json.Value>=Vec.new()
+            for i in 0u64..arr.len() { vs.push(at(arr,i).clone()) }
+            bwrite_raw("${bfmt_typing(vs)}\n")
+        }
+        return 0u8
+    }
+    let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
+    let status_parts: Vec<str>=Vec.new()
+    for i in 2u64..words.len() { status_parts.push(words[i].clone()) }
+    let status=std.text.trim(std.text.join(status_parts," "))
+    let lease: Option<i64>=match bflag(flags,"lease") {
+        .Some(s)=>.Some(btyping_lease(s)?),
+        .None=>.None,
+    }
+    let ctx=bconnect(typed,flags)?
+    let body=std.json.object()
+    if status!="" { body.push("status",text(status)) }
+    if lease is .Some(l) { body.push("lease",number(l)) }
+    let resp=bcall(ctx,"POST","/messages/${bpct(id)}/typing","",body.finish(),true,"show typing in #${id}")?
+    if ctx.json { bprint_json(ctx, bfmt_typing_start_result(get(resp,"targets"))) }
+    0u8
+}
+
 // ---------- grants ----------
 
 priv struct BPrincipal {
@@ -615,6 +717,10 @@ priv fn bgrant_wire(grant: std.json.Value)->std.json.Value {
 }
 fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let verb=if words.len()>1u64 { words[1].clone() } else { "list" }
+    let explain_q=""
+    let explain_channel=""
+    let explain_subject: Option<str>=.None
+    let explain_kind: Option<str>=.None
     if verb=="list" {
         if words.len()>2u64 { fail bf_usage("grants list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
     } else if verb=="create" {
@@ -633,6 +739,53 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
     } else if verb=="explain" {
         if words.len()<3u64 { fail bf_usage("Missing the channel to explain, such as security/incidents.", "missing_arguments") }
         if words.len()>3u64 { fail bf_usage("grants explain takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
+        explain_channel=words[2].clone()
+        bquery_add(mut explain_q,"channel",explain_channel.clone())
+        let named=bprincipals(flags,false)?
+        if named.len()>1u64 { fail bf_usage("explain asks about one principal at a time.", "invalid_arguments") }
+        if named.len()==1u64 {
+            let p=named[0].clone()
+            if p.kind=="user" {
+                explain_subject=.Some(p.value.clone())
+                explain_kind=.Some("user")
+                bquery_add(mut explain_q,"user",p.value.clone())
+            } else if p.kind=="project" {
+                if p.environments.len()>1u64 {
+                    fail bf_usage("explain asks about one environment at a time: --environment ${p.environments[0]}.", "invalid_arguments")
+                }
+                let env=if p.environments.len()==1u64 { p.environments[0].clone() } else { "production" }
+                explain_subject=.Some("${p.value} in ${env}")
+                explain_kind=.Some("project")
+                bquery_add(mut explain_q,"project",p.value.clone())
+                bquery_add(mut explain_q,"environment",env)
+            } else if p.kind=="github" {
+                explain_subject=.Some(p.value.clone())
+                explain_kind=.Some("github")
+                bquery_add(mut explain_q,"github",p.value.clone())
+                if p.workflow!="" { bquery_add(mut explain_q,"workflow",p.workflow.clone()) }
+                if p.branch!="" { bquery_add(mut explain_q,"branch",p.branch.clone()) }
+                if p.event!="" { bquery_add(mut explain_q,"event",p.event.clone()) }
+            } else if p.kind=="oidc" {
+                let seen: Vec<str>=Vec.new()
+                for pair in p.claims.view_of() {
+                    if bstr_has(seen.clone(),pair.0) {
+                        fail bf_usage("explain asks about one token: give --claim ${pair.0} once.", "invalid_arguments")
+                    }
+                    seen.push(pair.0.clone())
+                }
+                explain_subject=.Some(p.value.clone())
+                explain_kind=.Some("oidc")
+                bquery_add(mut explain_q,"oidc",p.value.clone())
+                if p.audience!="" { bquery_add(mut explain_q,"audience",p.audience.clone()) }
+                for pair in p.claims.clone() { bquery_add(mut explain_q,"claim","${pair.0}=${pair.1}") }
+            } else if p.kind=="app" {
+                explain_subject=.Some(p.value.clone())
+                explain_kind=.Some("app")
+                bquery_add(mut explain_q,"app",p.value.clone())
+            } else {
+                fail bf_usage("explain asks about someone: --user, --project, --github, --oidc, or --app, not --${p.kind}.", "invalid_arguments")
+            }
+        }
     } else if verb=="revoke" {
         if words.len()<3u64 { fail bf_usage("Missing the grant ID, like g3.", "missing_arguments") }
         if words.len()>3u64 { fail bf_usage("grants revoke takes one grant: ${words[3]} is one too many.", "invalid_arguments") }
@@ -720,42 +873,11 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         return 0u8
     }
     if verb=="explain" {
-        if words.len()<3u64 { fail bf_usage("Missing the channel to explain, such as security/incidents.", "missing_arguments") }
-        if words.len()>3u64 { fail bf_usage("grants explain takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
-        let channel=words[2].clone()
-        let named=bprincipals(flags,false)?
-        if named.len()>1u64 { fail bf_usage("explain asks about one principal at a time.", "invalid_arguments") }
-        let q=""
-        bquery_add(mut q,"channel",channel.clone())
-        if named.len()==1u64 {
-            let p=named[0].clone()
-            if p.kind=="user" { bquery_add(mut q,"user",p.value.clone()) }
-            else if p.kind=="project" {
-                if p.environments.len()>1u64 { fail bf_usage("explain asks about one environment at a time.", "invalid_arguments") }
-                bquery_add(mut q,"project",p.value.clone()); bquery_add(mut q,"environment",if p.environments.len()==1u64 {p.environments[0].clone()} else {"production"})
-            } else if p.kind=="github" {
-                bquery_add(mut q,"github",p.value.clone())
-                if p.workflow!="" { bquery_add(mut q,"workflow",p.workflow.clone()) }
-                if p.branch!="" { bquery_add(mut q,"branch",p.branch.clone()) }
-                if p.event!="" { bquery_add(mut q,"event",p.event.clone()) }
-            } else if p.kind=="oidc" {
-                bquery_add(mut q,"oidc",p.value.clone())
-                if p.audience!="" { bquery_add(mut q,"audience",p.audience.clone()) }
-                for (k,v) in p.claims.clone() { bquery_add(mut q,"claim","${k}=${v}") }
-            } else if p.kind=="app" { bquery_add(mut q,"app",p.value.clone()) }
-            else { fail bf_usage("explain asks about one principal at a time.", "invalid_arguments") }
-        }
-        let resp=bcall(ctx,"GET","/grants/explain",q,std.json.Value.Null,true,"explain ${channel}")?
+        let resp=bcall(ctx,"GET","/grants/explain",explain_q,std.json.Value.Null,true,"explain ${explain_channel}")?
         if ctx.json {
-            let o=std.json.object(); o.push("explanation",resp); bprint_json(ctx, o.finish())
+            bprint_json(ctx, bfmt_explanation_result(resp))
         } else {
-            let can=bjoin_names(get(resp,"can"))
-            let pattern=bjson_str(resp,"pattern","")
-            let who=if named.len()==1u64 {"${named[0].kind} ${named[0].value}"} else {"you"}
-            if pattern=="" {
-                if can=="" { bwrite_raw("Nothing lets ${who} into ${channel}.\n") }
-                else { bwrite_raw("The board lets ${who} in itself, outside its grants: ${can}.\n") }
-            } else { bwrite_raw("${pattern} wins. Closest grant for ${who}: ${can}.\n") }
+            bwrite_raw("${bfmt_explanation_line(resp, explain_subject.clone(), explain_kind.clone())}\n")
         }
         return 0u8
     }
