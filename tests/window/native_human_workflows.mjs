@@ -59,6 +59,7 @@ try {
   if (!externalOrigin) await start();
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 850 } });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
@@ -114,6 +115,25 @@ try {
   await rootCard.locator(".label-list").waitFor({ state: "detached" });
   stored = (await ok("GET", `/messages/${encodeURIComponent(rootMessage.id)}`)).message;
   assert.equal(stored.labels.status, undefined, "label removed natively");
+  // Message menu: copy text, copy id, and add the thread to the inbox.
+  const more = rootCard.getByRole("button", { name: "More message actions" });
+  await more.click();
+  const messageMenu = page.getByRole("menu");
+  await messageMenu.getByRole("menuitem", { name: "Copy text", exact: true }).click();
+  await rootCard.getByRole("status").getByText("Copied text", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), title + "\n\nDisposable native fixture.", "copy text uses the full message text");
+  await more.click();
+  await page.getByRole("menuitem", { name: /^Copy id/ }).click();
+  await rootCard.getByRole("status").getByText("Copied id", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), rootMessage.id, "copy id copies the message id");
+  const beforeInbox = await ok("GET", "/me/inbox");
+  if (beforeInbox.items.some(i => i.thread === rootMessage.id)) await ok("POST", "/me/inbox/remove", { id: rootMessage.id });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Add thread to inbox", exact: true }).click();
+  await rootCard.getByRole("status").getByText("Added to your inbox", { exact: true }).waitFor();
+  const afterInbox = await ok("GET", "/me/inbox");
+  assert.ok(afterInbox.items.some(i => i.thread === rootMessage.id), "message menu adds the thread to the inbox");
+  await ok("POST", "/me/inbox/remove", { id: rootMessage.id });
   // A new thread with a composer label.
   await page.getByRole("link", { name: "general", exact: true }).first().click();
   await page.getByRole("button", { name: "New thread" }).click();

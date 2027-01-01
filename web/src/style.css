@@ -718,3 +718,13 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
  .jump-field{height:48px;font-size:16px}
  .jump-item{min-height:44px;font-size:14px}
 }
+
+
+/* Message action menu: copy text/id and add to inbox without crowding the row. */
+.message-menu-positioner{z-index:120;outline:none}
+.message-menu{background:var(--background);color:var(--foreground);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 24px rgb(0 0 0/.14);padding:5px;min-width:180px;max-width:min(260px,calc(100vw - 24px));font-size:13px}
+.message-menu-item{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:34px;padding:6px 9px;border-radius:5px;color:var(--foreground);cursor:default;outline:none}
+.message-menu-item[data-highlighted]{background:var(--accent);color:var(--accent-foreground)}
+.message-menu-item .hint{color:var(--muted-foreground);font-size:11px;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.message-status{margin:6px 0 0;color:var(--muted-foreground);font-size:12px}
+@media(max-width:900px){.message-menu-item{min-height:44px}}

@@ -261,6 +261,7 @@ export class BoardApi {
   async writeLabels(signal:AbortSignal,id:string,set:Record<string,string>,unset:string[],expect?:Record<string,string|null>){const body:Record<string,unknown>={set,unset};if(expect&&Object.keys(expect).length)body.if=expect;const r=await this.call("label","/messages/"+idPath(id)+"/labels",signal,body);if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
+  async addInbox(signal:AbortSignal,id:string){const r=await this.call("addInboxItem","/me/inbox",signal,{id});if(!obj(r)||!obj(r.item))throw new ApiError("unknownCommit")}
   markInbox(signal:AbortSignal,id:string,unread=false){return this.call("markInboxItem","/me/inbox/read",signal,{id,unread})}
   snoozeInbox(signal:AbortSignal,id:string,until:string|null){return this.call("snoozeInboxItem","/me/inbox/snooze",signal,{id,until})}
   removeInbox(signal:AbortSignal,id:string){return this.call("removeInboxItem","/me/inbox/remove",signal,{id})}

@@ -22,7 +22,7 @@ const replies={r1:[
 const longReplies=Array.from({length:130},(_,i)=>msg("long-"+(i+1),"engineering","Long reply "+(i+1),{re:"long-thread",thread:"long-thread",author:agent,by:{actor:"agent-1"}}));
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
-const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
+const operations=["channels","threads","searchThreads","message","tasks","inboxItems","addInboxItem","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
 let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
@@ -112,6 +112,12 @@ export async function makeFixture(){
           const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen});
           if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments,labels:body.labels??{}}));return reply(res,{message:data[0]})}
           if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,labels:body.labels??{},thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
+        if(resource==="/me/inbox"&&req.method==="POST"){
+          const target=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id)
+          if(!target)return failure(res,404,"not_found")
+          const root=target.re?data.find(m=>m.id===target.re):target
+          return reply(res,{item:{thread:root?.id??target.id,message:target.re?target.id:null,first:root??target,last:target,unread:1,unreadTask:null,reasons:["added"],snoozed:null,at:stamp}})
+        }
         if(resource.startsWith("/me/inbox/")){
           const action=resource.slice(10),target=body.thread??body.channel
           if(action==="follow"){following.add(target);return reply(res,{follow:body})}
