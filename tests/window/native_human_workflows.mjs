@@ -255,7 +255,26 @@ try {
   if (child && child.exitCode === null) { try { process.kill(-child.pid, "SIGTERM"); } catch {} }
   if (process.env.WINDOW_KEEP_SCRATCH !== "1") rmSync(root, { recursive: true, force: true });
 }
+function axeDetails(violations) {
+  return violations.flatMap(v => v.nodes.map(n => {
+    const checks = [...(n.any ?? []), ...(n.all ?? []), ...(n.none ?? [])];
+    const contrast = checks.find(c => c.id === "color-contrast") ?? checks.find(c => c.data && Object.keys(c.data).some(k => /fgColor|bgColor|contrastRatio/.test(k)));
+    const data = contrast?.data ?? {};
+    return {
+      rule: v.id,
+      impact: v.impact,
+      target: (n.target ?? []).join(" "),
+      foreground: data.fgColor ?? null,
+      background: data.bgColor ?? null,
+      ratio: data.contrastRatio ?? null,
+      required: data.expectedContrastRatio ?? null,
+      html: (n.html ?? "").slice(0, 240),
+      message: n.failureSummary ?? contrast?.message ?? "",
+    };
+  }));
+}
 async function axeFor(page, label) {
   const result = await new AxeBuilder({ page }).analyze();
+  if (result.violations.length) console.error("AXE FAIL " + label + "\n" + JSON.stringify(axeDetails(result.violations), null, 2));
   assert.deepEqual(result.violations.map(v => v.id), [], label);
 }
