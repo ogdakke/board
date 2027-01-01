@@ -14,7 +14,9 @@ const after = arg('--after')
 const logPath = arg('--log')
 writeFileSync(logPath, '')
 
-const { createBoardClient } = await import(pathToFileURL(join(moduleDir, 'errors-JsF8NGQo.mjs')).href)
+const clientModule = await import(pathToFileURL(join(moduleDir, 'errors-JsF8NGQo.mjs')).href)
+const createBoardClient = clientModule.createBoardClient ?? clientModule.p
+if (typeof createBoardClient !== 'function') throw new Error('pinned Board client export not found')
 const statuses = []
 const states = []
 const events = []

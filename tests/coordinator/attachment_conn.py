@@ -4,10 +4,10 @@
 Runs the real served binary on SQLite/local and optionally PostgreSQL/local.
 Never contacts a real service. Covers:
 - idle keep-alive connections do not reset a fresh attachment GET;
-- the listener cap (16 ordinary + 16 SSE + 8 headroom = 40) queues the next
+- the listener cap (16 ordinary + 16 web streams + 8 Board SSE + 8 headroom = 48) queues the next
   connection in the accept queue instead of resetting it;
 - an in-progress attachment response is not reset while the connection cap fills;
-- health probes queue (not reset) behind a full 40-slot listener and answer after a slot frees;
+- health probes queue (not reset) behind a full 48-slot listener and answer after a slot frees;
 - early check_head replies release a reserved body budget;
 - five stalled 100 MiB bodies reserve most of the 512 MiB budget while small concurrent
   uploads and ordinary POSTs still succeed, a sixth large body gets clean 503 Retry-After,
@@ -204,7 +204,7 @@ def run_engine(repo, binary, venv, scratch, revision, pg_native, postgres):
                     attachment = json.loads(raw_body)["attachment"]
                     path = base + "/attachments/" + attachment["id"]
 
-                    listener_cap = 40  # 16 ordinary + 16 streams + 8 headroom
+                    listener_cap = 48  # 16 ordinary + 16 web streams + 8 Board SSE + 8 headroom
                     # Holding idle keep-alives must not reset a fresh attachment GET.
                     for _ in range(5):
                         held.append(keepalive(port))
@@ -230,7 +230,7 @@ def run_engine(repo, binary, venv, scratch, revision, pg_native, postgres):
                     in_flight.close()
                     while len(held) < listener_cap:
                         held.append(keepalive(port))
-                    metrics["rss_kib_40_idle_connections"] = rss_kib(proc.pid)
+                    metrics["rss_kib_48_idle_connections"] = rss_kib(proc.pid)
 
                     # The next connection waits for a slot instead of being reset.
                     result = {}
@@ -251,7 +251,7 @@ def run_engine(repo, binary, venv, scratch, revision, pg_native, postgres):
                     assert result.get("value", (None, None, None))[:1] == (200,), result
                     assert result["value"][2] == expected, result
 
-                    # Health probes behind all 40 listener slots must queue and then answer after a slot frees.
+                    # Health probes behind all 48 listener slots must queue and then answer after a slot frees.
                     probes = []
 
                     def timed_probe(route):
@@ -265,7 +265,7 @@ def run_engine(repo, binary, venv, scratch, revision, pg_native, postgres):
                         out["finished"] = time.monotonic()
                         probes.append(out)
 
-                    # held still has 39 sockets after the closed one above; restore the full 40.
+                    # held still has 39 sockets after the closed one above; restore the full 48.
                     assert len(held) == listener_cap - 1
                     held.append(keepalive(port))
                     assert len(held) == listener_cap

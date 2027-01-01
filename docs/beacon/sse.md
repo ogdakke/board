@@ -100,6 +100,15 @@ the browser UI's live stream.
 - Tests: `tests/beacon/test_events_sse_native.py` (SQLite/PostgreSQL: headers,
   frames, filters, `last`, resume, malformed header/query, hidden channel,
   revoke/narrow during held read, pool fill with live `/events/stream` and
-  ordinary request, deadline/close slot release) and
-  `tests/beacon/test_events_sse_differential.py` (scripted frames versus pinned
-  Board with `streamMaxMs`, SQLite/PostgreSQL).
+  ordinary request, real pinned Board client 503 retry/receive,
+  deadline/client-close/write-error slot release), `test_events_sse_ping_native.py`
+  (`: connected` flushes before the first event; `: ping` around 15 s),
+  `test_events_sse_capacity.py` (8 SSE + 16 web idle streams: RSS, CPU, DB
+  connections/fds with no DB connection or transaction held per waiting
+  stream, ordinary GET/write latency, health while full), and
+  `test_events_sse_differential.py` (scripted frames versus pinned Board with
+  `streamMaxMs`, SQLite/PostgreSQL; the pinned hash lists every classified
+  non-SSE-framing difference and rejects stale or new entries: author.id
+  presence, store-local revision/version counters, and `connection: close`).
+  The differential permits normalizing only cursors, opaque ids, times and
+  fixture names, and asserts no null-vs-absent difference remains.

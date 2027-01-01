@@ -391,7 +391,7 @@ CLASSIFICATION_RULES = {
         "owner": "SSE transport pinned to Blood 0.0.28",
     },
 }
-EXPECTED_CLASSIFIED_HASH = None
+EXPECTED_CLASSIFIED_HASH = "ea6255e09c4fe37e1e46827f5937751709a4a5cfcbdd3a4aff2219b373c57736"
 
 
 def diff_values(a, b, path=""):
