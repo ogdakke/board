@@ -148,8 +148,20 @@ Old `ci.yml` jobs that leave the push/PR fast path remain in `outer.yml`
 | `frontend-feasibility`, `s3-feasibility` | `outer.yml` only |
 | `fresh-browser-build`, `fresh-oci-build` | Fast exact products on main in `ci.yml`; full outer fragments in `outer.yml` |
 | `native-comparator-fixture` | `outer.yml` aggregate; `native-comparator-fixture.yml` dispatch-only |
-| `formal-release-gate` | `outer.yml` explicit dispatch, fail-closed, currently visibly red with missing F12/F13/F14/replay evidence |
+| `formal-release-gate` | `outer.yml` hourly on `main` and explicit dispatch, fail-closed, currently visibly red with missing F12/F13/F14/replay, partial product QA and unsupported capture-handler evidence; see [formal-gate.md](formal-gate.md). Triage updates the known-missing issue in place and opens a separate signal for any other failure or changed missing-slot set. |
 | `recovered-native.yml` matrix | Hourly `43 * * * *` + dispatch only |
+
+## Formal gate status (2027-01-01)
+
+`formal-release-gate` on `main` is expected to stay red until required
+same-revision evidence exists. The complete slot-by-slot cause, the 58
+blockers seen on run `53160293791`, what `verification/Replay` already
+implements, what runs in which workflow, the product QA coverage gap and what
+would supply the missing evidence are documented in
+[formal-gate.md](formal-gate.md). The gate never lowers its requirements; the
+outer workflow stays hourly and separate from fast CI/deploys. Outer triage
+distinguishes the known-missing baseline from regressions and updates the open
+known-missing issue instead of opening an hourly duplicate.
 
 ## Measurement
 

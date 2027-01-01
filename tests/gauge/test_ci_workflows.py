@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 import re
 import subprocess
@@ -45,6 +46,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("schema_gate.py", ci)
         self.assertIn("target schema version", ci)
         self.assertIn("if: github.ref == 'refs/heads/main'", ci)
+        self.assertIn("fixture-queue:", ci)
+        self.assertIn("fixture-intake:", ci)
+        self.assertIn("plasma-fixture-queue-${{ github.run_id }}-${{ github.run_attempt }}", ci)
+        self.assertIn("plasma-fixture-intake-${{ github.run_id }}-${{ github.run_attempt }}", ci)
+        self.assertIn("ci_build_fixtures.py", ci)
+        self.assertEqual(ci.count("--fixtures-root"), 4)
+        self.assertIn("needs: [plan, native-root-build, fixture-queue, fixture-intake]", ci)
 
     def test_no_heavy_outer_matrix_remains_on_fast_push(self):
         ci = self.text("ci.yml")
@@ -62,6 +70,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("inputs.formal_release_gate", outer)
         self.assertIn("plasma-outer-hourly", outer)
         self.assertIn("plasma-outer-{0}", outer)
+        gate = outer.split("  formal-release-gate:", 1)[1].split("  ci-failure-triage:", 1)[0]
+        self.assertIn("github.event_name == 'schedule'", gate)
+        self.assertIn("inputs.formal_release_gate", gate)
+        self.assertIn("verdict-artifact-id", gate)
+        self.assertIn("id: upload-verdict", gate)
+        self.assertIn("FORMAL_VERDICT", outer)
+        self.assertIn("gh run download", outer)
 
     def test_other_heavy_workflows_off_push(self):
         recovered = self.text("recovered-native.yml")
@@ -128,6 +143,8 @@ class FastResultAndRunnerTests(unittest.TestCase):
             "fast-smoke": {"result": "success"},
             "fast-risk": {"result": "skipped"},
             "fast-risk-postgres": {"result": "skipped"},
+            "fixture-queue": {"result": "skipped"},
+            "fixture-intake": {"result": "skipped"},
         }
 
     def test_fast_result_requires_risk_and_postgres_success_when_planned(self):
@@ -145,6 +162,87 @@ class FastResultAndRunnerTests(unittest.TestCase):
         needs["fast-risk"] = {"result": "skipped"}
         needs["fast-risk-postgres"] = {"result": "skipped"}
         self.assertEqual(mod.validate(needs, True, False, True, False, False), [])
+
+    def test_fast_result_requires_selected_fixture_jobs(self):
+        mod = self.load("ci_fast_result")
+        needs = self.base_needs()
+        errors = mod.validate(needs, True, False, True, True, True, ["queue", "intake"])
+        self.assertTrue(any("fixture-queue required by plan" in e for e in errors), errors)
+        self.assertTrue(any("fixture-intake required by plan" in e for e in errors), errors)
+        needs["fixture-queue"] = {"result": "success"}
+        needs["fixture-intake"] = {"result": "success"}
+        needs["fast-risk"] = {"result": "success"}
+        needs["fast-risk-postgres"] = {"result": "success"}
+        self.assertEqual(mod.validate(needs, True, False, True, True, True, ["queue", "intake"]), [])
+        needs["fixture-intake"] = {"result": "skipped"}
+        self.assertTrue(any("fixture-intake required by plan" in e for e in
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake"])))
+        needs["fixture-intake"] = {"result": "success"}
+        self.assertTrue(any("no fixture build job for mystery" in e for e in
+                            mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"])))
+
+    def test_runner_resolves_fixture_manifest_and_rejects_missing_placeholder(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fixture_dir = root / "queue-fixture"
+            (fixture_dir / "queue").mkdir(parents=True)
+            binary = fixture_dir / "queue" / "queue"
+            helper = fixture_dir / "queue" / "helper_fixture.py"
+            binary.write_text("bin")
+            binary.chmod(0o755)
+            helper.write_text("helper")
+            import hashlib, json
+            manifest = {
+                "schemaVersion": 1,
+                "candidate": "a" * 40,
+                "fixtures": {"queue": {
+                    "binary": "queue/queue",
+                    "helper": "queue/helper_fixture.py",
+                    "binarySha256": hashlib.sha256(b"bin").hexdigest(),
+                    "helperSha256": hashlib.sha256(b"helper").hexdigest(),
+                }},
+            }
+            (fixture_dir / "manifest.json").write_text(json.dumps(manifest))
+            script = root / "run.py"
+            script.write_text(
+                "import json, os, sys\n"
+                "print(json.dumps({k: os.environ.get(k) for k in "
+                "['LANE_BACKEND','LANE_BIN','LANE_HELPER']}))\n"
+            )
+            table = {"suites": [{
+                "id": "core-domain",
+                "sqlite": [{
+                    "argv": [sys.executable, str(script)],
+                    "env": {
+                        "LANE_BACKEND": "sqlite",
+                        "LANE_BIN": "{fixture_queue_bin}",
+                        "LANE_HELPER": "{fixture_queue_helper}",
+                    },
+                }],
+            }]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["core-domain"]}))
+            venv = root / "venv"
+            base = [
+                sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+                "--plan", str(plan_path), "--table", str(table_path),
+                "--backend", "sqlite", "--root", str(root),
+                "--binary", str(script), "--venv", str(venv), "--scratch", str(root),
+                "--fixtures-root", str(fixture_dir), "--revision", "a" * 40,
+            ]
+            res = subprocess.run(base, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            row = json.loads([l for l in res.stdout.splitlines() if l.startswith("{")][-1])
+            self.assertEqual(row["LANE_BIN"], str(binary.resolve()))
+            self.assertEqual(row["LANE_HELPER"], str(helper.resolve()))
+            bad = list(base)
+            bad[bad.index(str(fixture_dir))] = str(root / "missing")
+            res = subprocess.run(bad, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("missing fixture manifest", res.stderr)
 
     def test_non_main_requires_main_artifacts_skipped(self):
         mod = self.load("ci_fast_result")
@@ -172,6 +270,102 @@ class FastResultAndRunnerTests(unittest.TestCase):
         table = (ROOT / ".github/ci/suites.json").read_text()
         self.assertIn("tests/m4/", table)
         self.assertIn("src/tasks/", table)
+
+
+class OuterTriageTests(unittest.TestCase):
+    def load(self):
+        spec = importlib.util.spec_from_file_location("ci_failure_signal", ROOT / ".github/scripts/ci_failure_signal.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def baseline_verdict(self):
+        policy = json.loads((ROOT / "verification/fresh/policy.json").read_text())
+        blockers = [
+            {"slot": s, "status": "blocked", "reason": "mandatory producer artifact missing"}
+            for s in ("f12", "f13", "f14", "replay")
+        ]
+        blockers.append({"slot": "product", "status": "blocked", "reason": "mandatory product QA missing"})
+        blockers.extend(
+            {"case": case, "status": "blocked", "reason": "required fresh release capture missing"}
+            for case in sorted(policy["requiredCaptures"])
+        )
+        return {"verificationVerdict": "blocked", "blockers": blockers,
+                "counts": {"requiredProperties": len(policy["requiredCaptures"]),
+                           "passedProperties": 0, "blockers": len(blockers)}}
+
+    def test_known_missing_profile_and_rerun_are_not_regressions(self):
+        mod = self.load()
+        captures = mod.load_required_captures(str(ROOT / "verification/fresh/policy.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "verdict.json"
+            verdict = self.baseline_verdict()
+            path.write_text(json.dumps(verdict))
+            result = mod.classify_outer_failure(["formal-release-gate"], str(path), captures)
+            self.assertEqual(result["classification"], "known_missing_evidence")
+            self.assertEqual(result["missing_slots"], ["f12", "f13", "f14", "replay"])
+            self.assertEqual(result["known_capture_count"], 52)
+            self.assertFalse(result["rerun_required"])
+            verdict["blockers"].append({"slot": "candidate", "status": "blocked", "reason": "origin/main moved; rerun"})
+            path.write_text(json.dumps(verdict))
+            result = mod.classify_outer_failure(["formal-release-gate"], str(path), captures)
+            self.assertEqual(result["classification"], "known_missing_evidence")
+            self.assertTrue(result["rerun_required"])
+
+    def test_new_failure_missing_slot_change_or_unexpected_blocker_is_regression(self):
+        mod = self.load()
+        captures = mod.load_required_captures(str(ROOT / "verification/fresh/policy.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "verdict.json"
+            path.write_text(json.dumps(self.baseline_verdict()))
+            self.assertEqual(
+                mod.classify_outer_failure(["formal-release-gate", "native-trust"], str(path), captures)["classification"],
+                "regression",
+            )
+            verdict = self.baseline_verdict()
+            verdict["blockers"] = [b for b in verdict["blockers"]
+                                   if not (b.get("slot") == "f14" and b.get("reason") == "mandatory producer artifact missing")]
+            path.write_text(json.dumps(verdict))
+            result = mod.classify_outer_failure(["formal-release-gate"], str(path), captures)
+            self.assertEqual(result["classification"], "regression")
+            self.assertTrue(any("missing producer slots" in b.get("reason", "") for b in result["unexpected_blockers"]))
+            verdict = self.baseline_verdict()
+            verdict["blockers"].append({"case": "f12.race", "reason": "registered replay failed"})
+            path.write_text(json.dumps(verdict))
+            self.assertEqual(
+                mod.classify_outer_failure(["formal-release-gate"], str(path), captures)["classification"],
+                "regression",
+            )
+            result = mod.classify_outer_failure(["formal-release-gate"], str(pathlib.Path(tmp) / "absent.json"), captures)
+            self.assertEqual(result["classification"], "regression")
+
+    def test_outer_dry_run_reports_classification_without_network(self):
+        mod = self.load()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            verdict = root / "verdict.json"
+            verdict.write_text(json.dumps(self.baseline_verdict()))
+            summary = root / "summary.md"
+            env = {"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_TOKEN": ""}
+            res = subprocess.run(
+                [sys.executable, str(ROOT / ".github/scripts/ci_failure_signal.py"), "--dry-run",
+                 "--needs-json", '{"formal-release-gate":{"result":"failure"},"fresh-build":{"result":"success"}}',
+                 "--workflow", "Plasma outer checks", "--run-id", "2", "--sha", "a" * 40,
+                 "--event", "schedule", "--verdict", str(verdict)],
+                env=env, text=True, capture_output=True, check=True,
+            )
+            self.assertIn("outer classification=known_missing_evidence", res.stdout)
+            self.assertIn("classification: `known_missing_evidence`", summary.read_text())
+            self.assertIn("docs/ci/formal-gate.md", summary.read_text())
+            verdict.write_text(json.dumps({"verificationVerdict": "blocked", "blockers": []}))
+            res = subprocess.run(
+                [sys.executable, str(ROOT / ".github/scripts/ci_failure_signal.py"), "--dry-run",
+                 "--needs-json", '{"formal-release-gate":{"result":"failure"}}',
+                 "--workflow", "Plasma outer checks", "--run-id", "2", "--sha", "a" * 40,
+                 "--event", "schedule", "--verdict", str(verdict)],
+                env=env, text=True, capture_output=True, check=True,
+            )
+            self.assertIn("outer classification=regression", res.stdout)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

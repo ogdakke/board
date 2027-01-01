@@ -1014,7 +1014,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   formal-release-gate:
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.formal_release_gate && github.ref == 'refs/heads/main'
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Actual producer jobs only. F12/F13/F14/replay do not exist yet:
@@ -1025,6 +1025,9 @@ jobs:
       actions: read
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      verdict-artifact-id: ${{ steps.upload-verdict.outputs.artifact-id }}
+      verdict-artifact-digest: ${{ steps.upload-verdict.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1094,6 +1097,7 @@ jobs:
           # origin/main still equals S. No deployment or release publication.
           "$RUNNER_TEMP/formal-auth/bin/python" verification/fresh/gate.py --checkout "$GITHUB_WORKSPACE" --artifacts "$RUNNER_TEMP/formal-artifacts" --trusted-input "$RUNNER_TEMP/formal-trusted.json" --out "$RUNNER_TEMP/formal-verdict.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload-verdict
         if: always()
         with:
           name: plasma-formal-release-verdict-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1113,9 +1117,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch formal verdict when this run produced one
+        if: always() && needs.formal-release-gate.result != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/formal-verdict"
+          if ! gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "plasma-formal-release-verdict-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              --dir "$RUNNER_TEMP/formal-verdict"; then
+            echo "formal verdict artifact unavailable; triage will signal conservatively" >&2
+          fi
       - name: Publish visible failure triage
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS_JSON: ${{ toJSON(needs) }}
           WORKFLOW_NAME: ${{ github.workflow }}
+          FORMAL_VERDICT: ${{ runner.temp }}/formal-verdict/formal-verdict.json
         run: python3 .github/scripts/ci_failure_signal.py
