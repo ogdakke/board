@@ -9,7 +9,17 @@ pub struct Notification {
     pub unread_count:i64,pub unread_task:Option<str>,pub snoozed_until_ms:Option<i64>,pub at_ms:i64,pub version:i64,
 }
 pub struct InboxPage {pub items:Vec<Notification>,pub next:Option<str>}
-pub struct InboxQuery {pub state:str,pub label:Option<plasma.db.sqlite.LabelMatch>}
+// Upstream filters are independent flags: unread/read select the unread state,
+// snoozed selects only live snoozes (false only awake items), and every label
+// must be on the thread's root. `state` remains the MCP single-state shorthand.
+pub struct InboxQuery {
+    pub state:str,
+    pub label:Option<plasma.db.sqlite.LabelMatch>,
+    pub labels:Vec<plasma.db.sqlite.LabelMatch>=[],
+    pub unread:bool=false,
+    pub read:bool=false,
+    pub snoozed:bool=false,
+}
 // A thread is any message in it. A channel ending in / is its whole subtree.
 pub enum FollowTarget {Channel(str),Thread(str)}
 @derive(std.Json)
@@ -113,11 +123,18 @@ priv fn known_state(state:str) fails {Error} {
 pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>50 {fail Error.InvalidRequest}
     known_state(q.state)?
+    let unread=q.unread || q.state=="unread"
+    let read=q.read || q.state=="read"
+    let snoozed=q.snoozed || q.state=="snoozed"
+    if unread && read {fail Error.InvalidRequest}
+    let wants:Vec<plasma.db.sqlite.LabelMatch>=[]
+    for l in q.labels {wants.push(l.clone())}
+    if wants.len()==0u64 {if q.label is .Some(l) {wants.push(l.clone())}}
     plasma.db.sqlite.read(plasma.auth.agents.verified_workspace(v),|s:plasma.db.sqlite.Scope| -> InboxPage {
         let r=reader(s,.Delegated(v.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
+        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit+1i64)?
         let items:Vec<Notification>=[]
         let next:Option<str>=.None
         for row in rows {
@@ -133,12 +150,19 @@ pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,
 pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     known_state(q.state)?
+    let unread=q.unread || q.state=="unread"
+    let read=q.read || q.state=="read"
+    let snoozed=q.snoozed || q.state=="snoozed"
+    if unread && read {fail Error.InvalidRequest}
+    let wants:Vec<plasma.db.sqlite.LabelMatch>=[]
+    for l in q.labels {wants.push(l.clone())}
+    if wants.len()==0u64 {if q.label is .Some(l) {wants.push(l.clone())}}
     if before is .Some(k) {if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}}
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope| -> InboxView {
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows(s,r.viewer,r.actor,q.state,q.label,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
+        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
         let items:Vec<InboxEntry>=[]
         let next:Option<ThreadCursor>=.None
         let more=false
@@ -303,13 +327,15 @@ priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follo
             Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
         },
         .Channel(given)=>{
-            let path=std.text.strip_suffix(given,"/") ?? given
+            let path=(std.text.strip_suffix(given,"/") ?? given).clone()
             if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
             let ch=plasma.db.sqlite.channel_path(s,path)? ?? fail plasma.workspaces.Error.ChannelNotFound
             let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
             let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,r.ctx,ch)?} else {plasma.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
             let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?
-            Followed{kind:if path==given {"channel"} else {"subtree"},key:ch.channel_id.clone(),channel:given.clone(),thread:.None}
+            // Follows name paths, not mutable channel IDs: a rename moves the
+            // channel, not what its old path follows.
+            Followed{kind:if path==given {"channel"} else {"subtree"},key:path,channel:given.clone(),thread:.None}
         },
     }
 }

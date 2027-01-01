@@ -111,15 +111,28 @@ priv fn handle_inbox(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,
     }
     match req.route_id {
         LIST_INBOX=>{
-            let qs=query(req,["unread","read","snoozed","label","limit","before"],[])?
+            let qs=query(req,["unread","read","snoozed","label","limit","before"],[],["label"])?
             let unread=flag(qs,"unread")?
             let read=flag(qs,"read")?
             let snoozed=flag(qs,"snoozed")?
-            if (unread && read) || (snoozed && (unread || read)) {fail Error.InvalidRequest}
+            if unread && read {fail Error.InvalidRequest}
             let state=if unread {"unread"} else if read {"read"} else if snoozed {"snoozed"} else {"all"}
-            let filters:Vec<str>=[state.clone(),q(qs,"label") ?? ""]
+            // Independent upstream filters: every repeated label is ANDed on
+            // the thread root, and snoozed intersects with unread/read.
+            let labels=wanted_labels(qs)?
+            let label_bind=""
+            for l in labels.view_of() {
+                label_bind="${label_bind}${l.key}"
+                for v in l.values {label_bind="${label_bind}|$v"}
+                label_bind="${label_bind};"
+            }
+            let sflag=if snoozed {"s"} else {"-"}
+            let uflag=if unread {"u"} else {"-"}
+            let rflag=if read {"r"} else {"-"}
+            let flags="${sflag}${uflag}${rflag}"
+            let filters:Vec<str>=[state.clone(),flags,label_bind]
             let b=binding(p,ws,"inboxItems",std.json.encode(filters))?
-            let page=plasma.messages.inbox_browser(p,rid,ws,plasma.messages.InboxQuery{state,label:wanted_label(qs)?},before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
+            let page=plasma.messages.inbox_browser(p,rid,ws,plasma.messages.InboxQuery{state:"all",label:.None,labels,unread,read,snoozed},before_cursor(c,b,q(qs,"before"))?,page_limit(qs,50i64)?)?
             w.begin_object();w.key("items");w.begin_array()
             for row in page.items {
                 entry(mut w,row,plasma.auth.accounts.acting(p))?
