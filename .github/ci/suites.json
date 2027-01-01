@@ -130,6 +130,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -144,6 +148,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -201,6 +209,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -216,6 +228,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",

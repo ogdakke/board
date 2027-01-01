@@ -184,6 +184,24 @@ Candidate hosted runs start only through the two local helpers; do not run
    under `$HEAVY_ROOT/out/<lane>/preflight/records/<commit>.json` (default lane
    is derived from `swarm/candidate-<name>`). A failed stage records a red
    record and exits non-zero; fix the failure before dispatching.
+   When a selected suite compiles on the host (for example the keyring
+   profile fixture), preflight extracts the pinned `clang` and `libcurl`
+   headers from the same `plasma-agent-build` image into a shared cache and
+   prepends its wrapper to the suite `PATH`; lanes do not need their own path
+   changes. It checks that `clang` is runnable and the libcurl header compiles
+   before any build or suite starts, and a missing tool fails visibly before
+   the slow stages. Before any build it also derives the third-party Python
+   imports from the test files selected suites actually invoke (directly, via
+   shell scripts, unittest discover directories, or local imports) and imports
+   them with the same preflight venv; a missing module fails immediately with
+   the module and importing file named. Compile or environment failures during
+   a suite still write a red record; after fixing the environment, re-run the
+   same commit and binary with `--from-suite <suite-id>` to reuse the cached
+   passing suites. The `fast-smoke` stage runs `ci.yml`'s fast-smoke commands
+   from the shared `.github/scripts/ci_fast_smoke.py` list (`native_cli`,
+   `config_cli`, `migrate_cli`, `test_harness`, and `bench.py board` with its
+   JSON assertion) using an owner-only 0700 scratch under the heavy root,
+   outside `/tmp`.
 2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
    a missing/red/stale-structure record (including a record not produced via
    heavy admission), a remote branch head that differs from local `HEAD`, or a
