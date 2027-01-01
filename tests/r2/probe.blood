@@ -160,20 +160,25 @@ test "body reservation budget preserves connection pool and clean overload" {
         let m4 = http.RequestMeta { request_id: 4u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
         let m5 = http.RequestMeta { request_id: 5u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
         let m6 = http.RequestMeta { request_id: 6u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
-        assert c.try_reserve_body(m1, 30_000_000_000u64)
-        assert c.try_reserve_body(m2, 30_000_000_000u64)
-        assert c.try_reserve_body(m3, 30_000_000_000u64)
-        assert c.try_reserve_body(m4, 30_000_000_000u64)
-        assert c.try_reserve_body(m5, 30_000_000_000u64)
-        assert !c.try_reserve_body(m6, 30_000_000_000u64)
+        assert c.try_reserve_body(m1, false, 104_857_600u64, 30_000_000_000u64)
+        assert c.try_reserve_body(m2, false, 104_857_600u64, 30_000_000_000u64)
+        assert c.try_reserve_body(m3, false, 104_857_600u64, 30_000_000_000u64)
+        assert c.try_reserve_body(m4, false, 104_857_600u64, 30_000_000_000u64)
+        assert c.try_reserve_body(m5, false, 104_857_600u64, 30_000_000_000u64)
+        assert !c.try_reserve_body(m6, false, 104_857_600u64, 30_000_000_000u64)
+        assert !c.try_reserve_body(m6, true, 0u64, 30_000_000_000u64)
         assert c.body_reserved() == 524_288_000u64
         let get = http.RequestMeta { request_id: 7u64, body_plan: http.BodyPlan.Discard }
-        assert c.try_reserve_body(get, 30_000_000_000u64)
+        assert c.try_reserve_body(get, false, 0u64, 30_000_000_000u64)
         c.release_body(get)
+        let small = http.RequestMeta { request_id: 8u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        assert c.try_reserve_body(small, false, 1024u64, 30_000_000_000u64)
+        assert c.body_reserved() == 524_288_000u64 + 1024u64
+        c.release_body(small)
         assert c.body_reserved() == 524_288_000u64
         c.release_body(m1)
         assert c.body_reserved() == 419_430_400u64
-        assert c.try_reserve_body(m6, 30_000_000_000u64)
+        assert c.try_reserve_body(m6, false, 104_857_600u64, 30_000_000_000u64)
         assert c.body_reserved() == 524_288_000u64
         c.release_body(m6)
     }

@@ -11,17 +11,21 @@ unimplemented providers. C7 contract revision 5af89a382555cf639478e65be491e3962c
   host-order bits; milliseconds; explicit port). `Limits.native()` rejects
   invalid inputs and returns pinned HTTP `ServerConfig`; no reuseport.
   The default listener cap is 40 connections: 16 ordinary browser-usable
-  connections + 16 bounded browser event streams + 8 overload headroom
-  (maximum 256; at most `max_connections` concurrent application operations,
-  default 8). The 512 MiB aggregate decoded-body budget is enforced before
-  body read by `Control.try_reserve_body` on matched route body plans, and
-  released in `on_close`, or expire at that request's deadline when a peer
-  closes mid-body (the native exchange omits callbacks there); idle
-  keep-alive, long-poll and SSE connections do not consume body budget. Excess
-  connections wait in the kernel accept queue (`queue_at_cap: true`) instead
-  of being reset; over stream caps get 429 with `Retry-After: 1`; over-budget
-  body requests get clean 503 with `Retry-After: 1`. This is a decoded-wire reservation ceiling,
-  not an exact RSS guarantee;
+  request connections + 16 bounded browser event streams + 8 overload headroom
+  (maximum 256; at most `max_connections` concurrent application operations;
+  default 8 operations), fitting the 768 MiB container beside the 512 MiB body
+  budget. The 512 MiB aggregate decoded-body budget is enforced before body
+  read by `Control.try_reserve_body` on matched route body plans: reserve
+  `min(Content-Length, route limit)` when a non-chunked request declares a
+  valid length, otherwise the route cap. Holds release in `on_close`, or
+  expire at that request's deadline when a peer closes mid-body (the native
+  exchange omits close callbacks there); idle keep-alive, long-poll and SSE
+  connections do not consume body budget. Excess connections wait in the
+  kernel accept queue (`queue_at_cap: true`) instead of being reset; health
+  probes queue behind held slots and answer once a slot frees. Over stream
+  caps get 429 with `Retry-After: 1`; over-budget body requests get clean 503
+  with `Retry-After: 1`. This is a decoded-wire reservation ceiling, not an
+  exact RSS guarantee;
   chunk framing, headers, response/worker pools and native buffers also use
   memory. Configure container memory independently. The native parser bounds
   request header bytes/lines, decoded body, chunked framing, arrival and
