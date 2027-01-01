@@ -228,29 +228,67 @@ def run_checks(browser, port, base):
         expect_forbidden(label + " named explain", *named_explain(call))
         expect_forbidden(label + " narrowed list", *list_status(lambda method, path, body=None, token=token: bearer_request(token, method, path, body, "*=manage")))
 
-    # Cookie x-board-can read-only and one-channel manage are denied everywhere.
-    for label, can in (("cookie narrowed read", "*=read"), ("cookie narrowed one-channel manage", "general=manage")):
-        call = lambda method, path, body=None, can=can: browser_request(method, path, body, can)
-        denied_writes(label, call)
-        status, body = list_status(call)
-        expect_forbidden(label + " list", status, body)
-        status, body = own_explain(call)
-        assert status == 200 and body["grants"] == [], (label, status, body)
-        expect_forbidden(label + " named explain", *named_explain(call))
+    # Cookie x-board-can read-only is denied every write.
+    call_read = lambda method, path, body=None: browser_request(method, path, body, "*=read")
+    denied_writes("cookie narrowed read", call_read)
+    status, body = list_status(call_read)
+    expect_forbidden("cookie narrowed read list", status, body)
+    status, body = own_explain(call_read)
+    assert status == 200 and body["grants"] == [], ("cookie narrowed read", status, body)
+    expect_forbidden("cookie narrowed read named explain", *named_explain(call_read))
 
-    # Manage at * lists and explains; manage everywhere is required for a write.
+    # One exact managed channel permits writes changing only that exact pattern.
+    call_one = lambda method, path, body=None: browser_request(method, path, body, "general=manage")
+    denied_writes("cookie narrowed one-channel manage", call_one)
+    status, body = call_one("POST", base + "/grants", {"principals": [{"kind": "all-users"}], "can": {"general": ["read"]}})
+    assert status == 200, (status, body)
+    exact_id = body["grant"]["id"]
+    status, body = call_one("POST", base + "/grants/" + exact_id + "/update", {"can": {"general": ["read", "post"]}})
+    assert status == 200, (status, body)
+    status, body = call_one("POST", base + "/grants/" + exact_id + "/revoke", {})
+    assert status == 200 and body == {"revoked": True}, (status, body)
+    status, body = call_one("POST", base + "/grants/batch", {"grants": [{"principals": [{"kind": "all-users"}], "can": {"general": ["read"]}}]})
+    assert status == 200, (status, body)
+    batch_id = body["grants"][0]["id"]
+    status, body = call_one("POST", base + "/grants/" + batch_id + "/revoke", {})
+    assert status == 200 and body == {"revoked": True}, (status, body)
+    before = serialized()
+    for can in ({"general/": ["read"]}, {"other": ["read"]}):
+        expect_forbidden("cookie narrowed one-channel manage out of scope",
+                         *call_one("POST", base + "/grants", {"principals": [{"kind": "all-users"}], "can": can}))
+    assert serialized() == before
+    status, body = list_status(call_one)
+    expect_forbidden("cookie narrowed one-channel manage list", status, body)
+    status, body = own_explain(call_one)
+    assert status == 200 and body["grants"] == [], ("cookie narrowed one-channel manage", status, body)
+    expect_forbidden("cookie narrowed one-channel manage named explain", *named_explain(call_one))
+
+    # Manage at * lists and explains, and permits every changed pattern.
     call_root = lambda method, path, body=None: browser_request(method, path, body, "*=manage")
     allowed_writes("cookie narrowed manage everywhere", call_root)
     status, body = list_status(call_root)
     assert status == 200, (status, body)
     status, body = named_explain(call_root)
     assert status == 200, (status, body)
+
+    # A more specific read rule restricts that exact pattern while * manage still covers others.
     call_mixed = lambda method, path, body=None: browser_request(method, path, body, "*=manage;general=read")
     status, body = list_status(call_mixed)
     assert status == 200, (status, body)
     status, body = named_explain(call_mixed)
     assert status == 200, (status, body)
-    denied_writes("cookie narrowed root manage with read override", call_mixed)
+    before = serialized()
+    for can in ({"general": ["read"]}, {"general/": ["read"]}):
+        expect_forbidden("cookie narrowed root manage with read override",
+                         *call_mixed("POST", base + "/grants", {"principals": [{"kind": "all-users"}], "can": can}))
+    assert serialized() == before
+    status, body = call_mixed("POST", base + "/grants", {"principals": [{"kind": "all-users"}], "can": {"other": ["read"]}})
+    assert status == 200, (status, body)
+    mixed_id = body["grant"]["id"]
+    status, body = call_mixed("POST", base + "/grants/" + mixed_id + "/update", {"can": {"other": ["read", "post"]}})
+    assert status == 200, (status, body)
+    status, body = call_mixed("POST", base + "/grants/" + mixed_id + "/revoke", {})
+    assert status == 200 and body == {"revoked": True}, (status, body)
 
     # Invalid narrowing is rejected before route work.
     status, body = browser_request("GET", base + "/grants", can="not a can")

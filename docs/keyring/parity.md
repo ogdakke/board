@@ -1,6 +1,6 @@
 # Keyring narrowing parity
 
-Notes for `swarm/candidate-keyring-2` and the proposed grant-write follow-up.
+Notes for `swarm/candidate-keyring-2` and `swarm/candidate-keyring-3`.
 
 ## Implemented in this slice
 
@@ -16,7 +16,7 @@ Notes for `swarm/candidate-keyring-2` and the proposed grant-write follow-up.
   three operations that the previous hand-written list omitted:
   `search`, `channel.access.update` and `task.dependency.edit`.
 
-## Proposed follow-up (design only, not implemented): grant writes at the changed patterns
+## Grant writes at the changed patterns (implemented in candidate-keyring-3)
 
 ### Current behavior and gap
 
@@ -39,29 +39,27 @@ against the patterns the write actually changes:
 - `packages/board/src/server/trust.ts:315` and `:492`: naming an OIDC issuer
   needs `manage` everywhere, not only at the changed patterns.
 
-### Proposed shape in Plasma
+### Implemented shape in Plasma
 
-1. Carry the changed and revoked patterns on the policy `Target` for grant
-   write operations (for example a `GrantWrite` field with `changed` and
-   `revoked` pattern lists, computed inside the same authoritative transaction
-   from the stored grant and the proposed `can`). `workspace.update` remains
-   `.Everywhere` unless target metadata marks it as a board-grant write; grant
-   writes that currently reuse `workspace.update` can either carry that
-   metadata or move to explicit grant-write operations.
-2. Add a `needs()` variant for patterned grant writes. For every pattern in
-   the changed/revoked sets, require `can_gives(c, "manage", pattern)`. For
-   additions or `can` changes also require that no more-specific rule under a
-   changed pattern is outside the caller's narrowed `manage` reach (mirroring
-   `own` in `checkGrantChange`). An OIDC issuer addition keeps the stricter
-   `can_everywhere(c, "manage")` requirement.
-3. Keep the existing grant authority, membership, admission, `everyone` and
-   lockout checks. This change only replaces the blanket `.Everywhere` gate
-   for grant writes; it must not let a narrowed caller grant beyond its own
-   `x-board-can`, bypass `grant.list`'s `manage` at `*`, or weaken
-   `credential.issue` (which stays at its current conservative arm until a
-   separate Board/Plasma parity decision).
+1. `Target.grant_write: Option<GrantWrite>` carries the `changed`, `revoked`
+   and stored `spots` lists, computed inside the same authoritative transaction
+   from the stored grant and the validated proposal. Board-grant writes now use
+   explicit `grant.board_create`, `grant.board_update` and `grant.board_revoke`
+   operations; `workspace.update` stays `.Everywhere`. A missing grant target
+   refuses even without narrowing. Agent `grant.create`/`grant.revoke` carry the
+   same metadata, with empty pattern sets keeping the conservative
+   manage-everywhere refusal.
+2. `Needs.GrantWrite` requires `manage` at every changed/revoked pattern and at
+   every more-specific stored or narrowing rule under one, for both the caller's
+   `x-board-can` and the caller's stored `caller`/`own` access (owner keeps the
+   existing Board owner bypass; restricted principals still need stored reach).
+   Empty pattern sets keep the strict `can_everywhere(c, "manage")` gate.
+3. Existing grant authority, membership, `everyone` admission and lockout checks
+   are unchanged; `grant.list` still requires `manage` at `*`, `credential.issue`
+   and `workspace.update` stay `.Everywhere`, and grant principals still reject
+   OIDC issuer kinds (no such issuer grant is admitted).
 
-### Proposed tests before implementation
+### Tests
 
 - HTTP `/api/grants` (agent grants): narrowed `general=manage` can create a
   grant whose `can` is only `general`; creating one that names `hidden` or
