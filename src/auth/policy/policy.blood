@@ -379,7 +379,7 @@ fn rule(op: str) -> Option<Rule> {
         "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
         "schema.create" => .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:true }),
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
-        "workspace.update" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
+        "workspace.update" | "grant.list" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
             .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
         "membership.list" | "invite.create" | "invite.revoke" | "membership.remove" | "channel.access.update" | "membership.change_role" =>
             .Some(Rule { scope:"membership:manage",min_role:3u8,delegates:false }),
@@ -667,6 +667,13 @@ pub fn authorize(ctx: AuthContext, operation: str, target: Target) -> Decision {
     let .Some(p) = ctx.principal else { return .Denied(.AuthRequired) }
     if check_rule(ctx,p,target,operation) is .Some(e) { return .Denied(e) }
     make_permit(ctx,p,target,operation,.None)
+}
+
+pub fn allows(ctx: AuthContext, operation: str, target: Target) -> bool {
+    match authorize(ctx,operation,target) {
+        .Allowed(_)=>true,
+        .Denied(_)=>false,
+    }
 }
 
 // Underlying event type must be mapped by the trusted C8 registry to its actual

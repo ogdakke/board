@@ -170,6 +170,17 @@ pub fn auth_actor(scope:Scope,actor_id:str) -> Option<Actor> needs { sql.Db } fa
     one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE actor_id=$actor_id")?
 }
 
+// A live actor visible in this workspace by ID or handle: member, met profile, or delegated agent.
+pub fn visible_actor(scope:Scope,by_id:bool,value:str) -> Option<Actor> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let a=if by_id {
+        one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE active=${db_bool(true)} AND actor_id=$value AND (user_id IN (SELECT m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.active=${db_bool(true)}) OR actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp WHERE wp.workspace_id=$ws) OR actor_id IN (SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL)) ORDER BY actor_id LIMIT 1")?
+    } else {
+        one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE active=${db_bool(true)} AND lower(handle)=lower($value) AND (user_id IN (SELECT m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.active=${db_bool(true)}) OR actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp WHERE wp.workspace_id=$ws) OR actor_id IN (SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL)) ORDER BY actor_id LIMIT 1")?
+    }
+    a
+}
+
 pub fn auth_user_active(scope:Scope,user_id:str) -> bool needs { sql.Db } fails { sql.Error } {
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM users WHERE user_id=$user_id AND active=${db_bool(true)}")? == 1
 }

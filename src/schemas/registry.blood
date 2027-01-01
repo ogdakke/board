@@ -1,7 +1,7 @@
 namespace plasma.schemas
 
 @derive(Copy,Eq,Show)
-pub enum Error {InvalidId,InvalidSchema,ReservedSchema,Immutable,TooManySchemas,NotFound,InvalidBlock,Corrupt}
+pub enum Error {InvalidRequest,InvalidId,InvalidSchema,ReservedSchema,Immutable,TooManySchemas,NotFound,InvalidBlock,Corrupt}
 pub enum Access {Browser(plasma.auth.accounts.Principal),Delegated(plasma.auth.agents.VerifiedAccess)}
 @derive(std.Json)
 pub struct Input {pub name:str,pub version:i64,pub description:Option<str>,pub schema:std.json.Value}
@@ -49,15 +49,16 @@ pub fn get(a:Access,rid:str,ws:str,id:str)->Lookup needs {sql.Db} fails {Error,p
     })?
 }
 priv fn valid_description(text:str)->bool {
-    let b:[u8]=text;let chars=0u64;for x in b {if x==0u8 {return false};if x<128u8||x>=192u8 {chars+=1u64;if x>=240u8 {chars+=1u64}}};chars<=2000u64
+    let b:[u8]=text;if b.len==0u64 {return false};let chars=0u64;for x in b {if x==0u8 {return false};if x<128u8||x>=192u8 {chars+=1u64;if x>=240u8 {chars+=1u64}}};chars<=2000u64
 }
 pub fn create(a:Access,rid:str,ws:str,input:Input)->Creation needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let locks=match a {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
     plasma.db.sqlite.write_authorized(ws,locks,|s:plasma.db.sqlite.Scope|->Creation{
         let actor=plasma.workspaces.consume(context(s,a,rid)?,"schema.create",plasma.workspaces.workspace_target(s)?)?
-        if !valid_name(input.name)||input.version<1i64||input.version>99999i64 {fail Error.InvalidSchema}
-        if input.description is .Some(text) {if !valid_description(text) {fail Error.InvalidSchema}}
+        if !valid_name(input.name)||input.version<1i64||input.version>99999i64 {fail Error.InvalidRequest}
+        if input.description is .Some(text) {if !valid_description(text) {fail Error.InvalidRequest}}
         if reserved(input.name) {fail Error.ReservedSchema}
+        if !input.schema.is_object() {fail Error.InvalidRequest}
         if !valid_definition(input.schema) {fail Error.InvalidSchema}
         if plasma.db.sqlite.schema_version(s,input.name,input.version)? is .Some(row) {
             if row.description!=input.description||!same(definition(row)?,input.schema) {fail Error.Immutable}
