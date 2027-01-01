@@ -23,6 +23,7 @@ import { TasksView,TaskView } from "./tasks/views"
 type SignedIn=Extract<Session,{state:"signedIn"}>
 type ThemeControl={theme:Theme;setTheme:(v:Theme)=>void;dark:boolean}
 const primaryPage=(route:Route)=>route.page==="thread"?"channel":route.page==="task"?"tasks":route.page
+const SIDEBAR_REFRESH_MS=2000
 const primary=[
   {page:"inbox" as const,label:"Inbox",icon:IconInbox,op:"inboxItems"},
   {page:"activity" as const,label:"Activity",icon:IconCircleClock,op:"channels"},
@@ -42,7 +43,8 @@ function WorkspaceSelect({session,current}:{session:SignedIn;current?:Workspace}
 function Sidebar({session,workspace,route,channels,loadingChannels,channelError,loadMore,onReload,onCreateChannel,onJump,theme,collapsed,onSignOut,threads,unreadByChannel,unreadTotal}:{session:SignedIn;workspace?:Workspace;route:Route;channels:string[];loadingChannels:boolean;channelError:unknown;loadMore?:()=>void;onReload:()=>void;onCreateChannel?:(trigger:HTMLElement)=>void;onJump:(trigger:HTMLElement)=>void;theme:ThemeControl;collapsed:boolean;onSignOut:()=>void;threads:Summary[];unreadByChannel:ReadonlyMap<string,number>;unreadTotal:number}){
   const allowed=primary.filter(x=>workspace?.operations.includes(x.op))
   const [accountOpen,setAccountOpen]=useState(false)
-  const folded=useFolded(workspace?.id??"")
+  const workspaceId=workspace?.id??""
+  const folded=useFolded(workspaceId)
   const byChannel=useMemo(()=>{
     const map=new Map<string,Summary[]>()
     for(const item of threads){
@@ -55,27 +57,28 @@ function Sidebar({session,workspace,route,channels,loadingChannels,channelError,
     return map
   },[threads])
   const copy=(text:string)=>{void navigator.clipboard.writeText(text).catch(()=>{})}
+  const channelRow=(path:string)=>{
+    const list=(byChannel.get(path)??[]).slice(0,5)
+    const shutThreads=folded.includes("#"+path)
+    const news=unreadByChannel.get(path)??0
+    return <div key={path} className="channel-node">
+      <div className={"nav-item channel-item"+(route.path===path?" active":"")+(news>0?" unread":"")}>
+        <RouteLink className="nav-item-main" title={path} to={{page:"channel",workspace:workspaceId,path}} aria-current={route.path===path?"page":undefined}><IconHash aria-hidden="true"/><span>{path.slice(path.lastIndexOf("/")+1)}</span></RouteLink>
+        {list.length>0&&<button type="button" className="channel-fold" aria-expanded={!shutThreads} aria-label={"Threads in "+path} title={shutThreads?"Show its threads":"Hide its threads"} onClick={()=>fold(workspaceId,["#"+path],!shutThreads)}><span aria-hidden="true">{shutThreads?"▸":"▾"}</span></button>}
+        {news>0&&<span className="nav-badge" title={`${news} unread in your inbox`}>{news}</span>}
+        <Menu.Root><Menu.Trigger type="button" className="channel-more" aria-label={"Channel actions for "+path} title="Channel actions"><IconEllipsis size={14} aria-hidden="true"/></Menu.Trigger><Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} className="message-menu-positioner"><Menu.Popup className="message-menu"><Menu.Item className="message-menu-item" onClick={()=>copy(path)}>Copy name</Menu.Item><Menu.Item className="message-menu-item" onClick={()=>copy("plasma read "+path)}>Copy plasma read command</Menu.Item></Menu.Popup></Menu.Positioner></Menu.Portal></Menu.Root>
+      </div>
+      {list.length>0&&!shutThreads&&<ul className="channel-threads">{list.map(item=>{const title=titleOf(item.message);return <li key={item.message.id}><RouteLink className="channel-thread-link" title={title} to={{page:"thread",workspace:workspaceId,root:item.message.id}}>{title}</RouteLink></li>})}</ul>}
+    </div>
+  }
   const group=(one:Group):React.ReactNode=>{
     const under=held(one)
     const shut=under.length>0&&folded.includes(one.path)
     const news=shut?under.reduce((sum,path)=>sum+(unreadByChannel.get(path)??0),0):0
     const activeChannel=route.page==="channel"||route.page==="thread"?route.path:undefined
     return <section key={one.path||"top"} className="nav-group">
-      {under.length>0?<h2 className="nav-group-heading"><button type="button" className={"nav-group-name"+(news>0?" unread":"")} aria-expanded={!shut} data-here={(shut&&activeChannel&&under.includes(activeChannel))||undefined} title={one.path||undefined} onClick={()=>fold(workspace?.id??"",[one.path],!shut)}><span>{one.label||"Channels"}</span><span aria-hidden="true">{shut?"▸":"▾"}</span></button>{shut&&(news>0?<span className="nav-badge" title={`${news} unread in your inbox`}>{news}</span>:<span className="nav-count">{under.length}</span>)}</h2>:null}
-      {!shut&&one.channels.map(path=>{
-        const list=(byChannel.get(path)??[]).slice(0,5)
-        const shutThreads=folded.includes("#"+path)
-        const news=unreadByChannel.get(path)??0
-        return <div key={path} className={"channel-node"}>
-          <div className={"nav-item channel-item"+(route.path===path?" active":"")+(news>0?" unread":"")}>
-            <RouteLink className="nav-item-main" title={path} to={{page:"channel",workspace:workspace!.id,path}} aria-current={route.path===path?"page":undefined}><IconHash aria-hidden="true"/><span>{path.slice(path.lastIndexOf("/")+1)}</span></RouteLink>
-            {list.length>0&&<button type="button" className="channel-fold" aria-expanded={!shutThreads} aria-label={"Threads in "+path} title={shutThreads?"Show its threads":"Hide its threads"} onClick={()=>fold(workspace?.id??"",["#"+path],!shutThreads)}><span aria-hidden="true">{shutThreads?"▸":"▾"}</span></button>}
-            {news>0&&<span className="nav-badge" title={`${news} unread in your inbox`}>{news}</span>}
-            <Menu.Root><Menu.Trigger type="button" className="channel-more" aria-label={"Channel actions for "+path} title="Channel actions"><IconEllipsis size={14} aria-hidden="true"/></Menu.Trigger><Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} className="message-menu-positioner"><Menu.Popup className="message-menu"><Menu.Item className="message-menu-item" onClick={()=>copy(path)}>Copy name</Menu.Item><Menu.Item className="message-menu-item" onClick={()=>copy("vb read "+path)}>Copy vb read command</Menu.Item></Menu.Popup></Menu.Positioner></Menu.Portal></Menu.Root>
-          </div>
-          {list.length>0&&!shutThreads&&<ul className="channel-threads">{list.map(item=>{const title=titleOf(item.message);return <li key={item.message.id}><RouteLink className="channel-thread-link" title={title} to={{page:"thread",workspace:workspace!.id,root:item.message.id}}>{title}</RouteLink></li>})}</ul>}
-        </div>
-      })}
+      {under.length>0?<h2 className="nav-group-heading"><button type="button" className={"nav-group-name"+(news>0?" unread":"")} aria-expanded={!shut} data-here={(shut&&activeChannel&&under.includes(activeChannel))||undefined} title={one.path||undefined} onClick={()=>fold(workspaceId,[one.path],!shut)}><span>{one.label||"Channels"}</span><span aria-hidden="true">{shut?"▸":"▾"}</span></button>{shut&&(news>0?<span className="nav-badge" title={`${news} unread in your inbox`}>{news}</span>:<span className="nav-count">{under.length}</span>)}</h2>:null}
+      {!shut&&one.channels.map(channelRow)}
       {!shut&&one.groups.map(group)}
     </section>
   }
@@ -86,7 +89,7 @@ function Sidebar({session,workspace,route,channels,loadingChannels,channelError,
   return <aside className={"sidebar "+(collapsed?"collapsed":"")} aria-label="Workspace sidebar"><div className="sidebar-top"><div className="sidebar-brand-row"><Brand/><button type="button" className="small-icon-button jump-trigger" aria-label="Go to a channel" title={"Go to a channel ("+JUMP_KEYS+")"} onClick={e=>onJump(e.currentTarget)}><IconMagnifyingGlass size={16} aria-hidden="true"/></button></div><WorkspaceSelect session={session} current={workspace}/></div>
     {workspace&&<nav aria-label="Workspace navigation" className="sidebar-nav"><div className="nav-section-label">Workspace</div>{allowed.map(x=><RouteLink key={x.page} to={{page:x.page,workspace:workspace.id}} aria-current={primaryPage(route)===x.page&&!(x.page==="channel"&&route.path)?"page":undefined} className={"nav-item "+(primaryPage(route)===x.page&&!(x.page==="channel"&&route.path)?"active":"")} title={x.label}><x.icon size={16} aria-hidden="true"/><span>{x.label}</span>{x.page==="inbox"&&unreadTotal>0&&<span className="nav-badge" aria-hidden="true" title={`${unreadTotal} unread`}>{unreadTotal}</span>}</RouteLink>)}
     <Separator className="nav-separator"/>{workspace.operations.includes("channels")&&<><div className="nav-section-label nav-heading"><span>Channels</span>{onCreateChannel&&<Tooltip.Root><Tooltip.Trigger type="button" className="small-icon-button channel-add" aria-label="Add channel" aria-haspopup="dialog" onClick={e=>onCreateChannel(e.currentTarget)}><IconPlus aria-hidden="true"/></Tooltip.Trigger><Tooltip.Portal><Tooltip.Positioner side="bottom" align="end" sideOffset={4} className="channel-tooltip-positioner"><Tooltip.Popup className="channel-tooltip">Add channel</Tooltip.Popup></Tooltip.Positioner></Tooltip.Portal></Tooltip.Root>}</div>{loadingChannels&&<p className="nav-message" role="status">Loading channels…</p>}{!!channelError&&<div className="nav-message">Channels unavailable. <button className="channel-retry" type="button" onClick={onReload}>Retry</button></div>}{!loadingChannels&&!channelError&&!channels.length&&<p className="nav-message">No channels yet</p>}
-    <div className="channel-tree">{tree.map(one=>one.path===""?<div key="top" className="nav-top-group"><div className="nav-top-channels">{one.channels.map((path)=>{const list=(byChannel.get(path)??[]).slice(0,5);const shutThreads=folded.includes("#"+path);const news=unreadByChannel.get(path)??0;return <div key={path} className="channel-node"><div className={"nav-item channel-item"+(route.path===path?" active":"")+(news>0?" unread":"")}><RouteLink className="nav-item-main" title={path} to={{page:"channel",workspace:workspace.id,path}} aria-current={route.path===path?"page":undefined}><IconHash aria-hidden="true"/><span>{path.slice(path.lastIndexOf("/")+1)}</span></RouteLink>{list.length>0&&<button type="button" className="channel-fold" aria-expanded={!shutThreads} aria-label={"Threads in "+path} title={shutThreads?"Show its threads":"Hide its threads"} onClick={()=>fold(workspace.id,["#"+path],!shutThreads)}><span aria-hidden="true">{shutThreads?"▸":"▾"}</span></button>}{news>0&&<span className="nav-badge" title={`${news} unread in your inbox`}>{news}</span>}<Menu.Root><Menu.Trigger type="button" className="channel-more" aria-label={"Channel actions for "+path} title="Channel actions"><IconEllipsis size={14} aria-hidden="true"/></Menu.Trigger><Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} className="message-menu-positioner"><Menu.Popup className="message-menu"><Menu.Item className="message-menu-item" onClick={()=>copy(path)}>Copy name</Menu.Item><Menu.Item className="message-menu-item" onClick={()=>copy("vb read "+path)}>Copy vb read command</Menu.Item></Menu.Popup></Menu.Positioner></Menu.Portal></Menu.Root></div>{list.length>0&&!shutThreads&&<ul className="channel-threads">{list.map(item=>{const title=titleOf(item.message);return <li key={item.message.id}><RouteLink className="channel-thread-link" title={title} to={{page:"thread",workspace:workspace.id,root:item.message.id}}>{title}</RouteLink></li>})}</ul>}</div>})}</div>{one.groups.map(one=>group(one))}</div>:group(one))}</div>{loadMore&&<Button variant="ghost" onClick={loadMore}>Load more channels</Button>}</>}
+    <div className="channel-tree">{tree.map(one=>one.path===""?<div key="top" className="nav-top-group"><div className="nav-top-channels">{one.channels.map(channelRow)}</div>{one.groups.map(group)}</div>:group(one))}</div>{loadMore&&<Button variant="ghost" onClick={loadMore}>Load more channels</Button>}</>}
     </nav>}
     <div className="sidebar-footer"><Separator/><Popover.Root open={accountOpen} onOpenChange={setAccountOpen}><Popover.Trigger className="account-row account-trigger"><span className="account-avatar" aria-hidden="true">{session.actor.name.slice(0,1).toUpperCase()}</span><span className="account-label"><strong>{session.actor.name}</strong><small>Signed in</small></span><span className="account-dots" aria-hidden="true">···</span><span className="sr-only">Account menu</span></Popover.Trigger><Popover.Portal><Popover.Positioner side="top" align="start" sideOffset={7} collisionPadding={8} className="account-positioner"><Popover.Popup className="account-popup" aria-label="Account settings"><div className="account-popup-heading">{session.actor.name}</div>{workspace&&<RouteLink className={"nav-item "+(route.page==="settings"?"active":"")} to={{page:"settings",workspace:workspace.id}} onClick={()=>setAccountOpen(false)}><IconGear size={16} aria-hidden="true"/><span>Settings</span></RouteLink>}<Mode {...theme}/>{session.signOutUrl&&session.csrf&&<Button variant="ghost" type="button" onClick={onSignOut}>Sign out</Button>}</Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root></div>
   </aside>
@@ -97,7 +100,22 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const chan=useView("channels",s=>api.can("channels")?api.channels(s):Promise.resolve({channels:[],next:null}),onSessionEnd)
   const sidebarThreads=useView("sidebar-threads",s=>api.can("threads")?api.threads(s,{}):Promise.resolve({threads:[],older:null}),onSessionEnd)
   const sidebarInbox=useView("sidebar-inbox",s=>api.can("inboxItems")?api.inbox(s,"unread"):Promise.resolve({items:[],unread:0,older:null}),onSessionEnd)
-  useLiveListener(b=>{if(b.channelList||b.channels.has("*"))sidebarThreads.refresh();if(b.inbox)sidebarInbox.refresh()})
+  const threadRefreshAt=useRef(0),threadRefreshTimer=useRef<number|undefined>(undefined)
+  useEffect(()=>()=>{if(threadRefreshTimer.current!==undefined)window.clearTimeout(threadRefreshTimer.current)},[])
+  function refreshSidebarThreads(){
+    const wait=Math.max(0,SIDEBAR_REFRESH_MS-(Date.now()-threadRefreshAt.current))
+    if(wait===0){
+      threadRefreshAt.current=Date.now()
+      sidebarThreads.refresh()
+    }else if(threadRefreshTimer.current===undefined){
+      threadRefreshTimer.current=window.setTimeout(()=>{
+        threadRefreshTimer.current=undefined
+        threadRefreshAt.current=Date.now()
+        sidebarThreads.refresh()
+      },wait)
+    }
+  }
+  useLiveListener(b=>{if(b.channelList||b.channels.size>0)refreshSidebarThreads();if(b.inbox)sidebarInbox.refresh()})
   const [extra,setExtra]=useState<Channels["channels"]>([]),[next,setNext]=useState<string|null|undefined>()
   const pagination=useAction(onSessionEnd)
   // A cursor issued by an older process is invalid after the upgrade. Re-read
