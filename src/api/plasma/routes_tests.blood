@@ -5,7 +5,10 @@ test "board owns exactly the routes it registers" {
     routes(mut builder)?
     let router = builder.compile()?
 
-    assert router.len() == (TYPING_LIST - LIST_CHANNELS + 1u32 + EXPLAIN_BOARD_GRANT - LIST_BOARD_GRANTS + 1u32 + CREATE_SCHEMA - LIST_SCHEMAS + 1u32 + 3u32).to_u64()
+    assert router.len() == (TYPING_LIST - LIST_CHANNELS + 1u32 + EXPLAIN_BOARD_GRANT - LIST_BOARD_GRANTS + 1u32 + CREATE_SCHEMA - LIST_SCHEMAS + 1u32 + 4u32).to_u64()
+    // The browser live stream is registered here but is not a board API route.
+    assert router.policy(plasma.events.stream.ROUTE_ID).is_some()
+    assert !owns(plasma.events.stream.ROUTE_ID)
     for route_id in LIST_CHANNELS..TYPING_LIST + 1u32 {
         assert owns(route_id)
         assert router.policy(route_id).is_some()

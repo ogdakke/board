@@ -15,6 +15,8 @@ type Session = {
   opened:boolean
   /** The next reconnect cannot resume, so everything must be refreshed. */
   needFull:boolean
+  /** A connection or probe failed since the last successful open. */
+  failed:boolean
   /** A reset arrived; refresh once the browser has reopened the stream. */
   resetNext:boolean
   /** Last-Event-ID the browser holds for this connection chain; empty when none. */
@@ -53,9 +55,11 @@ function absorb(raw:string){
   if(!event||typeof event!=="object")return
   const e=event as Record<string,unknown>
   const kind=typeof e.kind==="string"?e.kind:""
-  const channel=typeof e.channelId==="string"&&e.channelId!==""?e.channelId:"*"
   queue(b=>{
-    if(kind.startsWith("message.")||kind.startsWith("task."))b.channels.add(channel)
+    // A channelId is an opaque policy target, not its path. One workspace
+    // stream serves the single open channel/thread view, so any message or
+    // task event in this workspace refreshes it; the refetch reauthorizes.
+    if(kind.startsWith("message.")||kind.startsWith("task."))b.channels.add("*")
     // A deleted message can leave the inbox, so the inbox must be read again.
     if(kind==="message.deleted")b.inbox=true
     if(kind.startsWith("task."))b.tasks=true
@@ -97,11 +101,13 @@ function attach(s:Session){
   source.addEventListener("open",()=>{
     if(session!==s||s.source!==source)return
     s.failures=0
-    const reconnect=s.opened
+    const reconnect=s.opened,recovered=s.failed
     s.opened=true
+    s.failed=false
     // The browser reconnects by itself with Last-Event-ID after a lifetime end or a
-    // dropped connection, so no refresh is needed. Refresh when the cursor is gone.
-    if(reconnect&&(s.needFull||s.resetNext||s.cursor===""))queue(b=>{b.reset=true})
+    // dropped connection, so no refresh is needed. Refresh when the cursor is gone,
+    // or when an earlier handshake attempt failed before this first open.
+    if(recovered||(reconnect&&(s.needFull||s.resetNext||s.cursor==="")))queue(b=>{b.reset=true})
     s.needFull=false
     s.resetNext=false
   })
@@ -133,7 +139,9 @@ function attach(s:Session){
     schedule(s)
   })
   source.addEventListener("error",()=>{
-    if(session!==s||s.source!==source||source.readyState!==EventSource.CLOSED)return
+    if(session!==s||s.source!==source)return
+    s.failed=true
+    if(source.readyState!==EventSource.CLOSED)return
     // The browser only auto-retries while CONNECTING. A closed source means the
     // server refused the request, so check why before retrying.
     stopSource(s)
@@ -144,6 +152,7 @@ function readReason(data:string):string{
   try{const v=JSON.parse(data) as {reason?:unknown};return typeof v.reason==="string"?v.reason:""}catch{return ""}
 }
 function schedule(s:Session){
+  s.failed=true
   s.failures+=1
   const delay=Math.min(MAX_BACKOFF_MS,1000*2**Math.min(s.failures,5))+Math.random()*500
   s.timer=window.setTimeout(()=>attach(s),delay)
@@ -169,7 +178,7 @@ async function probe(s:Session){
 function open(url:string,owner:object,end?:()=>void){
   if(session?.owner===owner&&session.url===url)return
   clearSession()
-  const s:Session={url,owner,end,failures:0,opened:false,needFull:false,resetNext:false,cursor:""}
+  const s:Session={url,owner,end,failures:0,opened:false,needFull:false,failed:false,resetNext:false,cursor:""}
   session=s
   document.addEventListener("visibilitychange",onVisibility)
   attach(s)

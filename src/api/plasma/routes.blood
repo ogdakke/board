@@ -108,6 +108,7 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     add_route(mut b,.Post,"/workspaces/{workspace}/messages/{id}/typing",TYPING_START,8192u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/typing",TYPING_LIST,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/events",EVENTS_ROUTE,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/events/stream",plasma.events.stream.ROUTE_ID,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/me/inbox/events",INBOX_EVENTS_ROUTE,0u64)?
 }
 
