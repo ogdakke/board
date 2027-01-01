@@ -99,6 +99,63 @@ priv fn profile_named(scope:plasma.db.sqlite.Scope,channel_id:str,tok:plasma.db.
     if rows.len()!=1u64 || !rows[0].active || !plasma.auth.agents.inbox_recipient(scope,channel_id,rows[0].actor_id)? {return .None}
     .Some(rows[0].actor_id.clone())
 }
+priv fn profile_letter(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}
+priv fn profile_digit(c:u8)->bool {c>=48u8&&c<=57u8}
+// Canonical profile path grammar (Board contract/profiles.ts): lowercase path
+// under a root actor, parts joined by `/`, first part starting with a letter.
+priv fn profile_path_ok(path:str)->bool {
+    let b:[u8]=path
+    if b.len==0u64||b.len>128u64 {return false}
+    let first=true
+    let start=true
+    let prev=0u8
+    for c in b {
+        if profile_letter(c)&&c>=65u8&&c<=90u8 {return false}
+        if start {
+            if first {if !profile_letter(c) {return false}}
+            else if !profile_letter(c)&&!profile_digit(c) {return false}
+            start=false
+        } else if c==47u8 {
+            if !first&&!profile_letter(prev)&&!profile_digit(prev) {return false}
+            first=false
+            start=true
+        } else if !profile_letter(c)&&!profile_digit(c)&&c!=45u8&&(first||c!=95u8) {return false}
+        prev=c
+    }
+    !start&&(first||profile_letter(prev)||profile_digit(prev))
+}
+// Mentioning an exact profile actor ID under a root actor visible in the
+// channel meets that profile and its ancestors, as Board's log fold does for
+// arbitrary not-yet-seen profiles. The rows are written in this authorized
+// transaction and roll back with a denied/failed write.
+priv fn materialize_profile(scope:plasma.db.sqlite.Scope,channel_id:str,id:str) -> Option<str> needs {sql.Db} fails {plasma.db.sqlite.Error,sql.Error} {
+    let plus=(try std.text.find(id,"+")).ok() ?? return .None
+    let bs:[u8]=id
+    if plus==0u64 || plus+1u64>=bs.len||bs.len>256u64 {return .None}
+    let root=(try std.text.from_utf8_slice(bs[0u64..plus])).ok() ?? return .None
+    let path=(try std.text.from_utf8_slice(bs[plus+1u64..])).ok() ?? return .None
+    if !profile_path_ok(path) {return .None}
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,root)? else {return .None}
+    if !a.active || a.handle=="" {return .None}
+    if !plasma.auth.agents.inbox_recipient(scope,channel_id,root)? {return .None}
+    let ws=plasma.db.sqlite.workspace(scope)
+    let parts=std.text.split(path,"/")
+    let shown=if parts.len()>0u64 {parts[0].clone()} else {return .None}
+    let made=try {
+        plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> bool {
+            let prefix=""
+            for part in parts {
+                prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+                let profile_id="${root}+${prefix}"
+                let row=plasma.db.sqlite.Actor{actor_id:profile_id,kind:"agent",user_id:.None,handle:"${a.handle}/${prefix}",display_name:shown.clone(),avatar:.None,active:true}
+                plasma.db.sqlite.meet_profile(g,ws.clone(),row,root.clone())?
+            }
+            true
+        })?
+    } catch {_=>return .None}
+    if !made {return .None}
+    if plasma.auth.agents.inbox_recipient(scope,channel_id,id)? {.Some(id.clone())} else {.None}
+}
 pub fn resolve_tokens(scope:plasma.db.sqlite.Scope,channel_id:str,text:str,prepared:PreparedMentions,delegated:bool)->ResolvedMentions needs {sql.Db} fails {MentionError,plasma.db.sqlite.Error,sql.Error} {
     let recipients:Vec<str>=[]
     let unresolved=false
@@ -111,10 +168,16 @@ pub fn resolve_tokens(scope:plasma.db.sqlite.Scope,channel_id:str,text:str,prepa
         let mode=if tok.exact {"id"} else {"handle"}
         let chosen:Option<str>=if delegated {
             let matches=participants(scope,channel_id,mode,tok.value,.None,2i64)?
-            if matches.actors.len()==1u64 {.Some(matches.actors[0].id.clone())} else {.None}
+            if matches.actors.len()==1u64 {.Some(matches.actors[0].id.clone())} else {
+                let found=profile_named(scope,channel_id,tok)?
+                if found is .Some(_) {found} else if tok.exact {materialize_profile(scope,channel_id,tok.value)?} else {.None}
+            }
         } else {
             let matches=readable_humans(scope,channel_id,mode,tok.value,"","",2i64)?
-            if matches.len()==1u64 {.Some(matches[0].actor_id.clone())} else {.None}
+            if matches.len()==1u64 {.Some(matches[0].actor_id.clone())} else {
+                let found=profile_named(scope,channel_id,tok)?
+                if found is .Some(_) {found} else if tok.exact {materialize_profile(scope,channel_id,tok.value)?} else {.None}
+            }
         }
         if chosen is .Some(actor) {
             if !has_actor(recipients,actor) {

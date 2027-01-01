@@ -38,6 +38,14 @@ Commit `c2f80da6c27ad7750c4a06dc782f2d47955e2c76` on
   page only, sorted by followed name; thread follows are last-followed first, paginated by the
   sealed cursor, and the page limit applies to threads (channels do not consume it). Follows
   limit aligned to upstream 500 while MCP retains its request cap.
+- Profile mentions: exact `@[<root>+<path>]` mentions resolve existing profile actors and meet
+  not-yet-seen valid profiles (plus ancestor profiles) under a root actor that can read the
+  channel, inside the mention write transaction. Mention writes with tokens take the global
+  identity writer lock before the workspace so the profile rows commit or roll back with the
+  post; posts without tokens keep the lighter shared barrier. Verified on a combined snapshot
+  with Keyring's uncommitted profile branch: alpha/ghost mentions deliver to their own inbox
+  only, profile follows/items/cursor isolation stays intact, and existing Intake + H1 suites
+  pass.
 
 ## Tests and commands
 

@@ -251,7 +251,13 @@ pub fn write_authorized<T>(ws:str,locks:AuthLocks,body:|Scope| -> T from {body} 
 // authorized writer; only recipient resolution/notification takes the barrier.
 @inline
 pub fn write_authorized_mentions<T>(ws:str,locks:AuthLocks,has_tokens:bool,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
-    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:has_tokens},body)?
+    // Mention resolution can materialize an unseen profile actor and its
+    // workspace relation (Board derives identities from the log). That global
+    // identity write needs the global clock writer lock before the workspace,
+    // the same order as every other identity writer; ordinary posts without
+    // mention tokens keep the lighter shared identity barrier.
+    if has_tokens {return delegated_write(ws,locks,.None,body)?}
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:false},body)?
 }
 // Internal runtime-only due-task cleanup. No credential-less HTTP/MCP
 // entry can select this mode. Stabilize recipient identities (inbox) before
