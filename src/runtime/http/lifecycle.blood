@@ -84,6 +84,7 @@ pub struct Snapshot {
     pub forced: bool,
 }
 
+@derive(Copy)
 priv struct BodyHold {
     need: u64,
     expires_ns: u64,
@@ -232,12 +233,6 @@ pub fn Control.release_body(c: Control, meta: http.RequestMeta) {
                 .None => (),
             }
         })
-    })
-}
-
-pub fn Control.body_reserved(c: Control) -> u64 {
-    std.sync.Shared.with(c.inner, |m: std.sync.Mutex<State>| -> u64 {
-        std.sync.Mutex.with(m, |mut s: State| -> u64 { s.body_reserved_bytes })
     })
 }
 
