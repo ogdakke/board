@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -374,6 +375,10 @@ def main(argv=None) -> int:
     run_dir = build_dir / "preflight" / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(run_dir, 0o700)
+    # SQLite migration refuses group/other-writable ancestors; the shared out
+    # tree is group-writable, so test scratch lives in a private /tmp dir.
+    scratch_root = pathlib.Path(tempfile.mkdtemp(prefix=f"plasma-preflight-{commit[:12]}-", dir="/tmp"))
+    os.chmod(scratch_root, 0o700)
     home_lane = args.heavy_root / "home" / lane
     home_lane.mkdir(parents=True, exist_ok=True)
     try:
@@ -409,6 +414,7 @@ def main(argv=None) -> int:
         path = record_dir / f"{commit}.json"
         write_json_atomic(path, record)
         print(f"preflight record: {path} status={record['status']}", flush=True)
+        shutil.rmtree(scratch_root, ignore_errors=True)
         return 0 if ok else 1
 
     plan_path = run_dir / "ci-plan.json"
@@ -656,7 +662,7 @@ def main(argv=None) -> int:
     if has_postgres:
         backends.append("postgres")
     for backend in backends:
-        scratch = run_dir / "scratch" / backend
+        scratch = scratch_root / backend
         scratch.mkdir(parents=True, exist_ok=True)
         os.chmod(scratch, 0o700)
         suite_env = dict(base_env)
