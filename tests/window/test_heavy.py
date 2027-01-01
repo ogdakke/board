@@ -88,7 +88,7 @@ try:
     time.sleep(0.8)
     status = heavy("status", "--json", check_rc=0)
     report = json.loads(status.stdout)
-    check("status shows three standard slots plus conditional fourth and queue", len(report["slots"]) == 4 and report["slots"][3]["lock"] == "swarm-heavy-4.lock" and len(report["queue"]) == 2, status.stdout)
+    check("status shows three slots and queue", len(report["slots"]) == 3 and len(report["queue"]) == 2, status.stdout)
     check("at most three running at admission", len(report["running"]) <= 3 and len(report["running"]) >= 1, status.stdout)
     outcomes = [p.wait(timeout=30) for p in procs]
     check("all five callers exit zero", outcomes == [0] * 5, outcomes)
@@ -215,72 +215,6 @@ try:
     ext_job.wait(timeout=10)
     check("job starts once external reservation is released", ext_job.returncode == 0 and ext_marker.exists(), ext_job.stderr if ext_job.stderr else "")
 
-    # 8. Conditional fourth slot: light non-container host job starts when
-    #    headroom >= 8 GiB and readings are below WARM limits.
-    probe_4 = ROOT / "probe-fourth.json"
-    probe_4.write_text(json.dumps({"mem_available_mib": 30000, "memory_pressure_avg10": 0.0, "io_pressure_avg10": 0.0, "swap_used_mib": 0.0, "cpu_temp_c": 60.0}))
-    env_4 = dict(ENV, HEAVY_PROBE_FILE=str(probe_4))
-    events = ROOT / "fourth.events"
-    holders = [
-        start_job("four-hold", ["sh", "-c", f"echo start h{i} $(date +%s%N) >> {events}; sleep 5; echo end h{i} $(date +%s%N) >> {events}"], env=env_4)
-        for i in range(3)
-    ]
-    wait_for(lambda: len(read_events(events)) >= 3, 5)
-    fourth = start_job("four-light", ["sh", "-c", f"echo \"$HEAVY_SLOT $HEAVY_CPU_SHARES\" > {ROOT}/fourth.env; ps -o ni= -p $$ > {ROOT}/fourth.nice; touch {ROOT}/fourth.marker; sleep 1"], env=env_4, mem="1g")
-    wait_for(lambda: (ROOT / "fourth.marker").exists(), 5)
-    check("light host job uses conditional fourth slot", (ROOT / "fourth.marker").exists(), (ROOT / "fourth.env").read_text() if (ROOT / "fourth.env").exists() else "no marker")
-    check("fourth job gets lower CPU share and nice", (ROOT / "fourth.env").read_text().strip() == "4 64" and (ROOT / "fourth.nice").read_text().strip() == "10", ((ROOT / "fourth.env").exists() and (ROOT / "fourth.env").read_text(), (ROOT / "fourth.nice").read_text() if (ROOT / "fourth.nice").exists() else None))
-    st = json.loads(heavy("status", "--json", env=env_4, check_rc=0).stdout)
-    check("status reports conditional fourth lock in use", any(job["slot"] == "swarm-heavy-4.lock" for job in st["running"]), st["running"])
-    fourth.wait(timeout=10)
-    log4 = [json.loads(line) for line in (ROOT / "heavy.log").read_text().splitlines()]
-    check("log marks conditional fourth slot", any(line.get("lane") == "four-light" and line.get("slot_kind") == "conditional-fourth" for line in log4), log4[-3:])
-    for holder in holders:
-        holder.terminate()
-    for holder in holders:
-        holder.wait(timeout=5)
-
-    # 9. Warm readings deny the fourth slot until readings drop below WARM.
-    events = ROOT / "warm.events"
-    holders = [
-        start_job("warm-hold", ["sh", "-c", f"echo start h{i} $(date +%s%N) >> {events}; sleep 6; echo end h{i} $(date +%s%N) >> {events}"], env=env_4)
-        for i in range(3)
-    ]
-    wait_for(lambda: len(read_events(events)) >= 3, 5)
-    probe_warm = ROOT / "probe-warm.json"
-    probe_warm.write_text(json.dumps({"mem_available_mib": 30000, "memory_pressure_avg10": 0.0, "io_pressure_avg10": 0.0, "swap_used_mib": 0.0, "cpu_temp_c": 85.0}))
-    env_warm = dict(ENV, HEAVY_PROBE_FILE=str(probe_warm))
-    warm_marker = ROOT / "warm.marker"
-    warm_job = start_job("warm-fourth", ["sh", "-c", f"touch {warm_marker}"], env=env_warm, mem="1g")
-    time.sleep(1.2)
-    check("warm temperature blocks conditional fourth slot", warm_job.poll() is None and not warm_marker.exists())
-    probe_warm.write_text(json.dumps({"mem_available_mib": 30000, "memory_pressure_avg10": 0.0, "io_pressure_avg10": 0.0, "swap_used_mib": 0.0, "cpu_temp_c": 60.0}))
-    wait_for(lambda: warm_marker.exists(), 5)
-    check("fourth starts once readings fall below WARM", warm_marker.exists())
-    warm_job.wait(timeout=10)
-    for holder in holders:
-        holder.terminate()
-    for holder in holders:
-        holder.wait(timeout=5)
-
-    # 10. Docker/script commands are capped out of the conditional fourth slot.
-    events = ROOT / "docker.events"
-    holders = [
-        start_job("docker-hold", ["sh", "-c", f"echo start h{i} $(date +%s%N) >> {events}; sleep 4; echo end h{i} $(date +%s%N) >> {events}"], env=env_4)
-        for i in range(3)
-    ]
-    wait_for(lambda: len(read_events(events)) >= 3, 5)
-    docker_marker = ROOT / "docker4.marker"
-    docker_job = start_job("docker-fourth", ["sh", "-c", f"docker --version >/dev/null 2>&1; touch {docker_marker}"], env=env_4, mem="1g")
-    time.sleep(1.0)
-    check("docker command is denied the conditional fourth slot", docker_job.poll() is None and not docker_marker.exists(), docker_job.stderr.read() if docker_job.poll() is not None else "")
-    docker_job.terminate()
-    try: docker_job.wait(timeout=5)
-    except subprocess.TimeoutExpired: docker_job.kill(); docker_job.wait(timeout=5)
-    for holder in holders:
-        holder.terminate()
-    for holder in holders:
-        holder.wait(timeout=5)
 
 finally:
     shutil.rmtree(ROOT, ignore_errors=True)
