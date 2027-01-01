@@ -22,6 +22,13 @@ priv fn bleast_most(seconds: Option<str>, what: str, least: i64, most: i64, said
         .None=>.None,
     }
 }
+priv fn bmissing_run_command()->BFailure {
+    let f=bf_usage("Missing the command to run: put it after --.", "missing_arguments")
+    f.next_why.push("Run a command on a task".clone())
+    let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push("tasks".clone()); argv.push("run".clone()); argv.push("<ID>".clone()); argv.push("--".clone()); argv.push("<COMMAND>".clone())
+    f.next_cmd.push(argv)
+    f
+}
 priv fn btask_id(s: str)->str fails {BFailure} {
     let id=(std.text.strip_prefix(s,"#")??s).clone()
     if id=="" || std.text.contains(id,"/") { fail bf_usage("${s} isn't a task ID.", "invalid_arguments") }
@@ -339,7 +346,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
     } else if verb=="run" {
         let dash=-1i64
         for i in 0u64..typed.len() { if typed[i]=="--" { dash=i.to_i64(); break } }
-        if dash<0i64 || (dash.to_u64()+1u64)>=typed.len() { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
+        if dash<0i64 || (dash.to_u64()+1u64)>=typed.len() { fail bmissing_run_command() }
     } else {
         if words.len()<3u64 { fail bf_usage("Missing the task ID.", "missing_arguments") }
     }
@@ -734,10 +741,10 @@ priv fn bsignal_child(child: std.sys.IoChild, sig: i32) needs {std.sys.ProcSys} 
 priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let dash=-1i64
     for i in 0u64..typed.len() { if typed[i]=="--" { dash=i.to_i64(); break } }
-    if dash<0i64 { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
+    if dash<0i64 { fail bmissing_run_command() }
     let command: Vec<str>=Vec.new()
     for i in (dash.to_u64()+1u64)..typed.len() { command.push(typed[i].clone()) }
-    if command.len()==0u64 { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
+    if command.len()==0u64 { fail bmissing_run_command() }
     let ready=bflag_bool(flags,"ready")
     let before_count=words.len()-command.len()-2u64
     if before_count>1u64 { fail bf_usage("tasks run takes one ${if ready {"channel"} else {"task"}} before --: ${words[3]} is one too many.", "invalid_arguments") }

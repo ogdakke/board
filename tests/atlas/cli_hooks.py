@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import traceback
 
 
 def main():
@@ -258,7 +259,7 @@ def main():
             }]}, doc
             parsed = json.loads(claude.read_text())
             assert parsed["permissions"]["allow"] == ["Bash(other:*)"], parsed
-            assert parsed["hooks"]["Stop"] == [], parsed  # file kept because permissions remains
+            assert parsed["hooks"] == {}, parsed  # event key removed; file kept because permissions remains
             # Now codex removed with JSON, file deleted.
             r = run(home, ["hooks", "uninstall", "codex", "--json"], at, expect=0)
             doc = json.loads(r.stdout)
@@ -434,5 +435,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:  # noqa: BLE001
+        traceback.print_exc()
         print(f"FAILED: {type(error).__name__}: {error}", file=sys.stderr)
         sys.exit(1)
