@@ -160,7 +160,7 @@ class NativeMcp(m4.NativeTools):
         self.assertEqual(self.rpc(read,"server/discover")["result"]["capabilities"],{"tools":{}})
         tools=self.rpc(read,"tools/list")["result"]
         self.assertEqual((tools["cacheScope"],tools["ttlMs"],tools["resultType"]),("private",0,"complete"))
-        self.assertEqual({t["name"] for t in tools["tools"]},{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get","board_schemas_list","board_schema_get"})
+        self.assertEqual({t["name"] for t in tools["tools"]},{"board_guide","board_workspace_get","board_channels_list","board_channel_messages","board_search","board_thread_get","board_schemas_list","board_schema_get","board_identity_get"})
         # Shared immutable schema definitions are readable, but board:read
         # does not gain workspace management or schema registration rights.
         self.assertEqual([x["id"] for x in self.ok(read,"schemas_list")["schemas"]],["git-commit@1","vercel-deployment@1"])
@@ -169,7 +169,7 @@ class NativeMcp(m4.NativeTools):
         self.denied(read,"post",{"channel":"general","text":"read token"},"forbidden")
         full=self.issue_scope(h,ws,g,SCOPES)
         # M4's same scopes and unavailable file/typing fixture ports.
-        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),43)
+        self.assertEqual(len(self.rpc(full,"tools/list")["result"]["tools"]),44)
         self.denied(full,"post",{"channel":"hidden","text":"no access"},"not_found")
         self.assertEqual(self.ok(full,"workspace_get")["workspace"]["id"],ws)
         self.assertEqual([x["path"] for x in self.ok(full,"channels_list")["channels"]],["general"])

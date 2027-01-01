@@ -26,6 +26,7 @@ pub struct AuthLocks {
 }
 pub fn workspace(scope:Scope) -> str {scope.workspace_id.clone()}
 pub fn clock_ms(scope:Scope) -> i64 {scope.now_ms}
+pub fn writable(scope:Scope)->bool {scope.writable}
 pub fn scope_transaction_id(scope:Scope) -> u64 {scope.transaction_id}
 priv fn rows(id:u64,q:sql.Query) -> sql.Rows needs {sql.Db} fails {sql.Error} {
     let (s,p)=q.build(.Postgres)?

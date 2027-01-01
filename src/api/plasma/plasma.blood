@@ -438,7 +438,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let ws=path_arg(req,0u64,128u64)?
-    let p=claim_can(req,plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?)?
+    let p=principal(c,req,ws,unsafe_verb)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
@@ -793,7 +793,7 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
 
 // Ported from the pending board module (merge): helpers the pending event and claim paths use.
 priv fn principal(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
-    as_claimed(req,ws,unsafe_verb,signed_in(c,req,ws,unsafe_verb)?)?
+    as_claimed(req,ws,signed_in(c,req,ws,unsafe_verb)?)?
 }
 
 priv fn signed_in(c:Config,req:http.Request,ws:str,unsafe_verb:bool) -> plasma.auth.accounts.Principal needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {

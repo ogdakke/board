@@ -33,6 +33,11 @@ pub struct VerifiedAccess {
     priv digest:str,
     priv owner_user_id:Option<str>,
     priv owner_human_actor_id:Option<str>,
+    // Bare profile name selected by the authenticated MCP transport or a
+    // tools/call argument. Never an actor ID, handle or principal.
+    priv profile_name:Option<str>,
+    // Optional avatar from x-board-profile's structured-field parameter.
+    priv profile_avatar:Option<str>,
 }
 
 @derive(std.Json)
@@ -334,8 +339,15 @@ priv fn check_context(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> 
     let scopes=parse_scopes(c.scopes_json)?
     for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
     let user:Option<plasma.auth.policy.User>=match r.owner {.Some(m)=>.Some(plasma.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
+    let selected:Option<str>=if v.profile_name is .Some(name) {
+        let p=try {plasma.auth.accounts.selected_profile(c.actor_id.clone(),r.actor.handle.clone(),name.clone(),v.profile_avatar.clone())?} catch {
+            plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidInput,
+            _=>fail Error.AuthUnavailable,
+        }
+        .Some(p.actor_id.clone())
+    } else {.None}
     let ctx=plasma.auth.policy.AuthContext{available:true,transaction_id:std.json.encode(plasma.db.sqlite.scope_transaction_id(scope)),request_id:rid.clone(),now:plasma.db.sqlite.clock_ms(scope),expected_audience:v.audience.clone(),transport:v.transport,
-        principal:.Some(plasma.auth.policy.Principal{actor_id:c.actor_id.clone(),kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
+        principal:.Some(plasma.auth.policy.Principal{actor_id:c.actor_id.clone(),acts_as:selected,kind:r.kind,user_id:.None,on_behalf_of_user_id:g.owner_user_id.clone(),grant_id:.Some(g.id.clone()),credential_id:c.credential_id.clone(),credential_kind:kind,audience:c.audience.clone(),scopes:scopes.clone(),expires_at:c.expires_ms}),
         credential:.Some(plasma.auth.policy.Credential{id:c.credential_id.clone(),actor_id:c.actor_id.clone(),kind,audience:c.audience.clone(),scopes,expires_at:c.expires_ms,revoked:c.revoked_ms is .Some(_)}),user,membership:r.owner.clone(),service:r.service.clone(),grant:.Some(g),board_access:plasma.auth.governance.load(scope,"app",c.actor_id,true)?,allow_workspace_create:false}
     if plasma.auth.policy.revalidate(ctx) is .Some(e) {fail e}
     ctx
@@ -346,7 +358,7 @@ priv fn verify_digest(scope:plasma.db.sqlite.Scope,digest:str,audience:str,trans
     let .Some(c)=plasma.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
     let .Some(gid)=c.grant_id else {fail Error.InvalidCredential}
     let (g,r)=live_grant(scope,gid)?
-    let v=VerifiedAccess{workspace_id:plasma.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone()}
+    let v=VerifiedAccess{workspace_id:plasma.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone(),profile_name:.None,profile_avatar:.None}
     let _=check_context(scope,v,rid)?
     v
 }
@@ -381,9 +393,74 @@ pub fn auth_locks(v:VerifiedAccess) -> plasma.db.sqlite.AuthLocks {
     if v.owner_user_id is .Some(u) {users.push(u.clone())}
     plasma.db.sqlite.AuthLocks{credential_ids:[v.credential_id.clone()],actor_ids:actors,user_ids:users}
 }
-pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plasma.auth.policy.AuthContext needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
-    check_context(scope,v,rid)?
+// Delegated writes with a selected profile also insert the profile/ancestor
+// rows in the same transaction, so they need the global+workspace lock order.
+// Unprofiled writes retain the existing authorized write path unchanged.
+pub fn write_delegated<T>(v:VerifiedAccess,ws:str,has_tokens:bool,body:|plasma.db.sqlite.Scope|->T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,E} {
+    if v.profile_name is .Some(_) {
+        // A selected profile can refresh its global attribution row with
+        // this write. Serialize that with the global writer lock so a
+        // concurrent same-profile avatar change cannot invalidate the lock
+        // mode after the row precheck; the write applies its own avatar.
+        return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
+    }
+    plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?
 }
+pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plasma.auth.policy.AuthContext needs {sql.Db} fails {Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    let ctx=check_context(scope,v,rid)?
+    if v.profile_name is .Some(name) && plasma.db.sqlite.writable(scope) {
+        // A profile is attribution only, but its actor row is required for
+        // messages/events/inbox/claims FKs. Materialize it in this already
+        // authorized write transaction after locks; a denied/failed write
+        // rolls the insert back with the domain change. Existing matching
+        // rows need no write and no global lock.
+        let ws=plasma.db.sqlite.workspace(scope)
+        let needs=try {plasma.db.sqlite.profile_needs_install(scope,ws,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
+            plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
+            _=>?,
+        }
+        if needs {
+            // Delegated profile writes hold the global writer lock in
+            // write_delegated, so this transaction can materialize the rows.
+            if !plasma.db.sqlite.can_write_global(scope) {fail sql.Error.Usage}
+            try {let _=plasma.db.sqlite.install_profile(scope,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
+                plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
+                plasma.db.sqlite.Error.Corrupt=>fail Error.AuthUnavailable,
+                _=>?,
+            }
+        }
+    }
+    ctx
+}
+// Trusted adapter attaches a validated profile name and optional avatar from
+// the transport or per-call argument. Rejects invalid grammar, invalid avatar
+// URL and ID-budget overflow without accepting caller-supplied actor IDs.
+pub fn with_profile(v:VerifiedAccess,name:str,avatar:Option<str>) -> Option<VerifiedAccess> {
+    let path=plasma.auth.profile.canonical(name) ?? return .None
+    if !plasma.auth.profile.fits(v.actor_id,path) {return .None}
+    if avatar is .Some(a) {if !plasma.auth.profile.valid_avatar(a) {return .None}}
+    let out=v.clone()
+    out.profile_name=.Some(name.clone())
+    out.profile_avatar=avatar.clone()
+    .Some(out)
+}
+pub fn with_profile_name(v:VerifiedAccess,name:str) -> Option<VerifiedAccess> {with_profile(v,name,.None)}
+pub fn without_profile(v:VerifiedAccess) -> VerifiedAccess {
+    let out=v.clone()
+    out.profile_name=.None
+    out.profile_avatar=.None
+    out
+}
+pub fn profile_name(v:VerifiedAccess) -> Option<str> {v.profile_name.clone()}
+pub fn profile_avatar(v:VerifiedAccess) -> Option<str> {v.profile_avatar.clone()}
+// The actor this request writes as (profile actor if selected, root otherwise).
+pub fn acting_actor(v:VerifiedAccess) -> str {
+    if v.profile_name is .Some(name) {
+        if plasma.auth.profile.canonical(name) is .Some(path) {return plasma.auth.profile.actor_id(v.actor_id,path)}
+    }
+    v.actor_id.clone()
+}
+pub fn root_actor(v:VerifiedAccess) -> str {v.actor_id.clone()}
 
 // Resolve exact actual channel row with delegator's human actor or service
 // ACL. A3's grant allowlist and current role are checked by fresh permit.
@@ -415,7 +492,7 @@ pub fn authorize_channel(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str,i
 // Verified capability is workspace-bound by A4/A5; this routing reference is
 // not an authority grant and is never supplied by MCP request arguments.
 pub fn verified_workspace(v:VerifiedAccess) -> str {v.workspace_id.clone()}
-pub fn verified_actor(v:VerifiedAccess) -> str {v.actor_id.clone()}
+pub fn verified_actor(v:VerifiedAccess) -> str {acting_actor(v)}
 
 // C3 owner-facing management is a read-only projection of registered OAuth
 // identities and own grants. Member/admin self-revocation under existing C3
@@ -517,30 +594,37 @@ pub fn query_task_channel(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCo
 // A delegated inbox belongs to its actor, never the granting user's inbox.
 // Check a single live grant for all required scopes and this exact channel.
 pub fn inbox_recipient(s:plasma.db.sqlite.Scope,channel:str,actor:str)->bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
-    // A profile is told what the person it belongs to may read: the person's
-    // visibility and the person's board ceiling apply, never a looser one.
-    let who=if plasma.auth.accounts.profile_path(actor) is .Some(_) {plasma.auth.accounts.principal_id(actor)} else {actor.clone()}
-    let .Some(ch)=plasma.db.sqlite.channel(s,channel)? else {return false}
+    // A profile is told what its root principal may read: the root's
+    // visibility and board ceiling apply, never a looser one. The stored
+    // workspace relation proves the exact profile/root pair.
     let ws=plasma.db.sqlite.workspace(s)
-    if plasma.db.sqlite.visible_actors(s,channel,"id",who,"","",2i64)?.len()==1u64 {
+    let principal=if plasma.auth.accounts.profile_path(actor) is .Some(path) {
+        let canonical=plasma.auth.profile.canonical(path) ?? return false
+        let .Some(rel)=plasma.db.sqlite.workspace_profile(s,ws,actor)? else {return false}
+        if rel.principal_id==actor || plasma.auth.accounts.profile_path(rel.principal_id) is .Some(_) ||
+           plasma.auth.profile.actor_id(rel.principal_id.clone(),canonical)!=actor {return false}
+        rel.principal_id
+    } else {actor.clone()}
+    let .Some(ch)=plasma.db.sqlite.channel(s,channel)? else {return false}
+    if plasma.db.sqlite.visible_actors(s,channel,"id",principal,"","",2i64)?.len()==1u64 {
         // The exact scoped row already proved active human membership, user
         // and restricted-channel ACL. V6 board policy is a separate ceiling.
-        let .Some(h)=plasma.db.sqlite.auth_actor(s,who)? else {fail plasma.db.sqlite.Error.Corrupt}
+        let .Some(h)=plasma.db.sqlite.auth_actor(s,principal)? else {fail plasma.db.sqlite.Error.Corrupt}
         let .Some(uid)=h.user_id else {fail plasma.db.sqlite.Error.Corrupt}
         let access=plasma.auth.governance.load(s,"user",uid,true)?
         return (plasma.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==1i64
     }
     // Evaluate the registered app's governance, not its delegator's. A
     // later governance expansion must not reveal news written while denied.
-    let access=plasma.auth.governance.load(s,"app",actor,true)?
+    let access=plasma.auth.governance.load(s,"app",principal,true)?
     if (plasma.auth.policy.board_can_at(access,ws,ch.path) & 1i64)==0i64 {return false}
-    for row in plasma.db.sqlite.active_task_grants(s,actor)? {
+    for row in plasma.db.sqlite.active_task_grants(s,principal)? {
         let g=try {current_grant(s,row.grant_id)?} catch {
             Error.RevokedCredential | Error.ExpiredCredential=>continue,
             Error.NotFound | Error.InvalidInput | Error.InvalidCredential | Error.AuthRequired | Error.Forbidden | Error.AuthUnavailable | Error.Conflict=>fail plasma.db.sqlite.Error.Corrupt,
             _=>?,
         }
-        if g.actor_id!=actor {fail plasma.db.sqlite.Error.Corrupt}
+        if g.actor_id!=principal {fail plasma.db.sqlite.Error.Corrupt}
         if !has(g.scopes,"inbox:read") {continue}
         if (plasma.auth.policy.can_resolve(g.can,ch.path,ch.channel_id,63i64) & 1i64)==0i64 {continue}
         if ch.visibility=="workspace" {return true}
@@ -548,7 +632,7 @@ pub fn inbox_recipient(s:plasma.db.sqlite.Scope,channel:str,actor:str)->bool nee
         if g.on_behalf_of_user_id is .Some(uid) {
             let .Some(h)=plasma.db.sqlite.delegated_human_actor(s,uid)? else {continue}
             if h.active && plasma.db.sqlite.channel_access(s,channel,h.actor_id)? {return true}
-        } else if plasma.db.sqlite.channel_access(s,channel,actor)? {return true}
+        } else if plasma.db.sqlite.channel_access(s,channel,principal)? {return true}
     }
     false
 }

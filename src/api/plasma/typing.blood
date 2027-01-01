@@ -44,7 +44,7 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
     origin(c,req)?
     let start=req.route_id==TYPING_START
     let ws=path_arg(req,0u64,128u64)?
-    let p=claim_can(req,plasma.api.admin.authenticate(c.admin,req,start)?)?
+    let p=principal(c,req,ws,start)?
     let rid=plasma.auth.trust.new_token()?
     let now=std.sys.Clock.now()
     if start {

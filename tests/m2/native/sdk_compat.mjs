@@ -14,7 +14,7 @@ const x=JSON.parse(Buffer.concat(chunks).toString());
 assert.match(x.origin,/^http:\/\/127\.0\.0\.1:[0-9]+$/);
 const resource=x.origin+'/mcp';
 const LEGACY='2025-11-25', MODERN='2026-07-28';
-const expected=['board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_schemas_list','board_schema_get'].sort();
+const expected=['board_guide','board_workspace_get','board_channels_list','board_channel_messages','board_search','board_thread_get','board_schemas_list','board_schema_get','board_identity_get'].sort();
 const observations=[];
 try {
  for(const version of [LEGACY,MODERN]){

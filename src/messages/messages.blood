@@ -755,7 +755,10 @@ pub struct TaskSummaryPage {
 }
 pub fn task_summaries(p:plasma.auth.accounts.Principal,rid:str,ws:str,filter:plasma.tasks.Filter,after:Option<plasma.tasks.TaskCursor>,limit:i64) -> TaskSummaryPage needs {sql.Db} fails {Error,plasma.tasks.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> TaskSummaryPage {
-        let task_page=plasma.tasks.list_current(scope,p,rid,filter,after,limit)?
+        let task_page=try {plasma.tasks.list_current(scope,p,rid,filter,after,limit)?} catch {
+            plasma.workspaces.Error.ChannelNotFound=>fail plasma.auth.policy.AuthError.NotFound,
+            _=>?,
+        }
         let summaries:Vec<ThreadSummary>=[]
         let remaining=reaction_budget()
         for task in task_page.tasks {

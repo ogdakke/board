@@ -84,8 +84,16 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     }
     let internal=batch_digest(channel,tasks)?
     let digest=match request_digest(request)? {.Some(d)=>if key is .Some(_) {d} else {internal.clone()},.None=>internal}
-    let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
-    plasma.db.sqlite.write_authorized_profiles(ws,locks,true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+    match who.clone() {
+        .Delegated(v)=>plasma.auth.agents.write_delegated(v,ws,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+            create_batch_in_scope(scope,who.clone(),rid,ws,channel.clone(),tasks.clone(),key.clone(),digest.clone(),profiles)?
+        })?,
+        .Browser(p)=>plasma.db.sqlite.write_authorized_profiles(ws,plasma.auth.accounts.auth_locks(p),true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+            create_batch_in_scope(scope,who.clone(),rid,ws,channel.clone(),tasks.clone(),key.clone(),digest.clone(),profiles)?
+        })?,
+    }
+}
+priv fn create_batch_in_scope(scope:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str,ws:str,channel:str,tasks:Vec<BatchTask>,key:Option<str>,digest:str,profiles:bool)->BatchResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.interactions.MentionError,sql.Error} {
         let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
         let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
@@ -131,7 +139,6 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
         }
         if key is .Some(k) {plasma.db.sqlite.insert_idempotency(scope,maker.actor_id,"task.batch",k,plasma.db.sqlite.Idempotency{request_digest:digest.clone(),result_ref:std.json.encode(made)})?}
         BatchResult{tasks:views,replayed:false}
-    })?
 }
 
 // Read the tasks a batch made under its caller's request id. Another actor's

@@ -105,7 +105,7 @@ pub fn write_labels(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,w:La
     for k in keys {kinds.push(label_kind(k)?)}
     own_workspace(who,ws)?
     let event_id=plasma.auth.trust.new_token()?
-    plasma.db.sqlite.write_authorized(ws,reader_locks(who),|s:plasma.db.sqlite.Scope| -> bool {
+    plasma.events.delivery.write(who.clone(),ws,true,|s:plasma.db.sqlite.Scope| -> bool {
         let r=reader(s,who,rid)?
         let m=visible_message(s,r,id)?
         let t=own_target(s,r,m)?

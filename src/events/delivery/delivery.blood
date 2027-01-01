@@ -5,6 +5,15 @@ namespace plasma.events.delivery
 @derive(Copy,Eq,Show)
 pub enum Error { InvalidFilter, CursorInvalid, CursorExpired, CursorScopeChanged, PermissionDenied, Integrity, Unavailable }
 pub enum Access { Browser(plasma.auth.accounts.Principal), Delegated(plasma.auth.agents.VerifiedAccess) }
+// One write wrapper for browser and delegated callers. A delegated request
+// selecting a profile also installs its attribution rows in the same
+// transaction, using the global-then-workspace lock order.
+pub fn write<T>(who:Access,ws:str,has_tokens:bool,body:|plasma.db.sqlite.Scope|->T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,E} {
+    match who {
+        .Browser(p)=>plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(p),has_tokens,body)?,
+        .Delegated(v)=>plasma.auth.agents.write_delegated(v,ws,has_tokens,body)?,
+    }
+}
 pub enum Start { Checkpoint, Retained, Cursor(str) }
 pub struct Settings {
     pub namespace_id:str,
@@ -207,12 +216,13 @@ priv fn visible(s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,e:pl
     let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,ctx,ch)?} else {plasma.auth.agents.channel_target(s,ctx,ch_id)?}
     t.object_id=.Some(e.subject_id.clone())
     let read="message.read"
+    let actor=plasma.auth.policy.acting(p)
     if d.subject_type=="inbox" {
-        if p.actor_id!=e.policy_ref {return false}
-        let .Some(item)=plasma.db.sqlite.inbox_item(s,p.actor_id,e.subject_id)? else {return false}
+        if actor!=e.policy_ref {return false}
+        let .Some(item)=plasma.db.sqlite.inbox_item(s,actor,e.subject_id)? else {return false}
         let .Some(root)=plasma.db.sqlite.message(s,item.root_id)? else {return false}
         if root.channel_id!=ch_id||root.root_id is .Some(_) {fail Error.Integrity}
-        t.owner_actor_id=.Some(p.actor_id.clone())
+        t.owner_actor_id=.Some(actor)
         read="inbox.read_self"
     } else if d.subject_type=="task" {
         let .Some(root)=plasma.db.sqlite.message(s,e.subject_id)? else {return false}
@@ -273,7 +283,7 @@ priv fn initial(c:Config,s:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCon
     let now=plasma.db.sqlite.clock_ms(s)
     if now<0||now>9223372036854775807i64-c.settings.cursor_ttl_ms {fail Error.Integrity}
     Cursor{version:1i64,namespace_id:c.settings.namespace_id.clone(),workspace:plasma.db.sqlite.workspace(s),
-        actor:p.actor_id.clone(),credential:p.credential_id.clone(),grant:p.grant_id.clone(),filter_digest:dig.clone(),
+        actor:plasma.auth.policy.acting(p),credential:p.credential_id.clone(),grant:p.grant_id.clone(),filter_digest:dig.clone(),
         workspace_epoch:epochs.workspace,global_epoch:epochs.global,position:0i64,expires_ms:now+c.settings.cursor_ttl_ms}
 }
 priv fn validate(cur:Cursor,expected:Cursor,h:plasma.db.sqlite.Head,now:i64) fails {Error} {
