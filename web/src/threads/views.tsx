@@ -374,6 +374,14 @@ export function snoozeChoices(now=new Date()):[string,Date][]{
 type InboxItem=Inbox["items"][number]
 const inboxItemId=(item:InboxItem)=>item.message??item.thread
 const inboxItemUnread=(item:InboxItem)=>item.unread>0||!!item.unreadTask
+const inboxItemSnoozed=(item:InboxItem,now=Date.now())=>!!item.snoozed&&Date.parse(item.snoozed)>now
+// Same order as the server and pinned Board: newest arrival first, then item id.
+function insertByArrival(rows:InboxItem[],item:InboxItem):InboxItem[]{
+  const at=(x:InboxItem)=>Date.parse(x.at??"")||0
+  const t=at(item)
+  const i=rows.findIndex(row=>at(row)<t||(at(row)===t&&(row.thread<item.thread||(row.thread===item.thread&&inboxItemId(row)<inboxItemId(item)))))
+  return i<0?[...rows,item]:[...rows.slice(0,i),item,...rows.slice(i)]
+}
 function InboxThreadPane({ctx,id}:{ctx:Context;id:string}){
   const {view,reload,refresh}=useView("inbox-thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
   const channel=view.kind==="value"?view.data.message.channel:undefined
@@ -399,14 +407,52 @@ export function InboxView({ctx}:{ctx:Context}){
     const t=window.setTimeout(()=>quiet(),Math.min(wakeAt-Date.now()+250,2147483647))
     return()=>clearTimeout(t)
   },[wakeAt])
-  const rows=view.kind==="value"?[...view.data.items,...extra.filter(e=>!view.data.items.some(x=>inboxItemId(x)===inboxItemId(e)))]:[]
+  const baseRows=view.kind==="value"?view.data.items:[]
+  const rows=view.kind==="value"?[...baseRows,...extra.filter(e=>!baseRows.some(x=>inboxItemId(x)===inboxItemId(e)))]:[]
   const selectedId=route.item
-  const found=selectedId&&selectedId!=="end"?rows.find(item=>inboxItemId(item)===selectedId):undefined
+  const selectedItemId=selectedId&&selectedId!=="end"?selectedId:null
+  const freshFound=selectedItemId?baseRows.find(item=>inboxItemId(item)===selectedItemId):undefined
+  const extraFound=!freshFound&&selectedItemId?extra.find(item=>inboxItemId(item)===selectedItemId):undefined
+  // The open item may no longer be in the filtered list (it was read, snoozed or
+  // removed). Look it up in the whole unfiltered inbox so absence alone never
+  // decides: a removed item is gone, a read or snoozed one still exists.
+  const [resolved,setResolved]=useState<{id:string;item:InboxItem|null}|null>(null)
+  const resolvedFor=selectedItemId&&resolved?.id===selectedItemId?resolved:null
+  useEffect(()=>{if(freshFound)setResolved(r=>r&&r.id===selectedItemId?null:r)},[!!freshFound,selectedItemId])
+  useEffect(()=>{
+    if(!selectedItemId||view.kind!=="value"||freshFound)return
+    const c=new AbortController()
+    ctx.api.inboxLookup(c.signal,selectedItemId).then(item=>{
+      if(!c.signal.aborted)setResolved({id:selectedItemId,item})
+    }).catch(e=>{
+      if(c.signal.aborted)return
+      if(e instanceof ApiError&&e.kind==="signedOut")ctx.onSessionEnd()
+    })
+    return()=>c.abort()
+  },[selectedItemId,view,show,label,!!freshFound])
   const shown=useRef<InboxItem|null>(null)
-  if(found&&(shown.current===null||inboxItemId(shown.current)!==selectedId))shown.current=found
-  if(!found)shown.current=null
-  const current=found
-  const displayRows=rows
+  if(!selectedItemId)shown.current=null
+  else if(shown.current&&inboxItemId(shown.current)!==selectedItemId)shown.current=null
+  const snapshot=shown.current&&selectedItemId&&inboxItemId(shown.current)===selectedItemId?shown.current:undefined
+  const current=freshFound??(resolvedFor?resolvedFor.item??undefined:extraFound??snapshot)
+  const gone=!!selectedItemId&&!freshFound&&!!resolvedFor&&resolvedFor.item===null
+  if(gone)shown.current=null
+  else if(current&&(shown.current===null||inboxItemId(shown.current)!==inboxItemId(current)))shown.current=current
+  // Opened from the unread ones, it was read, and stays among them while it is open (Board inbox.tsx:66-67, store.ts:1132-1139).
+  const openId=current?inboxItemId(current):null
+  const stays=show==="unread"&&!!current&&!inboxItemSnoozed(current)&&!!shown.current&&inboxItemUnread(shown.current)&&inboxItemId(shown.current)===inboxItemId(current)
+  let displayRows=rows
+  if(selectedItemId){
+    const others=rows.filter(item=>inboxItemId(item)!==selectedItemId)
+    const selectedBelongs=!!current&&(
+      show==="unread"?!inboxItemSnoozed(current)&&(inboxItemUnread(current)||stays):
+      show==="read"?!inboxItemSnoozed(current)&&!inboxItemUnread(current):
+      show==="snoozed"?inboxItemSnoozed(current):
+      !inboxItemSnoozed(current))
+    if(!selectedBelongs)displayRows=others
+    else if(freshFound)displayRows=rows.map(item=>inboxItemId(item)===selectedItemId?current!:item)
+    else displayRows=insertByArrival(others,current!)
+  }
   const kept=useRef<string|null>(null)
   useEffect(()=>{if(kept.current!==selectedId)kept.current=null},[selectedId])
   // On a desktop the inbox opens at the first unread item, or the list's first, like Board.
@@ -416,16 +462,37 @@ export function InboxView({ctx}:{ctx:Context}){
     const list=view.data.items
     if(!list.length)return
     const first=list.find(inboxItemUnread)??list[0]
-    navigate({...route,item:inboxItemId(first)},true)
+    navigate({...parseRoute(),item:inboxItemId(first)},true)
   },[route.item,route.page,view.kind,view.kind==="value"?view.data.items.length:0,show,label])
-  // Reading an open item marks just that item read; kept-unread items wait for the next open.
-  const openId=current?inboxItemId(current):null,openUnread=current?current.unread+(current.unreadTask?1:0):0
+  // An item confirmed removed (here or in another tab), or no longer visible,
+  // closes at once; Board then opens the next unread or the list's first.
+  useEffect(()=>{
+    if(!gone)return
+    const others=rows.filter(item=>inboxItemId(item)!==selectedItemId)
+    const desktop=typeof matchMedia!=="function"||matchMedia("(min-width: 901px)").matches
+    const first=desktop?(others.find(inboxItemUnread)??others[0]):undefined
+    navigate({...parseRoute(),item:first?inboxItemId(first):undefined},true)
+  },[gone,selectedItemId])
+  // Reading an open item marks just that item read. A tab nobody is looking at
+  // waits until it is visible again (Board inbox.tsx:69-85). Kept-unread items wait for the next open.
+  const openUnread=current?current.unread+(current.unreadTask?1:0):0
+  const refreshRef=useRef(quiet);refreshRef.current=quiet
   useEffect(()=>{
     if(openId===null||openUnread===0||kept.current===openId||!ctx.api.canWrite("markInboxItem"))return
-    const c=new AbortController();let stopped=false
-    ctx.api.markInbox(c.signal,openId,false).then(()=>{if(!stopped)quiet()}).catch(e=>{if(!stopped&&e instanceof ApiError&&e.kind==="signedOut")ctx.onSessionEnd()})
-    return()=>{stopped=true;c.abort()}
-  },[openId,openUnread,quiet])
+    const c=new AbortController();let stopped=false,sent=false
+    const read=()=>{
+      if(stopped||sent||document.visibilityState!=="visible")return
+      sent=true
+      ctx.api.markInbox(c.signal,openId,false).then(()=>{if(!stopped)refreshRef.current()}).catch(e=>{
+        if(stopped)return
+        if(e instanceof ApiError&&e.kind==="signedOut")ctx.onSessionEnd()
+        else sent=false
+      })
+    }
+    read()
+    document.addEventListener("visibilitychange",read)
+    return()=>{stopped=true;c.abort();document.removeEventListener("visibilitychange",read)}
+  },[openId,openUnread])
   function goTo(id:string|null){navigate({...parseRoute(),item:id??"end"})}
   function nextUnread(signal:AbortSignal,exclude:string|undefined){
     return ctx.api.inbox(signal,"unread",undefined,label||undefined).then(list=>{

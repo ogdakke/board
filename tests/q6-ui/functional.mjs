@@ -1,4 +1,14 @@
-/** Independent browser regression checks against disposable UI fixture, not H1/H2. */
+/** Independent browser regression checks against disposable UI fixture, not H1/H2.
+ *
+ * Not run in CI. These expectations are stale, not product regressions:
+ * - "Workspace operations read-only" expects workspace w2 to be read-only, but
+ *   the current fixture grants w2 "post".
+ * - "Private storage absent" expects no stored draft, but drafts now persist in
+ *   sessionStorage under the key board.draft-actor.
+ * On main cd13fe9 the 195px layout checks for the technical thread and long
+ * content also failed; the window-4 animation-settle fix addresses those two,
+ * leaving the two stale expectations above. Repair these before adding it to CI.
+ */
 import {createRequire} from "node:module";
 import {makeFixture} from "../ui/fixture-server.mjs";
 import {settleFiniteAnimations} from "../axe-settle.mjs";

@@ -250,7 +250,22 @@ export class BoardApi {
   // Replies older than the page already shown; `before` is the cursor the previous page returned.
   async threadBefore(signal:AbortSignal,id:string,before:string):Promise<{replies:Message[];older:string|null}>{const x=await this.call("message","/messages/"+idPath(id)+query({limit:100,before}),signal);if(!obj(x)||!Array.isArray(x.replies))return bad();const replies=x.replies.map(message);if(replies.some(r=>r.re!==id))return bad();return {replies,older:typeof x.older==="string"?x.older:null}}
   async tasks(signal:AbortSignal,opts:{state?:string;after?:string;labels?:string[];channel?:string;owner?:string;by?:string;for?:string;needs?:string;latest?:boolean}):Promise<Tasks>{const r=list(await this.call("tasks","/tasks"+query({state:opts.state??"open",after:opts.after,label:opts.labels,channel:opts.channel,owner:opts.owner,by:opts.by,for:opts.for,needs:opts.needs,latest:opts.latest,limit:30}),signal),"tasks",summary);return {tasks:r.list,cursor:typeof r.raw.cursor==="string"?r.raw.cursor:undefined}}
-  async inbox(signal:AbortSignal,state:InboxState="all",before?:string,label?:string):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit:30,label,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  private async inboxPage(signal:AbortSignal,state:InboxState,before:string|undefined,label:string|undefined,limit:number):Promise<Inbox>{const r=list(await this.call("inboxItems","/me/inbox"+query({before,limit,label,...(state==="all"?{}:{[state]:"true"})}),signal),"items",x=>{if(!obj(x)||!nonempty(x.thread)||!(x.message===null||str(x.message))||!integer(x.unread)||!strings(x.reasons))return bad();return {...x,first:message(x.first),last:message(x.last)} as Inbox["items"][number]});if(!integer(r.raw.unread))return bad();return {items:r.list,unread:r.raw.unread,older:typeof r.raw.older==="string"?r.raw.older:null}}
+  inbox(signal:AbortSignal,state:InboxState="all",before?:string,label?:string){return this.inboxPage(signal,state,before,label,30)}
+  /** Finds an item across the whole inbox whatever list or label is showing, so a missing list row can be told apart from a removed item. */
+  async inboxLookup(signal:AbortSignal,id:string):Promise<Inbox["items"][number]|null>{
+    for(const state of ["all","snoozed"] as const){
+      let before:string|undefined
+      for(;;){
+        const page=await this.inboxPage(signal,state,before,undefined,500)
+        const found=page.items.find(item=>(item.message??item.thread)===id)
+        if(found)return found
+        if(!page.older)break
+        before=page.older
+      }
+    }
+    return null
+  }
   async actors(signal:AbortSignal,channel:string,prefix:string,id?:string):Promise<MentionActor[]>{
     // The server rejects id combined with prefix, limit or after.
     const r=await this.call("actors","/actors"+(id===undefined?query({channel,prefix,limit:20}):query({channel,id})),signal)

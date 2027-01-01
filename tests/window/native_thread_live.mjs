@@ -32,6 +32,15 @@ const freePort = () => new Promise((resolve, reject) => {
 });
 const key = () => crypto.randomBytes(32).toString("base64url");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async (check, ms = 15000, label = "condition") => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) throw new Error("timed out waiting for " + label);
+    await sleep(100);
+  }
+};
 const log = (...args) => console.log("[window-live]", ...args);
 
 const web = path.join(root, "web");
@@ -222,6 +231,111 @@ try {
   await ok(a.page, "POST", "/me/inbox/remove", { id: root.id });
   await inboxRows.waitFor({ state: "detached", timeout: 15000 });
   console.log("PASS: inbox add and remove live without reload");
+
+  // Unread tab: an item opened from Unread is marked read yet stays in the
+  // Unread list and reader while open (Board inbox.tsx:66-85, store.ts:1132-1139).
+  const itemOf = async (page, id) => {
+    const all = await ok(page, "GET", "/me/inbox?limit=500");
+    return all.items.find(item => (item.message ?? item.thread) === id);
+  };
+  const secondTitle = "Window live unread second";
+  const second = (await ok(a.page, "POST", "/messages", { channel: "window-live", text: secondTitle, id: crypto.randomUUID() })).message;
+  await ok(a.page, "POST", "/me/inbox/remove", { id: second.id });
+  await ok(a.page, "POST", "/me/inbox", { id: root.id });
+  await ok(a.page, "POST", "/me/inbox", { id: second.id });
+  sse = streamResponse(b.page);
+  await b.page.goto(origin + `/board/inbox?workspace=${encodeURIComponent(wsId)}&show=unread&item=${encodeURIComponent(root.id)}`);
+  await b.page.getByRole("heading", { name: "Inbox" }).waitFor();
+  await sse;
+  assert.equal(await b.page.getByRole("button", { name: "Unread", exact: true }).getAttribute("aria-pressed"), "true");
+  const unreadRootRow = b.page.locator(".inbox-list").getByRole("link", { name: rootTitle });
+  const unreadSecondRow = b.page.locator(".inbox-list").getByRole("link", { name: secondTitle });
+  const unreadRootHeading = b.page.locator(".inbox-detail-header h2").filter({ hasText: rootTitle });
+  const unreadSecondHeading = b.page.locator(".inbox-detail-header h2").filter({ hasText: secondTitle });
+  await unreadRootRow.waitFor();
+  await unreadSecondRow.waitFor();
+  await unreadRootHeading.waitFor();
+  await until(async () => (await itemOf(b.page, root.id))?.unread === 0, 15000, "Unread tab marks the open item read");
+  await sleep(400);
+  assert.equal(await unreadRootRow.count(), 1, "read item stays in the Unread list while open");
+  assert.equal(await unreadRootHeading.count(), 1, "reader stays open after its Unread item is read");
+  // Moving on releases it from the Unread list.
+  await unreadSecondRow.click();
+  await unreadSecondHeading.waitFor();
+  await unreadRootRow.waitFor({ state: "detached", timeout: 15000 });
+  await until(async () => (await itemOf(b.page, second.id))?.unread === 0, 15000, "second Unread item read");
+  await sleep(400);
+  assert.equal(await unreadSecondRow.count(), 1, "second read item stays in Unread while open");
+  assert.equal(await unreadSecondHeading.count(), 1, "second reader stays open after read");
+  // Removed in another tab: gone from the Unread list and reader at once, no reload.
+  const unreadRemoveDocs = b.page._docRequests;
+  await ok(a.page, "POST", "/me/inbox/remove", { id: second.id });
+  await unreadSecondRow.waitFor({ state: "detached", timeout: 15000 });
+  await unreadSecondHeading.waitFor({ state: "detached", timeout: 15000 });
+  assert.equal(b.page._docRequests, unreadRemoveDocs, "no document reload when another tab removes the open Unread item");
+  console.log("PASS: Unread open item reads and stays until moving on; removal elsewhere closes it at once");
+
+  // Snoozed in another tab: leaves the Unread list but stays open, as Board's
+  // inboxRows filters snoozed items while itemNamed still finds the item.
+  const thirdTitle = "Window live unread snoozed elsewhere";
+  const third = (await ok(a.page, "POST", "/messages", { channel: "window-live", text: thirdTitle, id: crypto.randomUUID() })).message;
+  await ok(a.page, "POST", "/me/inbox", { id: third.id });
+  sse = streamResponse(b.page);
+  await b.page.goto(origin + `/board/inbox?workspace=${encodeURIComponent(wsId)}&show=unread&item=${encodeURIComponent(third.id)}`);
+  await b.page.getByRole("heading", { name: "Inbox" }).waitFor();
+  await sse;
+  const unreadThirdRow = b.page.locator(".inbox-list").getByRole("link", { name: thirdTitle });
+  const unreadThirdHeading = b.page.locator(".inbox-detail-header h2").filter({ hasText: thirdTitle });
+  await unreadThirdRow.waitFor();
+  await unreadThirdHeading.waitFor();
+  await until(async () => (await itemOf(b.page, third.id))?.unread === 0, 15000, "snooze setup item read");
+  await sleep(400);
+  const snoozeDocs = b.page._docRequests;
+  await ok(a.page, "POST", "/me/inbox/snooze", { id: third.id, until: new Date(Date.now() + 3_600_000).toISOString() });
+  await unreadThirdRow.waitFor({ state: "detached", timeout: 15000 });
+  assert.equal(await unreadThirdHeading.count(), 1, "snoozing elsewhere leaves the reader open like Board");
+  assert.equal(b.page._docRequests, snoozeDocs, "no document reload when snoozed elsewhere");
+  await ok(a.page, "POST", "/me/inbox/snooze", { id: third.id, until: null });
+  await ok(a.page, "POST", "/me/inbox/remove", { id: third.id });
+  console.log("PASS: snoozing an open Unread item elsewhere removes its row and keeps its reader like Board");
+
+  // A background tab waits to mark an opened item read until it is visible.
+  // Leave the inbox on the other tab first so it does not auto-open this new item.
+  sse = streamResponse(b.page);
+  await b.page.goto(origin + `/board/thread?workspace=${encodeURIComponent(wsId)}&root=${encodeURIComponent(root.id)}`);
+  await b.page.getByRole("heading", { name: rootTitle }).waitFor();
+  await sse;
+  const hiddenTitle = "Window live hidden tab item";
+  const hiddenItem = (await ok(a.page, "POST", "/messages", { channel: "window-live", text: hiddenTitle, id: crypto.randomUUID() })).message;
+  await ok(a.page, "POST", "/me/inbox", { id: hiddenItem.id });
+  const visPage = await b.page.context().newPage();
+  const visErrors = [];
+  visPage.on("pageerror", e => visErrors.push(e.message));
+  await visPage.addInitScript(() => {
+    let state = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => state !== "visible" });
+    window.__windowLiveVisibility = next => { state = next === "visible" ? "visible" : "hidden" };
+  });
+  sse = streamResponse(visPage);
+  await visPage.goto(origin + `/board/inbox?workspace=${encodeURIComponent(wsId)}&show=unread&item=${encodeURIComponent(hiddenItem.id)}`);
+  await visPage.getByRole("heading", { name: "Inbox" }).waitFor();
+  await sse;
+  const hiddenRow = visPage.locator(".inbox-list").getByRole("link", { name: hiddenTitle });
+  const hiddenHeading = visPage.locator(".inbox-detail-header h2").filter({ hasText: hiddenTitle });
+  await hiddenRow.waitFor();
+  await hiddenHeading.waitFor();
+  await sleep(600);
+  assert.equal((await itemOf(visPage, hiddenItem.id))?.unread, 1, "hidden tab does not mark the open item read");
+  await visPage.evaluate(() => { window.__windowLiveVisibility("visible"); document.dispatchEvent(new Event("visibilitychange")); });
+  await until(async () => (await itemOf(visPage, hiddenItem.id))?.unread === 0, 15000, "visible tab marks the open item read");
+  await sleep(400);
+  assert.equal(await hiddenRow.count(), 1, "item read on visibility stays in Unread while open");
+  assert.equal(await hiddenHeading.count(), 1, "reader stays open after visibility read");
+  assert.deepEqual(visErrors, [], "no uncaught browser errors in visibility tab");
+  await visPage.close();
+  await ok(a.page, "POST", "/me/inbox/remove", { id: hiddenItem.id });
+  console.log("PASS: hidden tab defers marking read until visibilitychange");
 
   // Reconnect: restart the disposable native service; the open direct thread
   // reconnects and receives a later reply without a reload.

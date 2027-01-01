@@ -702,7 +702,8 @@
         "^tests/window/",
         "^src/interactions/",
         "^src/typing/",
-        "^tests/coordinator/live_web\\.py$"
+        "^tests/coordinator/live_web\\.py$",
+        "^tests/coordinator/live_ui_wire\\.py$"
       ],
       "flags": [
         "web"
@@ -715,6 +716,20 @@
           "{binary}",
           "{venv}",
           "{revision}",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/coordinator/live_ui_wire.py",
+          "{binary}",
+          "{venv}",
+          "{revision}",
+          "{scratch}"
+        ],
+        [
+          "node",
+          "tests/window/native_thread_live.mjs",
+          "{binary}",
           "{scratch}"
         ],
         [
