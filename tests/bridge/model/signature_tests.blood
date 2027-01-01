@@ -30,6 +30,40 @@ priv const LIN_NO_TS_BODY: str = "{\"type\":\"Issue\",\"action\":\"create\"}"
 priv const LIN_NO_TS_HEX: str = "738b4618b461f12f2b9947ae84667ff031fc8a307461327448e58c94ad54316d"
 priv const LIN_NOW: i64 = 1700000000000i64
 
+priv fn found_mention_ids(text:str) -> Vec<str> {
+    let bs:[u8]=text
+    let out:Vec<str>=[]
+    let i=0u64
+    while i+2u64<bs.len {
+        if bs[i]==64u8 && bs[i+1u64]==91u8 {
+            let ok=if i==0u64 {true} else {
+                let p=bs[i-1u64]
+                !((p>=48u8&&p<=57u8)||(p>=65u8&&p<=90u8)||(p>=97u8&&p<=122u8)||p==95u8||p==64u8||p==46u8||p==45u8)
+            }
+            if ok {
+                let j=i+2u64
+                while j<bs.len && bs[j]!=93u8 && bs[j]!=32u8 && bs[j]!=9u8 && bs[j]!=10u8 && bs[j]!=13u8 {j+=1u64}
+                if j<bs.len && bs[j]==93u8 && j>i+2u64 {
+                    let actor=(try std.text.from_utf8_slice(bs[i+2u64..j])).ok()??""
+                    let seen=false
+                    for old in out {if old==actor {seen=true;break}}
+                    if !seen {out.push(actor)}
+                    i=j+1u64
+                    continue
+                }
+            }
+        }
+        i+=1u64
+    }
+    out
+}
+
+priv fn mentioned_ids(t:SlackText) -> Vec<str> {
+    let out:Vec<str>=[]
+    for m in t.mentioned {out.push(m.id.clone())}
+    out
+}
+
 test "slack signature accepts fresh exact body and rejects bad missing stale modified or wrong secret" {
     provide { plasma.sync.Native } {
         let cfg=slack_cfg("test-signing-secret".clone())
@@ -79,9 +113,12 @@ test "linear signature accepts fresh exact body and rejects bad missing stale mo
         assert !linear_signature_check(cfg.clone(),.Some(LIN_NO_TS_HEX.clone()),.None,LIN_NO_TS_BODY,LIN_NOW)
         assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("not-a-time".clone()),LIN_BODY,LIN_NOW)
         assert linear_signature_check(cfg.clone(),.Some(std.text.upper(LIN_HEX.clone())),.None,LIN_BODY,LIN_NOW)
-        // linear-timestamp header takes precedence over body webhookTimestamp.
-        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1700000060001".clone()),LIN_BODY,LIN_NOW+60001i64)
+        // The signed body's webhookTimestamp is always required and fresh; an
+        // unsigned linear-timestamp header, when present, must also be fresh.
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1700000060001".clone()),LIN_BODY,LIN_NOW+60001i64)
         assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1699999939999".clone()),LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_NO_TS_HEX.clone()),.Some("1700000000000".clone()),LIN_NO_TS_BODY,LIN_NOW)
+        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1700000001000".clone()),LIN_BODY,LIN_NOW+1000i64)
     }
 }
 
@@ -140,6 +177,45 @@ test "slack link labels and URLs cannot break markdown or inject mentions" {
     let mention_url=slack_to_board("slack","<https://example.test/@[vercel:user:julian]>")
     assert mention_url.text=="https://example.test/@%5Bvercel:user:julian%5D"
     assert !mention_url.text.contains("@[")
+}
+
+test "slack exact mention invariant holds across segment boundaries" {
+    let link_at=slack_to_board("slack","@<https://x|vercel:user:julian>")
+    assert link_at.text=="@\u{2060}[vercel:user:julian](https://x)"
+    assert found_mention_ids(link_at.text).is_empty()&&mentioned_ids(link_at).is_empty()
+    let link_bracket=slack_to_board("slack","@<https://x|[vercel:user:julian]>")
+    assert link_bracket.text=="@\u{2060}[\\[vercel:user:julian\\]](https://x)"
+    assert found_mention_ids(link_bracket.text).is_empty()&&mentioned_ids(link_bracket).is_empty()
+    let channel_at=slack_to_board("slack","@<#C1|[vercel:user:julian]>")
+    assert channel_at.text=="@#[vercel:user:julian]"
+    assert found_mention_ids(channel_at.text).is_empty()&&mentioned_ids(channel_at).is_empty()
+    let bang_at=slack_to_board("slack","@<![vercel:user:julian]>")
+    assert bang_at.text=="@@\u{2060}[vercel:user:julian]"
+    assert found_mention_ids(bang_at.text).is_empty()&&mentioned_ids(bang_at).is_empty()
+    let mention_at=slack_to_board("slack","@<@U123>")
+    assert mention_at.text=="@\u{2060}@[slack:user:U123]"
+    assert found_mention_ids(mention_at.text)==mentioned_ids(mention_at)
+    let url_at=slack_to_board("slack","@<https://x>")
+    assert url_at.text=="@https://x"&&found_mention_ids(url_at.text).is_empty()&&mentioned_ids(url_at).is_empty()
+}
+
+test "slack output mentions equal validated Slack mentions over generated segments" {
+    let parts:Vec<str>=["@","a","@[vercel:user:julian]","<@U1>","<@U2>","<#C1|[actor]>","<!here>","<https://x/[actor]>","<https://x|actor>","&amp;lt;","@[slack:user:U9]"]
+    for a in parts {
+        for b in parts {
+            let one=slack_to_board("slack","${a}${b}")
+            assert found_mention_ids(one.text.clone())==mentioned_ids(one)
+        }
+    }
+    let small:Vec<str>=["@","<@U1>","<https://x|actor>","<#C1|[actor]>","@[vercel:user:julian]"]
+    for a in small {
+        for b in small {
+            for c in small {
+                let one=slack_to_board("slack","${a}${b}${c}")
+                assert found_mention_ids(one.text.clone())==mentioned_ids(one)
+            }
+        }
+    }
 }
 
 test "provider parsing helpers stay pure and bounded" {

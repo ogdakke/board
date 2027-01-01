@@ -21,9 +21,12 @@ Pinned upstream references:
   only rewrites its own key prefixes at `server/a2.ts:1072-1075`. This slice
   neutralises literal `@[` with U+2060, as Board's `withoutBroadcasts` does for
   Slack broadcasts (`sync/slack.ts:310`).
-- Linear freshness: `@linear/sdk@76.0.0` (`pnpm-lock.yaml:812`) prefers
-  `linear-timestamp`, falls back to body `webhookTimestamp`, and rejects
-  `|now - timestamp| > 60,000 ms` (`dist/webhooks-Bbhy0Mv8.mjs:175-190`);
-  Board also uses it as a delivery identity fallback (`sync/linear.ts:218`).
+- Linear freshness: `@linear/sdk@76.0.0` (`pnpm-lock.yaml:812`) prefers the
+  unsigned `linear-timestamp` header, falls back to signed body
+  `webhookTimestamp`, and rejects `|now - timestamp| > 60,000 ms`
+  (`dist/webhooks-Bbhy0Mv8.mjs:142-145,175-190`); Board also uses it as a
+  delivery identity fallback (`sync/linear.ts:218`). This slice is deliberately
+  stricter: the signed body timestamp is always required and fresh, and a
+  present header must also be fresh.
 - GitHub has no signed timestamp; route slice must dedupe `X-GitHub-Delivery`
   as Board does (`packages/board/src/sync/github.ts:298-313`).

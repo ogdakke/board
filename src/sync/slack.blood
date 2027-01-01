@@ -16,8 +16,9 @@ priv fn parse_ts_int(s:str) -> Option<i64> {
 }
 
 // Slack v0 signing: HMAC-SHA256 over "v0:<timestamp>:<raw body>", with the
-// timestamp within 300 seconds of now. Missing, malformed or duplicate
-// timestamp/signature headers fail closed.
+// timestamp within 300 seconds of now. Missing or malformed values fail
+// closed. The route adapter must reject duplicate timestamp/signature header
+// lines before passing the single extracted values here.
 pub fn slack_signature_check(cfg:SlackConfig,ts_raw:Option<str>,sig_raw:Option<str>,body:str,now_sec:i64) -> bool needs {Native} {
     let .Some(ts)=ts_raw else {return false}
     let .Some(sig)=sig_raw else {return false}
@@ -113,10 +114,34 @@ priv fn encode_markdown_url(url:str) -> str {
     (try out.into_str()).ok()??url.clone()
 }
 
+// Append one segment while keeping the final-output invariant: a literal
+// `@[` may only be a trusted mention emitted from a validated Slack user
+// mention. A word joiner (U+2060) breaks any `@[` formed across a segment
+// boundary (for example plain `@` before a link label starting with `[`), and
+// separates a trusted mention from a preceding word/@/./- so Board's exact
+// mention boundary still recognizes it.
+priv fn push_piece(mut out:std.bytes.Bytes, raw:str, trusted:bool) {
+    let piece=if trusted {raw.clone()} else {neutralize_mentions(raw.clone())}
+    if piece.len==0u64 {return}
+    let piece_bytes:[u8]=piece
+    let existing=out.view_of()
+    if existing.len>0u64 {
+        let last=existing[existing.len-1u64]
+        let first=piece_bytes[0u64]
+        if last==64u8 && first==91u8 {
+            out.push_bytes([226u8,129u8,160u8])
+        } else if trusted {
+            let word=(last>=48u8&&last<=57u8)||(last>=65u8&&last<=90u8)||(last>=97u8&&last<=122u8)||last==95u8||last==64u8||last==46u8||last==45u8
+            if word {out.push_bytes([226u8,129u8,160u8])}
+        }
+    }
+    out.push_str(piece)
+}
+
 priv fn flush_plain(mut out:std.bytes.Bytes, mut plain:std.bytes.Bytes) {
     if plain.len()>0u64 {
         let raw=(try std.text.from_utf8_slice(plain.view_of())).ok()??""
-        out.push_str(neutralize_mentions(decode_slack_entities(raw)))
+        push_piece(mut out,decode_slack_entities(raw),false)
         plain.clear()
     }
 }
@@ -150,7 +175,7 @@ pub fn slack_to_board(key:str, raw:str) -> SlackText {
                     let user=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[0u64..at])).ok()??rest.clone()} else {rest.clone()}
                     if valid_slack_user_id(user.clone()) {
                         flush_plain(mut out,mut plain)
-                        out.push_str("@[${key}:user:${user}]")
+                        push_piece(mut out,"@[${key}:user:${user}]",true)
                         let seen=false
                         for m in mentions {if m.id=="${key}:user:${user}" {seen=true;break}}
                         if !seen {mentions.push(PlatformAuthor{id:"${key}:user:${user}",handle:user.clone(),name:user.clone(),avatar:.None,is_bot:false,person:.None})}
@@ -165,15 +190,13 @@ pub fn slack_to_board(key:str, raw:str) -> SlackText {
                     let rest=(try std.text.strip_prefix(inner,"#")).ok()??inner.clone()
                     let bar=(try std.text.find(rest,"|")).ok()
                     let label=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[at+1u64..])).ok()??rest.clone()} else {rest.clone()}
-                    out.push_str("#")
-                    out.push_str(neutralize_mentions(decode_slack_entities(label)))
+                    push_piece(mut out,"#${decode_slack_entities(label)}",false)
                     i=j+1u64
                     continue
                 } else if std.text.starts_with(inner,"!") {
                     flush_plain(mut out,mut plain)
                     let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here"
-                    out.push_str("@")
-                    out.push_str(neutralize_mentions(decode_slack_entities(rest.clone())))
+                    push_piece(mut out,"@${decode_slack_entities(rest.clone())}",false)
                     i=j+1u64
                     continue
                 } else if std.text.contains(inner,"|") {
@@ -183,12 +206,12 @@ pub fn slack_to_board(key:str, raw:str) -> SlackText {
                     let label_raw=(try std.text.from_utf8_slice(inner[at+1u64..])).ok()??url_raw.clone()
                     let url=encode_markdown_url(decode_slack_entities(url_raw))
                     let label=escape_markdown_label(neutralize_mentions(decode_slack_entities(label_raw)))
-                    out.push_str("[${label}](${url})")
+                    push_piece(mut out,"[${label}](${url})",false)
                     i=j+1u64
                     continue
                 } else if std.text.starts_with(inner,"http://") || std.text.starts_with(inner,"https://") {
                     flush_plain(mut out,mut plain)
-                    out.push_str(encode_markdown_url(decode_slack_entities(inner.clone())))
+                    push_piece(mut out,encode_markdown_url(decode_slack_entities(inner.clone())),false)
                     i=j+1u64
                     continue
                 } else {
