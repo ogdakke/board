@@ -109,12 +109,12 @@ def check_attachments(browser,port,base,vectors):
     st,body,_=raw(port,route,'POST',b'pngdata',upload_headers(browser,'integration','screens/after fix.png','Video/MP4; codecs=avc1'))
     assert st==200,body
     video=json.loads(body); assert (video['name'],video['type'])==('after fix.png','video/mp4'),video
-    st,data,heads=raw(port,route+'/'+video['id'])
+    st,data,heads=raw(port,route+'/'+video['id'],headers=browser.headers(False))
     assert st==200 and data==b'pngdata' and heads['content-type']=='video/mp4',(st,heads)
     assert heads['content-disposition']=="inline; filename*=UTF-8''after%20fix.png",heads
     assert 'sandbox' in heads['content-security-policy'] and heads['x-content-type-options']=='nosniff'
     st,body,_=raw(port,route,'POST',b'<svg/>',upload_headers(browser,'integration','x.svg','image/svg+xml'))
-    svg=json.loads(body); st,data,heads=raw(port,route+'/'+svg['id'])
+    svg=json.loads(body); st,data,heads=raw(port,route+'/'+svg['id'],headers=browser.headers(False))
     assert heads['content-type']=='image/svg+xml' and heads['content-disposition'].startswith('attachment; filename*=UTF-8\'\''),heads
     # Empty upload is refused at request validation like writeUpload.
     st,body,_=raw(port,route,'POST',b'',upload_headers(browser,'integration','empty.bin','application/octet-stream'))
