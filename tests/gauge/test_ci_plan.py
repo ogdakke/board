@@ -168,6 +168,28 @@ class CiPlanTests(unittest.TestCase):
             self.assertTrue(plan[key], key)
         self.assertEqual(plan["selectedSuites"], sorted(s["id"] for s in table["suites"]))
 
+    def test_active_fixtures_follow_selected_suites_and_lane_backends(self):
+        table = ci_plan.load_suites(ROOT)
+        selected, _ = ci_plan.select_suites(["src/tasks/tasks.blood"], table)
+        self.assertIn("core-domain", selected)
+        self.assertEqual(sorted(f["id"] for f in ci_plan.active_fixtures(ROOT, selected, table)),
+                         ["intake", "queue"])
+        auth_selected, _ = ci_plan.select_suites(["src/auth/accounts/accounts.blood"], table)
+        self.assertNotIn("core-domain", auth_selected)
+        self.assertEqual(ci_plan.active_fixtures(ROOT, auth_selected, table), [])
+        core = next(s for s in table["suites"] if s["id"] == "core-domain")
+        for backend in ("sqlite", "postgres"):
+            commands = core[backend]
+            for script, expected in (("tests/queue/run.sh", backend),
+                                     ("tests/intake/run.sh", backend)):
+                row = next(c for c in commands if isinstance(c, dict) and c["argv"][1] == script)
+                self.assertEqual(row["env"]["LANE_BACKEND"], expected)
+                self.assertIn("{fixture_%s_bin}" % ("queue" if "queue" in script else "intake"),
+                              row["env"]["LANE_BIN"])
+        fixture_defs = {f["id"]: f for f in table["fixtures"]}
+        self.assertEqual(fixture_defs["queue"]["env"]["LANE_BUILD_ONLY"], "1")
+        self.assertEqual(fixture_defs["intake"]["env"]["INTAKE_SKIP_TESTS"], "1")
+
     def test_trusted_baseline_must_be_successful_main_ancestor(self):
         commit(self.root, {"src/main.blood": "fn main(){1}\n"}, "candidate")
         calls = []

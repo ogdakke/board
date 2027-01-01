@@ -81,7 +81,7 @@ CLI_SOURCE_PINS={
  'src/cli/commands.blood':'6eec8e4aca183047ebeb37ce4888f36df8391b9a9687c5be2cb8fc668474fea3',
  'src/cli/workflows.blood':'6f3ed2167b66bf73c758247fb6e7ca61d6a80b2cd25271bf700d02005f877722',
  'src/cli/native.c':'9a52b62f5353ddccf9ac177a370e029e5eb8654ceb3d0702ae982bf86729651f',
- 'src/mcp/tools/tools.blood':'f9a440e6b5e1a1920c05218d271f2fbb8a196e4db0715eeea16a1a0a5d75f412',
+ 'src/mcp/tools/tools.blood':'2dfd1d8afd7fd03675390f25b49905d9e2833b07f840e81d434cdc110affe050',
 }
 def check_cli_source_pins(root):
  require(all(sha(root/path)==pin for path,pin in CLI_SOURCE_PINS.items()),
