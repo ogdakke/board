@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """Shared heavy-job admission wrapper for the Plasma build host.
 
-Three slots are represented by the three flock(1) files
+Three standard slots are represented by the three flock(1) files
   /home/dw/plasma-build/locks/swarm-heavy{,-2,-3}.lock
-so direct `flock -x ...` callers and this wrapper share the same limit.  A job
-is admitted only when the host has at least 8 GiB left after every running
-job's reservation and its own limit, and pressure/swap/temperature allow it.
-Waiting is FIFO within priority; higher --priority waits ahead of lower ones.
+so direct `flock -x ...` callers and this wrapper share the same limit.  A
+conditional fourth slot uses swarm-heavy-4.lock and starts a job only when,
+after subtracting reservations of ALL running jobs (direct flock holders
+count at 4 GiB each) plus the new job, MemAvailable still leaves >= 8 GiB,
+memory/IO pressure, swap and temperature are all below the WARM limits, and
+the command is a lightweight non-container host command (no docker/podman or
+shell runner script).  The fourth job runs niced and gets HEAVY_CPU_SHARES=64.
+A job is admitted only when the host has at least 8 GiB left after every
+running job's reservation and its own limit, and pressure/swap/temperature
+allow it. Waiting is FIFO within priority; higher --priority waits ahead of
+lower ones.
 
 Usage:
   heavy --lane NAME [--mem 4g] [--priority 0] -- COMMAND [ARGS...]
@@ -35,7 +42,9 @@ from datetime import datetime, timezone
 
 ROOT = os.environ.get("HEAVY_ROOT", "/home/dw/plasma-build")
 LOCK_DIR = os.path.join(ROOT, "locks")
-LOCK_NAMES = ("swarm-heavy.lock", "swarm-heavy-2.lock", "swarm-heavy-3.lock")
+BASE_LOCK_NAMES = ("swarm-heavy.lock", "swarm-heavy-2.lock", "swarm-heavy-3.lock")
+FOURTH_LOCK_NAME = "swarm-heavy-4.lock"
+LOCK_NAMES = BASE_LOCK_NAMES + (FOURTH_LOCK_NAME,)
 STATE_DIR = os.path.join(ROOT, "heavy-state")
 RUNNING_DIR = os.path.join(STATE_DIR, "running")
 QUEUE_DIR = os.path.join(STATE_DIR, "queue")
@@ -45,7 +54,7 @@ PROBE_FILE = os.environ.get("HEAVY_PROBE_FILE")
 
 MIN_HEADROOM_MIB = 8 * 1024
 DEFAULT_MEM_MIB = 4 * 1024
-MAX_SLOTS = len(LOCK_NAMES)
+MAX_SLOTS = len(BASE_LOCK_NAMES)
 # Pressure thresholds (percent avg10 for /proc/pressure/{memory,io}).
 HOT_MEM_PSI = 20.0
 HOT_IO_PSI = 25.0
@@ -483,7 +492,35 @@ def admission_verdict(
     return True, "", elevated
 
 
-def make_preexec():
+def fourth_eligible(command: list[str]) -> bool:
+    """The conditional fourth slot caps CPU/container impact: only lightweight
+    host commands (no docker/podman call, no shell runner script path)."""
+    for arg in command:
+        low = arg.lower()
+        base = os.path.basename(low)
+        if base in ("docker", "podman", "nerdctl"):
+            return False
+        if "docker " in low or "docker\t" in low or "docker compose" in low:
+            return False
+        if base.endswith(".sh"):
+            return False
+    return True
+
+
+def fourth_readings_ok(probe: dict) -> bool:
+    mem_psi = float(probe["memory_pressure_avg10"])
+    io_psi = float(probe["io_pressure_avg10"])
+    swap = float(probe["swap_used_mib"])
+    temp = probe.get("cpu_temp_c")
+    return (
+        mem_psi < WARM_MEM_PSI
+        and io_psi < WARM_IO_PSI
+        and swap < WARM_SWAP_MIB
+        and (temp is None or float(temp) < WARM_TEMP_C)
+    )
+
+
+def make_preexec(slot4: bool = False):
     try:
         import ctypes
 
@@ -494,6 +531,11 @@ def make_preexec():
 
     def preexec() -> None:
         os.setsid()
+        if slot4:
+            try:
+                os.nice(10)
+            except OSError:
+                pass
         if prctl is not None:
             # PR_SET_PDEATHSIG = 1: take the job down if the wrapper is killed.
             prctl(1, int(signal.SIGTERM), 0, 0, 0)
@@ -555,16 +597,26 @@ def status_command(as_json: bool) -> int:
                     "command_hash": str(ticket.get("command_hash", ""))[:12],
                 }
             )
-    reserved = sum(float(job.get("mem_limit_mib", 0)) for job in jobs)
+    job_reserved = sum(float(job.get("mem_limit_mib", 0)) for job in jobs)
+    external_reserved = external_jobs * DEFAULT_MEM_MIB
+    reserved = job_reserved + external_reserved
     report = {
         "slots": slots,
         "running": running_summary,
         "queue": queue_summary,
         "probe": probe,
         "reserved_mib": reserved,
+        "job_reserved_mib": job_reserved,
+        "external_reserved_mib": external_reserved,
         "external_jobs": external_jobs,
         "limits": {
             "slots": MAX_SLOTS,
+            "conditional_fourth": True,
+            "fourth_lock": FOURTH_LOCK_NAME,
+            "fourth_warm_mem_psi": WARM_MEM_PSI,
+            "fourth_warm_io_psi": WARM_IO_PSI,
+            "fourth_warm_swap_mib": WARM_SWAP_MIB,
+            "fourth_warm_temp_c": WARM_TEMP_C,
             "min_headroom_mib": MIN_HEADROOM_MIB,
             "hot": {
                 "memory_pressure_avg10": HOT_MEM_PSI,
@@ -578,11 +630,12 @@ def status_command(as_json: bool) -> int:
     if as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
-    print(f"slots (limit {MAX_SLOTS}):")
+    print(f"slots ({MAX_SLOTS} standard + conditional 4th):")
     for slot in slots:
         job = slot["job"]
         if slot["free"]:
-            print(f"  {slot['slot']} {slot['lock']}: free")
+            suffix = " (conditional: light host jobs only, readings below WARM limits)" if slot["lock"] == FOURTH_LOCK_NAME else ""
+            print(f"  {slot['slot']} {slot['lock']}: free{suffix}")
         elif job:
             runtime = max(0.0, time.time() - float(job.get("started_epoch", time.time())))
             print(
@@ -594,7 +647,7 @@ def status_command(as_json: bool) -> int:
             print(f"  {slot['slot']} {slot['lock']}: busy external holder (not started by heavy)")
     print(
         f"memory: MemAvailable={float(probe['mem_available_mib']):.0f} MiB"
-        f" reserved={reserved:.0f} MiB"
+        f" reserved={reserved:.0f} MiB (jobs={job_reserved:.0f} external={external_jobs}x{DEFAULT_MEM_MIB}={external_reserved:.0f})"
         f" headroom-after-4g={float(probe['mem_available_mib']) - reserved - DEFAULT_MEM_MIB:.0f} MiB"
     )
     temp = probe.get("cpu_temp_c")
@@ -723,6 +776,7 @@ def main(argv: list[str]) -> int:
         "running_lock_fd": None,
         "slot_lock": None,
         "slot_name": None,
+        "slot4": False,
     }
 
     def on_signal(signum, _frame):
@@ -818,18 +872,36 @@ def main(argv: list[str]) -> int:
                         reason = why
                     else:
                         acquired = None
-                        for name in LOCK_NAMES:
+                        slot4 = False
+                        for name in BASE_LOCK_NAMES:
                             candidate = FileLock(os.path.join(LOCK_DIR, name))
                             if candidate.try_acquire():
                                 acquired = (name, candidate)
                                 break
                         if acquired is None:
+                            # Conditional fourth slot: only a lightweight host
+                            # command, still >=8 GiB headroom after all
+                            # reservations (checked above), readings strictly
+                            # below WARM limits, and the fourth lock free.
+                            if not fourth_eligible(command):
+                                reason = f"all {MAX_SLOTS} shared slots busy; 4th slot capped to lightweight non-container jobs"
+                            elif not fourth_readings_ok(probe):
+                                reason = "all 3 shared slots busy; 4th slot requires readings below WARM limits"
+                            else:
+                                candidate = FileLock(os.path.join(LOCK_DIR, FOURTH_LOCK_NAME))
+                                if candidate.try_acquire():
+                                    acquired = (FOURTH_LOCK_NAME, candidate)
+                                    slot4 = True
+                                else:
+                                    reason = f"all {MAX_SLOTS} shared slots busy"
+                        if acquired is None and reason is None:
                             reason = f"all {MAX_SLOTS} shared slots busy"
-                        else:
+                        if acquired is not None:
                             # Commit admission while still holding state_lock.
                             slot_name, slot_lock = acquired
                             state["slot_name"] = slot_name
                             state["slot_lock"] = slot_lock
+                            state["slot4"] = slot4
                             drop_ticket_locked()
                             running_path = os.path.join(RUNNING_DIR, job + ".json")
                             running_lock_path = os.path.join(RUNNING_DIR, job + ".lock")
@@ -846,6 +918,7 @@ def main(argv: list[str]) -> int:
                                 "lane": lane,
                                 "commit": commit,
                                 "slot": slot_name,
+                                "slot_kind": "conditional-fourth" if slot4 else "standard",
                                 "mem_limit_mib": mem_mib,
                                 "peak_mem_mib": 0.0,
                                 "mem_current_mib": 0.0,
@@ -859,6 +932,7 @@ def main(argv: list[str]) -> int:
                             jobs_at_start = len(fresh_running) + occupied_external(fresh_running)
                             identity["phase"] = "running"
                             identity["slot"] = slot_name
+                            identity["slot_kind"] = "conditional-fourth" if slot4 else "standard"
                             write_json_fd(identity_fd, identity)
                             slot_label = slot_name
                             wait_s = time.monotonic() - start_mono
@@ -915,7 +989,17 @@ def main(argv: list[str]) -> int:
         started_epoch = time.time()
         started_mono = time.monotonic()
         try:
-            proc = subprocess.Popen(command, preexec_fn=make_preexec(), close_fds=True)
+            slot4_mode = bool(state.get("slot4"))
+            slot_index = (LOCK_NAMES.index(state["slot_name"]) + 1) if state.get("slot_name") in LOCK_NAMES else 1
+            child_env = os.environ.copy()
+            child_env["HEAVY_SLOT"] = str(slot_index)
+            child_env["HEAVY_CPU_SHARES"] = "64" if slot4_mode else "128"
+            proc = subprocess.Popen(
+                command,
+                preexec_fn=make_preexec(slot4=slot4_mode),
+                close_fds=True,
+                env=child_env,
+            )
         except OSError as exc:
             print(f"heavy: failed to start command: {exc}", file=sys.stderr)
             exit_code = 127 if isinstance(exc, FileNotFoundError) else 126
@@ -1001,6 +1085,7 @@ def main(argv: list[str]) -> int:
                 "concurrent_jobs_at_start": jobs_at_start,
                 "concurrent_jobs_at_finish": jobs_at_end,
                 "slot": slot_label,
+                "slot_kind": "conditional-fourth" if state.get("slot4") else "standard",
                 "peak_mem_scope": "process_tree_rss",
             }
         )
