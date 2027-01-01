@@ -10,16 +10,17 @@ const found = (typed) => find(all, typed).map((place) => place.kind === "channel
 
 // A view is offered only when the workspace advertises its operation, as in the sidebar.
 assert.deepEqual(places(CHANNELS, "w1", []).map((place) => place.name), ["Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
-assert.deepEqual(places(CHANNELS, "w1", ["channels"]).map((place) => place.name), ["Channels", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
+assert.deepEqual(places(CHANNELS, "w1", ["channels"]).map((place) => place.name), ["Activity", "Channels", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
 assert.deepEqual(places(CHANNELS, "w1", ["tasks", "searchThreads"]).map((place) => place.name), ["Tasks", "Search", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
 
 // lists the views, then every channel by name, with nothing typed
-assert.deepEqual(found(""), ["Inbox", "Channels", "Tasks", "Search", "Settings", "#deploys", "#general", "#incidents", "#ops/deploys", "#redeploys", "#teams/web/bugs", "#teams/web/deploys"]);
+assert.deepEqual(found(""), ["Inbox", "Activity", "Channels", "Tasks", "Search", "Settings", "#deploys", "#general", "#incidents", "#ops/deploys", "#redeploys", "#teams/web/bugs", "#teams/web/deploys"]);
 assert.deepEqual(found("   "), found(""));
 
 // goes to the route a name is for
 const opens = (name) => all.find((place) => place.name === name).to;
 assert.deepEqual(opens("Inbox"), { page: "inbox", workspace: "w1" });
+assert.deepEqual(opens("Activity"), { page: "activity", workspace: "w1" });
 assert.deepEqual(opens("Channels"), { page: "channel", workspace: "w1" });
 assert.deepEqual(opens("Tasks"), { page: "tasks", workspace: "w1" });
 assert.deepEqual(opens("Search"), { page: "search", workspace: "w1" });
@@ -42,6 +43,7 @@ assert.deepEqual(found("web general"), []);
 // finds a view like any channel
 assert.deepEqual(found("task"), ["Tasks"]);
 assert.deepEqual(found("search"), ["Search"]);
+assert.deepEqual(found("activity"), ["Activity"]);
 assert.deepEqual(found("zzz"), []);
 
 console.log("PASS: places ordering, routes, fuzzy scoring, multi-word and empty results");

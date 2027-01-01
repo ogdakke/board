@@ -303,7 +303,7 @@ try {
   assert.equal(await jumpField.getAttribute("aria-expanded"), "true");
   assert.equal(await jumpField.getAttribute("aria-controls"), "jump-list");
   const jumpOptions = async () => jump.getByRole("option").allInnerTexts();
-  assert.deepEqual(await jumpOptions(), ["Inbox", "Channels", "Tasks", "Search", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"], "jump lists views then sorted channels");
+  assert.deepEqual(await jumpOptions(), ["Inbox", "Activity", "Channels", "Tasks", "Search", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"], "jump lists views then sorted channels");
   const cases = [
     ["deploys", ["deploys", "ops/deploys", "teams/web/deploys", "redeploys"]],
     ["twd", ["teams/web/deploys"]],
@@ -423,6 +423,36 @@ try {
   await page.locator(".message-card").filter({ hasText: "Own reply edited with Up arrow" }).waitFor();
   const editedThread = await ok("GET", `/messages/${encodeURIComponent(rootMessage.id)}`);
   assert.ok(editedThread.replies.some(r => r.text === "Own reply edited with Up arrow"), "Up-arrow edit persisted");
+  // Activity: cross-channel feed, live arrival through the existing stream,
+  // text/label filters, and a composer that starts threads in any channel.
+  const activityAlpha = (await ok("POST", "/messages", { channel: "general", text: "Activity alpha from general", id: crypto.randomUUID() })).message;
+  const activityBeta = (await ok("POST", "/messages", { channel: "deploys", text: "Activity beta from deploys", id: crypto.randomUUID() })).message;
+  await ok("POST", `/messages/${encodeURIComponent(activityBeta.id)}/labels`, { set: { topic: "ops" } });
+  await ok("POST", "/messages", { re: activityAlpha.id, text: "Activity reply from general", id: crypto.randomUUID() });
+  await page.goto(origin + `/board/activity?workspace=${encodeURIComponent(ws.id)}`);
+  await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+  await page.getByText("Activity alpha from general", { exact: true }).waitFor();
+  await page.getByText("Activity beta from deploys", { exact: true }).waitFor();
+  await page.getByText("Activity reply from general", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "#deploys", exact: true }).count(), 1, "activity shows channel context");
+  await ok("POST", "/messages", { channel: "general", text: "Activity live arrival", id: crypto.randomUUID() });
+  await page.getByText("Activity live arrival", { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByLabel("Filter activity by text").fill("beta");
+  await page.getByText("Activity beta from deploys", { exact: true }).waitFor();
+  await page.getByText("Activity alpha from general", { exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await page.getByText("Activity alpha from general", { exact: true }).waitFor();
+  await page.locator("#activity-label-filter").fill("topic=ops");
+  await page.getByRole("button", { name: "Add filter", exact: true }).click();
+  await page.getByText("Activity beta from deploys", { exact: true }).waitFor();
+  await page.getByText("Activity alpha from general", { exact: true }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await page.getByText("Activity alpha from general", { exact: true }).waitFor();
+  await page.getByLabel("Post in channel").selectOption("general");
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("Activity composer post");
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await page.getByText("Activity composer post", { exact: true }).waitFor();
+  await axeFor(page, "native activity view");
   // More than one channel page: opening jump loads the remaining pages with a
   // visible loading state, finds a second-page channel, and arrow keys scroll
   // the active option into view in a long list.

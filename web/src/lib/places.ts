@@ -11,6 +11,7 @@ const views = (workspace: string | undefined, operations: readonly string[]): Pl
   const opts = { ...(workspace ? { workspace } : {}) }
   const all: (Place & { op?: string })[] = [
     { key: "view:inbox", kind: "view", name: "Inbox", op: "inboxItems", to: { page: "inbox", ...opts } },
+    { key: "view:activity", kind: "view", name: "Activity", op: "channels", to: { page: "activity", ...opts } },
     { key: "view:channels", kind: "view", name: "Channels", op: "channels", to: { page: "channel", ...opts } },
     { key: "view:tasks", kind: "view", name: "Tasks", op: "tasks", to: { page: "tasks", ...opts } },
     { key: "view:search", kind: "view", name: "Search", op: "searchThreads", to: { page: "search", ...opts } },

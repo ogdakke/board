@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
-export type Page = "sign-in" | "workspaces" | "channel" | "thread" | "inbox" | "search" | "tasks" | "task" | "settings"
-const pages = new Set<Page>(["sign-in","workspaces","channel","thread","inbox","search","tasks","task","settings"])
+export type Page = "sign-in" | "workspaces" | "activity" | "channel" | "thread" | "inbox" | "search" | "tasks" | "task" | "settings"
+const pages = new Set<Page>(["sign-in","workspaces","activity","channel","thread","inbox","search","tasks","task","settings"])
 export type Route = { page: Page; workspace?: string; path?: string; root?: string; reply?: string; state?: string; grantActor?: string }
 function opaque(s: string | null): string | undefined { return s && s.length <= 512 && !/[\x00-\x1f\x7f]/.test(s) ? s : undefined }
 export function parseRoute(url = new URL(location.href)): Route {

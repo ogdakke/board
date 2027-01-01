@@ -1,4 +1,4 @@
-import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType,type RefObject } from "react"
+import { lazy,Suspense,useEffect,useRef,useState,type FormEvent,type ComponentType,type RefObject,type ReactNode } from "react"
 import { IconComment,IconPlus,IconArrowLeft,IconArrowRight,IconHash,IconMagnifyingGlass,IconArrowsClockwise,IconPaperclip,IconFile,IconFileTree,IconInbox,IconCheck,IconBell,IconBellFill,IconCircleClock,IconEnvelope,IconTrash,IconX,IconCircleBang } from "@pierre/icons/beta"
 import { IconEllipsis } from "@pierre/icons"
 import { Dialog } from "@base-ui/react/dialog"
@@ -234,7 +234,7 @@ function ReactionBar({message:m,ctx,onChanged}:{message:Message;ctx:Context;onCh
   if(!groups.length&&!can)return null
   return <div className="reaction-bar" aria-label="Reactions">{groups.map(([emoji,ids])=><button key={emoji} type="button" className="reaction-pill" disabled={!can||action.busy} aria-pressed={ids.includes(ctx.actorId)} aria-label={emoji+" "+ids.length+" reactions"} onClick={()=>toggle(emoji,ids)}>{icons[emoji]??":"+emoji+":"} {ids.length}</button>)}{can&&<button type="button" className="reaction-pill" aria-label="Add reaction" disabled={action.busy} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>+</button>}{expanded&&available.map(emoji=><button key={emoji} type="button" className="reaction-pill" aria-label={"React "+emoji} disabled={action.busy} onClick={()=>toggle(emoji,groups.find(g=>g[0]===emoji)?.[1]??[])}>{icons[emoji]}</button>)}{!!action.error&&<ErrorNote error={action.error}/>}</div>
 }
-function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLocked=false,requestEdit=false,onRequestEditHandled}:{m:Message;ctx:Context;onChanged:()=>void;root?:boolean;replyTarget?:Message;onReplyTo?:(id:string)=>void;replyLocked?:boolean;requestEdit?:boolean;onRequestEditHandled?:()=>void}){
+export function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLocked=false,requestEdit=false,onRequestEditHandled,context}:{m:Message;ctx:Context;onChanged:()=>void;root?:boolean;replyTarget?:Message;onReplyTo?:(id:string)=>void;replyLocked?:boolean;requestEdit?:boolean;onRequestEditHandled?:()=>void;context?:ReactNode}){
   const [edit,setEdit]=useState(false),[draft,setDraft]=useState(m.text),[confirm,setConfirm]=useState(false),[editingLabels,setEditingLabels]=useState(false)
   // base: the text when this edit began. sent: the edit last sent, whose answer may have been lost.
   const [base,setBase]=useState(m.text),[sent,setSent]=useState<string|null>(null),[status,setStatus]=useState("")
@@ -257,7 +257,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
   const sameTitle=root&&firstLine.length<=120&&firstLine===titleOf(m)
   const displayText=sameTitle?m.text.split("\n").slice(1).join("\n").trimStart():m.text
   return <article className={"message-card"+(subagent?" subagent-message":"")} id={"message-"+m.id} tabIndex={-1}>
-    <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><SubagentWhen value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>}
+    <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><SubagentWhen value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}{context}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>}
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {edit&&sent!==null&&m.text!==base&&<div className="notice" role="status"><strong>Changed while you were editing.</strong><p>Current version:</p><blockquote className="muted">{m.text}</blockquote></div>}
     {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea ref={editRef} id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
@@ -301,6 +301,39 @@ export function SearchView({ctx}:{ctx:Context}){
   function submit(e:FormEvent){e.preventDefault();setExtra([]);setCursor(undefined);setSubmitted(true);if(input.trim()===text)reload();else setText(input.trim())}
   return <><header className="compact-view-header"><h1>Search</h1></header><form className="search-form" onSubmit={submit}><label htmlFor="search-query" className="sr-only">Search threads</label><Input id="search-query" placeholder="Search threads…" value={input} onChange={e=>setInput(e.target.value)} maxLength={1000}/><Button type="submit" disabled={!input.trim()}><IconMagnifyingGlass aria-hidden="true"/> Search</Button></form><LabelFilterBar labels={labels} onChange={setLabels} id="search-label-filter"/>
   {!submitted?<Empty title="Find a conversation" description="Search is limited to this workspace and authorized threads." icon={<IconMagnifyingGlass size={24} aria-hidden="true"/>}/>:<ViewState view={view} retry={reload}>{d=>{const rows=[...d.threads,...extra];const older=cursor===undefined?d.older:cursor;return <><div className="section-head"><h2>Results</h2><span className="muted">{rows.length} shown</span></div>{rows.length?<ThreadList items={rows} workspace={ctx.api.workspace.id}/>:<Empty title="No results" description="Try a different search term."/>}{older&&<Button variant="outline" disabled={load.busy} onClick={()=>load.run(s=>ctx.api.threads(s,{text,labels,before:older}),d=>{setExtra(x=>[...x,...d.threads]);setCursor(d.older??null)})}>Load more</Button>}{!!load.error&&<ErrorNote error={load.error}/>}</>}}</ViewState>}</>
+}
+export function ActivityView({ctx,channels}:{ctx:Context;channels:string[]}){
+  const [input,setInput]=useState(""),[text,setText]=useState(""),[labels,setLabels]=useState<string[]>([]),[channel,setChannel]=useState(channels[0]??""),[editRequest,setEditRequest]=useState<string|null>(null)
+  useEffect(()=>{const timer=window.setTimeout(()=>setText(input.trim()),250);return()=>window.clearTimeout(timer)},[input])
+  useEffect(()=>{if(!channels.includes(channel))setChannel(channels[0]??"")},[channels,channel])
+  const filterKey=text+"|"+labels.join("|")
+  const {view,reload,refresh}=useView("activity:"+filterKey,s=>ctx.api.feed(s,{all:true,last:100,...(text?{text}:{}),...(labels.length?{labels}:{})}),ctx.onSessionEnd)
+  useLiveListener(b=>{if(b.reset||b.channels.has("*"))refresh()})
+  let messages:Message[]=[]
+  const byId=new Map<string,Message>()
+  if(view.kind==="value"){
+    for(const event of view.data.events)byId.set(event.message.id,event.message)
+    messages=[...byId.values()].sort((a,b)=>{const aa=a.createdAt??"",bb=b.createdAt??"";return aa<bb?-1:aa>bb?1:a.id.localeCompare(b.id,undefined,{numeric:true})})
+  }
+  function editLast(){const mine=lastOwn(messages,ctx.actorId);if(mine)setEditRequest(mine.id)}
+  const filtered=!!text||labels.length>0
+  return <>
+    <header className="compact-view-header"><h1>Activity</h1><Button variant="ghost" onClick={reload} aria-label="Refresh activity"><IconArrowsClockwise aria-hidden="true"/></Button></header>
+    <p className="activity-meta muted">The latest across every channel</p>
+    <div className="activity-filters" role="group" aria-label="Activity filters">
+      <label htmlFor="activity-text" className="sr-only">Filter activity by text</label>
+      <Input id="activity-text" aria-label="Filter activity by text" placeholder="Filter activity by text…" maxLength={800} value={input} onChange={e=>setInput(e.target.value)}/>
+      {(input||labels.length>0)&&<Button type="button" variant="outline" size="sm" onClick={()=>{setInput("");setText("");setLabels([])}}>Clear filters</Button>}
+    </div>
+    <LabelFilterBar labels={labels} onChange={setLabels} id="activity-label-filter"/>
+    <ViewState view={view} retry={reload}>{()=><>
+      {messages.length?<div className="activity-feed" aria-label="Messages across channels">{messages.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={refresh} replyTarget={m.replyTo?byId.get(m.replyTo):undefined} requestEdit={editRequest===m.id} onRequestEditHandled={()=>setEditRequest(null)} context={<span className="activity-where">{m.re===null?"in ":"replied in "}<RouteLink to={{page:"thread",workspace:ctx.api.workspace.id,root:m.re??m.id}}>#{m.channel}</RouteLink></span>}/>)}</div>:<Empty title={filtered?"Nothing matches these filters":"Nothing here yet"} description={filtered?"Try a different text or label filter.":"Start a thread below and it will appear across activity."} icon={<IconComment size={24} aria-hidden="true"/>}/>}
+    </>}</ViewState>
+    {channels.length>0?<section className="activity-composer" aria-label="Start a thread from activity">
+      <div className="activity-composer-head"><label htmlFor="activity-channel">Post in channel</label><select id="activity-channel" aria-label="Post in channel" value={channel} onChange={e=>setChannel(e.target.value)}>{channels.map(c=><option key={c}>{c}</option>)}</select></div>
+      <Composer key="activity" ctx={ctx} channel={channel} scope="activity" initialOpen onSent={refresh} onEditLast={editLast}/>
+    </section>:<p className="muted">No channels available to post in.</p>}
+  </>
 }
 const inboxStates:[InboxState,string][]=[["all","All"],["unread","Unread"],["read","Read"],["snoozed","Snoozed"]]
 /** Local wall-clock choices. Monday means the next one, never today. */

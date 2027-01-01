@@ -1,5 +1,5 @@
 import { useEffect,useMemo,useState,useRef,useCallback } from "react"
-import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson,IconPlus } from "@pierre/icons/beta"
+import { IconInbox,IconHash,IconMagnifyingGlass,IconListCheck,IconGear,IconSidebarLeft,IconArrowLeft,IconArrowRight,IconArrowsClockwise,IconCircleInfo,IconCheck,IconPerson,IconPlus,IconCircleClock } from "@pierre/icons/beta"
 import { BoardApi,ApiError,getSession,signOut,signsInHere,type Session,type Workspace,type Channels } from "./lib/api"
 import { clearGrantReturn,consumeGrantReturn,href,navigate,useRoute,type Route } from "./lib/routes"
 import { useAction,useView } from "./lib/hooks"
@@ -13,13 +13,14 @@ import { RouteLink } from "./components/route-link"
 import { Jump,useJump,JUMP_KEYS } from "./components/jump"
 import { Empty,ErrorNote } from "./components/common"
 import { SignIn,SignInHere,Workspaces,Settings } from "./account/views"
-import { ChannelView,ChannelCreator,ThreadView,SearchView,InboxView,type Context } from "./threads/views"
+import { ChannelView,ChannelCreator,ThreadView,SearchView,InboxView,ActivityView,type Context } from "./threads/views"
 import { TasksView,TaskView } from "./tasks/views"
 type SignedIn=Extract<Session,{state:"signedIn"}>
 type ThemeControl={theme:Theme;setTheme:(v:Theme)=>void;dark:boolean}
 const primaryPage=(route:Route)=>route.page==="thread"?"channel":route.page==="task"?"tasks":route.page
 const primary=[
   {page:"inbox" as const,label:"Inbox",icon:IconInbox,op:"inboxItems"},
+  {page:"activity" as const,label:"Activity",icon:IconCircleClock,op:"channels"},
   {page:"channel" as const,label:"Channels",icon:IconHash,op:"channels"},
   {page:"tasks" as const,label:"Tasks",icon:IconListCheck,op:"tasks"},
   {page:"search" as const,label:"Search",icon:IconMagnifyingGlass,op:"searchThreads"},
@@ -116,6 +117,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const allowed=(op:string)=>api.can(op)
   if(route.page==="inbox"&&allowed("inboxItems"))page=<InboxView ctx={ctx}/>
   else if(route.page==="channel"&&allowed("channels"))page=route.path&&chan.view.kind==="value"&&!channels.includes(route.path)&&!more?<Empty title="Channel not found" description="This channel is unavailable or no longer accessible."/>:<><div className="mobile-channels">{channels.length>0&&<label><span className="sr-only">Channel</span><select aria-label="Choose channel" value={route.path??""} onChange={e=>navigate({page:"channel",workspace:workspace.id,path:e.target.value||undefined})}><option value="">Choose a channel</option>{channels.map(c=><option key={c}>{c}</option>)}</select></label>}</div><ChannelView ctx={ctx} path={route.path} channelsView={chan.view} channelCount={channels.length} onRefreshChannels={chan.reload} onCreateChannel={api.canWrite("createChannel")?openChannelCreator:undefined}/></>
+  else if(route.page==="activity"&&allowed("channels"))page=<ActivityView ctx={ctx} channels={channels}/>
   else if(route.page==="search"&&allowed("searchThreads"))page=<SearchView ctx={ctx}/>
   else if(route.page==="thread"&&route.root&&allowed("message"))page=<ThreadView ctx={ctx} id={route.root} onChannel={onDetailChannel}/>
   else if(route.page==="tasks"&&allowed("tasks"))page=<TasksView ctx={ctx} state={route.state} channels={channels}/>
