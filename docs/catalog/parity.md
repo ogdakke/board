@@ -110,16 +110,37 @@ safe inline disposition, normalized names and empty-file refusal.
 
 ## Verified checkpoint
 
-At `eaafed39968945c5ec061dc31d8abe8491c9a071` on branch
+At `552d889f56d7566f58b3cf2f825978750a88078c` (product code
+`123abbbf4dca238a6da6b8bc61e9e9310b28bd93`; the last commit only moves the test
+entrypoint below its definitions) on branch
 `t3/catalog-schemas-uploads-and-search`:
 
 - `blood --frozen check --all-errors`: ok.
-- `blood --frozen test --engine native`: 61 passed, 0 failed, 0 skipped.
+- `blood --frozen test --engine native` (0.0.28): 61 passed, 0 failed, 0 skipped.
 - `node tests/catalog/differential.mjs <pinned-board>`: 18 names, 9 media,
   34 ranges match the pinned TypeScript implementations.
-- `tests/catalog/test_native.py` with a dev native build passed on SQLite/local
-  and real PostgreSQL 18.7/local.
-- Dev build `/tmp/opencode/catalog/plasma` was compiled with Blood 0.0.28 in
-  the toolchain container; host `/tmp`/cache paths are rejected by the trusted
-  provider verifier, so fixture scratch and cache copy must use private paths
-  owned by the runtime user without group/other write bits.
+- `python tests/catalog/test_native.py --binary ... --repo . --revision <head>
+  --venv ... --scratch ... --pg-native ...`: SQLite/local and PostgreSQL 18.7
+  actual listener PASS. Covers attachment vectors/headers, schema
+  validation/errors/blocks, literal/filtered search, cursors, profile ancestry,
+  schema-10 legacy mention rows, RFC filename and legacy dotfile headers, and
+  legacy staged/pending transfer retries plus refusal of unnormalized ticket
+  fields (`../x` -> 400 `invalid_attachment` with no row created).
+- `python tests/b5/live.py ...`: SQLite/local and PostgreSQL 18
+  TLS/SCRAM/local PASS.
+- `python tests/coordinator/attachment_parity.py ...`: PASS at 104857600 bytes
+  including cap-plus-one no mutation, range forms, dotfile rejection and task
+  root attachment.
+- `python tests/coordinator/u4_cli.py ... --backend sqlite`: 103 checks PASS.
+- `python tests/coordinator/u4_cli.py ... --backend postgres --pg-native ...
+  --weed ...`: 105 checks PASS on PostgreSQL 18.7 TLS/SCRAM + disposable
+  SeaweedFS S3, including the previously failing observation 76 invalid
+  transfer negative control. Result artifacts:
+  `/home/dw/.t3/scratch/catalog-u4/sqlite.json` and
+  `/home/dw/.t3/scratch/catalog-u4/pg-s3.json`.
+- Dev binary `/tmp/opencode/catalog/plasma` sha256
+  `7dbcd1d3361a3fb01150cf745dc4398137954a253c25136a0d172f6feea0cfc0` was
+  compiled from that tree with Blood 0.0.28 in the toolchain container. Host
+  `/tmp`/cache paths are rejected by the trusted provider verifier, so fixture
+  scratch and cache copy used private paths owned by the runtime user without
+  group/other write bits.
