@@ -65,6 +65,13 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     }
     if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
     if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
+    // Materialize any owner profile named by a plan before task FKs carry it.
+    match who.clone() {
+        .Browser(p)=>{
+            for t in tasks {ensure_owned_profile(p,ws,t.assigned.clone())?}
+        },
+        .Delegated(_)=>{},
+    }
     let digest=batch_digest(channel,tasks)?
     let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
     plasma.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {

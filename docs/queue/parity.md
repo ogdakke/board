@@ -41,15 +41,29 @@ claim that the complete upstream conformance harness was run.
   idempotency IDs stay up to 200; claim-ready accepts up to 32 explicit owner
   IDs; task list `for` supports trailing `/` to include a profile and all
   profiles under it.
+- **Swarm/CLI task targets and implicit channels.** Single and batch task
+  creation in an absent channel now use the same open-channel path as a first
+  post (owner/admin with channel.create), and assigning or creating a task for
+  an owner's named profile materializes that profile and its ancestors before
+  the task FK write. Plan/batch dependencies, labels and profile targets are
+  covered.
+- **Needs-input and crash/expiry recovery.** Blocking a live claim with
+  `kind=needs_input` ends the lease and clears proof; the old proof is fenced,
+  the owner can reply/unblock, the same profile reclaims a higher epoch, and
+  the stale proof stays dead. A crashed claimant's lease expiry seals exactly
+  one `task.expired`, allows same-actor reclaim with a new epoch, and keeps
+  the old proof fenced.
 - **Regression coverage.** `tests/queue/run.sh` builds the actual native
   fixture and runs `test_native.py` on SQLite and (with `D2_PG_NATIVE`)
   `pg_native.py` on native PostgreSQL 18.7 TLS/SCRAM. Evidence:
-  SQLite 4/4 PASS and PostgreSQL 4/4 PASS on the local candidate; existing
-  native M4 task suite 13/13 PASS on SQLite. It covers two profiles sharing
-  one authenticated credential/session, sibling/base/child renewal and
-  completion denials, claim recovery, sub-profile assignment/claim, profile
+  SQLite 6/6 PASS and PostgreSQL 6/6 PASS on the local candidate; existing
+  native M4 task suite 13/13 PASS on SQLite and PostgreSQL. It covers two
+  profiles sharing one authenticated credential/session, sibling/base/child
+  renewal and completion denials, claim recovery, sub-profile assignment/claim,
+  profile target materialization, implicit channels and batch plan, profile
   list subtree, batch key boundary, duplicate needs, event snapshots, hold
-  kinds and 32/33 owner-ID boundaries.
+  kinds, 32/33 owner-ID boundaries, needs_input lease end/reclaim and crash
+  expiry recovery.
 
 ## Remaining gaps (explicit)
 
@@ -74,9 +88,11 @@ claim that the complete upstream conformance harness was run.
   mutation. Full upstream CLI/SDK conformance has not been executed against
   this candidate.
 - `--for <profile>` / assigning to an owner profile that has only been named
-  (no actor row) needs the target profile row materialized before the task FK
-  write. The current profile carrier materializes only the selected acting
-  profile; coordinated with Keyring/Atlas (message `queue-profile-for-cli-gaps-v1`).
+  (no actor row) is now materialized for browser/CLI principals through
+  `accounts.act_as(..., keep=true)` before the task write. Delegated MCP
+  profiles under an agent actor still rely on Keyring's profile carrier for
+  target-row materialization; implicit channel creation on delegated
+  post creates remains a Messages/Keyring item.
 - The exact pinned task CLI contract (commands, options, proof files, ready
   wait, output and exit rules) was handed to Atlas in three parity-thread
   replies (`queue-atlas-cli-tasks-spec-v2-1..3`).

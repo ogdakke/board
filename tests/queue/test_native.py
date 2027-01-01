@@ -258,6 +258,109 @@ class QueueBase(base):
         self.assertIsNone(ok["error"], ok)
         self.assertIsNone(ok["oauth"])
 
+
+    def test_swarm_profile_targets_implicit_channel_and_plan(self):
+        h, ws, g, ch, other = self.setup_m4()
+        # Single task create in an absent channel creates it implicitly (pinned
+        # Board first-post behavior) and materializes a named profile target
+        # that has never written yet.
+        target_actor = h["actor"] + "+reviewer"
+        before = self.sql("SELECT count(*) FROM actors WHERE actor_id=?", (target_actor,))[0][0]
+        self.assertEqual(before, 0)
+        single = self.assert_ok(self.admin("profile_task_create", h, ws, profile=None, path="build", text="single in new channel", assigned=target_actor))["oauth"]
+        self.assertEqual(single["state"], "ready")
+        self.assertEqual(single["assigned"], target_actor)
+        self.assertEqual(self.sql("SELECT count(*) FROM channels WHERE workspace_id=? AND path='build'", (ws,)), [(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?", (target_actor,)), [(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM workspace_profiles WHERE workspace_id=? AND actor_id=? AND principal_id=?", (ws, target_actor, h["actor"])), [(1,)])
+        proof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="reviewer", task_id=single["id"]))["oauth"]
+        self.assertEqual(proof["task"]["claim"]["actor"], target_actor)
+        self.assertIsNone(self.admin("profile_task_work", h, ws, profile="reviewer", task_id=single["id"], epoch=proof["epoch"], claim_token=proof["token"], operation="complete", result="ok")["error"])
+
+        # Plan/batch creation in another new channel with labels and a
+        # dependency on a plan key; the assigned reviewer profile is
+        # materialized before task FKs and starts waiting on its prerequisite.
+        batch = self.assert_ok(self.admin("profile_task_batch", h, ws, profile=None, path="deliver", assigned=target_actor))["oauth"]
+        self.assertEqual([t["state"] for t in batch], ["ready", "waiting"])
+        impl, review = batch
+        self.assertEqual(review["needs"], [impl["id"]])
+        self.assertEqual(review["assigned"], target_actor)
+        self.assertEqual(self.sql("SELECT count(*) FROM channels WHERE workspace_id=? AND path='deliver'", (ws,)), [(1,)])
+        self.assertEqual([r[0] for r in self.sql("SELECT value FROM labels WHERE workspace_id=? AND message_id=? AND key='role'", (ws, impl["id"]))], ["worker"])
+        # Worker claims implementation, completes it; review becomes ready and
+        # the assigned reviewer claims it.
+        wproof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="worker", task_id=impl["id"]))["oauth"]
+        self.assertIsNone(self.admin("profile_task_work", h, ws, profile="worker", task_id=impl["id"], epoch=wproof["epoch"], claim_token=wproof["token"], operation="complete", result="impl done")["error"])
+        self.assertEqual(self.assert_ok(self.admin("profile_task_get", h, ws, profile=None, task_id=review["id"]))["oauth"]["state"], "ready")
+        rproof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="reviewer", task_id=review["id"]))["oauth"]
+        self.assertEqual(rproof["task"]["claim"]["actor"], target_actor)
+        # Explicit assign to an own profile that has never written also
+        # materializes its row before the task update.
+        fresh = h["actor"] + "+fresh-profile"
+        t = self.assert_ok(self.admin("profile_task_create", h, ws, profile=None, path="general", text="assign fresh"))["oauth"]["id"]
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?", (fresh,)), [(0,)])
+        self.assertIsNone(self.admin("profile_task_manage", h, ws, profile=None, task_id=t, operation="assign", assigned=fresh)["error"])
+        self.assertEqual(self.sql("SELECT count(*) FROM workspace_profiles WHERE workspace_id=? AND actor_id=? AND principal_id=?", (ws, fresh, h["actor"])), [(1,)])
+        fproof = self.assert_ok(self.admin("profile_task_claim", h, ws, profile="fresh-profile", task_id=t))["oauth"]
+        self.assertEqual(fproof["task"]["claim"]["actor"], fresh)
+
+    def test_needs_input_block_lease_fence_reclaim_and_crash_expiry(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        def create(profile, text):
+            return self.assert_ok(self.admin("profile_task_create", h, ws, profile=profile, path="general", text=text))["oauth"]
+        def claim(profile, tid):
+            return self.assert_ok(self.admin("profile_task_claim", h, ws, profile=profile, task_id=tid))["oauth"]
+        def work(profile, tid, proof, op, **kw):
+            return self.admin("profile_task_work", h, ws, profile=profile, task_id=tid, epoch=proof["epoch"], claim_token=proof["token"], operation=op, **kw)
+        def state(tid):
+            return self.assert_ok(self.admin("profile_task_get", h, ws, profile=None, task_id=tid))["oauth"]
+
+        # Lead creates work; worker holds it and asks a question (needs_input).
+        task = create("lead", "decision task")
+        tid = task["id"]
+        lead_actor = task["by"]
+        worker_actor = h["actor"] + "+worker-1"
+        first = claim("worker-1", tid)
+        self.assertEqual(first["task"]["claim"]["actor"], worker_actor)
+        blocked = self.assert_ok(work("worker-1", tid, first, "block", reason="choose approach", kind="needs_input"))["oauth"]
+        self.assertEqual((blocked["state"], blocked["blocked"], blocked["reason"], blocked["claim"]), ("blocked", "needs_input", "choose approach", None))
+        self.assertEqual(self.sql("SELECT state,claim_actor_id,claim_token_digest,claim_until_ms FROM tasks WHERE workspace_id=? AND root_message_id=?", (ws, tid)), [("blocked", None, None, None)])
+        for op, extra in (("renew", {}), ("complete", {"result": "x"}), ("release", {}), ("fail", {"reason": "x"})):
+            self.assertEqual(work("worker-1", tid, first, op, **extra)["error"], "CLAIM_LOST", (op,))
+        # Thread reply is allowed while blocked; lead unblocks; worker reclaims
+        # with a higher epoch and the old proof stays dead.
+        self.ok(tok, "reply", {"parent": tid, "text": "Use the first option."})
+        self.assertEqual(self.assert_ok(self.admin("profile_task_manage", h, ws, profile="lead", task_id=tid, operation="unblock"))["oauth"]["state"], "ready")
+        second = claim("worker-1", tid)
+        self.assertEqual(second["epoch"], first["epoch"] + 1)
+        self.assertEqual(second["task"]["claim"]["actor"], worker_actor)
+        self.assertEqual(work("worker-1", tid, first, "complete", result="stale")["error"], "CLAIM_LOST")
+        done = self.assert_ok(work("worker-1", tid, second, "complete", result="resolved"))["oauth"]
+        self.assertEqual((done["state"], done["result"]), ("completed", "resolved"))
+        self.assertEqual(done["claim"], None)
+
+        # Crash/expiry recovery: a process holds a claim and disappears; the
+        # lease lapses with no explicit release. A stale proof seals exactly
+        # one task.expired and the same actor can reclaim a new epoch, while
+        # the stale proof remains fenced.
+        crash = create("lead", "crash recovery task")["id"]
+        old = claim("worker-1", crash)
+        self.sql("UPDATE tasks SET claim_until_ms=(SELECT last_wall_ms FROM stream_heads WHERE workspace_id=?) WHERE workspace_id=? AND root_message_id=?", (ws, ws, crash))
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE workspace_id=? AND subject_id=? AND kind='task.expired'", (ws, crash)), [(0,)])
+        self.assertEqual(work("worker-1", crash, old, "renew")["error"], "CLAIM_LOST")
+        after_expiry = state(crash)
+        self.assertEqual((after_expiry["state"], after_expiry["claim"]), ("ready", None))
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE workspace_id=? AND subject_id=? AND kind='task.expired'", (ws, crash)), [(1,)])
+        self.assertEqual(work("worker-1", crash, old, "complete", result="stale")["error"], "CLAIM_LOST")
+        re = claim("worker-1", crash)
+        self.assertEqual(re["epoch"], old["epoch"] + 1)
+        self.assertEqual(re["task"]["claim"]["actor"], worker_actor)
+        self.assertEqual(work("worker-1", crash, old, "complete", result="stale again")["error"], "CLAIM_LOST")
+        finished = self.assert_ok(work("worker-1", crash, re, "complete", result="recovered"))["oauth"]
+        self.assertEqual((finished["state"], finished["result"]), ("completed", "recovered"))
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE workspace_id=? AND subject_id=? AND kind='task.expired'", (ws, crash)), [(1,)])
+
     def test_profile_manage_ownership(self):
         h, ws, g, ch, other = self.setup_m4()
         inv = self.invite(h, ws, email="member@example.invalid")
