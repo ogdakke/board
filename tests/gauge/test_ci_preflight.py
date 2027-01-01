@@ -919,6 +919,13 @@ class FastSmokeRecordTests(unittest.TestCase):
                 "raise SystemExit(1)\n",
                 encoding="utf-8",
             )
+            (scripts_dir / "ci_cheap_gates.py").write_text(
+                "import sys\n"
+                "if '--phase' in sys.argv and sys.argv[sys.argv.index('--phase') + 1] == 'pack':\n"
+                "    print('a' * 64)\n"
+                "raise SystemExit(0)\n",
+                encoding="utf-8",
+            )
             (repo / "toolchain").mkdir()
             (repo / "toolchain" / "blood.lock").write_text("version=0.0.28\n")
             vendor = repo / "vendor" / "libpq"

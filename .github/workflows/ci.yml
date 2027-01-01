@@ -103,7 +103,7 @@ jobs:
           cat "$RUNNER_TEMP/reuse.out" >> "$GITHUB_OUTPUT"
       - name: Check target schema approval
         id: schema
-        run: python3 .github/scripts/schema_gate.py
+        run: python3 .github/scripts/ci_cheap_gates.py --phase schema
       - name: Publish fast plan for audit and metrics
         env:
           TARGET_SCHEMA: ${{ steps.schema.outputs.schema_target }}
@@ -341,8 +341,7 @@ jobs:
       - name: Fast provenance, type, lint and exact-candidate optimized build
         id: build
         run: |
-          python3 tests/coordinator/test_root_artifact.py
-          python3 toolchain/gen-consent-assets.py --check
+          python3 .github/scripts/ci_cheap_gates.py --phase prebuild
           blood pkg fetch
           blood --frozen check
           python3 tests/coordinator/lint_gate.py
@@ -351,7 +350,7 @@ jobs:
       - name: Pack exact same-run native binary and libpq
         id: pack
         run: |
-          SHA=$(python3 tests/coordinator/root_artifact.py pack --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/plasma" --libpq "$PWD/vendor/libpq/lib/libpq.so" --out "$RUNNER_TEMP/root-bundle.tar")
+          SHA=$(python3 .github/scripts/ci_cheap_gates.py --phase pack --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --binary "$RUNNER_TEMP/plasma" --libpq "$PWD/vendor/libpq/lib/libpq.so" --bundle "$RUNNER_TEMP/root-bundle.tar")
           echo "bundle-sha256=$SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -549,11 +548,7 @@ jobs:
         env:
           BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
         run: |
-          python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
-          export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
-          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
-          printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
-          if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
+          python3 .github/scripts/ci_cheap_gates.py --phase restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
       - name: Fast CLI and migration readiness
         run: |

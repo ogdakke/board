@@ -54,7 +54,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f"'{line}'", trigger)
         for forbidden in ("'skills/", "'src/", "'tests/", "'.github/", "'*.json'", "'verification/"):
             self.assertNotIn(forbidden, trigger)
-        self.assertIn("schema_gate.py", ci)
+        self.assertIn("ci_cheap_gates.py --phase schema", ci)
         self.assertIn("target schema version", ci)
         self.assertIn("github.ref == 'refs/heads/main'", ci)
         self.assertIn("inputs.main_ref", self.text("risk-shard.yml"))
@@ -155,6 +155,96 @@ class WorkflowTests(unittest.TestCase):
             "tests/perf/bench.py board",
         ):
             self.assertNotIn(direct, preflight)
+
+    def test_cheap_gates_are_shared_between_ci_and_preflight(self):
+        gates_path = ROOT / ".github/scripts/ci_cheap_gates.py"
+        self.assertTrue(gates_path.is_file())
+        spec = importlib.util.spec_from_file_location("ci_cheap_gates", gates_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(
+            [(row["id"], row["phase"]) for row in module.COMMANDS],
+            [
+                ("schema_gate", "schema"),
+                ("root_artifact_tests", "prebuild"),
+                ("consent_assets", "prebuild"),
+                ("root_artifact_pack", "pack"),
+                ("root_artifact_restore", "restore"),
+                ("root_artifact_ldd", "restore"),
+            ],
+        )
+        ci = self.text("ci.yml")
+        plan = ci.split("  plan:", 1)[1].split("  fixture-queue:", 1)[0]
+        self.assertIn("ci_cheap_gates.py --phase schema", plan)
+        native_build = ci.split("  native-root-build:", 1)[1].split("  native-unit-tests:", 1)[0]
+        self.assertIn("ci_cheap_gates.py --phase prebuild", native_build)
+        self.assertIn("ci_cheap_gates.py --phase pack", native_build)
+        fast_smoke = ci.split("  fast-smoke:", 1)[1].split("  fast-risk-", 1)[0]
+        self.assertIn("ci_cheap_gates.py --phase restore", fast_smoke)
+        risk = self.text("risk-shard.yml")
+        self.assertIn("ci_cheap_gates.py --phase restore", risk)
+        for direct in (
+            "python3 tests/coordinator/test_root_artifact.py",
+            "python3 toolchain/gen-consent-assets.py --check",
+            "tests/coordinator/root_artifact.py pack",
+            "tests/coordinator/root_artifact.py restore",
+            "LINKED=$(ldd",
+        ):
+            self.assertNotIn(direct, ci)
+            self.assertNotIn(direct, risk)
+        preflight = (ROOT / "scripts/ci-preflight").read_text()
+        self.assertIn(".github/scripts/ci_cheap_gates.py", preflight)
+        for phase in ("schema", "prebuild", "pack", "restore"):
+            self.assertIn(f'"{phase}"', preflight)
+        self.assertIn('"schema-gate"', preflight)
+        self.assertIn('"root-gates"', preflight)
+        self.assertIn('"root-artifact-pack"', preflight)
+        self.assertIn('"root-artifact-restore"', preflight)
+        for direct in (
+            "tests/coordinator/test_root_artifact.py",
+            "toolchain/gen-consent-assets.py",
+            "tests/coordinator/root_artifact.py",
+            "schema_gate.py",
+        ):
+            self.assertNotIn(direct, preflight)
+        docs = (ROOT / "docs/ci/jobs.md").read_text()
+        self.assertIn("Hosted-only steps not run by local preflight", docs)
+        self.assertIn("ci_cheap_gates.py", docs)
+
+    def test_cheap_gates_refuse_empty_or_missing_arguments_before_running(self):
+        script = str(ROOT / ".github/scripts/ci_cheap_gates.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bundle = root / "bundle.tar"
+            out = root / "restored"
+            cases = (
+                (["--phase", "pack", "--binary", "", "--libpq", str(root / "libpq.so"),
+                  "--bundle", str(bundle)], "--binary"),
+                (["--phase", "pack", "--libpq", str(root / "libpq.so"),
+                  "--bundle", str(bundle)], "--binary"),
+                (["--phase", "pack", "--binary", str(root / "plasma"),
+                  "--libpq", "", "--bundle", str(bundle)], "--libpq"),
+                (["--phase", "pack", "--binary", str(root / "plasma"),
+                  "--libpq", str(root / "libpq.so"), "--bundle", ""], "--bundle"),
+                (["--phase", "restore", "--bundle", str(bundle),
+                  "--sha256", "", "--out", str(out)], "--sha256"),
+                (["--phase", "restore", "--bundle", str(bundle),
+                  "--sha256", "a" * 64, "--out", ""], "--out"),
+                (["--phase", "restore", "--bundle", str(bundle),
+                  "--sha256", "a" * 64], "--out"),
+                (["--phase", "schema", "--repo", ""], "--repo"),
+            )
+            for args, expected in cases:
+                with self.subTest(args=args):
+                    res = subprocess.run(
+                        [sys.executable, script, *args],
+                        text=True, capture_output=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(expected, res.stderr)
+                    self.assertNotIn("CHEAP-GATE", res.stderr)
+                    self.assertFalse(bundle.exists())
+                    self.assertFalse(out.exists())
 
     def test_dependency_caches_are_content_or_dependency_addressed(self):
         ci = self.text("ci.yml")

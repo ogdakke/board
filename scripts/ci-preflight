@@ -1556,6 +1556,8 @@ def main(argv=None) -> int:
     base_env = os.environ.copy()
     base_env.pop("GITHUB_TOKEN", None)
     base_env.pop("GH_TOKEN", None)
+    base_env.pop("GITHUB_OUTPUT", None)
+    base_env.pop("GITHUB_STEP_SUMMARY", None)
     base_env["PYTHONUNBUFFERED"] = "1"
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
     runner = StageRunner(run_dir, base_env)
@@ -1649,6 +1651,22 @@ def main(argv=None) -> int:
             modules=import_info["modules"],
             venv=import_info.get("venv"),
         )
+    cheap_gate_env = dict(base_env)
+    for gate_stage, gate_phase in (
+        ("schema-gate", "schema"),
+        ("root-gates", "prebuild"),
+    ):
+        rc, _, _ = runner.run(
+            gate_stage,
+            [
+                sys.executable, ".github/scripts/ci_cheap_gates.py",
+                "--phase", gate_phase, "--repo", str(ROOT),
+            ],
+            ROOT,
+            cheap_gate_env,
+        )
+        if rc != 0:
+            return finish(False)
     compile_requirements = required_compile_tools(selected, by_id, ROOT)
     compile_toolchain = None
     if compile_requirements:
@@ -1803,6 +1821,51 @@ def main(argv=None) -> int:
         "nativeBuildKey": build_key,
         "path": str(binary),
     }
+
+    def positive_int_text(name: str) -> str:
+        try:
+            value = int(os.environ.get(name, "") or "1")
+        except ValueError:
+            value = 1
+        return str(value if value > 0 else 1)
+
+    artifact_bundle = scratch_root / "root-bundle.tar"
+    artifact_dir = scratch_root / "root-artifact"
+    artifact_run_id = positive_int_text("GITHUB_RUN_ID")
+    artifact_attempt = positive_int_text("GITHUB_RUN_ATTEMPT")
+    rc, pack_output, _ = runner.run(
+        "root-artifact-pack",
+        [
+            sys.executable, ".github/scripts/ci_cheap_gates.py", "--phase", "pack",
+            "--repo", str(ROOT), "--checkout", str(ROOT), "--candidate", commit,
+            "--run-id", artifact_run_id, "--attempt", artifact_attempt,
+            "--binary", str(binary), "--libpq", str(vendor_so),
+            "--bundle", str(artifact_bundle),
+        ],
+        ROOT,
+        base_env,
+    )
+    if rc != 0:
+        return finish(False)
+    bundle_matches = re.findall(r"(?m)^([0-9a-f]{64})$", pack_output)
+    if not bundle_matches:
+        print("ci-preflight: root artifact pack printed no bundle sha256", file=sys.stderr)
+        return finish(False)
+    bundle_sha = bundle_matches[-1]
+    rc, _, _ = runner.run(
+        "root-artifact-restore",
+        [
+            sys.executable, ".github/scripts/ci_cheap_gates.py", "--phase", "restore",
+            "--repo", str(ROOT), "--checkout", str(ROOT), "--candidate", commit,
+            "--run-id", artifact_run_id, "--attempt", artifact_attempt,
+            "--bundle", str(artifact_bundle), "--sha256", bundle_sha,
+            "--out", str(artifact_dir),
+        ],
+        ROOT,
+        base_env,
+    )
+    if rc != 0:
+        return finish(False)
 
     rc, _, _ = docker_run("native-unit-tests", ["blood", "--frozen", "test", "--engine", "native"])
     if rc != 0:

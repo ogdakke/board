@@ -202,6 +202,37 @@ Candidate hosted runs start only through the two local helpers; do not run
    `config_cli`, `migrate_cli`, `test_harness`, and `bench.py board` with its
    JSON assertion) using an owner-only 0700 scratch under the heavy root,
    outside `/tmp`.
+   Deterministic cheap hosted gates also run from a shared command list in
+   `.github/scripts/ci_cheap_gates.py`, which `ci.yml` and preflight both call.
+   Preflight runs `schema-gate` (`schema_gate.py`) and `root-gates`
+   (`tests/coordinator/test_root_artifact.py` plus
+   `toolchain/gen-consent-assets.py --check`) before the build, then
+   `root-artifact-pack` and `root-artifact-restore` after the build and before
+   native unit tests, fast-smoke, fixtures, or suites. The restore command also
+   runs the host `ldd` check that the restored `plasma` links `libpq.so.5` from
+   the restored artifact and has no unresolved libraries.
+   Hosted-only steps not run by local preflight remain:
+   - `ci_reuse.py` exact-SHA candidate reuse verification and reason reporting.
+   - Plan artifact/summary publication and job outputs.
+   - `pinned-blood` archive cache plus `toolchain/install.sh` SHA256 host
+     verification.
+   - Artifact upload/download digest verification and retention for plan, root
+     bundle, fixtures/manifests, suite evidence, browser, OCI, and metrics.
+   - Blood archive/package, pip, npm, and Playwright cache keys, restores,
+     saves, and cache-hit metrics.
+   - Hosted fixture artifact publication/download and manifest upload.
+   - Fresh disposable `service-auth` venv creation and pip installs.
+   - Disposable PostgreSQL fixture download, pinned SHA512 check, extraction,
+     and `tests/d2/hydrate.py`.
+   - Main browser artifact provenance verification, branch web/npm build path,
+     Playwright Chromium install, and `actions/setup-node` Node 24 setup/cache.
+   - Main-only `fresh-browser-build` browser-static archive/receipt.
+   - Main-only `fresh-oci-build` Lean bootstrap, OCI input authentication, and
+     OCI package/export/load.
+   - `ci_fast_result.py` metrics publication, `ci_failure_signal.py`
+     triage/issues, and the final blocker gate.
+   - Hosted trigger/concurrency behavior, docs-only trigger skip, and
+     main-only versus branch-only job rules.
 2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
    a missing/red/stale-structure record (including a record not produced via
    heavy admission), a remote branch head that differs from local `HEAD`, or a
