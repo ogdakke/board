@@ -168,7 +168,7 @@ def main():
                 "PATH": env["PATH"],
                 "HOME": str(root),
                 "LD_LIBRARY_PATH": env["LD_LIBRARY_PATH"],
-                "BOARD_URL": base,
+                "BOARD_URL": browser.origin + base,
                 "BOARD_TOKEN": token,
             }
 
