@@ -339,6 +339,10 @@ await import("./channel-empty.mjs");
     await grantRow.getByLabel(/Revoke this workspace grant/).check();
     await grantRow.getByRole("button",{name:"Revoke grant",exact:true}).click();
     await grantRow.waitFor({state:"detached"});
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole("heading",{name:"Workspace grants"}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390,"mobile settings width");
+    await axe(page,"settings workspace grants mobile");
     assert.deepEqual(errors,[],"no page errors in human workflow suite");
     console.log("PASS: browser labels (existing message and composer), channel/queue filters, follows list/unfollow, and workspace grants create/edit/explain/revoke in settings.");
   } finally {await hb?.close();await human.close()}

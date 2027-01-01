@@ -57,7 +57,7 @@ CHROMIUM_PATH=... node tests/ui/mutations.mjs
 CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
 ```
 
-On checkpoint `552c1fe` plus the latest web grant/UI commit:
+On checkpoints `552c1fe` and `c2d7d5b`:
 
 - `npm run check` and `npm run build`: pass.
 - All five `tests/ui/*.mjs` suites: pass. The new browser block in
@@ -67,11 +67,11 @@ On checkpoint `552c1fe` plus the latest web grant/UI commit:
 - Native build in the shared slot using `plasma-agent-build:gauge-b1f8201`:
   `blood --frozen check` and `blood --frozen build -o /out/plasma` pass.
 - `tests/window/native_human_workflows.mjs` against the built native SQLite
-  service: pass (real native routes for labels, composer labels, queue
-  filters, follows list/unfollow, workspace grants create/edit/explain/revoke,
-  axe, no browser errors). Run with a scratch dir under the owner's home, e.g.
-  `/home/dw/plasma-window-test`, because the native package trust preflight
-  rejects world-writable `/tmp` parents.
+  service: pass on `c2d7d5b` (real native routes for labels, composer labels,
+  queue filters, follows list/unfollow, workspace grants create/edit/explain/
+  revoke, axe, no browser errors). Run with a scratch dir under the owner's
+  home, e.g. `/home/dw/plasma-window-test`, because the native package trust
+  preflight rejects world-writable `/tmp` parents.
 - `tests/window/native_thread_live.mjs` against current main: signs in two
   independent browser sessions through local auth, creates a disposable
   channel/thread, opens the direct `/board/thread?workspace=..&root=..` route

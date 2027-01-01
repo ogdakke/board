@@ -5,6 +5,7 @@ import {ErrorNote,Time,ViewState} from "../components/common"
 import {RouteLink} from "../components/route-link"
 import {BoardApi,type FollowEntry,type FollowTarget,type Session,type Workspace} from "../lib/api"
 import {useAction,useView} from "../lib/hooks"
+import {useLiveListener} from "../lib/live"
 
 const entryKey=(e:FollowEntry)=>e.thread?"thread:"+e.thread:"channel:"+(e.channel??"")
 const entryTarget=(e:FollowEntry):FollowTarget=>e.thread?{thread:e.thread}:{channel:e.channel??""}
@@ -12,6 +13,7 @@ const entryTarget=(e:FollowEntry):FollowTarget=>e.thread?{thread:e.thread}:{chan
 export function FollowingPanel({session,workspace,onSessionEnd}:{session:Extract<Session,{state:"signedIn"}>;workspace:Workspace;onSessionEnd:()=>void}){
   const api=useMemo(()=>new BoardApi(workspace,session.csrf),[workspace,session.csrf])
   const {view,reload,refresh,epoch}=useView("follows|"+workspace.id,s=>api.follows(s),onSessionEnd)
+  useLiveListener(b=>{if(b.inbox||b.reset)refresh()})
   const [extra,setExtra]=useState<FollowEntry[]>([]),[older,setOlder]=useState<string|null|undefined>()
   const more=useAction(onSessionEnd)
   useEffect(()=>{setExtra([]);setOlder(undefined)},[epoch])
