@@ -747,20 +747,20 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             let p=named[0].clone()
             if p.kind=="user" {
                 explain_subject=.Some(p.value.clone())
-                explain_kind=.Some("user".clone())
+                explain_kind=.Some("user")
                 bquery_add(mut explain_q,"user",p.value.clone())
             } else if p.kind=="project" {
                 if p.environments.len()>1u64 {
                     fail bf_usage("explain asks about one environment at a time: --environment ${p.environments[0]}.", "invalid_arguments")
                 }
-                let env=if p.environments.len()==1u64 { p.environments[0].clone() } else { "production".clone() }
+                let env=if p.environments.len()==1u64 { p.environments[0].clone() } else { "production" }
                 explain_subject=.Some("${p.value} in ${env}")
-                explain_kind=.Some("project".clone())
+                explain_kind=.Some("project")
                 bquery_add(mut explain_q,"project",p.value.clone())
                 bquery_add(mut explain_q,"environment",env)
             } else if p.kind=="github" {
                 explain_subject=.Some(p.value.clone())
-                explain_kind=.Some("github".clone())
+                explain_kind=.Some("github")
                 bquery_add(mut explain_q,"github",p.value.clone())
                 if p.workflow!="" { bquery_add(mut explain_q,"workflow",p.workflow.clone()) }
                 if p.branch!="" { bquery_add(mut explain_q,"branch",p.branch.clone()) }
@@ -774,13 +774,13 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
                     seen.push(pair.0.clone())
                 }
                 explain_subject=.Some(p.value.clone())
-                explain_kind=.Some("oidc".clone())
+                explain_kind=.Some("oidc")
                 bquery_add(mut explain_q,"oidc",p.value.clone())
                 if p.audience!="" { bquery_add(mut explain_q,"audience",p.audience.clone()) }
                 for pair in p.claims.clone() { bquery_add(mut explain_q,"claim","${pair.0}=${pair.1}") }
             } else if p.kind=="app" {
                 explain_subject=.Some(p.value.clone())
-                explain_kind=.Some("app".clone())
+                explain_kind=.Some("app")
                 bquery_add(mut explain_q,"app",p.value.clone())
             } else {
                 fail bf_usage("explain asks about someone: --user, --project, --github, --oidc, or --app, not --${p.kind}.", "invalid_arguments")

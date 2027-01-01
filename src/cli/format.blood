@@ -105,7 +105,7 @@ priv fn bfmt_json_stringify(v: std.json.Value)->str {
                 let k=ks[i].clone()
                 out.push(std.json.encode(text(k.clone())))
                 out.push(":")
-                out.push(bfmt_json_stringify(bfmt_obj_value_last(v.clone(),k)))
+                out.push(bfmt_json_stringify(bfmt_obj_value_last(v,k)))
             }
             out.push("}")
             out
@@ -647,8 +647,8 @@ priv fn bfmt_prose_mask(s: str)->Vec<u8> {
     for _ in 0u64..b.len { mask.push(0u8) }
     let pos=0u64
     loop {
-        let start=match bfmt_find(s.clone(),"```",pos) { .Some(x)=>x, .None=>break }
-        let close=match bfmt_find(s.clone(),"```",start+3u64) { .Some(x)=>x, .None=>break }
+        let start=match bfmt_find(s,"```",pos) { .Some(x)=>x, .None=>break }
+        let close=match bfmt_find(s,"```",start+3u64) { .Some(x)=>x, .None=>break }
         for k in start..close+3u64 {
             if k<b.len { let _=(try mask.set(k,1u8)).ok() }
         }
@@ -742,9 +742,9 @@ priv fn bfmt_md_links(cell: str)->Vec<(str,str)> {
     let i=0u64
     while i<b.len {
         if b[i]==91u8 {
-            let close=bfmt_find(cell.clone(),"]",i+1u64)
+            let close=bfmt_find(cell,"]",i+1u64)
             if close is .Some(ce) && ce+1u64<b.len && b[ce+1u64]==40u8 {
-                let end=bfmt_find(cell.clone(),")",ce+2u64)
+                let end=bfmt_find(cell,")",ce+2u64)
                 if end is .Some(en) && ce>i+1u64 && en>ce+2u64 {
                     let label=bfmt_str_slice(cell,i+1u64,ce)
                     let url=bfmt_str_slice(cell,ce+2u64,en)
@@ -768,7 +768,7 @@ priv fn bfmt_remove_tags(cell: str)->str {
     let start=0u64
     while i<b.len {
         if b[i]==60u8 {
-            match bfmt_find(cell.clone(),">",i+1u64) {
+            match bfmt_find(cell,">",i+1u64) {
                 .Some(end)=>{
                     if start<i { out.push(bfmt_str_slice(cell,start,i)) }
                     i=end+1u64
@@ -828,7 +828,7 @@ priv fn bfmt_skipped_at(text: str)->Option<i64> {
     let pos=0u64
     let marker="<details><summary>"
     loop {
-        let start=match bfmt_find(text.clone(),marker.clone(),pos) { .Some(x)=>x, .None=>break }
+        let start=match bfmt_find(text,marker,pos) { .Some(x)=>x, .None=>break }
         let b:[u8]=text
         let i=start+marker.len
         let digits=0u64
@@ -901,7 +901,7 @@ priv fn bfmt_vercel_deployments(text: str)->Option<Vec<BFmtDeploy>> {
     let deployments: Vec<BFmtDeploy>=Vec.new()
     let line_start=0u64
     loop {
-        let nl2=bfmt_find(text.clone(),"\n",line_start)
+        let nl2=bfmt_find(text,"\n",line_start)
         let line_end=match nl2 { .Some(x)=>x, .None=>b.len }
         let content_end=if line_end>line_start && b[line_end-1u64]==13u8 { line_end-1u64 } else { line_end }
         let line=bfmt_str_slice(text,line_start,content_end)
@@ -1054,7 +1054,7 @@ priv fn bfmt_labels(message: std.json.Value)->str {
     let parts: Vec<str>=Vec.new()
     if labels.is_object() {
         for k in bfmt_js_keys(labels.clone()) {
-            let v=bfmt_obj_value_last(labels.clone(),k.clone()).as_str()??""
+            let v=bfmt_obj_value_last(labels,k.clone()).as_str()??""
             parts.push("${k}=${bfmt_line_text(v)}")
         }
     }
@@ -1096,7 +1096,7 @@ priv fn bfmt_reactions(message: std.json.Value, names: Map<str,str>)->str {
     let groups: Vec<str>=Vec.new()
     if reactions.is_object() {
         for emoji in bfmt_js_keys(reactions.clone()) {
-            let actors=bfmt_obj_value_last(reactions.clone(),emoji.clone())
+            let actors=bfmt_obj_value_last(reactions,emoji.clone())
             if !actors.is_array() { continue }
             let shown_parts: Vec<str>=Vec.new()
             let take=if actors.len()>3u64 { 3u64 } else { actors.len() }
@@ -1293,7 +1293,7 @@ priv fn bfmt_message(message: std.json.Value, reply: bool, names: Map<str,str>, 
     let undelivered=get(message,"undelivered")
     if undelivered.is_object() {
         for k in bfmt_js_keys(undelivered.clone()) {
-            let err=bfmt_obj_value_last(undelivered.clone(),k.clone()).as_str()??""
+            let err=bfmt_obj_value_last(undelivered,k.clone()).as_str()??""
             lines.push("${pad}✗ didn't reach ${k}: ${err}")
         }
     }
@@ -1315,7 +1315,7 @@ priv fn bfmt_threads(messages: Vec<std.json.Value>, known: Map<str,str>, mention
     for root in roots.clone() {
         let id=bjson_str(root,"id","")
         let group: Vec<std.json.Value>=Vec.new()
-        for m in messages.clone() {
+        for m in messages {
             let re=get(m,"re")
             if re.is_str() && re.as_str()==.Some(id.clone()) { group.push(m.clone()) }
         }
@@ -1349,18 +1349,18 @@ priv fn bfmt_threads(messages: Vec<std.json.Value>, known: Map<str,str>, mention
     for i in 0u64..roots.len() {
         let root=roots[i]
         let group=reply_lists[i]
-        let part="${bfmt_message(root,false,names.clone(),handles.clone(),now)}"
+        let part="${bfmt_message(root,false,names,handles,now)}"
         let block=part
         for r in group {
             block.push("\n")
-            block.push(bfmt_message(r,true,names.clone(),handles.clone(),now))
+            block.push(bfmt_message(r,true,names,handles,now))
         }
         blocks.push(block)
     }
     for i in 0u64..orphan_roots.len() {
         let rid=orphan_roots[i].clone()
         for r in orphan_groups[i].clone() {
-            blocks.push("(in thread #${rid})\n${bfmt_message(r,true,names.clone(),handles.clone(),now)}")
+            blocks.push("(in thread #${rid})\n${bfmt_message(r,true,names,handles,now)}")
         }
     }
     std.text.join(blocks,"\n\n")
@@ -1398,7 +1398,7 @@ priv fn bfmt_thread_summaries(threads: Vec<std.json.Value>, channel: bool, more:
         }
         let lines: Vec<str>=Vec.new()
         lines.push(head)
-        lines.push("      ${bfmt_first_line(m,74u64,handles.clone())}")
+        lines.push("      ${bfmt_first_line(m,74u64,handles)}")
         if counted_parts.len()>0u64 { lines.push("      ${std.text.join(counted_parts,"   ")}") }
         lines.push("      ${activity}")
         blocks.push(std.text.join(lines,"\n"))
@@ -1414,7 +1414,7 @@ priv fn bfmt_table(rows: Vec<Vec<str>>)->str {
     let widths: Vec<u64>=Vec.new()
     for c in 0u64..cols {
         let width=0u64
-        for r in rows.clone() {
+        for r in rows {
             if c<r.len() {
                 let w=bfmt_clen(r[c])
                 if w>width { width=w }
@@ -1451,7 +1451,7 @@ priv fn bfmt_task_note(message: std.json.Value, task: std.json.Value, room: u64)
     if labels.is_object() {
         for k in bfmt_js_keys(labels.clone()) {
             if k!="board.task" {
-                let v=bfmt_obj_value_last(labels.clone(),k.clone()).as_str()??""
+                let v=bfmt_obj_value_last(labels,k.clone()).as_str()??""
                 own.push("${k}=${bfmt_line_text(v)}")
             }
         }
@@ -1569,7 +1569,7 @@ priv fn bfmt_inbox(items: Vec<std.json.Value>, more: Map<str,str>, now: i64)->st
     let rows: Vec<Vec<str>>=Vec.new()
     for i in 0u64..ids.len() {
         let shown=showns[i]
-        let text="${bfmt_author_name(shown)}: ${bfmt_first_line(shown,room,handles.clone())}"
+        let text="${bfmt_author_name(shown)}: ${bfmt_first_line(shown,room,handles)}"
         let cell=if bfmt_clen(text)>room {
             if room==0u64 { "…" } else { "${bfmt_take_chars(text,room-1u64)}…" }
         } else { text }
@@ -1630,7 +1630,7 @@ priv fn bfmt_principal_flags(principal: std.json.Value)->str {
         let claims=get(principal,"claims")
         if claims.is_object() {
             for name in bfmt_js_keys(claims.clone()) {
-                let value=bfmt_obj_value_last(claims.clone(),name.clone())
+                let value=bfmt_obj_value_last(claims,name.clone())
                 if value.is_array() {
                     for j in 0u64..value.len() {
                         out.push(" --claim ${name}=${at(value,j).as_str()??""}")
@@ -1685,7 +1685,7 @@ priv fn bfmt_grant_can(can: std.json.Value, capped: bool)->str {
     if !can.is_object() { return "" }
     let patterns=bfmt_js_keys(can.clone())
     if patterns.len()==1u64 && patterns[0]=="*" {
-        let all=bfmt_obj_value_last(can.clone(),"*".clone())
+        let all=bfmt_obj_value_last(can.clone(),"*")
         if (all.is_str() && all.as_str()==.Some("all")) || bfmt_can_has_manage(all.clone()) {
             return if capped {"everything your role allows"} else {"everything"}
         }
@@ -1700,7 +1700,7 @@ priv fn bfmt_grant_can(can: std.json.Value, capped: bool)->str {
     }
     let parts: Vec<str>=Vec.new()
     for p in patterns {
-        parts.push("${p}=${bfmt_perms_word(bfmt_obj_value_last(can.clone(),p.clone()),capped)}")
+        parts.push("${p}=${bfmt_perms_word(bfmt_obj_value_last(can,p.clone()),capped)}")
     }
     std.text.join(parts," ")
 }
@@ -1836,7 +1836,7 @@ priv fn bfmt_access(access: std.json.Value)->Vec<str> {
     if !access.is_object() { return out }
     let patterns=bfmt_js_keys(access.clone())
     if patterns.len()==1u64 && patterns[0]=="*" {
-        let arr=bfmt_obj_value_last(access.clone(),"*".clone())
+        let arr=bfmt_obj_value_last(access.clone(),"*")
         if bfmt_can_has_manage(arr) { return out }
     }
     if patterns.len()==0u64 {
@@ -1846,7 +1846,7 @@ priv fn bfmt_access(access: std.json.Value)->Vec<str> {
     let width=0u64
     for p in patterns.clone() { let pl=bfmt_clen(p); if pl>width { width=pl } }
     for p in patterns {
-        let perms=bfmt_obj_value_last(access.clone(),p.clone())
+        let perms=bfmt_obj_value_last(access,p.clone())
         let word=if bfmt_can_has_manage(perms.clone()) {"all"}
             else if !perms.is_array() || perms.len()==0u64 {"nothing"}
             else {
@@ -1864,8 +1864,8 @@ priv fn bfmt_whoami(me: std.json.Value, board: str, source: str, now: i64)->str 
     lines.push("${bfmt_who(me)} (${bjson_str(me,"actor","")})")
     let subjects: Vec<str>=Vec.new()
     let values: Vec<str>=Vec.new()
-    subjects.push("board".clone()); values.push(board.clone())
-    if source!="" { subjects.push("source".clone()); values.push(source.clone()) }
+    subjects.push("board"); values.push(board.clone())
+    if source!="" { subjects.push("source"); values.push(source.clone()) }
     let exp=get(me,"expiresAt")
     if exp.is_str() {
         let iso=exp.as_str()??""
@@ -2050,13 +2050,13 @@ priv fn bfmt_one_text_failure(command: str, target: str, first: Option<str>, sch
         let f=bf_usage("", "invalid_arguments")
         if command=="edit" {
             f.message="${raw} looks like a label, and edit changes only the text."
-            f.next_why.push("Label the message".clone())
-            let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push("label".clone()); argv.push(target.clone()); argv.push(raw.clone())
+            f.next_why.push("Label the message")
+            let argv: Vec<str>=Vec.new(); argv.push("plasma"); argv.push("label"); argv.push(target.clone()); argv.push(raw.clone())
             f.next_cmd.push(argv)
         } else {
             f.message="${raw} looks like a label, and ${command} takes labels with --label."
-            f.next_why.push("Label it as you post it".clone())
-            let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push(command.clone()); argv.push(target.clone()); argv.push("<TEXT>".clone()); argv.push("--label".clone()); argv.push(raw.clone())
+            f.next_why.push("Label it as you post it")
+            let argv: Vec<str>=Vec.new(); argv.push("plasma"); argv.push(command.clone()); argv.push(target.clone()); argv.push("<TEXT>"); argv.push("--label"); argv.push(raw.clone())
             f.next_cmd.push(argv)
         }
         return .Some(f)
@@ -2121,8 +2121,8 @@ priv fn bfmt_boards(listed: std.json.Value)->str {
         let name=bjson_str(board,"name","")
         let id=bjson_str(board,"id","")
         let notes: Vec<str>=Vec.new()
-        if id==default_id && default_id!="" { notes.push("default".clone()) }
-        if bjson_str(board,"visibility","")=="private" { notes.push("private".clone()) }
+        if id==default_id && default_id!="" { notes.push("default") }
+        if bjson_str(board,"visibility","")=="private" { notes.push("private") }
         let line="${name}${std.text.repeat(" ",width-bfmt_utf16_units(name))}  ${id}"
         if notes.len()>0u64 { line.push("  ${std.text.join(notes,", ")}") }
         lines.push(std.text.trim_end(line))

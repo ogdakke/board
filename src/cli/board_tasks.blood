@@ -24,8 +24,8 @@ priv fn bleast_most(seconds: Option<str>, what: str, least: i64, most: i64, said
 }
 priv fn bmissing_run_command()->BFailure {
     let f=bf_usage("Missing the command to run: put it after --.", "missing_arguments")
-    f.next_why.push("Run a command on a task".clone())
-    let argv: Vec<str>=Vec.new(); argv.push("plasma".clone()); argv.push("tasks".clone()); argv.push("run".clone()); argv.push("<ID>".clone()); argv.push("--".clone()); argv.push("<COMMAND>".clone())
+    f.next_why.push("Run a command on a task")
+    let argv: Vec<str>=Vec.new(); argv.push("plasma"); argv.push("tasks"); argv.push("run"); argv.push("<ID>"); argv.push("--"); argv.push("<COMMAND>")
     f.next_cmd.push(argv)
     f
 }

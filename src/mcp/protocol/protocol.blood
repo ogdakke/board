@@ -225,7 +225,7 @@ fn valid_meta_key(key: str, prefix_required: bool) -> bool {
     valid_prefix(parts.get(0) ?? "") && valid_meta_name(parts.get(1) ?? "")
 }
 
-fn valid_meta_keys(meta: std.json.Value) -> bool {
+pub fn valid_meta_keys(meta: std.json.Value) -> bool {
     match meta {
         .Object { keys, .. } => {
             for i in 0..keys.len() { if !valid_meta_key(keys.get(i),false) { return false } }
@@ -665,7 +665,7 @@ pub fn header_mismatch(id: Option<RpcId>) -> Decision {
 
 const SUBSCRIPTION: str = "io.modelcontextprotocol/subscriptionId"
 
-fn response_meta(meta: std.json.Value, req: Request) -> std.json.Value {
+pub fn response_meta(meta: std.json.Value, req: Request) -> std.json.Value {
     let out = std.json.object()
     match meta {
         .Object { keys, values } => {
@@ -684,32 +684,6 @@ fn response_meta(meta: std.json.Value, req: Request) -> std.json.Value {
 @derive(Copy)
 pub struct InvalidNotification { }
 
-// M6 validates event-specific params, checks current authorization and emits via
-// the request-bound responder; M1 constructs one frame correlated to this request.
-pub fn stream_notification(req: Request, name: str, params: std.json.Value) -> str fails { InvalidNotification } {
-    let event_names: Vec<str> = ["notifications/events/active","notifications/events/event","notifications/events/heartbeat","notifications/events/error","notifications/events/terminated"]
-    if req.method != "events/stream" || !names_contain(event_names,name) || !params.is_object() || !unique_keys(params) {
-        fail InvalidNotification {}
-    }
-    let metadata = lookup(params,"_meta") ?? empty_object()
-    if !valid_meta_keys(metadata) { fail InvalidNotification {} }
-    let out_params = std.json.object()
-    match params {
-        .Object { keys,values } => {
-            for i in 0..keys.len() {
-                let key = keys.get(i)
-                if key != "_meta" { out_params.push(key,values.get(i)) }
-            }
-        },
-        _ => {},
-    }
-    out_params.push("_meta",response_meta(metadata,req))
-    let out = std.json.object()
-    out.push("jsonrpc",jstr("2.0"))
-    out.push("method",jstr(name))
-    out.push("params",out_params.finish())
-    std.json.encode(out.finish())
-}
 
 @derive(Copy)
 pub enum EventLimit {

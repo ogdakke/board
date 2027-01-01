@@ -252,17 +252,10 @@ test "M1 request-scoped stream frames and final result bind the original ID" {
     let d = route(decode(m1_call("events/stream","\"stream-id\"",",\"name\":\"fixture.changed\"","{}")),reg,a,[])
     match d {
         .Invoke { request,method } => {
-            let params = m1_json("{\"cursor\":\"c1\",\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":\"wrong\"}}")?
-            let frame = stream_notification(request,"notifications/events/heartbeat",params)?
-            let v = m1_json(frame)?
-            assert !has(v,"id")
-            assert v.get("method")?.as_str()==.Some("notifications/events/heartbeat")
-            assert v.get("params")?.get("_meta")?.get(SUBSCRIPTION)?.as_str()==.Some("stream-id")
             let final = m1_reply(complete(request,method,empty_object()),200)?
             assert final.get("id")?.as_str()==.Some("stream-id")
             assert final.get("result")?.get("_meta")?.get(SUBSCRIPTION)?.as_str()==.Some("stream-id")
             assert final.get("result")?.len()==2
-            assert try { stream_notification(request,"other",params)?; false } catch { InvalidNotification {} => true }
             let _ = m1_error(complete(request,method,m1_json("{\"fake\":1}")?),-32603,500)?
         },
         _=>{assert false},
