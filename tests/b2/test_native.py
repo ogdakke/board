@@ -44,13 +44,15 @@ class NativeMessages(fixture.NativeAccounts):
         repeated = self.assert_ok(self.post(owner, ws, key="post-1"))
         self.assertEqual(root_id, repeated["message_id"])
         self.assertTrue(repeated["replayed"])
-        self.assert_error(self.post(owner, ws, text="change", key="post-1"), "DUPLICATE_ID")
+        # Board writes.ts:287-292: same author and place replays regardless of
+        # changed text; post-id.test.ts:18-30 refuses another author's same id.
+        self.assertEqual(self.assert_ok(self.post(owner, ws, text="change", key="post-1"))["message_id"], root_id)
         self.assertEqual(self.event_count(), 1)
-        # Actor namespace: same key under a different actor is a distinct post.
-        second = self.assert_ok(self.post(member, ws, key="post-1", text="héllo"))["message_id"]
-        self.assertNotEqual(second, root_id)
-        self.assertEqual(self.assert_ok(self.req("get_post",member,ws,key="post-1"))["message"]["id"],second)
+        self.assert_error(self.post(member, ws, key="post-1", text="héllo"), "DUPLICATE_ID")
+        self.assert_error(self.req("get_post",member,ws,key="post-1"),"NOT_FOUND")
         self.assertEqual(self.assert_ok(self.req("get_post",owner,ws,key="post-1"))["message"]["id"],root_id)
+        second = self.assert_ok(self.post(member, ws, text="héllo"))["message_id"]
+        self.assertNotEqual(second, root_id)
         self.assert_error(self.req("get_post",member,ws,key="unseen"),"NOT_FOUND")
         reply = self.assert_ok(self.req("reply", member, ws, id=root_id, text="direct", after=root_id, key="reply"))["message_id"]
         # Exact replay succeeds even though previous after is no longer latest.

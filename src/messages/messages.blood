@@ -293,7 +293,11 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
     let event_id=plasma.auth.trust.new_token()?
     let prepared=plasma.interactions.prepare_mentions(text)?
     let b=bind_post(scope,p,request_id,target,thread_id)?
-    match plasma.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
+    let keyed:Option<plasma.events.log.IdempotencyKey>=match idem {
+        .Some(k)=>.Some(plasma.events.log.IdempotencyKey{key:k.key.clone(),digest:k.digest.clone(),place:.Some(plasma.events.log.IdemPlace{channel_id:b.channel_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone()})}),
+        .None=>.None,
+    }
+    match plasma.events.log.begin_message(scope,.Created,id,keyed,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
             let a=authorize_message(scope,p,request_id,m,"message.read")?

@@ -136,10 +136,26 @@ def suite(owner, base, port, connection):
     # Same labels in another JSON key order are the same idempotent request.
     replay = owner.json_call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"a": "first", "z": "last"}})
     assert replay["message"]["id"] == root["id"] and events() == first_events + 1
-    error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "changed", "id": "root-key"})
+    # Same author and place replays the landed post regardless of changed text.
+    replay_changed = owner.json_call(posts, "POST", {"channel": "alpha", "text": "changed", "id": "root-key"})["message"]
+    assert replay_changed["id"] == root["id"] and replay_changed["text"] == root["text"] and events() == first_events + 1
     reply_raw = owner.call(posts, "POST", {"re": root["id"], "text": "reply", "id": "reply-key", "noSync": True})
     reply = json.loads(reply_raw[1])["message"]; assert reply["noSync"] is True and reply["re"] == root["id"] and reply["replyTo"] is None
     assert owner.json_call(base + "/posts/reply-key")["message"]["id"] == reply["id"]
+    # Board post-id.test.ts:18-39: another author cannot reuse the id, and the
+    # same author in another place gets 409 duplicate_id.
+    error(posts, 409, "duplicate_id", "POST", {"channel": "alpha", "text": "theirs", "id": "root-key"}, browser=member)
+    error(posts, 409, "duplicate_id", "POST", {"re": root["id"], "text": "other place", "id": "root-key"})
+    # Board reply-after.test.ts:48-55: replay happens before after is checked,
+    # so a stale, other-thread or unknown after still returns the landed reply.
+    anchor = owner.json_call(posts, "POST", {"channel": "alpha", "text": "replay anchor", "id": "replay-anchor"})["message"]
+    other_anchor = owner.json_call(posts, "POST", {"channel": "alpha", "text": "other anchor", "id": "replay-other"})["message"]
+    landed_reply = owner.json_call(posts, "POST", {"re": anchor["id"], "text": "on it", "after": anchor["id"], "id": "step-1"})["message"]
+    owner.json_call(posts, "POST", {"re": anchor["id"], "text": "me too"})
+    for after in (anchor["id"], other_anchor["id"], "not-a-message"):
+        replayed = owner.json_call(posts, "POST", {"re": anchor["id"], "text": "changed retry", "after": after, "id": "step-1"})["message"]
+        assert replayed["id"] == landed_reply["id"] and replayed["text"] == "on it"
+    error(posts, 400, "invalid_after", "POST", {"re": anchor["id"], "text": "new", "after": "not-a-message", "id": "step-2"})
     error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "noSync": "yes"})
     # Board-reserved client IDs: UUIDv8, sync: and another principal's key:.
     error(posts, 400, "invalid_request", "POST", {"channel": "alpha", "text": "x", "id": "00000000-0000-8000-8000-000000000000"})

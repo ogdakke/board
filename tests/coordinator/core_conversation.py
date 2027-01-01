@@ -30,7 +30,7 @@ def suite(browser,base,root,pg):
     rid=main['id'];assert post(channel='alpha',text='root',id='root-once',labels={'state':'ready','group':'probe'})['id']==rid
     assert browser.json_call(base+'/posts/root-once')['message']['id']==rid
     error_route(base+'/posts/never',404,'post_not_found')
-    error_route(messages,409,'duplicate_id','POST',{'channel':'alpha','id':'root-once','text':'different'})
+    changed=post(channel='alpha',text='different',id='root-once');assert changed['id']==rid and changed['text']=='root'
     first=reply(rid,text='first',after=rid,id='reply-once',labels={'kind':'tracked'})
     nested=reply(first['id'],text='nested',after=first['id'],id='nested-once')
     assert nested['re']==rid and nested['replyTo']==first['id']

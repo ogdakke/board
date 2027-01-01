@@ -81,7 +81,7 @@
       "route": "post",
       "checks": [
         "same actor/key and normalized payload returns same ID",
-        "different payload conflicts 409 duplicate_id",
+        "same author and place replays original even with changed payload; another place conflicts 409 duplicate_id",
         "other actor cannot retrieve original key"
       ]
     },

@@ -60,7 +60,8 @@ class H1(unittest.TestCase):
         self.assertEqual(first["re"],None);self.assertEqual(first["replyTo"],None)
         self.assertEqual(first["author"]["kind"],"person")
         self.assertEqual(self.req(posts,{"text":"hello","channel":"work/design"},extra="Idempotency-Key: client-root\r\n")["message"]["id"],first["id"])
-        self.error(posts,409,"duplicate_id",{"channel":"work/design","text":"changed","id":"client-root"})
+        changed=self.req(posts,{"channel":"work/design","text":"changed","id":"client-root"})["message"]
+        self.assertEqual((changed["id"],changed["text"]),(first["id"],"hello"))
         self.error(posts,400,"invalid_request",{"channel":"work/design","text":"hello","id":"client-root"},extra="Idempotency-Key: different\r\n")
         self.assertEqual(self.req(self.route("/posts/client-root"))["message"]["id"],first["id"])
         self.error(self.route("/posts/absent"),404,"post_not_found")
