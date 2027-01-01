@@ -756,7 +756,7 @@ def main():
         proxy = Proxy(sp.port, up=False)
         try:
             env = penv_for(proxy)
-            procs = {side: h.start_raw(side, "wait", "dev", "--timeout", "10", env=env) for side in ("ref", "plasma")}
+            procs = {side: h.start_raw(side, "wait", "dev", "--timeout", "10m", env=env) for side in ("ref", "plasma")}
             time.sleep(0.35)
             for side, p in procs.items():
                 p.send_signal(signal.SIGSTOP)
