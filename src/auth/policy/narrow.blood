@@ -75,6 +75,11 @@ pub fn can_gives(c:Can,permission:str,path:str) -> bool {
     for r in c.rules {if covers(r,path) {return has(r.gives,permission)}}
     false
 }
+// Board's Access.anywhere: some narrowed rule gives the permission somewhere.
+pub fn can_anywhere(c:Can,permission:str)->bool {
+    for r in c.rules {if has(r.gives,permission) {return true}}
+    false
+}
 // In every channel, those not made yet included.
 priv fn can_everywhere(c:Can,permission:str) -> bool {
     let star=false
@@ -115,7 +120,7 @@ pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
 
 // The operation's permission in Vercel Board's words. An operation this does
 // not know is refused to a narrowed caller, never let through.
-priv enum Needs {Nothing,Read,One(str),Owned,Everywhere,Root(str)}
+priv enum Needs {Nothing,Read,One(str),Owned,Everywhere,Root(str),AnywherePost}
 priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
@@ -126,6 +131,7 @@ priv fn needs(op:str) -> Needs {
         "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" => .Read,
         "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
         "attachment.upload" | "attachment.delete_self" => .One("post"),
+        "attachment.upload_anywhere" => .AnywherePost,
         "reaction.write" => .One("react"),
         "label.write" | "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" => .One("label"),
         "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" => .Owned,
@@ -143,6 +149,7 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
         .Nothing=>.None,
         .Everywhere=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
         .Root(p)=>if can_gives(c,p,"") {.None} else {.Some(.Forbidden)},
+        .AnywherePost=>if can_anywhere(c,"post") || can_anywhere(c,"sync") {.None} else {.Some(.Forbidden)},
         _=>{
             if at=="" {return .Some(.Forbidden)}
             let reads=can_gives(c,"read",at)

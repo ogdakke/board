@@ -4,7 +4,7 @@ namespace plasma.attachments
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
 pub const MAX_FILE:u64=104857600u64
 @derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled}
+pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
 @derive(std.Json)
@@ -347,7 +347,7 @@ priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,dat
     plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->u8 {
         let ch=authorize_upload_channel(scope,p,rid,path)?
         let now=plasma.db.sqlite.clock_ms(scope)
-        if now>9223372036853875807i64 {fail Error.Unavailable}
+        if now>9223372036854775807i64-900000i64 {fail Error.Unavailable}
         plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor_id(p).clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
         0u8
     })?
@@ -368,6 +368,16 @@ priv fn readable(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.d
     let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
     if a.status=="staged" {
         if a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+        // A staged direct upload lives in the restricted quarantine channel
+        // with no channel_access rows. Its owner alone reads it until the
+        // post that links it moves it to the destination channel.
+        if plasma.db.sqlite.direct_channel(scope)? is .Some(q) {
+            if a.channel_id==q.channel_id {
+                let ctx=context(scope,p,rid)?
+                let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+                return a
+            }
+        }
     } else if a.status=="attached" {
         let m=plasma.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound
         if m.deleted || m.channel_id!=a.channel_id {fail Error.NotFound}

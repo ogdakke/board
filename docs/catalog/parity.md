@@ -75,8 +75,55 @@ safe inline disposition, normalized names and empty-file refusal.
   descendants alongside the new folded forms. Raw variants are added only for
   the caller or a workspace-visible resolved actor; hidden actors do not resolve
   through handle aliases.
-  - Direct upload compatibility endpoints (`POST /attachments/uploads` and
-    finish) remain unimplemented.
+- Direct upload compatibility implements Board's three-step flow under the
+  workspace API base: `POST /attachments/uploads`, signed `PUT` to the returned
+  URL with its headers, then `POST /attachments/uploads/:id` returning the
+  attachment. Start validates name/media, positive size up to the 100 MiB
+  direct cap, and optional base64 SHA-256, and expires after 30 minutes. It
+  requires Board's upload-start authority: an active member with
+  `attachment:write` scope and `post` or `sync` somewhere in effective Board
+  access, matching `packages/board/src/server/a2.ts:859-870` (and the Board
+  permission table in `SPEC.md:828-829`). Before Keyring caller
+  handling lands, `x-board-can` and `x-board-profile` are refused with 403
+  `forbidden` on all three routes, as `/events` does. The signed `PUT` requires
+  a body whose length equals the ticket size; a short or long body does not
+  claim the object key and a later exact retry succeeds.
+  Pending and finished rows reuse the existing attachment quarantine lifecycle
+  (no schema migration) in a fixed, server-owned restricted channel
+  (`plasma-direct-uploads-v1`) with no `channel_access` rows, so the normal
+  restricted-channel ACL hides it in browser lists, governance, actors, search,
+  events, MCP channel lists, older binaries and all owner/admin views. The
+  reserved path is refused for caller-created channels; a pre-existing user
+  channel with the legacy name `plasma-direct-uploads` stays ordinary and
+  visible, and an occupied reserved path fails closed. A staged direct upload
+  is readable only by its owner until posted; posting rebinds the row to the
+  target channel only by its owner. Expired abandoned uploads are orphaned on
+  the next start and their object bytes are removed before the row is marked
+  deleted. Overflow guards use `i64` max minus the TTL constants
+  (`DIRECT_UPLOAD_TTL_MS`, `DIRECT_LINK_MS`).
+  Board status/body parity: start answers 200
+  `{id,url,headers,expiresAt}` (`server/blob.ts:151-171`,
+  `api/routes.ts:875-876`), with malformed/non-positive body 400
+  `invalid_request` (`api/routes.ts:868-873`), a well-formed size above the
+  maximum 413 `too_large` (`server/blob.ts:157`), and upload-start permission
+  denial 403 `{error:{code:"forbidden",...}}` (`server/a2.ts:867-870`,
+  `server/errors.ts:35-36`). Finish answers 201 `{attachment:{id,name,type,size}}`
+  (`server/serve.ts:96,1250`, `server/blob.ts:190-195`), missing/foreign/expired
+  ticket 404 `upload_not_found` (`server/blob.ts:183`), no bytes yet 409
+  `not_uploaded` (`server/blob.ts:185-186`), wrong size 400 `size_mismatch`
+  (`server/blob.ts:187-188`), and a second finish 201 with the same
+  `{attachment}` body (`server/blob.ts:190-196`; `test/attachments.test.ts:246-250`).
+  Unlike upstream `local()` (which answers `no_direct_uploads`), both Plasma
+  storage drivers sign and verify direct uploads.
+  Known limits: the effective direct maximum is
+  `min(MAX_FILE, upload.max_bytes)`; `MAX_FILE` is 100 MiB like pinned Board's
+  `DIRECT_UPLOAD_BYTES_MAX`, so an operator-configured lower `upload.max_bytes`
+  makes our maximum smaller than Board's constant. There is no background
+  attachment sweeper: expired pending/staged direct uploads are orphaned and
+  their stored object bytes are removed only when the next direct upload starts
+  in that workspace (the existing `orphan_uploads`/`orphan_expired_upload`
+  helpers are not wired to a worker). Until then they cannot finish or link,
+  but stored bytes remain in quarantine.
 - Literal/filter/search pagination behavior (same-message filters, root label
   fallback, filter-bound older cursor, forward activity-after cursor) remains
   the B5 design and is exercised by the new black-box test.
