@@ -6,19 +6,89 @@ on:
   workflow_dispatch:
     inputs:
       formal_release_gate:
-        description: Run explicit fail-closed formal release gate on main (no deployment)
-        required: true
+        description: Ignored by the fast path; use Plasma outer checks for the fail-closed formal gate
+        required: false
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: ${{ github.event_name == 'pull_request' && format('plasma-fast-pr-{0}', github.event.pull_request.number) || format('plasma-fast-{0}-{1}', github.event_name, github.ref_name) }}
+  cancel-in-progress: true
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_build: ${{ steps.plan.outputs.run_build }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      fallback: ${{ steps.plan.outputs.fallback }}
+      risk_auth: ${{ steps.plan.outputs.risk_auth }}
+      risk_migration: ${{ steps.plan.outputs.risk_migration }}
+      risk_protocol: ${{ steps.plan.outputs.risk_protocol }}
+      risk_web: ${{ steps.plan.outputs.risk_web }}
+      risk_cli: ${{ steps.plan.outputs.risk_cli }}
+      risk_data: ${{ steps.plan.outputs.risk_data }}
+      risk_any: ${{ steps.plan.outputs.risk_any }}
+      high_risk: ${{ steps.plan.outputs.high_risk }}
+      full_outer_recommended: ${{ steps.plan.outputs.full_outer_recommended }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+      changed_count: ${{ steps.plan.outputs.changed_count }}
+      native_input_hash: ${{ steps.plan.outputs.native_input_hash }}
+      web_input_hash: ${{ steps.plan.outputs.web_input_hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve cumulative impact from trusted main baseline
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/scripts/ci_plan.py --out "$RUNNER_TEMP/ci-plan.json" > "$RUNNER_TEMP/ci-plan.out"
+          cat "$RUNNER_TEMP/ci-plan.out" >> "$GITHUB_OUTPUT"
+      - name: Publish fast plan for audit and metrics
+        run: |
+          python3 - "$RUNNER_TEMP/ci-plan.json" <<'PY'
+          import json, os, sys
+          plan = json.load(open(sys.argv[1]))
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          lines = [
+              "## Plasma fast CI plan",
+              f"- candidate: `{plan['candidate']}`",
+              f"- trusted baseline: `{plan['baseline'] or 'NONE (conservative fallback)'}`",
+              f"- fallback: `{plan['fallback']}` ({plan.get('fallbackReason') or ''})",
+              f"- docs-only: `{plan['docsOnly']}`; run build: `{plan['runBuild']}`; changed files: `{plan['changedCount']}`",
+              f"- risks: auth={plan['riskAuth']} migration={plan['riskMigration']} protocol={plan['riskProtocol']} web={plan['riskWeb']} cli={plan['riskCli']} data={plan['riskData']}",
+              f"- high-risk: `{plan['highRisk']}`; full outer recommended: `{plan['fullOuterRecommended']}`",
+              f"- native input hash: `{plan['nativeInputHash']}`",
+              f"- web input hash: `{plan['webInputHash']}`",
+              f"- rules: `{plan['rules']}`",
+          ]
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plasma-ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-plan.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   native-root-build:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     env:
       BLOOD_TOOLCHAIN: local
       BLOOD_JOBS: "1"
@@ -27,6 +97,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       bundle-sha256: ${{ steps.pack.outputs.bundle-sha256 }}
+      cache-blood: ${{ steps.blood-cache.outputs.cache-hit }}
+      native-input-hash: ${{ needs.plan.outputs.native_input_hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +106,13 @@ jobs:
       - uses: ./.github/actions/pinned-blood
         with:
           cache-writer: "true"
+      - name: Restore dependency-addressed Blood package cache
+        id: blood-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v1-${{ runner.os }}-${{ needs.plan.outputs.native_input_hash }}
       - name: Verify maintained libpq (reuse existing runner installation when valid)
         run: |
           if ! pkg-config --exists libcurl; then
@@ -48,17 +127,16 @@ jobs:
             sh toolchain/prepare-libpq.sh
           fi
           echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
-      - name: Root build bundle provenance controls
-        run: python3 tests/coordinator/test_root_artifact.py
-      - name: Native root checks
+      - name: Fast provenance, type, lint and exact-candidate optimized build
+        id: build
         run: |
+          python3 tests/coordinator/test_root_artifact.py
           python3 toolchain/gen-consent-assets.py --check
           blood pkg fetch
           blood --frozen check
-          blood --frozen test --engine native
           python3 tests/coordinator/lint_gate.py
           blood --frozen build -o "$RUNNER_TEMP/plasma"
-          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/plasma" --scratch "$RUNNER_TEMP"
+          echo "binary-sha256=$(sha256sum "$RUNNER_TEMP/plasma" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Pack exact same-run native binary and libpq
         id: pack
         run: |
@@ -72,518 +150,52 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
-  native-root-checks:
-    needs: native-root-build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [cli, smoke, browser, c2, sqlite-local, sqlite-s3, pg-local, pg-s3, b5-search, mcp-sqlite, mcp-postgres]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Save verified Blood package dependency cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.blood-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
         with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/root-download
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Verify exact candidate and immutable build bytes
-        env:
-          BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
-        run: |
-          python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
-          export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
-          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
-          printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
-          if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/pinned-blood
-        if: matrix.lane == 'cli'
-      - name: Runtime config and root CLI regression
-        if: matrix.lane == 'cli'
-        run: |
-          sh tests/r1/run.sh
-          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/plasma"
-          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/plasma"
-      - name: Actual native service persistence and authorization smoke
-        if: matrix.lane == 'smoke'
-        run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/service-auth"
-          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
-          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
-          python3 tests/perf/test_harness.py
-          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
-          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Native optimized signed-fixture listener persistence and 50/50 HTTP requests PASS")' "$RUNNER_TEMP/service-smoke.json"
-      - name: Prepare exact disposable signed Google provider fixture
-        if: matrix.lane != 'cli' && matrix.lane != 'smoke'
-        run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/service-auth"
-          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
-          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.lane == 'browser'
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-          package-manager-cache: false
-      - name: Real optimized Plasma browser
-        if: matrix.lane == 'browser'
-        run: |
-          cd web
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check
-          npm run build
-          npx playwright install --with-deps chromium
-          cd ..
-          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
-          export CONSENT_SCREENSHOTS="$RUNNER_TEMP/consent-screenshots"
-          mkdir -m 700 "$CONSENT_SCREENSHOTS"
-          python3 tests/coordinator/consent_picker.py --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --revision "$(git rev-parse HEAD)" --scratch "$RUNNER_TEMP/service-smoke"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && matrix.lane == 'browser'
-        with:
-          name: plasma-consent-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/consent-screenshots/*.png
-          if-no-files-found: ignore
-          retention-days: 1
-          compression-level: 0
-      - name: Prepare independently pinned disposable databases and object store
-        if: startsWith(matrix.lane, 'sqlite-') || startsWith(matrix.lane, 'pg-') || matrix.lane == 'b5-search' || matrix.lane == 'mcp-postgres'
-        run: |
-          mkdir -p "$RUNNER_TEMP/pg-fixture" "$RUNNER_TEMP/seaweed"
-          if [[ "${{ matrix.lane }}" == pg-* || "${{ matrix.lane }}" == mcp-postgres || "${{ matrix.lane }}" == b5-search ]]; then
-          curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
-          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
-          tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
-          python3 tests/d2/hydrate.py "$RUNNER_TEMP/pg-fixture/package"
-          fi
-          if [[ "${{ matrix.lane }}" == *-s3 ]]; then
-          curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/seaweed/weed.tar.gz"
-          printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/seaweed/weed.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/seaweed/weed.tar.gz" -C "$RUNNER_TEMP/seaweed" weed
-          fi
-          echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
-      - name: Actual native four-provider service matrix
-        if: startsWith(matrix.lane, 'sqlite-') || startsWith(matrix.lane, 'pg-')
-        run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/s3-test"
-          "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
-          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native "$D2_PG_NATIVE" --weed "$RUNNER_TEMP/seaweed/weed" --scratch "$RUNNER_TEMP/service-smoke" --only "${{ matrix.lane }}"
-      - name: Actual native authorized B5 search on both databases
-        if: matrix.lane == 'b5-search'
-        run: |
-          "$RUNNER_TEMP/service-auth/bin/pip" install 'psycopg[binary]==3.2.13'
-          "$RUNNER_TEMP/service-auth/bin/python" tests/b5/live.py --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --auth-venv "$RUNNER_TEMP/service-auth" --pg-native "$D2_PG_NATIVE" --scratch "$RUNNER_TEMP/service-smoke"
-      - name: Actual signed root OAuth MCP authorization and revocation
-        if: matrix.lane == 'mcp-sqlite' || matrix.lane == 'mcp-postgres'
-        run: |
-          backend=sqlite
-          args=()
-          if [[ "${{ matrix.lane }}" == mcp-postgres ]]; then
-            backend=postgres
-            "$RUNNER_TEMP/service-auth/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
-            args=(--pg-native "$D2_PG_NATIVE")
-          fi
-          binary="$RUNNER_TEMP/root-artifact/plasma"
-          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/mcp_oauth_root.py --revision "$(git rev-parse HEAD)" --sha256 "$(sha256sum "$binary" | cut -d ' ' -f 1)" --build-kind optimized --backend "$backend" "${args[@]}" --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/root-mcp-diagnostic.json" --scratch "$RUNNER_TEMP/service-smoke"
-      - name: Actual public admission limiter TCP regression
-        if: matrix.lane == 'mcp-sqlite'
-        run: |
-          binary="$RUNNER_TEMP/root-artifact/plasma"
-          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/public_admission.py --repo "$GITHUB_WORKSPACE" --revision "$GITHUB_SHA" --binary "$binary" --sha256 "$(sha256sum "$binary" | cut -d ' ' -f 1)" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/public-admission.json"
-      - name: Required actual native C2 HTTP cases
-        if: matrix.lane == 'c2'
-        run: python3 tests/c2/live_native.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$(git rev-parse HEAD)" "$RUNNER_TEMP/service-smoke"
-      - name: Design acceptance contract
-        if: matrix.lane == 'browser'
-        run: node --test tests/c9/contract.test.mjs
-  native-root:
-    needs: [native-root-build, native-root-checks]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Require all exact same-run native root lanes
-        env:
-          BUILD: ${{ needs.native-root-build.result }}
-          CHECKS: ${{ needs.native-root-checks.result }}
-        run: test "$BUILD" = success && test "$CHECKS" = success
-  native-contracts-general:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Toolchain and concurrent HTTP proof
-        run: sh tests/c1/run.sh
-      - name: Domain contract fixtures
-        run: python3 -m unittest discover -s tests/c2 -p "test_*.py" -v
-      - name: Durable event contract fixtures
-        run: python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
-      - name: Authentication library feasibility
-        run: |
-          python3 -m venv "$RUNNER_TEMP/auth-test"
-          "$RUNNER_TEMP/auth-test/bin/pip" install 'cryptography==51.0.1' 'PyJWT==2.13.0' 'Authlib==1.10.0' 'joserfc==1.8.0' 'requests==2.34.2'
-          "$RUNNER_TEMP/auth-test/bin/python" tests/c3/crypto_probe.py
-          "$RUNNER_TEMP/auth-test/bin/python" tests/c3/oidc_probe.py
-      - name: MCP protocol and extension fixtures
-        run: |
-          "$RUNNER_TEMP/auth-test/bin/pip" install 'jsonschema==4.26.0'
-          "$RUNNER_TEMP/auth-test/bin/python" tests/c6/verify.py --save-schema-dir "$RUNNER_TEMP/mcp-schemas"
-      - name: Native MCP wire fixtures
-        run: PATH="$RUNNER_TEMP/auth-test/bin:$PATH" sh tests/m1/run.sh --schema-dir "$RUNNER_TEMP/mcp-schemas"
-      - name: Runtime lifecycle and TOML feasibility
-        run: |
-          cd tests/c7/native
-          blood pkg fetch
-          blood --frozen check
-          blood --frozen test --engine native
-          blood --frozen lint
-          blood --frozen build -o "$RUNNER_TEMP/c7-probe"
-          python3 blackbox.py "$RUNNER_TEMP/c7-probe"
-      - name: Local blob durability and native filesystem feasibility
-        run: |
-          python3 -m unittest discover -s tests/c5 -p test_local_blob_contract.py -v
-          (cd tests/c5/native && blood --frozen check && blood --frozen lint && blood --frozen build -o "$RUNNER_TEMP/c5-native")
-          C5_NATIVE_PROBE="$RUNNER_TEMP/c5-native" python3 -m unittest discover -s tests/c5 -p test_native_probe.py -v
-  native-contracts-database:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Database contract and native SQLite adapter feasibility
-        run: |
-          python3 tests/c4/sql_probe.py
-          cd tests/c4/native
-          blood pkg fetch
-          blood --frozen check
-          blood --frozen build -o "$RUNNER_TEMP/c4-native-probe"
-          "$RUNNER_TEMP/c4-native-probe" sqlite "$RUNNER_TEMP/c4-fresh.sqlite"
-  # Retain this original required-check name. It cannot succeed unless ALL
-  # independent lanes finish successfully (including failed/skipped/canceled).
-  native-contracts:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    if: ${{ always() }}
-    needs: [native-contracts-general, native-contracts-database]
-    steps:
-      - name: Require every native contract lane
-        env:
-          GENERAL: ${{ needs['native-contracts-general'].result }}
-          DATABASE: ${{ needs['native-contracts-database'].result }}
-        run: |
-          test "$GENERAL" = success
-          test "$DATABASE" = success
-  native-providers:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Prepare pinned Google provider environment
-        run: |
-          python3 -m venv "$RUNNER_TEMP/auth-test"
-          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt
-      - name: Native HTTP lifecycle and forced shutdown
-        run: sh tests/r2/run.sh
-      - name: Google OIDC helper and native IPC
-        run: |
-          A1_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a1/run.sh
-      - name: Native local blob storage
-        run: sh tests/s1/run.sh
-      - name: Native authorization policy fixtures
-        run: sh tests/a3/run.sh
-  native-repository-d1:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Native SQLite repository
-        run: sh tests/d1/run.sh
-  native-repository-q2:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Independent Q2 actual native harness
-        run: |
-          sh tests/q2/native/run.sh "$RUNNER_TEMP/q2-native"
-          Q2_REQUIRE_NATIVE=1 Q2_NATIVE="$RUNNER_TEMP/q2-native" python3 tests/q2/test_repository.py
-  # Preserve the original required check and its full pass criterion while
-  # running actual D1 and independent Q2 on separate disposable runners.
-  native-repository:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    if: ${{ always() }}
-    needs: [native-repository-d1, native-repository-q2]
-    steps:
-      - name: Require both repository lanes
-        env:
-          D1: ${{ needs['native-repository-d1'].result }}
-          Q2: ${{ needs['native-repository-q2'].result }}
-        run: |
-          test "$D1" = success
-          test "$Q2" = success
-  native-trust:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Prepare pinned Google provider environment
-        run: |
-          python3 -m venv "$RUNNER_TEMP/auth-test"
-          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt
-      - name: Native trust boundaries and migrations
-        run: |
-          sh tests/a0/run.sh
-          bash tests/d3/run.sh
-      - name: Native accounts and atomic login integration
-        run: A2_PYTHON="$RUNNER_TEMP/auth-test/bin/python" sh tests/a2/run.sh
-  domain-native:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
-      PYTHONDONTWRITEBYTECODE: "1"
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [event, workspace, messages, browser, mcp, interaction, delegated]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - name: Provider test dependencies
-        if: matrix.lane != 'event'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/auth-test"
-          "$RUNNER_TEMP/auth-test/bin/pip" install -r src/auth/google/requirements.txt -r src/auth/mcp/requirements.txt
-          echo "A2_PYTHON=$RUNNER_TEMP/auth-test/bin/python" >> "$GITHUB_ENV"
-      - name: Actual native domain fixture
-        run: |
-          case "${{ matrix.lane }}" in
-            event) sh tests/e1/run.sh ;;
-            workspace) sh tests/b1/run.sh ;;
-            messages) sh tests/b2/run.sh ;;
-            browser) sh tests/h2/run.sh; sh tests/h1/run.sh ;;
-            interaction) sh tests/b3/run.sh; sh tests/b3-mentions/run.sh ;;
-            delegated) sh tests/a4/run.sh ;;
-            mcp) sh tests/m2/run.sh; "$A2_PYTHON" -m unittest discover -s tests/a5 -p 'test_*.py' -v; sh tests/a5/run-native.sh "$A2_PYTHON" ;;
-          esac
-  lean-verification-legacy:
-    if: github.ref != 'refs/heads/main' || (github.event_name != 'push' && !(github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify pinned Lean model and evidence controls
-        run: |
-          bash verification/bootstrap-lean.sh "$RUNNER_TEMP/lean"
-          export PATH="$RUNNER_TEMP/lean/lean-4.19.0-linux/bin:$PATH"
-          bash verification/check.sh
-  fresh-proof:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    outputs:
-      artifact-id: ${{ steps.upload-proof.outputs.artifact-id }}
-      artifact-digest: ${{ steps.upload-proof.outputs.artifact-digest }}
-      manifest-sha256: ${{ steps.proof.outputs.sha }}
-      oracle-id: ${{ steps.upload-oracles.outputs.artifact-id }}
-      oracle-digest: ${{ steps.upload-oracles.outputs.artifact-digest }}
-      oracle-fragment-sha256: ${{ steps.oracles.outputs.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Install exact pinned Lean toolchain
-        run: |
-          bash verification/bootstrap-lean.sh "$RUNNER_TEMP/lean"
-          echo "$RUNNER_TEMP/lean/lean-4.19.0-linux/bin" >> "$GITHUB_PATH"
-      - name: Independent producer and fail-closed provenance controls
-        run: |
-          python3 verification/tests/fresh/test_gate.py
-          python3 verification/tests/fresh/test_product_producer.py
-          python3 verification/tests/fresh/test_lean_fragment.py
-          python3 verification/tests/fresh/test_browser_fragment_merge.py
-          python3 verification/tests/fresh/test_formal_trust.py
-      - name: Actual complete historical/model gate and kernel audit
-        id: proof
-        run: |
-          python3 verification/fresh/proof.py --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/proof"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/proof/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - name: Actual required Lean oracle products from same checked-out build
-        id: oracles
-        run: |
-          python3 verification/fresh/pack_oracles.py --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/lean-products"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/lean-products/lean-products.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        id: upload-proof
-        with:
-          name: plasma-fresh-proof-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/proof/manifest.json
-            ${{ runner.temp }}/proof/audit.txt
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        id: upload-oracles
-        with:
-          name: plasma-lean-products-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/lean-products/lean-products.json
-            ${{ runner.temp }}/lean-products/oracles/
-          if-no-files-found: error
-          retention-days: 1
-  lean-verification:
-    needs: [lean-verification-legacy, fresh-proof]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Preserve mandatory Lean check
-        env:
-          MAIN_PUSH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate)) }}
-          LEGACY: ${{ needs.lean-verification-legacy.result }}
-          PROOF: ${{ needs.fresh-proof.result }}
-        run: |
-          if [ "$MAIN_PUSH" = true ]; then test "$PROOF" = success; else test "$LEGACY" = success; fi
-  frontend-feasibility:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            tests/c9/frontend-probe/package-lock.json
-          package-manager-cache: false
-      - name: Pinned frontend fixture build
-        working-directory: tests/c9/frontend-probe
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check
-          npm run build
-      - name: React ProseMirror UI build and fixture QA
-        run: |
-          cd web
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check
-          npm run build
-          npx playwright install --with-deps chromium
-          cd ..
-          node tests/ui/browser.mjs
-          node tests/ui/editor.mjs
-          node tests/ui/editor-keyboard.mjs
-          node tests/ui/mutations.mjs
-  s3-feasibility:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verified disposable S3 server
-        run: |
-          mkdir -p "$RUNNER_TEMP/seaweed"
-          curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/seaweed/weed.tar.gz"
-          printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/seaweed/weed.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/seaweed/weed.tar.gz" -C "$RUNNER_TEMP/seaweed" weed
-          python3 -m venv "$RUNNER_TEMP/s3-test"
-          "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt
-          C5_WEED="$RUNNER_TEMP/seaweed/weed" "$RUNNER_TEMP/s3-test/bin/python" -m unittest discover -s tests/c5 -p test_s3_probe.py -v
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v1-${{ runner.os }}-${{ needs.plan.outputs.native_input_hash }}
   fresh-browser-build:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       fragment-sha256: ${{ steps.fragment.outputs.sha }}
+      cache-playwright: ${{ steps.playwright-cache.outputs.cache-hit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
           package-manager-cache: false
+      - name: Restore content-addressed pinned browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: plasma-playwright-v1-${{ runner.os }}-1.66.1-chromium-161.0.8219.4-rev1260
       - name: Produce actual pinned browser-static archive and receipt
         id: fragment
         run: |
           python3 verification/fresh/browser_static.py --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --out "$RUNNER_TEMP/browser-products"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/browser-products/browser-products.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          echo "sha=$(sha256sum "$RUNNER_TEMP/browser-products/browser-products.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: plasma-browser-products-${{ github.run_id }}-${{ github.run_attempt }}
@@ -592,11 +204,18 @@ jobs:
             ${{ runner.temp }}/browser-products/browser-products.json
           if-no-files-found: error
           retention-days: 1
+      - name: Save content-addressed pinned browser cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/ms-playwright
+          key: plasma-playwright-v1-${{ runner.os }}-1.66.1-chromium-161.0.8219.4-rev1260
   fresh-oci-build:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
+    needs: [plan, native-root-build, fresh-browser-build]
+    if: needs.plan.outputs.run_build == 'true' && needs.native-root-build.result == 'success' && needs.fresh-browser-build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [native-root-build, fresh-browser-build]
     permissions:
       contents: read
       actions: read
@@ -607,17 +226,17 @@ jobs:
       artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
       fragment-sha256: ${{ steps.fragment.outputs.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/oci-native
           digest-mismatch: error
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.fresh-browser-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/oci-browser
@@ -642,8 +261,8 @@ jobs:
           BROWSER_FRAGMENT: ${{ needs.fresh-browser-build.outputs.fragment-sha256 }}
         run: |
           python3 verification/fresh/oci_producer.py --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --native-bundle "$RUNNER_TEMP/oci-native/root-bundle.tar" --native-bundle-sha256 "$NATIVE_BUNDLE" --browser-fragment "$RUNNER_TEMP/oci-browser/browser-products.json" --browser-fragment-sha256 "$BROWSER_FRAGMENT" --browser-archive "$RUNNER_TEMP/oci-browser/web.tar" --out "$RUNNER_TEMP/oci-products"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/oci-products/oci-products.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          echo "sha=$(sha256sum "$RUNNER_TEMP/oci-products/oci-products.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: plasma-oci-products-${{ github.run_id }}-${{ github.run_attempt }}
@@ -653,35 +272,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-  fresh-build:
-    needs: [native-root-build, fresh-proof, fresh-browser-build, fresh-oci-build]
+  fast-smoke:
+    needs: [plan, native-root-build]
+    if: needs.plan.outputs.run_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
     env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_JOBS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-      manifest-sha256: ${{ steps.manifest.outputs.sha }}
+      cache-pip: ${{ steps.pip-cache.outputs.cache-hit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/pinned-blood
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/root-download
           digest-mismatch: error
           merge-multiple: true
-      - name: Restore exact same-run optimized release and libpq
+      - name: Verify exact candidate and immutable build bytes
         env:
           BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
         run: |
@@ -691,406 +304,248 @@ jobs:
           printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
           if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
-      - name: Verify maintained headers and exact fixture runtime compatibility
+      - name: Fast CLI and migration readiness
         run: |
-          if ! pkg-config --exists libcurl; then
-            sudo apt-get update
-            sudo apt-get install -y libcurl4-openssl-dev
-          fi
-          if ! sh toolchain/prepare-libpq.sh; then
-            sudo apt-get update
-            sudo apt-get install -y postgresql-common
-            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-            sudo apt-get install -y libpq-dev
-            sh toolchain/prepare-libpq.sh
-          fi
-          python3 - "$PWD/vendor/libpq/lib/libpq.so.5" "$RUNNER_TEMP/root-artifact/libpq.so.5" <<'PYVERSION'
-          import subprocess,sys
-          a,b=[int(subprocess.check_output([sys.executable,'-c','import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).PQlibVersion())',p])) for p in sys.argv[1:]]
-          assert a==b>=170000, "fixture header/runtime version mismatch"
-          print("Verified same maintained libpq version",a)
-          PYVERSION
-          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
-          echo "D2_LIBPQ_SO=$RUNNER_TEMP/root-artifact/libpq.so.5" >> "$GITHUB_ENV"
-      - name: Pinned fixture auth dependencies
+          python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/root-artifact/plasma" --scratch "$RUNNER_TEMP/service-smoke"
+          python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/plasma"
+          python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/plasma"
+      - name: Restore dependency-addressed Python wheel cache
+        id: pip-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
+      - name: Actual native service persistence and authorization readiness smoke
         run: |
           umask 077
-          python3 -m venv "$RUNNER_TEMP/native-auth"
-          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
-          echo "A2_PYTHON=$RUNNER_TEMP/native-auth/bin/python" >> "$GITHUB_ENV"
-      - name: Build separate instrumented comparator fixtures, reusing optimized release
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          sh verification/Challenge/Fresh/build-native-mutant.sh "$PWD" "$GITHUB_SHA" "$RUNNER_TEMP/native-fixtures"
-          cmp "$RUNNER_TEMP/root-artifact/libpq.so.5" "$RUNNER_TEMP/native-fixtures/libpq.so.5"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+          python3 -m venv "$RUNNER_TEMP/service-auth"
+          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
+          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
+          python3 tests/perf/test_harness.py
+          python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Fast native optimized signed-fixture listener persistence and HTTP readiness PASS")' "$RUNNER_TEMP/service-smoke.json"
+      - name: Save dependency-addressed Python wheel cache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
         with:
-          artifact-ids: ${{ needs.fresh-proof.outputs.oracle-id }}
-          path: ${{ runner.temp }}/lean-products
+          path: ~/.cache/pip
+          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
+  fast-risk:
+    needs: [plan, native-root-build, fresh-browser-build]
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/root-download
           digest-mismatch: error
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Verify exact candidate and immutable build bytes
+        env:
+          BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
+        run: |
+          python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
+          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
+          printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
+          if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
+      - name: Restore dependency-addressed Python wheel cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
+      - name: Prepare disposable auth/S3 fixture Python
+        run: |
+          umask 077
+          python3 -m venv "$RUNNER_TEMP/service-auth"
+          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
+          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
+          if [ "${{ needs.plan.outputs.risk_migration }}" = true ] || [ "${{ needs.plan.outputs.risk_data }}" = true ]; then
+            python3 -m venv "$RUNNER_TEMP/s3-test"
+            "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
+          fi
+      - name: Targeted auth and protocol behavior tests
+        if: needs.plan.outputs.risk_auth == 'true' || needs.plan.outputs.risk_protocol == 'true'
+        run: |
+          binary="$RUNNER_TEMP/root-artifact/plasma"
+          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/mcp_oauth_root.py --revision "$GITHUB_SHA" --sha256 "$(sha256sum "$binary" | cut -d' ' -f1)" --build-kind optimized --backend sqlite --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/root-mcp-diagnostic.json" --scratch "$RUNNER_TEMP/service-smoke"
+          python3 -m unittest discover -s tests/c2 -p "test_*.py" -v
+          python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
+      - name: Targeted migration and data-safety local provider behavior
+        if: needs.plan.outputs.risk_migration == 'true' || needs.plan.outputs.risk_data == 'true'
+        run: |
+          binary="$RUNNER_TEMP/root-artifact/plasma"
+          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$binary" --revision "$GITHUB_SHA" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native /bin/false --weed /bin/false --scratch "$RUNNER_TEMP/service-smoke" --only sqlite-local
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
         with:
           artifact-ids: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/browser-products
+          path: ${{ runner.temp }}/browser-download
           digest-mismatch: error
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
         with:
-          artifact-ids: ${{ needs.fresh-oci-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/oci-products
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Authenticate exact Lean/browser/OCI fragments and complete the build manifest
-        id: manifest
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          LEAN_ID: ${{ needs.fresh-proof.outputs.oracle-id }}
-          LEAN_ARCHIVE: ${{ needs.fresh-proof.outputs.oracle-digest }}
-          LEAN_FRAGMENT: ${{ needs.fresh-proof.outputs.oracle-fragment-sha256 }}
-          BROWSER_ID: ${{ needs.fresh-browser-build.outputs.artifact-id }}
-          BROWSER_ARCHIVE: ${{ needs.fresh-browser-build.outputs.artifact-digest }}
-          BROWSER_FRAGMENT: ${{ needs.fresh-browser-build.outputs.fragment-sha256 }}
-          OCI_ID: ${{ needs.fresh-oci-build.outputs.artifact-id }}
-          OCI_ARCHIVE: ${{ needs.fresh-oci-build.outputs.artifact-digest }}
-          OCI_FRAGMENT: ${{ needs.fresh-oci-build.outputs.fragment-sha256 }}
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+          package-manager-cache: false
+      - name: Verify downloaded browser fragment provenance
+        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
         run: |
-          umask 077
-          mkdir "$RUNNER_TEMP/build"
-          cp "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/build/native-release"
-          for member in baseline mutant libpq.so.5 comparator.patch; do cp "$RUNNER_TEMP/native-fixtures/$member" "$RUNNER_TEMP/build/"; done
-          "$A2_PYTHON" verification/fresh/native_challenge_producer.py build --checkout "$PWD" --artifacts "$RUNNER_TEMP/build" --lean-fragment "$RUNNER_TEMP/lean-products" --browser-fragment "$RUNNER_TEMP/browser-products" --oci-fragment "$RUNNER_TEMP/oci-products"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/build/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        id: upload
-        with:
-          name: plasma-fresh-build-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/build/native-release
-            ${{ runner.temp }}/build/baseline
-            ${{ runner.temp }}/build/mutant
-            ${{ runner.temp }}/build/libpq.so.5
-            ${{ runner.temp }}/build/comparator.patch
-            ${{ runner.temp }}/build/manifest.json
-            ${{ runner.temp }}/build/oracles/
-            ${{ runner.temp }}/build/web.tar
-            ${{ runner.temp }}/build/plasma.oci.tar
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 1
-  fresh-challenge:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    needs: fresh-build
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-      manifest-sha256: ${{ steps.manifest.outputs.sha }}
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/build
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Install pinned auth helper dependencies
+          python3 - "$RUNNER_TEMP/browser-download/browser-products.json" "$RUNNER_TEMP/browser-download/web.tar" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
+          import hashlib, json, sys
+          fragment, archive, sha, run, attempt = sys.argv[1:]
+          row = json.load(open(fragment))
+          product = row["products"]["browser-static"]
+          assert row["kind"] == "browser-build-fragment" and row["status"] == "pass"
+          assert row["productSha"] == sha and row["checkoutSha"] == sha and row["verificationSha"] == sha
+          assert row["runId"] == int(run) and row["runAttempt"] == int(attempt)
+          digest = hashlib.sha256(open(archive, "rb").read()).hexdigest()
+          assert product["sha256"] == digest, "browser archive SHA mismatch"
+          print("browser fragment exact same-run provenance and archive SHA verified")
+          PY
+      - name: Targeted web/data-safety actual browser behavior
+        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
         run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/native-auth"
-          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
-      - name: Independently authenticate native artifact and execute both fixtures
-        id: manifest
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
-          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
-          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
+          mkdir -p web/dist
+          tar -xf "$RUNNER_TEMP/browser-download/web.tar" -C web/dist
+          cd web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          cd ..
+          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$GITHUB_SHA" "$RUNNER_TEMP/service-smoke"
+      - name: Targeted CLI behavior
+        if: needs.plan.outputs.risk_cli == 'true'
         run: |
-          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_trust.py --out "$RUNNER_TEMP/trusted.json"
-          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_producer.py challenge --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/challenge"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/challenge/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        id: upload
-        with:
-          name: plasma-fresh-challenge-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/challenge/invalid-expired-witness.json
-            ${{ runner.temp }}/challenge/invalid-stale-generation-witness.json
-            ${{ runner.temp }}/challenge/invalid-missing-event-witness.json
-            ${{ runner.temp }}/challenge/native-expiry-comparator-mutant.json
-            ${{ runner.temp }}/challenge/manifest.json
-          if-no-files-found: error
-          retention-days: 1
-  fresh-native-challenge-join:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    needs: [fresh-build, fresh-challenge, fresh-proof]
-    permissions:
-      contents: read
-      actions: read
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/build
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-challenge.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/challenge
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-proof.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/proof
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Install pinned auth helper dependencies
-        run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/native-auth"
-          "$RUNNER_TEMP/native-auth/bin/pip" install -r src/auth/google/requirements.txt
-      - name: Verify same-run artifact provenance and rerun native comparator challenge
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
-          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
-          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
-          CHALLENGE_ID: ${{ needs.fresh-challenge.outputs.artifact-id }}
-          CHALLENGE_ARCHIVE: ${{ needs.fresh-challenge.outputs.artifact-digest }}
-          CHALLENGE_MANIFEST: ${{ needs.fresh-challenge.outputs.manifest-sha256 }}
-          PROOF_ID: ${{ needs.fresh-proof.outputs.artifact-id }}
-          PROOF_ARCHIVE: ${{ needs.fresh-proof.outputs.artifact-digest }}
-          PROOF_MANIFEST: ${{ needs.fresh-proof.outputs.manifest-sha256 }}
-        run: |
-          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_trust.py --join --proof --out "$RUNNER_TEMP/trusted.json"
-          "$RUNNER_TEMP/native-auth/bin/python" verification/fresh/native_challenge_producer.py join --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/native-verdict.json"
-      # A partial verdict only. No raw records, private fixture DBs, credentials,
-      # helper logs, or formal release attestation.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: plasma-native-comparator-verdict-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/native-verdict.json
-          if-no-files-found: error
-          retention-days: 1
-  native-comparator-fixture:
-    needs: fresh-native-challenge-join
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.formal_release_gate))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Preserve mandatory native comparator status
-        env:
-          NATIVE_CHALLENGE: ${{ needs.fresh-native-challenge-join.result }}
-        run: test "$NATIVE_CHALLENGE" = success
-  fresh-product:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    needs: fresh-build
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
-      manifest-sha256: ${{ steps.manifest.outputs.sha }}
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/build
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Pinned actual disposable provider fixtures
-        run: |
-          umask 077
-          mkdir "$RUNNER_TEMP/qa-pg" "$RUNNER_TEMP/qa-seaweed" "$RUNNER_TEMP/qa-private"
-          curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/qa-pg/pg.tgz"
-          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/qa-pg/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
-          tar -xzf "$RUNNER_TEMP/qa-pg/pg.tgz" -C "$RUNNER_TEMP/qa-pg"
-          python3 tests/d2/hydrate.py "$RUNNER_TEMP/qa-pg/package"
-          curl -fL --retry 2 https://github.com/seaweedfs/seaweedfs/releases/download/4.59/linux_amd64.tar.gz -o "$RUNNER_TEMP/qa-seaweed/weed.tar.gz"
-          printf '%s  %s\n' 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab "$RUNNER_TEMP/qa-seaweed/weed.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/qa-seaweed/weed.tar.gz" -C "$RUNNER_TEMP/qa-seaweed" weed
-          python3 -m venv "$RUNNER_TEMP/qa-google"
-          "$RUNNER_TEMP/qa-google/bin/pip" install -r src/auth/google/requirements.txt
-          python3 -m venv "$RUNNER_TEMP/qa-s3"
-          "$RUNNER_TEMP/qa-s3/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
-      - name: Authenticate native release and execute four actual single-mode provider cases
-        id: manifest
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
-          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
-          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
-        run: |
-          python3 verification/fresh/native_challenge_trust.py --out "$RUNNER_TEMP/trusted.json"
-          python3 verification/fresh/product_producer.py --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/product" --google-venv "$RUNNER_TEMP/qa-google" --s3-venv "$RUNNER_TEMP/qa-s3" --pg-native "$RUNNER_TEMP/qa-pg/package/native" --weed "$RUNNER_TEMP/qa-seaweed/weed" --scratch "$RUNNER_TEMP/qa-private"
-          echo "sha=$(sha256sum "$RUNNER_TEMP/product/manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        id: upload
-        with:
-          name: plasma-fresh-product-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/product/manifest.json
-            ${{ runner.temp }}/product/provider-sqlite-local.txt
-            ${{ runner.temp }}/product/provider-sqlite-s3.txt
-            ${{ runner.temp }}/product/provider-postgres-local.txt
-            ${{ runner.temp }}/product/provider-postgres-s3.txt
-            ${{ runner.temp }}/product/docker-clean-install.log
-          if-no-files-found: error
-          retention-days: 1
-  fresh-product-join:
+          binary="$RUNNER_TEMP/root-artifact/plasma"
+          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/u4_cli.py --revision "$GITHUB_SHA" --sha256 "$(sha256sum "$binary" | cut -d' ' -f1)" --build-kind optimized --backend sqlite --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/u4-cli.json" --scratch "$RUNNER_TEMP/service-smoke"
+  fast-result:
+    needs: [plan, native-root-build, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [fresh-build, fresh-product]
     permissions:
       contents: read
-      actions: read
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
+      issues: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/build
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.fresh-product.outputs.artifact-id }}
-          path: ${{ runner.temp }}/artifacts/product
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Independently verify exact four provider QA artifacts and summary provenance
+      - name: Verify fast result and publish cache/job metrics
+        id: metrics
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
-          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
-          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
-          PRODUCT_ID: ${{ needs.fresh-product.outputs.artifact-id }}
-          PRODUCT_ARCHIVE: ${{ needs.fresh-product.outputs.artifact-digest }}
-          PRODUCT_MANIFEST: ${{ needs.fresh-product.outputs.manifest-sha256 }}
+          PLAN_RUN_BUILD: ${{ needs.plan.outputs.run_build }}
+          PLAN_DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          PLAN_FALLBACK: ${{ needs.plan.outputs.fallback }}
+          PLAN_BASELINE: ${{ needs.plan.outputs.baseline }}
+          PLAN_CHANGED: ${{ needs.plan.outputs.changed_count }}
+          PLAN_HIGH_RISK: ${{ needs.plan.outputs.high_risk }}
+          PLAN_FULL_OUTER: ${{ needs.plan.outputs.full_outer_recommended }}
+          PLAN_NATIVE_HASH: ${{ needs.plan.outputs.native_input_hash }}
+          PLAN_WEB_HASH: ${{ needs.plan.outputs.web_input_hash }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          BLOOD_CACHE: ${{ needs.native-root-build.outputs.cache-blood }}
+          PLAYWRIGHT_CACHE: ${{ needs.fresh-browser-build.outputs.cache-playwright }}
+          PIP_CACHE: ${{ needs.fast-smoke.outputs.cache-pip }}
         run: |
-          python3 verification/fresh/native_challenge_trust.py --product --out "$RUNNER_TEMP/trusted.json"
-          python3 verification/fresh/product_producer.py --verify --checkout "$PWD" --artifacts "$RUNNER_TEMP/artifacts" --trusted-input "$RUNNER_TEMP/trusted.json" --out "$RUNNER_TEMP/provider-verdict.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: plasma-partial-provider-verdict-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/provider-verdict.json
-          if-no-files-found: error
-          retention-days: 1
-  formal-release-gate:
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.formal_release_gate && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # Actual producer jobs only. F12/F13/F14/replay do not exist yet:
-    # omit them so the formal gate blocks, never synthesize pass manifests.
-    needs: [fresh-build, fresh-proof, fresh-product, fresh-challenge]
-    permissions:
-      contents: read
-      actions: read
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: always() && needs.fresh-build.result == 'success'
-        with:
-          artifact-ids: ${{ needs.fresh-build.outputs.artifact-id }}
-          path: ${{ runner.temp }}/formal-artifacts/build
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: always() && needs.fresh-proof.result == 'success'
-        with:
-          artifact-ids: ${{ needs.fresh-proof.outputs.artifact-id }}
-          path: ${{ runner.temp }}/formal-artifacts/proof
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: always() && needs.fresh-product.result == 'success'
-        with:
-          artifact-ids: ${{ needs.fresh-product.outputs.artifact-id }}
-          path: ${{ runner.temp }}/formal-artifacts/product
-          digest-mismatch: error
-          merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: always() && needs.fresh-challenge.result == 'success'
-        with:
-          artifact-ids: ${{ needs.fresh-challenge.outputs.artifact-id }}
-          path: ${{ runner.temp }}/formal-artifacts/challenge
-          digest-mismatch: error
-          merge-multiple: true
-      - name: Install pinned challenge helper dependencies
-        if: always()
-        run: |
-          umask 077
-          python3 -m venv "$RUNNER_TEMP/formal-auth"
-          "$RUNNER_TEMP/formal-auth/bin/pip" install -r src/auth/google/requirements.txt
-      - name: Evaluate full formal readiness; missing evidence is red
-        if: always()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BUILD_RESULT: ${{ needs.fresh-build.result }}
-          BUILD_ID: ${{ needs.fresh-build.outputs.artifact-id }}
-          BUILD_ARCHIVE: ${{ needs.fresh-build.outputs.artifact-digest }}
-          BUILD_MANIFEST: ${{ needs.fresh-build.outputs.manifest-sha256 }}
-          PROOF_RESULT: ${{ needs.fresh-proof.result }}
-          PROOF_ID: ${{ needs.fresh-proof.outputs.artifact-id }}
-          PROOF_ARCHIVE: ${{ needs.fresh-proof.outputs.artifact-digest }}
-          PROOF_MANIFEST: ${{ needs.fresh-proof.outputs.manifest-sha256 }}
-          PRODUCT_RESULT: ${{ needs.fresh-product.result }}
-          PRODUCT_ID: ${{ needs.fresh-product.outputs.artifact-id }}
-          PRODUCT_ARCHIVE: ${{ needs.fresh-product.outputs.artifact-digest }}
-          PRODUCT_MANIFEST: ${{ needs.fresh-product.outputs.manifest-sha256 }}
-          CHALLENGE_RESULT: ${{ needs.fresh-challenge.result }}
-          CHALLENGE_ID: ${{ needs.fresh-challenge.outputs.artifact-id }}
-          CHALLENGE_ARCHIVE: ${{ needs.fresh-challenge.outputs.artifact-digest }}
-          CHALLENGE_MANIFEST: ${{ needs.fresh-challenge.outputs.manifest-sha256 }}
-        run: |
-          umask 077
-          mkdir -p "$RUNNER_TEMP/formal-artifacts"
-          "$RUNNER_TEMP/formal-auth/bin/python" verification/fresh/formal_trust.py --checkout "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/formal-trusted.json"
-          # Exact binary bytes already independently bound by trusted producer
-          # outputs and provider metadata; artifact extraction may reset mode.
-          # The full gate is RED on missing/unsupported evidence and confirms
-          # origin/main still equals S. No deployment or release publication.
-          "$RUNNER_TEMP/formal-auth/bin/python" verification/fresh/gate.py --checkout "$GITHUB_WORKSPACE" --artifacts "$RUNNER_TEMP/formal-artifacts" --trusted-input "$RUNNER_TEMP/formal-trusted.json" --out "$RUNNER_TEMP/formal-verdict.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          python3 - <<'PY' 
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          run_build = os.environ["PLAN_RUN_BUILD"]
+          docs_only = os.environ["PLAN_DOCS_ONLY"]
+          required = ["native-root-build", "fresh-browser-build", "fresh-oci-build", "fast-smoke"]
+          plan_result = needs.get("plan", {}).get("result")
+          errors = []
+          if plan_result != "success":
+              errors.append(f"plan={plan_result}")
+          if run_build == "true":
+              for name in required:
+                  result = needs.get(name, {}).get("result")
+                  if result != "success":
+                      errors.append(f"{name}={result}")
+              risk = needs.get("fast-risk", {}).get("result")
+              if risk not in ("success", "skipped"):
+                  errors.append(f"fast-risk={risk}")
+          elif docs_only == "true":
+              for name in required + ["fast-risk"]:
+                  result = needs.get(name, {}).get("result")
+                  if result != "skipped":
+                      errors.append(f"docs-only expected {name}=skipped, got {result}")
+          else:
+              errors.append("plan did not authorize build and was not docs-only")
+          metrics = {
+              "schemaVersion": 1,
+              "workflow": os.environ["GITHUB_WORKFLOW"],
+              "runId": int(os.environ["GITHUB_RUN_ID"]),
+              "runAttempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "event": os.environ["GITHUB_EVENT_NAME"],
+              "ref": os.environ["GITHUB_REF"],
+              "sha": os.environ["GITHUB_SHA"],
+              "runBuild": run_build == "true",
+              "docsOnly": docs_only == "true",
+              "fallback": os.environ.get("PLAN_FALLBACK") == "true",
+              "baseline": os.environ.get("PLAN_BASELINE") or None,
+              "changedCount": int(os.environ.get("PLAN_CHANGED") or 0),
+              "highRisk": os.environ.get("PLAN_HIGH_RISK") == "true",
+              "fullOuterRecommended": os.environ.get("PLAN_FULL_OUTER") == "true",
+              "nativeInputHash": os.environ.get("PLAN_NATIVE_HASH"),
+              "webInputHash": os.environ.get("PLAN_WEB_HASH"),
+              "cache": {
+                  "bloodPackages": os.environ.get("BLOOD_CACHE") or "not-run",
+                  "playwright": os.environ.get("PLAYWRIGHT_CACHE") or "not-run",
+                  "pip": os.environ.get("PIP_CACHE") or "not-run",
+              },
+              "jobResults": {k: v.get("result") for k, v in needs.items()},
+              "errors": errors,
+              "result": "pass" if not errors else "blocked",
+          }
+          out = os.environ.get("RUNNER_TEMP", ".") + "/ci-fast-metrics.json"
+          with open(out, "w", encoding="utf-8") as fh:
+              json.dump(metrics, fh, indent=2, sort_keys=True)
+              fh.write("\n")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              lines = [
+                  "## Fast CI result",
+                  f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}`",
+                  f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
+                  f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
+              ]
+              if errors:
+                  lines.append(f"- blockers: `{'; '.join(errors)}`")
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines) + "\n")
+          print(json.dumps(metrics, sort_keys=True))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("failed=" + ("true" if errors else "false") + "\n")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: plasma-formal-release-verdict-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/formal-verdict.json
+          name: plasma-ci-fast-metrics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-fast-metrics.json
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
+      - name: Publish visible failure triage
+        if: steps.metrics.outputs.failed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: python3 .github/scripts/ci_failure_signal.py
+      - name: Fail fast result if blockers exist
+        if: steps.metrics.outputs.failed == 'true'
+        run: exit 1
