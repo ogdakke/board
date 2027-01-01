@@ -26,7 +26,10 @@ pub fn mention_tokens(text:str)->Vec<plasma.db.searchnorm.MentionToken> fails {M
     }
 }
 pub fn prepare_mentions(text:str) -> PreparedMentions fails {MentionError} {
-    PreparedMentions{tokens:mention_tokens(text)?}
+    try {PreparedMentions{tokens:plasma.db.searchnorm.actor_mention_tokens(text)?}} catch {
+        plasma.db.searchnorm.ScanError.TooManyMentions=>fail MentionError.TooManyMentions,
+        plasma.db.searchnorm.ScanError.Corrupt=>fail MentionError.Corrupt,
+    }
 }
 
 priv fn has_actor(ids:Vec<str>,id:str) -> bool {

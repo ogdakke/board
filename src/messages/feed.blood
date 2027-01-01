@@ -77,9 +77,12 @@ priv const FEED_EVENTS:u64=100u64
 
 priv fn mentions_name(scope:plasma.db.sqlite.Scope,value:str,me:plasma.auth.accounts.Principal,text:str) -> bool needs {sql.Db} fails {Error,sql.Error} {
     let sought=if value=="me" {plasma.auth.accounts.acting(me)} else {value.clone()}
+    let sought_lower=std.text.lower(sought)
     let tokens=try {plasma.interactions.mention_tokens(text)?} catch {_=>fail Error.Corrupt}
     for t in tokens {
         if t.exact {
+            let term_hit=if std.text.contains(t.value,":") {sought==t.value} else {sought_lower==std.text.lower(t.value)}
+            if term_hit {return true}
             let handle=if plasma.db.sqlite.auth_actor(scope,t.value)? is .Some(a) {a.handle.clone()} else {""}
             if plasma.auth.accounts.names(sought,t.value,handle) {return true}
         } else {

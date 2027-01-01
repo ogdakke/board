@@ -16,26 +16,58 @@ priv fn alphanumeric(b:u8) -> bool {
     (b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)
 }
 
-priv fn handle_byte(b:u8) -> bool {
-    alphanumeric(b)||b==95u8||b==45u8||b==46u8||b==47u8
-}
-
 priv fn boundary(b:u8) -> bool {
-    // Don't infer mentions within emails, path segments, longer words,
-    // escapes or an adjacent non-ASCII word.
-    !(handle_byte(b)||b==64u8||b==92u8||b>=128u8)
+    // Pinned mentions.ts lookbehind (?<![\w@.-]): don't infer mentions in
+    // emails or longer words. Slash and non-ASCII are not lookbehind blockers.
+    !(alphanumeric(b)||b==95u8||b==64u8||b==46u8||b==45u8)
 }
 
 priv fn whitespace(b:u8) -> bool {
-    b==32u8 || b==9u8 || b==10u8 || b==13u8
+    (b>=9u8 && b<=13u8) || b==32u8
+}
+
+// Pinned mentions.ts NAME: [a-z0-9](?:[a-z0-9._-]*[a-z0-9])? per segment.
+priv fn segment_end(bs:[u8],from:u64)->u64 {
+    let i=from+1u64
+    let last=i
+    while i<bs.len {
+        let b=bs[i]
+        if alphanumeric(b) {i+=1u64;last=i}
+        else if b==46u8 || b==95u8 || b==45u8 {i+=1u64}
+        else {break}
+    }
+    last
+}
+priv fn handle_end(bs:[u8],from:u64)->u64 {
+    if from>=bs.len || !alphanumeric(bs[from]) {return from}
+    let end=segment_end(bs,from)
+    let at=end
+    while at<bs.len && bs[at]==47u8 && at+1u64<bs.len && alphanumeric(bs[at+1u64]) {
+        end=segment_end(bs,at+1u64)
+        at=end
+    }
+    end
+}
+
+priv fn is_email_exact(value:str) -> bool {
+    if std.text.contains(value,":") {return false}
+    let parts=value.split("@")
+    if parts.len()!=2u64 {return false}
+    let left:[u8]=parts[0u64];let right:[u8]=parts[1u64]
+    if left.len==0u64 || right.len==0u64 {return false}
+    for b in left {if b<=32u8 || b==127u8 {return false}}
+    for b in right {if b<=32u8 || b==127u8 {return false}}
+    true
 }
 
 // Native prose scanner. Exact selected atom is @[actor-id], as pinned
 // upstream mentions.ts. A typed @handle resolves uniquely inside the
-// authorized channel, case-insensitive ASCII. Skip inline/fenced code and
-// escaped @, emails or longer tokens. An unmatched fence is conservative:
-// treat remainder as code (never notify from uncertain code data).
-pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
+// authorized channel, case-insensitive ASCII. Skip inline/fenced code.
+// An unmatched fence is conservative: treat remainder as code (never notify
+// from uncertain code data). An unclosed exact opener stays prose, so a
+// handle after or inside it still counts; a closed exact atom may hold an
+// email or other actor ID with an @ in it.
+priv fn scan_mention_tokens(text:str,include_email_exact:bool) -> Vec<MentionToken> fails {ScanError} {
     let bs:[u8]=text
     let tokens:Vec<MentionToken>=[]
     let i=0u64
@@ -66,41 +98,49 @@ pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
             continue
         }
         let start=i
-        i+=1u64
-        if i>=bs.len {break}
-        if bs[i]==91u8 {
-            // Consume malformed/unclosed exact opener as text; don't
-            // interpret any embedded @ as a separate mention.
-            i+=1u64
-            let begin=i
-            let valid=true
-            while i<bs.len && bs[i]!=93u8 && !whitespace(bs[i]) {
-                let b=bs[i]
-                if b==64u8 || b==91u8 || b==0u8 || b>=128u8 {valid=false}
-                i+=1u64
-            }
-            if i<bs.len && bs[i]==93u8 {
-                if valid && i>begin && i-begin<=256u64 {
-                    let value=try {std.text.from_utf8_slice(bs[begin..i])?} catch {_=>fail ScanError.Corrupt}
-                    if tokens.len()>=128u64 {fail ScanError.TooManyMentions}
-                    tokens.push(MentionToken{start:start,end:i+1u64,exact:true,value:value.clone()})
+        if i+1u64>=bs.len {break}
+        if bs[i+1u64]==91u8 {
+            let begin=i+2u64
+            let end=begin
+            while end<bs.len && bs[end]!=93u8 && !whitespace(bs[end]) {end+=1u64}
+            if end>begin && end<bs.len && bs[end]==93u8 {
+                if end-begin<=256u64 {
+                    let value=try {std.text.from_utf8_slice(bs[begin..end])?} catch {_=>fail ScanError.Corrupt}
+                    if include_email_exact || !is_email_exact(value) {
+                        if tokens.len()>=128u64 {fail ScanError.TooManyMentions}
+                        tokens.push(MentionToken{start:start,end:end+1u64,exact:true,value:value.clone()})
+                    }
                 }
+                i=end+1u64
+            } else {
+                // Open opener is text; continue scanning its contents.
                 i+=1u64
             }
             continue
         }
-        if !handle_byte(bs[i]) || bs[i]==46u8 || bs[i]==47u8 {continue}
-        let begin=i
-        while i<bs.len && handle_byte(bs[i]) {i+=1u64}
-        let end=i
-        // Trailing sentence punctuation is not part of a handle.
-        while end>begin && bs[end-1u64]==46u8 {end-=1u64}
-        if end==begin || end-begin>256u64 {continue}
-        if i<bs.len && ((bs[i]==58u8 && i+1u64<bs.len && !whitespace(bs[i+1u64])) || bs[i]==64u8 || bs[i]>=128u8) {continue}
-        let value=try {std.text.from_utf8_slice(bs[begin..end])?} catch {_=>fail ScanError.Corrupt}
+        let end=handle_end(bs,i+1u64)
+        if end==i+1u64 {i+=1u64;continue}
+        if end<bs.len {
+            let b=bs[end]
+            if (b==58u8 && end+1u64<bs.len && !whitespace(bs[end+1u64])) ||
+               alphanumeric(b) || b==95u8 || b==45u8 || b==47u8 ||
+               (b==46u8 && end+1u64<bs.len && alphanumeric(bs[end+1u64])) {
+                i=end;continue
+            }
+        }
+        if end-(i+1u64)>256u64 {i=end;continue}
+        let value=try {std.text.from_utf8_slice(bs[i+1u64..end])?} catch {_=>fail ScanError.Corrupt}
         if tokens.len()>=128u64 {fail ScanError.TooManyMentions}
         tokens.push(MentionToken{start:start,end:end,exact:false,value:value.clone()})
+        i=end
     }
     tokens
+}
+pub fn mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
+    scan_mention_tokens(text,true)?
+}
+// Exact emails remain search/index terms; they name no actor or recipient.
+pub fn actor_mention_tokens(text:str) -> Vec<MentionToken> fails {ScanError} {
+    scan_mention_tokens(text,false)?
 }
 

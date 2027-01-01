@@ -233,6 +233,12 @@ def check_search(browser,base,root,pg,ws):
     assert mids(mentions='unresolved/agent')=={m2['id']}
     assert mids(mentions='unresolved/',text='CatalogNeedly')=={m2['id']}
     assert mids(mentions='doesnotexist')==set()
+    # Pinned Board mentions: a closed exact atom may hold an email, and an
+    # unclosed @[ stays prose so a handle inside it still counts.
+    mail=post({'channel':'search','text':'CatalogMail @[Grace@acme.com] hi','id':'cat-mail'})
+    opened=post({'channel':'search','text':'CatalogOpen @[(@OpenTarget hi','id':'cat-open'})
+    assert ids(search(text='CatalogMail',mentions='grace@acme.com'))=={mail['id']}
+    assert ids(search(text='CatalogOpen',mentions='opentarget'))=={opened['id']}
     # Cursor binding: older cursor cannot be reused with a different filter.
     page=browser.json_call(base+'/threads?'+urlencode({'channel':'search','text':'needle','limit':1}))
     assert len(page['threads'])==1 and page['older']
