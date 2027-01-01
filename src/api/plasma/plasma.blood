@@ -363,6 +363,7 @@ priv fn message(mut w:std.json.Writer,m:plasma.messages.MessageView) fails {Erro
     w.key("editedAt")
     if m.edited_ms is .Some(ms) {w.str(timestamp(ms)?)} else {w.null()}
     w.field_bool("deleted",m.deleted)
+    if m.blind {w.field_bool("blind",true)}
     w.field_i64("revision",m.revision)
     w.field_i64("version",m.version)
     // Actual persisted reactions are sorted by canonical emoji and exact
@@ -485,7 +486,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let no_sync=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
             if optional(v,"id")? is .Some(id) {valid_board_id(p,id)?}
             let r=plasma.messages.create_with(p,rid,ws,target,typed.clone(),idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync})?
-            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
+            let m=plasma.messages.create_result_view(p,rid,ws,r.result_ref,typed.clone())?
             let shown=m.text.clone()
             let out=std.json.Writer.new();out.begin_object();out.key("message");message(mut out,m)?;what_became(mut out,p,rid,ws,typed,shown)?;out.end_object()
             reply(201u16,out.finish())
@@ -508,17 +509,27 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let v=body(req,["text","revision"],["labels","attachments","blocks"],131072u64)?
             let typed=required(v,"text")?
             let r=plasma.messages.edit(p,rid,ws,path_arg(req,1u64,128u64)?,typed.clone(),revision(v)?)?
-            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
-            let shown=m.text.clone()
-            let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;what_became(mut out,p,rid,ws,typed,shown)?;out.end_object()
+            let shown_view=plasma.messages.write_result_view(p,rid,ws,r.result_ref)?
+            let stored=match shown_view {
+                .Some(m)=>m.text.clone(),
+                .None=>match plasma.messages.stored_text(ws,r.result_ref) {
+                    .Some(text)=>text,
+                    .None=>typed.clone(),
+                },
+            }
+            let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true)
+            if shown_view is .Some(m) {out.key("message");message(mut out,m)?}
+            what_became(mut out,p,rid,ws,typed,stored)?;out.end_object()
             reply(200u16,out.finish())
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["revision"],[],8192u64)?
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
-            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
-            let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;out.end_object()
+            let shown=plasma.messages.write_result_view(p,rid,ws,r.result_ref)?
+            let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true)
+            if shown is .Some(m) {out.key("message");message(mut out,m)?}
+            out.end_object()
             reply(200u16,out.finish())
         },
         GET_POST=>{

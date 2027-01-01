@@ -345,5 +345,5 @@ pub fn task_reply_count(scope:Scope,id:str) -> i64 needs {sql.Db} fails {sql.Err
 }
 pub fn task_latest_reply(scope:Scope,id:str) -> Option<Message> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$id AND deleted=${db_bool(false)} ORDER BY created_ms DESC,message_id DESC LIMIT 1")?
+    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$id AND deleted=${db_bool(false)} ORDER BY created_ms DESC,message_id DESC LIMIT 1")?
 }

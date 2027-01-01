@@ -1,0 +1,8 @@
+namespace plasma.db.postgres
+
+// Board access blind flag: a root posted by a principal that couldn't read
+// its channel (`post` without `read`). Immutable on the message; only these
+// own blind messages stay edit/delete-able without read.
+pub fn messages_blind_migration() -> Vec<str> {
+    ["ALTER TABLE messages ADD COLUMN blind BOOLEAN NOT NULL DEFAULT FALSE"]
+}

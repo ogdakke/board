@@ -37,6 +37,19 @@ priv fn delegated_channel(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.Au
     let a=plasma.workspaces.consume(ctx,op,plasma.auth.agents.channel_target(scope,ctx,ch.channel_id)?)?
     plasma.workspaces.AuthorizedChannel{channel:ch,actor:a}
 }
+priv fn delegated_channel_readable(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,ch:plasma.db.sqlite.Channel) -> bool needs {sql.Db} fails {plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    let t=plasma.auth.agents.channel_target(scope,ctx,ch.channel_id.clone())?
+    try {let _=plasma.workspaces.consume(ctx,"channel.read",t)?;true} catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>false,
+        _=>?,
+    }
+}
+priv fn delegated_message_readable(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,m:plasma.db.sqlite.Message) -> bool needs {sql.Db} fails {plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    try {let _=delegated_allow(scope,ctx,m.clone(),"message.read")?;true} catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden | plasma.auth.agents.Error.NotFound | plasma.auth.agents.Error.Forbidden=>false,
+        _=>?,
+    }
+}
 priv fn delegated_view(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message) -> DelegatedMessage needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     // A fixed cap with an explicit flag, so one popular message can neither
@@ -54,7 +67,8 @@ priv fn delegated_bind(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthC
     match target {
         .Channel(path)=>{
             let a=delegated_channel(scope,ctx,path,"message.create")?
-            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
+            let blind=!delegated_channel_readable(scope,ctx,a.channel.clone())?
+            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor,blind}
         },
         .Reply{parent_id,after:_}=>{
             let parent=find_message(scope,parent_id)?
@@ -63,7 +77,7 @@ priv fn delegated_bind(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthC
             t.references.push(delegated_ref(scope,ctx,root)?)
             if parent.message_id!=root.message_id {t.references.push(delegated_ref(scope,ctx,parent)?)}
             let a=plasma.workspaces.consume(ctx,"message.reply",t)?
-            PostBinding{channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
+            PostBinding{channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a,blind:false}
         },
     }
 }
@@ -94,8 +108,9 @@ pub fn post_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
     match plasma.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
-            let a=delegated_allow(scope,ctx,m,"message.read")?
-            if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
+            if m.actor_id!=b.actor.actor_id {fail Error.Corrupt}
+            let readable=delegated_message_readable(scope,ctx,m.clone())?
+            if !readable && !m.blind {fail plasma.events.log.Error.DuplicateId}
             DelegatedPost{message_id:m.message_id.clone(),replayed:true}
         },
         .Proceed(plan)=>{
@@ -112,17 +127,18 @@ pub fn post_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
                 }
             }
             let prepared=plasma.interactions.prepare_mentions(text)?
-            if prepared.tokens.len()>0u64 {
+            let mention_ok=b.blind || prepared.tokens.len()==0u64
+            if !b.blind && prepared.tokens.len()>0u64 {
                 plasma.db.sqlite.require_global_identity_stability(scope)?
                 let t=plasma.auth.agents.channel_target(scope,ctx,b.channel_id)?
                 let _=plasma.workspaces.consume(ctx,"actor.discover",t)?
                 t.object_id=.Some(id.clone());t.owner_actor_id=.Some(b.actor.actor_id.clone())
                 let _=plasma.workspaces.consume(ctx,"mention.write",t)?
             }
-            let resolved=plasma.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?
+            let resolved=if mention_ok {plasma.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?} else {plasma.interactions.ResolvedMentions{text:text.clone(),recipients:[],unresolved:true}}
             valid_text_inner(resolved.text,ids.len()>0u64)?
             validate_structured(scope,resolved.text)?
-            plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
+            plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),blind:b.blind,text:resolved.text.clone()})?
             if extra.no_sync {plasma.db.sqlite.insert_unsynced(scope,id)?}
             if ids.len()>0u64 {link_staged(scope,ctx,plasma.auth.agents.channel_target(scope,ctx,b.channel_id)?,b,id,ids)?}
             if extra.labels.len()>0u64 {label_posted(scope,ctx,plasma.auth.agents.channel_target(scope,ctx,b.channel_id)?,id,b.actor.actor_id,extra.labels)?}
@@ -156,8 +172,11 @@ pub fn edit_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,text:st
     plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let m=find_message(scope,id)?
-        let _=delegated_allow(scope,ctx,m,"message.read")?
-        let a=delegated_allow(scope,ctx,m,"message.edit_self")?
+        let readable=delegated_message_readable(scope,ctx,m.clone())?
+        if !readable {
+            if !m.blind || !plasma.auth.policy.owned(ctx,m.actor_id.clone()) {fail plasma.auth.policy.AuthError.NotFound}
+        }
+        let a=delegated_allow(scope,ctx,m.clone(),"message.edit_self")?
         let r=revision_check(m,.Some(revision))?
         if prepared.tokens.len()>0u64 {
             plasma.db.sqlite.require_global_identity_stability(scope)?
@@ -186,8 +205,11 @@ pub fn delete_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,revis
     plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> DelegatedChange {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let m=find_message(scope,id)?
-        let _=delegated_allow(scope,ctx,m,"message.read")?
-        let a=delegated_allow(scope,ctx,m,"message.delete_self")?
+        let readable=delegated_message_readable(scope,ctx,m.clone())?
+        if !readable {
+            if !m.blind || !plasma.auth.policy.owned(ctx,m.actor_id.clone()) {fail plasma.auth.policy.AuthError.NotFound}
+        }
+        let a=delegated_allow(scope,ctx,m.clone(),"message.delete_self")?
         if m.deleted {
             if m.revision!=revision {fail Error.RevisionConflict}
             return DelegatedChange{message_id:m.message_id.clone(),changed:false,revision:m.revision,version:m.version}

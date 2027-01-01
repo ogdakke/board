@@ -70,6 +70,7 @@ priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent)
         w.field_str("channel",m.channel);w.field_str("text",m.text);w.field("re",m.root_id);w.field("replyTo",m.reply_to_id)
         w.key("labels");w.begin_object();for l in m.labels {w.field_str(l.key,l.value)};w.end_object()
         w.field_bool("noSync",m.no_sync);w.field_null("origin");w.field_null("from")
+        if m.blind {w.field_bool("blind",true)}
         w.field("attachments",m.attachments);w.key("links");w.begin_array();w.end_array()
     } else {w.field_str("id",m.id)}
     if e.kind=="message.edited" {w.field_str("text",m.text)}

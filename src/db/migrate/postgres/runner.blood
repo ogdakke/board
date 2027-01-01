@@ -105,7 +105,7 @@ priv fn pg_manifest_v9() -> Vec<Migration> {
     plan
 }
 
-priv fn pg_manifest() -> Vec<Migration> {
+priv fn pg_manifest_v10() -> Vec<Migration> {
     let plan=pg_manifest_v9()
     let statements=plasma.db.postgres.grant_lifetime_migration()
     for ddl in plasma.db.postgres.refresh_lifetime_migration() {statements.push(ddl.clone())}
@@ -114,6 +114,17 @@ priv fn pg_manifest() -> Vec<Migration> {
         checksum: "c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f",
         catalog_hash: "6d0ef4a37448344a0f61466c173298e7cd87eaa6ea08eecb44b74ebbb0408e88",
         statements,
+    })
+    plan
+}
+
+priv fn pg_manifest() -> Vec<Migration> {
+    let plan=pg_manifest_v10()
+    plan.push(Migration {
+        version: 11,
+        checksum: "cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92",
+        catalog_hash: "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532",
+        statements:plasma.db.postgres.messages_blind_migration(),
     })
     plan
 }
