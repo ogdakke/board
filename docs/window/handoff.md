@@ -107,14 +107,22 @@ On checkpoints `552c1fe` through `c55be44` (main Window branch) and `a639fe5` (i
   add/remove and service restart reconnect with no document reload for both
   tabs. A failed initial stream handshake now triggers one refresh after
   recovery.
-- Isolated SSE-only browser branch `t3/window-sse-browser-wiring` commit
-  `a639fe56bc372e308681006b30afcc1c5b522899` (base `b1f8201`) carries only
-  the opaque-channelId + failed-handshake recovery in `web/src/lib/live.ts`,
-  the opaque-channelId fixture regression in `tests/ui/browser.mjs`, and
-  `tests/window/native_thread_live.mjs` (including same-actor two-tab and
-  reconnect coverage). Its web check/build and full `tests/ui/browser.mjs`
-  pass. Main Window branch `c55be44` carries the same fixes alongside the
-  grants/labels/follows/profile/typing work.
+- Isolated SSE-only browser branch `t3/window-sse-browser-wiring` commits
+  `a639fe56bc372e308681006b30afcc1c5b522899` and
+  `d28e0310425f6415b6544fe337bee780fddf224a` (base `b1f8201`) carry only the
+  opaque-channelId + failed-handshake recovery in `web/src/lib/live.ts`, the
+  opaque-channelId/recovery fixture regressions in `tests/ui/browser.mjs`,
+  `tests/window/native_thread_live.mjs` (same-actor two tabs, reconnect), and
+  the browser CI flake fix in `tests/coordinator/live-web.mjs`. Its web
+  check/build and full `tests/ui/browser.mjs` pass. Web source is identical
+  between `a639fe5` and `d28e031`; dist tar for `a639fe5` remains valid.
+- Browser CI flake fix (`42aaa44`, also `d28e031`): the attempt-1
+  `live-web.mjs:63` attachment ECONNRESET came from reusing one Playwright
+  page-bound `APIRequestContext` keep-alive socket across the multi-second
+  browser flow after the native server's 30 s idle keep-alive close. The test
+  now uses a fresh one-shot Playwright request context per raw GET and disposes
+  it, preserving the exact status and `"real bytes"` assertions without retry
+  logic. Main Window branch `42aaa44` carries the same fix.
 
 ## Open gaps / coordination
 
