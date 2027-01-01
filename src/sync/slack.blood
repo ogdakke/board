@@ -1,0 +1,112 @@
+namespace plasma.sync
+
+// Pure Slack signature verification and payload text parsing. No network,
+// database, route or runtime wiring lives in this file.
+
+priv fn parse_ts_int(s:str) -> Option<i64> {
+    if s.len==0u64 || s.len>12u64 {return .None}
+    let bs:[u8]=s
+    let n=0i64
+    for b in bs {
+        let d=b.to_u32()
+        if d<48u32 || d>57u32 {return .None}
+        n=n*10i64+(d-48u32).to_i64()
+    }
+    .Some(n)
+}
+
+// Slack v0 signing: HMAC-SHA256 over "v0:<timestamp>:<raw body>", with the
+// timestamp within 300 seconds of now. Missing, malformed or duplicate
+// timestamp/signature headers fail closed.
+pub fn slack_signature_check(cfg:SlackConfig,ts_raw:Option<str>,sig_raw:Option<str>,body:str,now_sec:i64) -> bool needs {Native} {
+    let .Some(ts)=ts_raw else {return false}
+    let .Some(sig)=sig_raw else {return false}
+    let sec=parse_ts_int(ts.clone()) ?? return false
+    let diff=if now_sec>=sec {now_sec-sec} else {sec-now_sec}
+    if diff>300i64 {return false}
+    if !std.text.starts_with(sig,"v0=") {return false}
+    let hex=(try std.text.strip_prefix(sig,"v0=")).ok() ?? return false
+    if hex.len!=64u64 {return false}
+    let base="v0:${ts}:${body}"
+    hmac_ok(cfg.signing_secret,base,hex)
+}
+
+pub fn slack_signature_valid(cfg:SlackConfig,req:http.Request) -> bool needs {Native} {
+    slack_signature_check(cfg.clone(),header_value(req,"x-slack-request-timestamp"),header_value(req,"x-slack-signature"),body_text(req),now_ms()/1000i64)
+}
+
+pub fn slack_form_raw(raw:str) -> Vec<(str,str)> {
+    let out:Vec<(str,str)>=[]
+    if raw.len==0u64 || raw.len>1048576u64 {return out}
+    for part in std.text.split(raw,"&") {
+        if part=="" {continue}
+        let at=(try std.text.find(part,"=")).ok()
+        if at is .Some(pos) {
+            let bs:[u8]=part
+            let k=(try std.text.from_utf8_slice(bs[..pos])).ok()??""
+            let v=(try std.text.from_utf8_slice(bs[pos+1u64..])).ok()??""
+            out.push((url_decode(k),url_decode(v)))
+        } else {
+            out.push((url_decode(part.clone()),"".clone()))
+        }
+    }
+    out
+}
+
+// Slack -> board text: mentions become exact @[key:user:U..] tokens, links
+// become markdown links, and Slack HTML entities are decoded.
+pub struct SlackText {
+    pub text:str,
+    pub mentioned:Vec<PlatformAuthor>,
+}
+
+pub fn slack_to_board(key:str, raw:str) -> SlackText {
+    let bs:[u8]=raw
+    let out=std.bytes.Bytes.with_capacity(bs.len+32u64)
+    let mentions:Vec<PlatformAuthor>=[]
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==60u8 {
+            let j=i+1u64
+            let limit=if i+500u64<bs.len {i+500u64} else {bs.len}
+            while j<limit && bs[j]!=62u8 && bs[j]!=10u8 {j+=1u64}
+            if j<bs.len && bs[j]==62u8 {
+                let inner=(try std.text.from_utf8_slice(bs[i+1u64..j])).ok()??""
+                if std.text.starts_with(inner,"@") {
+                    let rest=(try std.text.strip_prefix(inner,"@")).ok()??inner.clone()
+                    let bar=(try std.text.find(rest,"|")).ok()
+                    let user=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[0u64..at])).ok()??rest.clone()} else {rest.clone()}
+                    if user!="" {
+                        out.push_str("@[${key}:user:${user}]")
+                        let seen=false
+                        for m in mentions {if m.id=="${key}:user:${user}" {seen=true;break}}
+                        if !seen {mentions.push(PlatformAuthor{id:"${key}:user:${user}",handle:user.clone(),name:user.clone(),avatar:.None,is_bot:false,person:.None})}
+                    }
+                } else if std.text.starts_with(inner,"#") {
+                    let rest=(try std.text.strip_prefix(inner,"#")).ok()??inner.clone()
+                    let bar=(try std.text.find(rest,"|")).ok()
+                    let label=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[at+1u64..])).ok()??rest.clone()} else {rest.clone()}
+                    out.push_str("#${label}")
+                } else if std.text.starts_with(inner,"!") {
+                    let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here".clone()
+                    out.push_str("@${rest}")
+                } else if std.text.contains(inner,"|") {
+                    let at=(try std.text.find(inner,"|")).ok()??0u64
+                    let url=(try std.text.from_utf8_slice(inner[0u64..at])).ok()??inner.clone()
+                    let label=(try std.text.from_utf8_slice(inner[at+1u64..])).ok()??url.clone()
+                    out.push_str("[${label}](${url})")
+                } else {
+                    out.push_str(inner)
+                }
+                i=j+1u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    let decoded=(try out.into_str()).ok()??raw.clone()
+    let text=decoded.replace("&amp;","&").replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"")
+    SlackText{text:text,mentioned:mentions}
+}

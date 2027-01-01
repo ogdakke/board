@@ -1,0 +1,229 @@
+namespace plasma.sync
+
+// Schema-free sync value types and request/JSON helpers. Nothing here reads
+// the database, routes a request, or performs a provider network call.
+
+@derive(Copy,Eq,Show)
+pub enum Error {
+    InvalidRequest, Forbidden, Narrowed, NotFound, AlreadySynced, NotSynced,
+    BadOrigin, NotTarget, DuplicateId, BadAuthor, BadPerson, BadInbox,
+    MessageDeleted, RevisionConflict, LabelConflict, NotSyncedHere,
+    NoManagedSync, Unsupported, Corrupt, TooMany, StaleLease, NoItem,
+    EmojiInvalid, InvalidAfter, NewerMessage, ThreadNotFound, ChannelNotFound,
+    ChannelShared, SyncLimit, ProviderUnavailable,
+}
+
+pub struct ChannelPair { pub external:str, pub board:str }
+
+pub struct SlackConfig {
+    pub key:str,
+    pub app:str,
+    pub bot_token:str,
+    pub signing_secret:str,
+    pub api_base:str,
+    pub channels:Vec<ChannelPair>,
+    pub outbound:bool,
+    pub join:bool,
+    pub slash_command:str,
+    pub workspace:str,
+}
+
+pub struct GitHubRepoConfig {
+    pub repo:str,
+    pub pulls:Option<str>,
+    pub issues:Option<str>,
+    pub outbound:bool,
+}
+
+pub struct GitHubConfig {
+    pub key:str,
+    pub token:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub repos:Vec<GitHubRepoConfig>,
+    pub outbound:bool,
+}
+
+pub struct LinearConfig {
+    pub key:str,
+    pub api_key:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub teams:Vec<ChannelPair>,
+    pub outbound:bool,
+}
+
+pub struct WorkspaceConfig {
+    pub slack:Option<SlackConfig>,
+    pub github:Option<GitHubConfig>,
+    pub linear:Option<LinearConfig>,
+}
+
+pub fn empty_workspace() -> WorkspaceConfig {
+    WorkspaceConfig{slack:.None,github:.None,linear:.None}
+}
+
+pub struct PlatformAuthor {
+    pub id:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub is_bot:bool,
+    pub person:Option<str>,
+}
+
+pub struct LinkFileInput {
+    pub name:str,
+    pub url:Option<str>,
+    pub attachment_id:Option<str>,
+}
+
+pub struct LinkSnapshotInput {
+    pub author:str,
+    pub text:str,
+    pub created_at:Option<str>,
+    pub files:Vec<LinkFileInput>,
+}
+
+pub struct LinkInput {
+    pub url:str,
+    pub message:Option<str>,
+    pub snapshot:Option<LinkSnapshotInput>,
+    pub unavailable:Option<str>,
+}
+
+pub struct OriginInput {
+    pub channel:Option<str>,
+    pub thread:str,
+    pub subthread:Option<str>,
+    pub message:Option<str>,
+    pub context:Option<str>,
+}
+
+pub struct ExternalMessage { pub thread:str, pub message:str }
+
+pub struct EntryInput { pub key:str, pub platform:str }
+
+pub fn valid_key_text(s:str) -> bool {
+    let n=plasma.sync.model.units(s)
+    n>=1u64 && n<=64u64
+}
+
+pub fn has_plus(s:str) -> bool {
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()==43u32 {return true}}
+    false
+}
+
+pub fn authenticates_id(id:str) -> bool {
+    std.text.starts_with(id,"vercel:") || std.text.starts_with(id,"oidc:") ||
+    std.text.starts_with(id,"local:") || std.text.starts_with(id,"board:") ||
+    std.text.starts_with(id,"github:repo:")
+}
+
+pub fn valid_https_url(s:str) -> bool {
+    if s.len>2048u64 || !std.text.starts_with(s,"https://") {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()<=32u32 || b.to_u32()>126u32 || b.to_u32()==34u32 || b.to_u32()==60u32 || b.to_u32()==62u32 || b.to_u32()==92u32 {return false}}
+    true
+}
+
+pub fn clean_avatar(v:Option<str>) -> Option<str> {
+    if v is .Some(s) {if valid_https_url(s) {return .Some(s.clone())}}
+    .None
+}
+
+pub fn cfield(v:std.json.Value,k:str) -> Option<std.json.Value> {
+    match (try v.get(k)).ok() {.Some(x)=>.Some(x.clone()),.None=>.None}
+}
+
+pub fn str_from(v:std.json.Value,k:str) -> str {
+    match cfield(v,k) {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>"".clone()},.None=>"".clone()}
+}
+
+pub fn str_or_num(v:std.json.Value,k:str) -> str {
+    match cfield(v.clone(),k) {
+        .Some(x)=>match x.as_str() {
+            .Some(s)=>s.clone(),
+            .None=>match x.as_i64() {
+                .Some(n)=>{let out="";std.text.push_i64(mut out,n);out},
+                .None=>"".clone(),
+            },
+        },
+        .None=>"".clone(),
+    }
+}
+
+pub fn bool_from(v:std.json.Value,k:str,fallback:bool) -> bool {
+    match cfield(v,k) {.Some(x)=>x.as_bool()??fallback,.None=>fallback}
+}
+
+pub fn int_from(v:std.json.Value,k:str,fallback:i64) -> i64 {
+    match cfield(v,k) {.Some(x)=>x.as_i64()??fallback,.None=>fallback}
+}
+
+pub fn body_text(req:http.Request) -> str {
+    std.text.from_utf8_slice(req.body_bytes())??""
+}
+
+// Read one HTTP header from the request head without touching routing or
+// authorization. Duplicate or malformed header lines are rejected as missing.
+pub fn header_value(req:http.Request,name:str) -> Option<str> {
+    let bytes:[u8]=req.rx.view_of()
+    let at=req.head.headers.off.to_u64()
+    let end=at+req.head.headers.len.to_u64()
+    if end>bytes.len() {return .None}
+    let result:Option<str>=.None
+    while at<end {
+        let e=at
+        while e<end && bytes[e]!=13u8 {e+=1u64}
+        if e+1u64>=end || bytes[e+1u64]!=10u8 {return .None}
+        let colon=at
+        while colon<e && bytes[colon]!=58u8 {colon+=1u64}
+        if colon==e {return .None}
+        let key=(try std.text.from_utf8_slice(bytes[at..colon])).ok() ?? return .None
+        if key.eq_ignore_ascii_case(name) {
+            if result.is_some() {return .None}
+            let begin=colon+1u64
+            let last=e
+            while begin<last && (bytes[begin]==32u8 || bytes[begin]==9u8) {begin+=1u64}
+            while last>begin && (bytes[last-1u64]==32u8 || bytes[last-1u64]==9u8) {last-=1u64}
+            let value=(try std.text.from_utf8_slice(bytes[begin..last])).ok() ?? return .None
+            result=.Some(value.clone())
+        }
+        at=e+2u64
+    }
+    result
+}
+
+priv fn hexval(b:u8) -> i32 {
+    let n=b.to_u32()
+    if n>=48u32&&n<=57u32 {return (n-48u32).to_i32()}
+    if n>=65u32&&n<=70u32 {return (n-55u32).to_i32()}
+    if n>=97u32&&n<=102u32 {return (n-87u32).to_i32()}
+    -1i32
+}
+
+// Percent-decode a query/form component (UTF-8 preserved, '+' is a space).
+pub fn url_decode(s:str) -> str {
+    let bs:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(bs.len)
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==43u8 {out.push_bytes([32u8]);i+=1u64;continue}
+        if b==37u8 && i+2u64<bs.len {
+            let h=hexval(bs[i+1u64])
+            let l=hexval(bs[i+2u64])
+            if h>=0i32 && l>=0i32 {
+                let v=(h*16i32+l).to_u8()
+                out.push_bytes([v])
+                i+=3u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    (try out.into_str()).ok()??""
+}

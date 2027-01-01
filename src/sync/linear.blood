@@ -1,0 +1,64 @@
+namespace plasma.sync
+
+// Pure Linear webhook signature verification and payload field parsing.
+// No network, database, route or runtime wiring lives in this file.
+
+// Linear sends the lowercase hex HMAC-SHA256 of the raw body in
+// Linear-Signature; there is no timestamp in the signature scheme.
+pub fn linear_signature_check(cfg:LinearConfig,sig_raw:Option<str>,body:str) -> bool needs {Native} {
+    let .Some(sig)=sig_raw else {return false}
+    if sig.len!=64u64 {return false}
+    hmac_ok(cfg.webhook_secret,body,sig)
+}
+
+pub fn linear_signature_valid(cfg:LinearConfig,req:http.Request) -> bool needs {Native} {
+    linear_signature_check(cfg,header_value(req,"linear-signature"),body_text(req))
+}
+
+pub fn linear_find_team(cfg:LinearConfig,team:str) -> Option<ChannelPair> {
+    let want=std.text.lower(team)
+    for pair in cfg.teams {
+        let ext=pair.external.clone()
+        if std.text.starts_with(ext,"#") {continue}
+        if std.text.lower(ext)==want {return .Some(pair.clone())}
+    }
+    .None
+}
+
+pub fn linear_author(user:std.json.Value) -> PlatformAuthor {
+    let id=str_from(user.clone(),"id")
+    let name=str_from(user.clone(),"name")
+    let display=str_from(user.clone(),"displayName")
+    let url=str_from(user.clone(),"url")
+    let handle=if (try std.text.find(url.clone(),"/profiles/")).ok() is .Some(at) {
+        let bs:[u8]=url
+        (try std.text.from_utf8_slice(bs[at+10u64..])).ok()??""
+    } else if display!="" {display.clone()} else if name!="" {name.clone()} else {"unknown".clone()}
+    let shown=if name!="" {name.clone()} else if display!="" {display.clone()} else {handle.clone()}
+    let avatar0=str_from(user.clone(),"avatarUrl")
+    let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
+    let ty=str_from(user.clone(),"type")
+    let is_bot=ty!="" && ty!="user"
+    let uid=if id!="" {id.clone()} else if handle!="" {handle.clone()} else {"unknown".clone()}
+    PlatformAuthor{id:"linear:user:${uid}",handle:handle.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
+}
+
+pub fn linear_team_from_identifier(identifier:str) -> str {
+    let bs:[u8]=identifier
+    for i in 0u64..bs.len {
+        if bs[i]==45u8 {
+            return (try std.text.from_utf8_slice(bs[..i])).ok()??"".clone()
+        }
+    }
+    "".clone()
+}
+
+pub fn linear_team_of_url(u:str) -> str {
+    let needle="/issue/"
+    if (try std.text.find(u.clone(),needle)).ok() is .Some(at) {
+        let bs:[u8]=u
+        let rest=(try std.text.from_utf8_slice(bs[at+needle.len..])).ok()??""
+        return linear_team_from_identifier(rest.clone())
+    }
+    "".clone()
+}

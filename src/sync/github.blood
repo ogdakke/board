@@ -1,0 +1,47 @@
+namespace plasma.sync
+
+// Pure GitHub webhook signature verification and payload field parsing.
+// No network, database, route or runtime wiring lives in this file.
+
+// GitHub signs the raw body with HMAC-SHA256 and sends "sha256=<64 hex>".
+pub fn github_signature_check(cfg:GitHubConfig,sig_raw:Option<str>,body:str) -> bool needs {Native} {
+    let .Some(sig)=sig_raw else {return false}
+    if !std.text.starts_with(sig,"sha256=") {return false}
+    let hex=(try std.text.strip_prefix(sig,"sha256=")).ok() ?? return false
+    if hex.len!=64u64 {return false}
+    hmac_ok(cfg.webhook_secret,body,hex)
+}
+
+pub fn github_signature_valid(cfg:GitHubConfig,req:http.Request) -> bool needs {Native} {
+    github_signature_check(cfg,header_value(req,"x-hub-signature-256"),body_text(req))
+}
+
+pub fn github_find_repo(cfg:GitHubConfig,repo:str) -> Option<GitHubRepoConfig> {
+    for r in cfg.repos {if r.repo==repo {return .Some(r.clone())}}
+    .None
+}
+
+pub fn github_author(user:std.json.Value) -> PlatformAuthor {
+    let login=str_from(user.clone(),"login")
+    let id=str_or_num(user.clone(),"id")
+    let uid=if id!="" {id.clone()} else if login!="" {login.clone()} else {"unknown".clone()}
+    let shown=if login!="" {login.clone()} else {"unknown".clone()}
+    let avatar0=str_from(user.clone(),"avatar_url")
+    let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
+    let is_bot=str_from(user,"type")=="Bot"
+    PlatformAuthor{id:"github:user:${uid}",handle:shown.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
+}
+
+// State labels for a GitHub PR or issue payload. Draft/merged take priority
+// over the raw open/closed state exactly as the provider displays them.
+pub fn github_item_state(item:std.json.Value,pull:bool) -> str {
+    let state=str_from(item.clone(),"state")
+    if pull {
+        let merged=bool_from(item.clone(),"merged",false) || str_from(item.clone(),"merged_at")!=""
+        if merged {return "merged".clone()}
+        if state=="closed" {return "closed".clone()}
+        if bool_from(item,"draft",false) {return "draft".clone()}
+        return "open".clone()
+    }
+    if state=="" {"open".clone()} else {state}
+}
