@@ -73,3 +73,10 @@ claim that the complete upstream conformance harness was run.
   `task_not_owned` in some paths; authorization denial is enforced before any
   mutation. Full upstream CLI/SDK conformance has not been executed against
   this candidate.
+- `--for <profile>` / assigning to an owner profile that has only been named
+  (no actor row) needs the target profile row materialized before the task FK
+  write. The current profile carrier materializes only the selected acting
+  profile; coordinated with Keyring/Atlas (message `queue-profile-for-cli-gaps-v1`).
+- The exact pinned task CLI contract (commands, options, proof files, ready
+  wait, output and exit rules) was handed to Atlas in three parity-thread
+  replies (`queue-atlas-cli-tasks-spec-v2-1..3`).
