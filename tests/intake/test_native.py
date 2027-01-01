@@ -161,10 +161,11 @@ class Intake(unittest.TestCase):
         # The human and both met profile handles canonicalize, as do exact IDs.
         text=self.sql("SELECT text FROM messages WHERE message_id=?",(both["message"]["id"],))[0][0]
         self.assertEqual(text,f"hello @[{owner_actor}]; ping @[{ancestor}], @[{nested}], @[{ancestor}] and @[{nested}]")
+        mention_thread=self.sql("SELECT thread_id FROM messages WHERE message_id=?",(both["message"]["id"],))[0][0]
         for actor in (ancestor,nested):
             rows=self.sql("SELECT reasons_json,unread_count,unread_from FROM inbox WHERE workspace_id=? AND actor_id=? AND item_id=?",(self.ws,actor,both["message"]["id"]))
             self.assertEqual(rows,[('["mention"]',1,both["message"]["id"])])
-            follows=self.sql("SELECT how,excluded FROM follows WHERE workspace_id=? AND actor_id=? AND target_type='thread' AND target_id=?",(self.ws,actor,both["message"]["id"]))
+            follows=self.sql("SELECT how,excluded FROM follows WHERE workspace_id=? AND actor_id=? AND target_type='thread' AND target_id=?",(self.ws,actor,mention_thread))
             self.assertEqual(follows,[("mentioned",0)])
         # Naming the nested profile alone reaches it, not its ancestor.
         only=self.req(posts,{"channel":"general","text":f"only @[{nested}]"})["message"]["id"]
