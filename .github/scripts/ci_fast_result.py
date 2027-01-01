@@ -310,7 +310,8 @@ def main() -> int:
     dispatch_inputs = None
     if raw_dispatch_inputs is not None:
         try:
-            dispatch_inputs = json.loads(raw_dispatch_inputs) if raw_dispatch_inputs.strip() else {}
+            parsed_inputs = json.loads(raw_dispatch_inputs) if raw_dispatch_inputs.strip() else {}
+            dispatch_inputs = {} if parsed_inputs is None else parsed_inputs
         except Exception:
             dispatch_inputs = {"invalid": raw_dispatch_inputs[:200]}
     main_binary_sha = os.environ.get("BINARY_SHA") or None

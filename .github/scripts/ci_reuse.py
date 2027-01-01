@@ -196,6 +196,8 @@ def _normalize_inputs(value) -> dict:
         raw = dict(value)
     else:
         raise ReuseRejected("dispatch inputs have an unexpected shape")
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise ReuseRejected("dispatch inputs are not a JSON object")
     normalized = dict(WORKFLOW_INPUT_DEFAULTS)
@@ -400,7 +402,8 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
     _require(metrics.get("webInputHash") == main_plan.get("webInputHash"),
              "candidate metrics web input hash mismatch")
     dispatch_inputs = metrics.get("dispatchInputs")
-    _require(isinstance(dispatch_inputs, dict), "candidate metrics dispatch inputs missing or invalid")
+    _require(dispatch_inputs is None or isinstance(dispatch_inputs, dict),
+             "candidate metrics dispatch inputs missing or invalid")
     _require(_normalize_inputs(dispatch_inputs) == main_inputs,
              "candidate dispatch inputs differ from main's")
     candidate_binary_sha = metrics.get("binarySha256")

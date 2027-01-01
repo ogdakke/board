@@ -285,6 +285,18 @@ class ReuseVerifierTests(unittest.TestCase):
         self.assertEqual(result["riskJobs"], ["live-web:sqlite", "live-web:postgres"])
         self.assertEqual(result["candidateBinarySha256"], "e" * 64)
 
+    def test_json_null_dispatch_inputs_are_treated_as_empty(self):
+        self.assertEqual(ci_reuse._normalize_inputs("null"), {"formal_release_gate": False})
+        self.assertEqual(ci_reuse._normalize_inputs(None), {"formal_release_gate": False})
+        plan, decision = make_scenario(self.tmp)
+        self.assertTrue(verify(plan, decision, self.tmp, main_inputs="null")["reuse"])
+        # A candidate metrics artifact that recorded null is also normalized as {}.
+        raw = zipfile.ZipFile(io.BytesIO(decision["downloads"][102])).read("ci-fast-metrics.json")
+        metrics = json.loads(raw)
+        metrics["dispatchInputs"] = None
+        decision["downloads"][102] = zip_bytes({"ci-fast-metrics.json": json.dumps(metrics).encode()})
+        self.assertTrue(verify(plan, decision, self.tmp, main_inputs="null")["reuse"])
+
     def test_changed_suites_json_hash_declines_same_sha(self):
         plan, decision = make_scenario(self.tmp)
         self.assertTrue(verify(plan, decision, self.tmp)["reuse"])
@@ -786,8 +798,10 @@ class FailureSummaryTests(unittest.TestCase):
             decision_file.write_text(json.dumps({
                 "reuse": False, "reason": "candidate dispatch inputs differ from main's",
             }))
-            metrics, text = run({"PLAN_REUSE": "false", "BINARY_SHA": "b" * 64}, normal_needs)
+            metrics, text = run({"PLAN_REUSE": "false", "BINARY_SHA": "b" * 64,
+                                 "DISPATCH_INPUTS": "null"}, normal_needs)
             self.assertEqual(metrics["result"], "pass", metrics["errors"])
+            self.assertEqual(metrics["dispatchInputs"], {})
             self.assertIn("exact-SHA reuse: not used: candidate dispatch inputs differ from main's", text)
 
             reuse_needs = dict(normal_needs,
