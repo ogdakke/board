@@ -37,7 +37,13 @@ with `web/package.json`; no Node runtime is needed by the native server.
   never refresh an open channel/thread even once the native stream existed.
   Any `message.*`/`task.*` envelope in the workspace now reauthorizes/refetches
   the single mounted channel/thread view. `channel.*` still refreshes the
-  sidebar and `reset` refreshes all open views.
+  sidebar and `reset` refreshes all open views. A failed initial handshake is
+  remembered and a later successful open does one reset refresh so writes
+  during the outage are not missed (Beacon review point). Isolated SSE-only
+  branch `t3/window-sse-browser-wiring` commit
+  `a639fe56bc372e308681006b30afcc1c5b522899` contains only this live.ts
+  change, opaque-channelId fixture regression, and the native two-session
+  direct-route test including same-actor two active tabs and restart reconnect.
 - `web/src/threads/typing.ts` + `threads/views.tsx`: ephemeral typing
   presence in open threads/tasks via the authorized `GET /typing` snapshot
   wait (15 s long poll, capability-gated by `listTyping`), self filtered out,
@@ -76,7 +82,7 @@ CHROMIUM_PATH=... node tests/ui/mutations.mjs
 CHROMIUM_PATH=... node tests/ui/channel-empty.mjs
 ```
 
-On checkpoints `552c1fe`, `c2d7d5b`, `f185786` and `371be3e`:
+On checkpoints `552c1fe`, `c2d7d5b`, `f185786`, `371be3e`, `40d6e6d` and `c55be44`:
 
 - `npm run check` and `npm run build`: pass.
 - All five `tests/ui/*.mjs` suites: pass. The new browser block in
