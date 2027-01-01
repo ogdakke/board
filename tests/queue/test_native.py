@@ -12,6 +12,7 @@ def module(name, path):
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 m4 = module("queue_m4_tests", ROOT / "tests/m4/test_native.py")
+ORIGIN = m4.a5.ORIGIN
 base = m4.NativeTools
 
 class QueueBase(base):
@@ -248,6 +249,12 @@ class QueueBase(base):
         self.assertLessEqual({a, b, parent_win, child_win}, {t["id"] for t in subtree})
         self.assertTrue(all(t["assigned"] == writer_actor or t["assigned"].startswith(writer_actor + "/") for t in subtree))
         self.assertEqual(set(t["id"] for t in listed_tasks(child_actor)), {b, child_win, parent_win})
+        # A root actor's profiles are `<root>+path`; trailing slash matches
+        # `<root>+` (pinned named()/underPrefix), not only `<root>/`.
+        self.assertEqual(listed_tasks(h["actor"]), [])
+        root_sub = listed_tasks(h["actor"] + "/")
+        self.assertLessEqual({a, b, parent_win, child_win}, {t["id"] for t in root_sub})
+        self.assertTrue(all(t["assigned"] and t["assigned"].startswith(h["actor"] + "+") for t in root_sub))
 
         # `from` accepts at most 32 owner IDs; 33 is refused before selection.
         self.assert_ok(self.admin("create_channel", h, ws, path="general/empty"))
@@ -360,6 +367,88 @@ class QueueBase(base):
         finished = self.assert_ok(work("worker-1", crash, re, "complete", result="recovered"))["oauth"]
         self.assertEqual((finished["state"], finished["result"]), ("completed", "recovered"))
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE workspace_id=? AND subject_id=? AND kind='task.expired'", (ws, crash)), [(1,)])
+
+    def test_profile_materialization_denied_atomic_and_preserves_metadata(self):
+        h, ws, g, ch, other = self.setup_m4()
+        inv = self.invite(h, ws, email="member@example.invalid")
+        member = self.finish(self.begin("invite", inv["token"], ws), "member")
+        def actors_for(a):
+            return self.sql("SELECT count(*) FROM actors WHERE actor_id=?", (a,))[0][0]
+        def rels_for(a):
+            return self.sql("SELECT count(*) FROM workspace_profiles WHERE workspace_id=? AND actor_id=?", (ws, a))[0][0]
+
+        # Nonexistent workspace: no profile or ancestor row survives rollback.
+        ghost = h["actor"] + "+ghost-ws"
+        r = self.call("profile_task_create", session=h["token"], csrf=h["csrf"], origin=ORIGIN,
+                      workspace="missing-workspace", profile=None, path="general",
+                      text="never", assigned=ghost)
+        self.assertIsNotNone(r["error"], r)
+        self.assertEqual((actors_for(ghost), rels_for(ghost)), (0, 0))
+
+        # Denied create by a member in an absent channel requiring management:
+        # no channel, profile row or ancestor row is created.
+        ghost_m = member["actor"] + "+ghost-member/child"
+        r = self.call("profile_task_create", session=member["token"], csrf=member["csrf"], origin=ORIGIN,
+                      workspace=ws, profile=None, path="denied-channel", text="never", assigned=ghost_m)
+        self.assertIsNotNone(r["error"], r)
+        for a in (member["actor"] + "+ghost-member", ghost_m):
+            self.assertEqual((actors_for(a), rels_for(a)), (0, 0), a)
+        self.assertEqual(self.sql("SELECT count(*) FROM channels WHERE workspace_id=? AND path='denied-channel'", (ws,)), [(0,)])
+
+        # Invalid batch (second task assigned to another human's profile):
+        # first task's materialized own-profile row and its message/task roll
+        # back atomically with the batch.
+        ghost_b = h["actor"] + "+ghost-batch/descendant"
+        before_msgs = self.sql("SELECT count(*) FROM messages WHERE workspace_id=?", (ws,))[0][0]
+        before_tasks = self.sql("SELECT count(*) FROM tasks WHERE workspace_id=?", (ws,))[0][0]
+        r = self.admin("profile_task_batch_rollback", h, ws, profile=None, path="general",
+                       assigned=ghost_b, agent=member["actor"] + "+other-human")
+        self.assertIsNotNone(r["error"], r)
+        for a in (h["actor"] + "+ghost-batch", ghost_b):
+            self.assertEqual((actors_for(a), rels_for(a)), (0, 0), a)
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE workspace_id=?", (ws,))[0][0], before_msgs)
+        self.assertEqual(self.sql("SELECT count(*) FROM tasks WHERE workspace_id=?", (ws,))[0][0], before_tasks)
+
+        # Wrong task owner / sibling profile denial: member profile sibling
+        # cannot assign a task owned by the member's root actor or another
+        # owner, and the attempted target profile row is never created.
+        base_task = self.assert_ok(self.admin("profile_task_create", member, ws, profile=None, path="general", text="member base"))["oauth"]
+        ghost_s = member["actor"] + "+ghost-sibling"
+        r = self.call("profile_task_manage", session=member["token"], csrf=member["csrf"], origin=ORIGIN,
+                      workspace=ws, profile="sibling", task_id=base_task["id"], operation="assign", assigned=ghost_s)
+        self.assertIn(r["error"], ("FORBIDDEN", "TASK_NOT_OWNED"), r)
+        self.assertEqual((actors_for(ghost_s), rels_for(ghost_s)), (0, 0))
+        h_task = self.assert_ok(self.admin("profile_task_create", h, ws, profile=None, path="general", text="owner task"))["oauth"]
+        r = self.call("profile_task_manage", session=member["token"], csrf=member["csrf"], origin=ORIGIN,
+                      workspace=ws, profile="sibling", task_id=h_task["id"], operation="assign", assigned=ghost_s)
+        self.assertIn(r["error"], ("FORBIDDEN", "NOT_FOUND", "TASK_NOT_OWNED"), r)
+        self.assertEqual((actors_for(ghost_s), rels_for(ghost_s)), (0, 0))
+
+        # Existing profile metadata/avatar is never overwritten when assigning
+        # to it or materializing an ancestor while creating a descendant.
+        existing = self.assert_ok(self.admin("profile_task_create", h, ws, profile="existing", path="general", text="existing profile"))["oauth"]
+        existing_actor = existing["by"]
+        self.sql("UPDATE actors SET handle=?, display_name=?, avatar=? WHERE actor_id=?",
+                 ("custom-handle", "Custom Display", "https://example.com/avatar.png", existing_actor))
+        before_row = self.sql("SELECT handle,display_name,avatar FROM actors WHERE actor_id=?", (existing_actor,))
+        child_actor = existing_actor + "/child"
+        child_task = self.assert_ok(self.admin("profile_task_create", h, ws, profile=None, path="general",
+                                               text="descendant task", assigned=child_actor))["oauth"]
+        self.assertEqual(child_task["assigned"], child_actor)
+        self.assertEqual(self.sql("SELECT handle,display_name,avatar FROM actors WHERE actor_id=?", (existing_actor,)), before_row)
+        self.assertEqual(rels_for(existing_actor), 1)
+        root_handle = self.sql("SELECT handle FROM actors WHERE actor_id=?", (h["actor"],))[0][0]
+        child_row = self.sql("SELECT handle,display_name,avatar,active FROM actors WHERE actor_id=?", (child_actor,))
+        self.assertEqual(child_row[0][:3], (root_handle + "/existing/child", "existing", None))
+        self.assertTrue(bool(child_row[0][3]))
+        self.assertEqual(actors_for(child_actor), 1)
+        self.assertEqual(rels_for(child_actor), 1)
+        # Another task assigned directly to existing leaves it untouched.
+        direct = self.assert_ok(self.admin("profile_task_create", h, ws, profile=None, path="general",
+                                           text="direct existing", assigned=existing_actor))["oauth"]
+        self.assertEqual(direct["assigned"], existing_actor)
+        self.assertEqual(self.sql("SELECT handle,display_name,avatar FROM actors WHERE actor_id=?", (existing_actor,)), before_row)
+        self.assertEqual(rels_for(existing_actor), 1)
 
     def test_profile_manage_ownership(self):
         h, ws, g, ch, other = self.setup_m4()

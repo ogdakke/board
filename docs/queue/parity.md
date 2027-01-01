@@ -23,8 +23,12 @@ claim that the complete upstream conformance harness was run.
   delegated agent/service actor that still has an active eligible task grant.
   Another person's profile, malformed/uppercase path and another principal are
   refused. Explicit claim uses `policy.takes`: exact acting actor or a parent
-  profile over a descendant profile assignment. Profile assignment requires
-  the profile actor row to exist (the MCP/profile carrier materializes it).
+  profile over a descendant profile assignment. Browser task create/assign/
+  batch materialize a missing owner profile and its ancestors inside the same
+  authorized transaction via insert-only `meet_profile` (`ON CONFLICT DO
+  NOTHING`), after workspace/channel/task/assignment checks, so denial or a
+  later batch failure rolls the rows back and existing metadata/avatar is
+  never overwritten. Delegated MCP profiles still rely on Keyring's carrier.
 - **Task lifecycle event snapshots.** Task events now persist their event-state
   snapshot; creation with already-completed non-empty prerequisites emits
   `task.created` (waiting) then `task.ready` (ready); unblock emits
@@ -44,8 +48,11 @@ claim that the complete upstream conformance harness was run.
 - **Swarm/CLI task targets and implicit channels.** Single and batch task
   creation in an absent channel now use the same open-channel path as a first
   post (owner/admin with channel.create), and assigning or creating a task for
-  an owner's named profile materializes that profile and its ancestors before
-  the task FK write. Plan/batch dependencies, labels and profile targets are
+  an owner's named profile materializes that profile and its ancestors inside
+  the authorized task transaction before the task FK write. Task list `for`
+  trailing slash now matches a root actor's profiles (`<root>+path`) as well as
+  a profile's descendants (`<profile>/path`), matching pinned `named()`/
+  `underPrefix`. Plan/batch dependencies, labels and profile targets are
   covered.
 - **Needs-input and crash/expiry recovery.** Blocking a live claim with
   `kind=needs_input` ends the lease and clears proof; the old proof is fenced,
@@ -56,8 +63,12 @@ claim that the complete upstream conformance harness was run.
 - **Regression coverage.** `tests/queue/run.sh` builds the actual native
   fixture and runs `test_native.py` on SQLite and (with `D2_PG_NATIVE`)
   `pg_native.py` on native PostgreSQL 18.7 TLS/SCRAM. Evidence:
-  SQLite 6/6 PASS and PostgreSQL 6/6 PASS on the local candidate; existing
-  native M4 task suite 13/13 PASS on SQLite and PostgreSQL. It covers two
+  SQLite 7/7 PASS and PostgreSQL 7/7 PASS on `017ff79` + this checkpoint
+  (built under the shared lane lock with a fresh native fixture); existing
+  native M4 task suite 13/13 PASS on SQLite and PostgreSQL at `58fb9ea`.
+  Tests include denied create/assign/batch leaving zero profile/ancestor rows,
+  metadata/avatar preservation on existing profile assignment/descendant
+  creation, and root-actor trailing-slash `for` filtering. It covers two
   profiles sharing one authenticated credential/session, sibling/base/child
   renewal and completion denials, claim recovery, sub-profile assignment/claim,
   profile target materialization, implicit channels and batch plan, profile
@@ -88,11 +99,15 @@ claim that the complete upstream conformance harness was run.
   mutation. Full upstream CLI/SDK conformance has not been executed against
   this candidate.
 - `--for <profile>` / assigning to an owner profile that has only been named
-  (no actor row) is now materialized for browser/CLI principals through
-  `accounts.act_as(..., keep=true)` before the task write. Delegated MCP
-  profiles under an agent actor still rely on Keyring's profile carrier for
-  target-row materialization; implicit channel creation on delegated
-  post creates remains a Messages/Keyring item.
+  (no actor row) is now materialized for browser/CLI principals inside the
+  authorized task transaction (insert-only, rollback-safe) through local
+  `materialize_owned_profile` + `write_authorized_profiles`. This is awaiting
+  Keyring's shared target-profile helper and `plasma.auth.profile.canonical`;
+  the local `valid_profile_path` and global-writer mode are temporary until
+  that lands on the integrated branch. Delegated MCP profiles under an agent
+  actor still rely on Keyring's profile carrier for target-row
+  materialization; implicit channel creation on delegated post creates remains
+  a Messages/Keyring item.
 - The exact pinned task CLI contract (commands, options, proof files, ready
   wait, output and exit rules) was handed to Atlas in three parity-thread
   replies (`queue-atlas-cli-tasks-spec-v2-1..3`).

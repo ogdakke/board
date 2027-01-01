@@ -280,6 +280,18 @@ priv fn run(input:Input,installation:plasma.auth.google.Installation) -> Output 
             o
         },
 
+        "profile_task_batch_rollback"=>{
+            let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
+            let ws=need(input.workspace)?
+            let p=profile_principal(h,ws,input.profile.clone())?
+            let channel=need(input.path)?
+            let first=plasma.tasks.BatchTask{key:.Some("one"),text:"rollback first",needs:[],assigned:input.assigned.clone(),extra:plasma.messages.Extras{attachments:[],labels:[],no_sync:false}}
+            let second=plasma.tasks.BatchTask{key:.Some("two"),text:"rollback second",needs:[],assigned:input.agent.clone(),extra:plasma.messages.Extras{attachments:[],labels:[],no_sync:false}}
+            let tasks:Vec<plasma.tasks.BatchTask>=[first,second]
+            let made=plasma.tasks.create_batch(.Browser(p),plasma.auth.trust.new_token()?,ws,channel,tasks,.Some("plan-rollback-v1"))?
+            let v=try {std.json.Value.parse(std.json.encode(made.tasks))?} catch {_=>return error_output("TASK_VIEW")}
+            profile_json(v)
+        },
         "profile_task_batch"=>{
             let h=plasma.auth.accounts.authenticate_unsafe(installation,c,need(input.session)?,need(input.csrf)?,need(input.origin)?)?
             let ws=need(input.workspace)?
