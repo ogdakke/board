@@ -459,7 +459,8 @@ priv fn ballowed_sub_names(meta: std.json.Value, cmd_name: str, sub_name: str)->
 }
 priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {BFailure} {
     let orig_argv=argv.clone()
-    let expanded=bexpand_shorts(meta,argv.clone())?
+    let marked=bfiles_mark_args(meta,argv.clone())
+    let expanded=bexpand_shorts(meta,marked.clone())?
     let args=bwith_mentions(expanded)
     let probed=bprobe_words(meta,args)
     let cmd_name=if probed.len()>0u64 { bcommand_canon(meta,probed[0].clone()) } else { "" }
@@ -492,7 +493,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         total+=a.len()
         if total>1_048_576u64 || args.len()>4096u64 { fail bf_usage("The command line is too long.", "invalid_arguments") }
         if !stop && a=="--" { stop=true; pos+=1u64; continue }
-        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" { positional.push(a); pos+=1u64; continue }
+        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" || (positional.len()==1u64 && positional[0]=="download" && bfiles_is_attachment_id(a.clone())) { positional.push(a); pos+=1u64; continue }
         let name=""; let inline: Option<str>=.None
         if std.text.starts_with(a,"--") {
             let raw=std.text.strip_prefix(a,"--") ?? ""
@@ -790,7 +791,7 @@ priv fn bbearer_command(name: str)->bool {
 }
 priv fn bmissing_command(name: str)->bool {
     name=="list" || name=="schedule" || name=="schedules" || name=="typing" || name=="sync" || name=="syncs" ||
-    name=="sources" || name=="download" || name=="conformance"
+    name=="sources" || name=="conformance"
 }
 priv fn bunavailable_reason(name: str)->str {
     if bbearer_command(name) { "not available in this version" }
@@ -943,7 +944,7 @@ priv fn broot_help(meta: std.json.Value)->Option<str> {
         out.push(line.clone())
     }
     let joined=std.text.trim_end(std.text.join(out,"\n"))
-    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, download, conformance"
+    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, conformance"
     .Some("${joined}\n\n${listing}")
 }
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
@@ -1124,8 +1125,15 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
     if cmd=="actors" { return bcmd_actors(words,typed,flags)? }
     if cmd=="schemas" { return bcmd_schemas(words,typed,flags)? }
     if cmd=="read" { return bcmd_read(words,typed,flags)? }
-    if cmd=="post" { return bcmd_post(words,typed,flags)? }
-    if cmd=="reply" { return bcmd_reply(words,typed,flags)? }
+    if cmd=="post" {
+        if bflag_all(flags,"attach").len()>0u64 { return bcmd_post_attach(words,typed,flags)? }
+        return bcmd_post(words,typed,flags)?
+    }
+    if cmd=="reply" {
+        if bflag_all(flags,"attach").len()>0u64 { return bcmd_reply_attach(words,typed,flags)? }
+        return bcmd_reply(words,typed,flags)?
+    }
+    if cmd=="download" { return bcmd_download(words,typed,flags)? }
     if cmd=="edit" { return bcmd_edit(words,typed,flags)? }
     if cmd=="delete" { return bcmd_delete(words,typed,flags)? }
     if cmd=="react" { return bcmd_react(words,typed,flags)? }

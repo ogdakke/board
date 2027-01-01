@@ -1,0 +1,734 @@
+namespace plasma.cli
+
+// Board CLI attachment commands: `download`, and `--attach` on post/reply.
+// File operations match pinned Board `main.ts` (2290-2317, 670-711, 1907-1947).
+
+priv const bfiles_max_bytes:u64=104857600u64
+priv const bfiles_four_mb:u64=4194304u64
+priv const bfiles_max_attachments:u64=10u64
+priv const bfiles_capture_header:u64=9223372036854775808u64
+
+priv struct BFile {
+    path: str,
+    name: str,
+    media: str,
+    data: std.bytes.Bytes,
+}
+
+priv fn bfiles_failure(exit:u8, class:str, reason:str, message:str)->BFailure {
+    BFailure{ exit, class:class.clone(), reason:reason.clone(), message:message.clone(),
+        details:[], next_why:[], next_cmd:[], hint:"", data_code:"", data_message:"", data_status:0i64, action_required:false }
+}
+// A usage failure whose message/next are complete (no automatic --help hint).
+priv fn bfiles_silent(message:str, reason:str)->BFailure {
+    bfiles_failure(2u8,"usage_no_recovery",reason,message)
+}
+
+
+// Board marks a download ID shaped like a flag before option parsing, then
+// strips the marker from positionals. This keeps `download -Pj4...` working
+// while unknown flags for other commands remain misuse.
+priv fn bfiles_mark_args(meta:std.json.Value, argv:Vec<str>)->Vec<str> {
+    let out:Vec<str>=Vec.new()
+    let positionals:Vec<str>=Vec.new()
+    let i=0u64
+    let after_dash=false
+    while i<argv.len() {
+        let arg=argv[i].clone()
+        if after_dash {
+            out.push(arg)
+            i+=1u64
+            continue
+        }
+        if arg=="--" {
+            after_dash=true
+            out.push(arg)
+            i+=1u64
+            continue
+        }
+        if arg.len==0u64 || !std.text.starts_with(arg.clone(),"-") || arg=="-" {
+            positionals.push(arg.clone())
+            out.push(arg)
+            i+=1u64
+            continue
+        }
+        if positionals.len()==1u64 && positionals[0]=="download" && bfiles_is_attachment_id(arg.clone()) {
+            out.push("\u{0}${arg}")
+            i+=1u64
+            continue
+        }
+        out.push(arg.clone())
+        if std.text.starts_with(arg.clone(),"--") {
+            let raw=std.text.strip_prefix(arg.clone(),"--") ?? ""
+            if (try std.text.find(raw.clone(),"=")).ok() is .None {
+                if bopt_def(meta,raw.clone()) is .Some(d) {
+                    if d.kind=="string" && !d.optional_value && i+1u64<argv.len() {
+                        i+=1u64
+                        out.push(argv[i].clone())
+                    }
+                }
+            }
+        } else if arg.len>1u64 {
+            let letter=bchar(arg.clone(),1u64)
+            if bshort_def(meta,letter) is .Some(d) {
+                if d.kind=="string" && arg.len==2u64 && i+1u64<argv.len() {
+                    i+=1u64
+                    out.push(argv[i].clone())
+                }
+            }
+        }
+        i+=1u64
+    }
+    out
+}
+
+priv fn bfiles_unmark(s:str)->str {
+    (std.text.strip_prefix(s,"\u{0}")) ?? s.clone()
+}
+
+// ---------- file names and attachment ids ----------
+
+priv fn bfiles_is_attachment_id(s:str)->bool {
+    let b:[u8]=s
+    if b.len==22u64 {
+        for c in b {
+            let ok=(c>=48u8&&c<=57u8)||(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||c==45u8||c==95u8
+            if !ok { return false }
+        }
+        return true
+    }
+    if b.len==40u64 && std.text.starts_with(s.clone(),"att_") {
+        for i in 4u64..40u64 {
+            let c=b[i]
+            let hyphen=i==12u64||i==17u64||i==22u64||i==27u64
+            if hyphen {
+                if c!=45u8 { return false }
+            } else {
+                let ok=(c>=48u8&&c<=57u8)||(c>=97u8&&c<=102u8)
+                if !ok { return false }
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn bfiles_basename(path:str)->str {
+    let b:[u8]=path
+    let end=b.len
+    while end>0u64 && b[end-1u64]==47u8 { end-=1u64 }
+    if end==0u64 { return "" }
+    let start=0u64
+    let i=end
+    while i>0u64 {
+        if b[i-1u64]==47u8 { start=i; break }
+        i-=1u64
+    }
+    std.text.from_utf8_slice(b[start..end]) ?? path.clone()
+}
+
+priv fn bfiles_js_space(cp:u32)->bool {
+    cp==9u32||(cp>=10u32&&cp<=13u32)||cp==32u32||cp==160u32||cp==5760u32||(cp>=8192u32&&cp<=8202u32)||cp==8232u32||cp==8233u32||cp==8239u32||cp==8287u32||cp==12288u32||cp==65279u32
+}
+
+// Pinned Board INVISIBLE = /[\p{Cf}\u2028\u2029]/guo.
+priv fn bfiles_invisible(cp:u32)->bool {
+    cp==173u32||(cp>=1536u32&&cp<=1541u32)||cp==1564u32||cp==1757u32||cp==1807u32||(cp>=2192u32&&cp<=2193u32)||cp==2274u32||cp==6158u32||
+    (cp>=8203u32&&cp<=8207u32)||(cp>=8232u32&&cp<=8238u32)||(cp>=8288u32&&cp<=8292u32)||(cp>=8294u32&&cp<=8303u32)||cp==65279u32||(cp>=65529u32&&cp<=65531u32)||
+    cp==69837u32||cp==69838u32||(cp>=78848u32&&cp<=78863u32)||(cp>=113792u32&&cp<=113795u32)||(cp>=119155u32&&cp<=119162u32)||cp==917505u32||(cp>=917536u32&&cp<=917631u32)
+}
+
+priv fn bfiles_cps(s:str)->Vec<u32> {
+    let b:[u8]=s
+    let cps:Vec<u32>=Vec.new()
+    let cp=0u32
+    let left=0u8
+    for c in b {
+        if c<128u8 { cp=c.to_u32(); left=0u8 }
+        else if c>=240u8 { cp=(c&7u8).to_u32(); left=3u8 }
+        else if c>=224u8 { cp=(c&15u8).to_u32(); left=2u8 }
+        else if c>=192u8 { cp=(c&31u8).to_u32(); left=1u8 }
+        else { cp=(cp<<6u32)|(c&63u8).to_u32(); left-=1u8 }
+        if left==0u8 { cps.push(cp) }
+    }
+    cps
+}
+
+priv fn bfiles_append_cp(mut out:std.bytes.Bytes,cp:u32) {
+    if cp<128u32 { out.push_byte(cp.to_u8()) }
+    else if cp<2048u32 { out.push_byte((192u32|(cp>>6u32)).to_u8()); out.push_byte((128u32|(cp&63u32)).to_u8()) }
+    else if cp<65536u32 {
+        out.push_byte((224u32|(cp>>12u32)).to_u8())
+        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
+        out.push_byte((128u32|(cp&63u32)).to_u8())
+    } else {
+        out.push_byte((240u32|(cp>>18u32)).to_u8())
+        out.push_byte((128u32|((cp>>12u32)&63u32)).to_u8())
+        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
+        out.push_byte((128u32|(cp&63u32)).to_u8())
+    }
+}
+
+priv fn bfiles_save_name(raw:str,id:str)->str {
+    let base=bfiles_basename(raw)
+    let cps=bfiles_cps(base)
+    let kept=std.bytes.Bytes.with_capacity(base.len)
+    for cp in cps {
+        if !bfiles_invisible(cp) { bfiles_append_cp(mut kept,cp) }
+    }
+    let visible=(try kept.into_str()).ok() ?? ""
+    let cps2=bfiles_cps(visible)
+    let first=0u64
+    while first<cps2.len() {
+        let cp=cps2.get(first) ?? 0u32
+        if cp!=46u32 && !bfiles_js_space(cp) { break }
+        first+=1u64
+    }
+    let out=std.bytes.Bytes.with_capacity(visible.len)
+    let i=first
+    while i<cps2.len() {
+        bfiles_append_cp(mut out,cps2.get(i) ?? 0u32)
+        i+=1u64
+    }
+    let name=(try out.into_str()).ok() ?? ""
+    if name=="" { id.clone() } else { name }
+}
+
+priv fn bfiles_header_filename(disposition:str,id:str)->str {
+    let marker="filename*=UTF-8''"
+    match (try std.text.find(disposition.clone(),marker)).ok() {
+        .Some(at)=>{
+            let start=at+marker.len
+            let bs:[u8]=disposition
+            if start<bs.len {
+                let end=start
+                while end<bs.len && bs[end]!=59u8 { end+=1u64 }
+                if end>start {
+                    let raw=std.text.from_utf8_slice(bs[start..end]) ?? ""
+                    let decoded:Option<Vec<u8>>=try {
+                        let got=std.enc.percent_decode_bytes(raw.clone())?
+                        .Some(got)
+                    } catch { std.Malformed{..}=>.None }
+                    if decoded is .Some(bytes) {
+                        let text=std.text.from_utf8_slice(bytes.view_of()) ?? ""
+                        if text!="" { return bfiles_save_name(text,id) }
+                    }
+                }
+            }
+        },
+        .None=>{},
+    }
+    bfiles_save_name(id,id)
+}
+
+priv fn bfiles_type_of(name:str)->str {
+    let dot=-1i64
+    let b:[u8]=name
+    for i in 0u64..b.len {
+        if b[i]==46u8 { dot=i.to_i64() }
+    }
+    if dot<=0i64 { return "application/octet-stream" }
+    let bs:[u8]=name
+    let ext=std.text.from_utf8_slice(bs[dot.to_u64()..]) ?? ""
+    let low=std.text.lower(ext)
+    match low {
+        ".png"=>"image/png",
+        ".jpg"=>"image/jpeg",
+        ".jpeg"=>"image/jpeg",
+        ".gif"=>"image/gif",
+        ".webp"=>"image/webp",
+        ".avif"=>"image/avif",
+        ".svg"=>"image/svg+xml",
+        ".mp4"=>"video/mp4",
+        ".webm"=>"video/webm",
+        ".mov"=>"video/quicktime",
+        ".pdf"=>"application/pdf",
+        ".txt"=>"text/plain",
+        ".log"=>"text/plain",
+        ".md"=>"text/markdown",
+        ".json"=>"application/json",
+        ".csv"=>"text/csv",
+        ".html"=>"text/html",
+        ".zip"=>"application/zip",
+        _=>"application/octet-stream",
+    }
+}
+
+// ---------- failures ----------
+
+priv fn bfiles_too_many(n:u64)->BFailure {
+    let f=bfiles_silent("Can't attach ${n} files. A message carries at most 10.","too_many_attachments")
+    f.next_why.push("Attach the rest in another reply, or bundle them into one file (a zip or tarball)")
+    let argv: Vec<str>=Vec.new()
+    argv.push("plasma")
+    argv.push("reply")
+    argv.push("<ID>")
+    argv.push("<TEXT>")
+    argv.push("--attach")
+    argv.push("<FILE>")
+    f.next_cmd.push(argv)
+    f
+}
+
+priv fn bfiles_missing_attach(path:str,command:str)->BFailure {
+    if path=="-" {
+        let f=bfiles_silent("Can't attach -: stdin is for the message's text. Pass - as the text to read it from stdin.","file_not_found")
+        f.next_why.push("Post text from stdin")
+        let argv: Vec<str>=Vec.new()
+        argv.push("plasma")
+        argv.push(command.clone())
+        argv.push("<channel|id>")
+        argv.push("-")
+        f.next_cmd.push(argv)
+        return f
+    }
+    bfiles_silent("Can't attach ${path}. There's no such file.","file_not_found")
+}
+
+priv fn bfiles_too_large(path:str)->BFailure {
+    bf_class("limit","payload_too_large","Can't attach ${path}. It's over 100 MB, the most an attachment can be.")
+}
+
+priv fn bfiles_mismatched(path:str,media:str)->BFailure {
+    let message="Can't attach ${path}. Its name says ${media}, but its bytes aren't that type."
+    let hint="Give it the extension of the format it holds, or save it as a real one, and attach it again"
+    let f=bfiles_silent(message,"attachment_type_mismatch")
+    f.details.push("")
+    f.details.push(hint.clone())
+    f.hint=hint
+    f
+}
+
+priv fn bfiles_file_exists(path:str)->BFailure {
+    let f=bfiles_silent("${path} is already here, and download keeps it: give download a path to save the attachment elsewhere.","file_exists")
+    f.next_why.push("Save it under another name")
+    let argv: Vec<str>=Vec.new()
+    argv.push("plasma")
+    argv.push("download")
+    argv.push("<ID>")
+    argv.push("<PATH>")
+    f.next_cmd.push(argv)
+    f
+}
+
+priv fn bfiles_is_reason_code(code:str)->bool {
+    let b:[u8]=code
+    if b.len==0u64 { return false }
+    let underscore=false
+    for c in b {
+        if c==95u8 { underscore=true; continue }
+        if !(c>=97u8&&c<=122u8) { return false }
+    }
+    underscore && code!="invalid_request" && code!="remote_error"
+}
+
+priv fn bfiles_download_failure(r:BResp,id:str)->BFailure {
+    let status=r.status
+    let err=berror(r)
+    if status==404 {
+        let code="not_found"
+        let message="not_found"
+        if err is .Some(e) { code=e.0.clone(); message=e.1.clone() }
+        let reason=if bfiles_is_reason_code(code.clone()) {code.clone()} else {"not_found"}
+        let f=bf_class("not_found",reason,"Couldn't find attachment ${id}.")
+        if err is .Some(_) {
+            f.data_code=code.clone(); f.data_message=message.clone(); f.data_status=status
+        }
+        return f
+    }
+    bboard_failure(r,"download ${id}")
+}
+
+priv fn bfiles_upload_failure(r:BResp,doing:str,path:str,media:str)->BFailure {
+    if r.status==400 {
+        if berror(r) is .Some(e) {
+            if e.0=="attachment_type_mismatch" { return bfiles_mismatched(path,media) }
+        }
+    }
+    bboard_failure(r,doing)
+}
+
+// ---------- raw HTTP ----------
+
+priv fn bfiles_send(target:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
+    let status=0i32; let flags=0i32; let retry=0i32; let frame=0u64; let n=0u64
+    let rc=Native.request(target,method,headers,body,limit,timeout,mut status,mut flags,mut retry,mut frame,mut n)
+    if rc==2 { fail bf_class("platform","response_too_large","The board's answer was too large.") }
+    if rc!=0 { fail bf_class("network","network_error","Couldn't reach the board.") }
+    BResp{status:status.to_i64(),flags,retry,body:copy_frame(frame,n)}
+}
+
+priv fn bfiles_headers(ctx:BCtx,auth:bool,content_type:str,extra:Vec<(str,str)>)->str {
+    let headers="Accept: application/json\nCache-Control: no-store\nUser-Agent: plasma-cli/${board_version}"
+    if auth {
+        if ctx.token!="" { headers.push("\nAuthorization: Bearer ${ctx.token}") }
+        if ctx.profile!="" { headers.push("\nx-board-profile: ${ctx.profile}") }
+    }
+    if content_type!="" { headers.push("\nContent-Type: ${content_type}") }
+    for (key,value) in extra { headers.push("\n${key}: ${value}") }
+    headers
+}
+
+priv fn bfiles_raw(ctx:BCtx,method:str,path:str,query:str,body:[u8],auth:bool,content_type:str,extra:Vec<(str,str)>,limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
+    let target=(ctx.url??"").clone()
+    target.push(path)
+    if query!="" { target.push("?"); target.push(query) }
+    let headers=bfiles_headers(ctx,auth,content_type,extra)
+    bfiles_send(target,method,headers,body,limit,timeout)?
+}
+
+priv fn bfiles_split_capture(raw:std.bytes.Bytes)->(str,std.bytes.Bytes) {
+    let b=raw.view_of()
+    let at=0u64
+    while at<b.len && b[at]!=10u8 { at+=1u64 }
+    let disposition=std.text.from_utf8_slice(b[..at]) ?? ""
+    let start=if at<b.len { at+1u64 } else { at }
+    let body=std.bytes.Bytes.with_capacity(if b.len>start {b.len-start} else {0u64})
+    let i=start
+    while i<b.len { body.push_byte(b[i]); i+=1u64 }
+    (disposition,body)
+}
+
+priv fn bfiles_obj_header(obj:std.json.Value,key:str)->str {
+    if obj is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            if keys.get(i).clone().eq_ignore_ascii_case(key) {
+                return values.get(i).as_str() ?? ""
+            }
+        }
+    }
+    ""
+}
+
+// ---------- --attach ----------
+
+fn bfiles_one_text(command:str,target:str,words:Vec<str>,flags:BFlags)->() fails {BFailure} {
+    if words.len()<=3u64 { return }
+    let first=words[3].clone()
+    let maybe_label=false
+    let bs:[u8]=first
+    let i=0u64
+    while i<bs.len {
+        let c=bs[i]
+        if (c>=48u8&&c<=57u8)||(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||c==95u8||c==46u8||c==45u8 { i+=1u64; continue }
+        if c==61u8 && i>0u64 { maybe_label=true }
+        break
+    }
+    if maybe_label {
+        let f=bf_usage("${first} looks like a label, and ${command} takes labels with --label.","invalid_arguments")
+        f.next_why.push("Label it as you post it")
+        let argv: Vec<str>=Vec.new()
+        argv.push("plasma"); argv.push(command.clone()); argv.push(target.clone()); argv.push("<TEXT>"); argv.push("--label"); argv.push(first.clone())
+        f.next_cmd.push(argv)
+        fail f
+    }
+    if bflag(flags,"schema") is .Some(schema) {
+        if first!="-" {
+            let shown=if bfmt_utf16_units(first.clone())>40u64 {"${bfmt_take_chars(first.clone(),40u64)}…"} else {first.clone()}
+            fail bf_usage("With --schema, the text is ${schema}'s JSON alone, and ${shown} is one too many. To say something with the data, leave out --schema and put the JSON in the text in a ```json#${schema} fence.","invalid_arguments")
+        }
+    }
+    if first=="-" {
+        fail bf_usage("${command} takes one text, and - (stdin) is a second. For a long message, pass - alone as the text: it has no title.","invalid_arguments")
+    }
+    let shown=if bfmt_utf16_units(first.clone())>40u64 {"${bfmt_take_chars(first.clone(),40u64)}…"} else {first.clone()}
+    fail bf_usage("${command} takes one text, and ${shown} is one too many. Quote the whole message as one argument: it has no title.","invalid_arguments")
+}
+
+priv fn bfiles_read_attachment(path:str,command:str)->BFile needs {std.sys.Fs} fails {BFailure} {
+    let actual=match (try std.sys.Fs.resolve(path.clone())) {
+        .Ok(p)=>p,
+        .Err(_)=>fail bfiles_missing_attach(path.clone(),command.clone()),
+    }
+    let info=match (try std.sys.Fs.stat(actual.clone())) {
+        .Ok(st)=>st,
+        .Err(_)=>fail bfiles_missing_attach(path.clone(),command.clone()),
+    }
+    if info.kind!=std.sys.FileKind.File { fail bfiles_missing_attach(path.clone(),command.clone()) }
+    if info.len>bfiles_max_bytes { fail bfiles_too_large(path.clone()) }
+    let bytes=match (try std.sys.Fs.read_regular_bounded(actual.clone(),bfiles_max_bytes)) {
+        .Ok(b)=>b,
+        .Err(std.sys.IoError{kind,path:_})=>{
+            if kind is .NotFound { fail bfiles_missing_attach(path.clone(),command.clone()) }
+            fail bf_class("platform","unexpected_error","Failed to attach ${path}.")
+        },
+    }
+    let name=bfiles_basename(path.clone())
+    let media=bfiles_type_of(name.clone())
+    BFile{path:path.clone(),name,media,data:bytes}
+}
+
+priv fn bfiles_sha_b64(data:[u8])->str needs {plasma.auth.trust.Native} fails {BFailure} {
+    let hex=match (try plasma.auth.trust.sha256(data)) {
+        .Ok(h)=>h,
+        .Err(_)=>fail bf_class("platform","unexpected_error","Failed to attach the file."),
+    }
+    let bytes=match (try std.enc.hex_decode_vec(hex)) {
+        .Ok(b)=>b,
+        .Err(_)=>fail bf_class("platform","unexpected_error","Failed to attach the file."),
+    }
+    std.enc.base64_str(bytes,.Standard)
+}
+
+priv fn bfiles_upload_one(ctx:BCtx,path:str,name:str,media:str,data:[u8],doing:str)->str needs {Native,plasma.auth.trust.Native} fails {BFailure} {
+    let body=std.json.object()
+    body.push("name",text(name.clone()))
+    body.push("type",text(media.clone()))
+    body.push("size",number(data.len.to_i64()))
+    body.push("sha256",text(bfiles_sha_b64(data)?))
+    let start_body=std.json.encode(body.finish())
+    let started=bfiles_raw(ctx,"POST","/attachments/uploads","",start_body,true,"application/json",[],8_388_608u64,130_000u64)?
+    if started.status<200i64 || started.status>=300i64 { fail bfiles_upload_failure(started,doing,path.clone(),media.clone()) }
+    let ticket=bjson_body(started)?
+    let upload_id=bjson_str(ticket,"id","")
+    let upload_url=bjson_str(ticket,"url","")
+    let headers_obj=get(ticket,"headers")
+    let content_type=bfiles_obj_header(headers_obj,"content-type")
+    let upload_token=bfiles_obj_header(headers_obj,"x-board-upload")
+    if upload_id=="" || upload_url=="" || upload_token=="" {
+        fail bf_class("platform","api_error","Failed to ${doing}.")
+    }
+    if content_type=="" { content_type="application/octet-stream" }
+    let put_headers="Content-Type: ${content_type}\nX-Board-Upload: ${upload_token}"
+    let put=bfiles_send(upload_url,"PUT",put_headers,data,1_048_576u64,130_000u64)?
+    if put.status<200i64 || put.status>=300i64 {
+        let raw=std.text.from_utf8_lossy(put.body.view_of())
+        let shown=if raw.len>300u64 {std.text.from_utf8_slice((raw.clone())[0u64..300u64])??""} else {raw.clone()}
+        let f=bf_class("platform","upload_failed","Failed to ${doing}.")
+        f.details.push("The blob store refused the file: ${put.status} ${shown}")
+        f.data_code="upload_failed"; f.data_message="The blob store refused the file."; f.data_status=put.status
+        fail f
+    }
+    let finish_body:[u8]="{}"
+    let finished=bfiles_raw(ctx,"POST","/attachments/uploads/${bpct(upload_id)}","",finish_body,true,"application/json",[],8_388_608u64,130_000u64)?
+    if finished.status<200i64 || finished.status>=300i64 { fail bfiles_upload_failure(finished,doing,path.clone(),media.clone()) }
+    let saved=bjson_body(finished)?
+    let attachment=get(saved,"attachment")
+    let id=bjson_str(attachment,"id","")
+    if id=="" { fail bf_class("platform","api_error","Failed to ${doing}.") }
+    id
+}
+
+priv fn bfiles_attachments(ctx:BCtx,flags:BFlags,command:str,doing:str)->Vec<str> needs {std.sys.Fs,Native,plasma.auth.trust.Native} fails {BFailure} {
+    let paths=bflag_all(flags,"attach")
+    if paths.len()>bfiles_max_attachments { fail bfiles_too_many(paths.len()) }
+    let files: Vec<BFile>=Vec.new()
+    for path in paths {
+        files.push(bfiles_read_attachment(path.clone(),command)?)
+    }
+    let ids: Vec<str>=Vec.new()
+    let i=0u64
+    while i<files.len() {
+        let data=files[i].data.view_of()
+        let id=bfiles_upload_one(ctx,files[i].path.clone(),files[i].name.clone(),files[i].media.clone(),data,doing)?
+        ids.push(id)
+        i+=1u64
+    }
+    ids
+}
+
+fn bcmd_post_attach(words:Vec<str>,typed:Vec<str>,flags:BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    if words.len()<2u64 { fail bf_usage("Missing the channel or message to post to.","missing_arguments") }
+    let target=words[1].clone()
+    bfiles_one_text("post",target.clone(),words.clone(),flags.clone())?
+    let reply=bis_message_ref(target.clone())
+    if !reply && bflag_has(flags,"after") { fail bf_usage("Can't use --after on a new thread. It's for replies: the thread's newest message.","invalid_arguments") }
+    let ctx=bconnect(typed,flags.clone())?
+    let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
+    let said=bcontent(ctx,arg,true,flags.clone())?
+    let doing=if reply {"reply to #${std.text.strip_prefix(target.clone(),"#")??target.clone()}"} else {"post to ${target.clone()}"}
+    let ids=bfiles_attachments(ctx,flags.clone(),"post",doing.clone())?
+    let body=std.json.object()
+    if reply {
+        let id=std.text.strip_prefix(target.clone(),"#")??target.clone()
+        body.push("re",text(id))
+        match bflag(flags,"after") { .Some(a)=>{ body.push("after",text(std.text.strip_prefix(a,"#")??a)) }, .None=>{} }
+    } else { body.push("channel",text(target.clone())) }
+    body.push("text",text(said.clone()))
+    let atts: Vec<std.json.Value>=Vec.new()
+    for id in ids { atts.push(text(id.clone())) }
+    body.push("attachments",blist(atts))
+    if bflag_all(flags,"label").len()>0u64 { body.push("labels",blabels_json(blabels_map(bflag_all(flags,"label"))?)) }
+    if bflag_bool(flags,"no-sync") { body.push("noSync",.Bool{value:true}) }
+    match bflag(flags,"idempotency-key") { .Some(k)=>{ body.push("id",text(k)) }, .None=>{} }
+    let made=bcall(ctx,"POST","/messages","",body.finish(),true,doing)?
+    bprint_message(ctx,made,bmentions_result(made))
+    0u8
+}
+
+fn bcmd_reply_attach(words:Vec<str>,typed:Vec<str>,flags:BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let raw_target=if words.len()>1u64 {words[1].clone()} else {""}
+    let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
+    bfiles_one_text("reply",raw_target.clone(),words.clone(),flags.clone())?
+    let ctx=bconnect(typed,flags.clone())?
+    let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
+    let said=bcontent(ctx,arg,true,flags.clone())?
+    let doing="reply to #${id}"
+    let ids=bfiles_attachments(ctx,flags.clone(),"reply",doing.clone())?
+    let body=std.json.object()
+    body.push("re",text(id.clone())); body.push("text",text(said.clone()))
+    let atts: Vec<std.json.Value>=Vec.new()
+    for aid in ids { atts.push(text(aid.clone())) }
+    body.push("attachments",blist(atts))
+    match bflag(flags,"after") { .Some(a)=>{ body.push("after",text(std.text.strip_prefix(a,"#")??a)) }, .None=>{} }
+    if bflag_all(flags,"label").len()>0u64 { body.push("labels",blabels_json(blabels_map(bflag_all(flags,"label"))?)) }
+    if bflag_bool(flags,"no-sync") { body.push("noSync",.Bool{value:true}) }
+    match bflag(flags,"idempotency-key") { .Some(k)=>{ body.push("id",text(k)) }, .None=>{} }
+    let made=bcall(ctx,"POST","/messages","",body.finish(),true,doing)?
+    bprint_message(ctx,made,bmentions_result(made))
+    0u8
+}
+
+// ---------- download ----------
+
+priv fn bfiles_write(path:str,data:std.bytes.Bytes,exclusive:bool,id:str)->() needs {std.sys.Fs} fails {BFailure} {
+    let how=if exclusive {std.sys.OpenHow.CreateNew} else {std.sys.OpenHow.Truncate}
+    let fd=match (try std.sys.Fs.open(path.clone(),how)) {
+        .Ok(fd)=>fd,
+        .Err(std.sys.IoError{kind,path:_})=>{
+            if exclusive && kind is .Exists { fail bfiles_file_exists(path.clone()) }
+            fail bf_class("platform","unexpected_error","Failed to download ${id}.")
+        },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    match (try std.sys.Fs.write_all(fd,data.view_of())) {
+        .Ok(_)=>{},
+        .Err(_)=>fail bf_class("platform","unexpected_error","Failed to download ${id}."),
+    }
+}
+
+fn bcmd_download(words:Vec<str>,typed:Vec<str>,flags:BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let id=if words.len()>1u64 {bfiles_unmark(words[1].clone())} else { fail bf_usage("Missing the attachment to download: the ID `plasma read` shows on a file line.","missing_arguments") }
+    if std.text.contains(id.clone(),"/") || std.text.contains(id.clone(),".") {
+        let f=bf_usage("${id} is a file's name, and download takes the attachment's ID: the last thing on its file line when you read its thread.","invalid_arguments")
+        f.next_why.push("Read the thread to see the ID")
+        let argv: Vec<str>=Vec.new()
+        argv.push("plasma"); argv.push("read"); argv.push("<ID>")
+        f.next_cmd.push(argv)
+        fail f
+    }
+    let ctx=bconnect(typed,flags.clone())?
+    let r=bfiles_raw(ctx,"GET","/attachments/${bpct(id.clone())}","",b"",true,"",[],bfiles_max_bytes|bfiles_capture_header,130_000u64)?
+    let split=bfiles_split_capture(r.body)
+    let disposition=split.0
+    let response=BResp{status:r.status,flags:r.flags,retry:r.retry,body:split.1}
+    if response.status<200i64 || response.status>=300i64 { fail bfiles_download_failure(response,id.clone()) }
+    let explicit_path:Option<str>=if words.len()>2u64 {Option.Some(words[2].clone())} else {Option.None}
+    if explicit_path is .Some(p) && p=="-" {
+        std.sys.Stdio.write_out(response.body.view_of())?
+        return 0u8
+    }
+    let exclusive=explicit_path is .None
+    let path=if explicit_path is .Some(p) {p} else {bfiles_header_filename(disposition,id.clone())}
+    bfiles_write(path.clone(),response.body.clone(),exclusive,id.clone())?
+    if ctx.json {
+        let o=std.json.object()
+        let att=std.json.object(); att.push("id",text(id.clone()))
+        o.push("attachment",att.finish())
+        o.push("path",text(path.clone()))
+        o.push("outcome",text("downloaded"))
+        bprint_json_warnings(ctx.warnings.clone(),o.finish())
+    } else {
+        bwrite_raw("${bfmt_terminal_text(path.clone())}\n")
+    }
+    0u8
+}
+
+test "attachment ids match Board's download parser shape" {
+    assert bfiles_is_attachment_id("Yt2mR8vQ1x0pLk3sF7dA9w")
+    assert bfiles_is_attachment_id("-Pj4-Pj4-Pj4-Pj4-Pj4-A")
+    assert bfiles_is_attachment_id("att_01234567-89ab-cdef-0123-456789abcdef")
+    assert !bfiles_is_attachment_id("notes.txt")
+    assert !bfiles_is_attachment_id("short")
+    assert !bfiles_is_attachment_id("-Pj4-Pj4-Pj4-Pj4-Pj4-Ax")
+}
+
+test "download saves by Board's sanitized filename and refuses overwrite by default" {
+    provide { std.sys.SystemFs } {
+        let dir=std.r#test.TempDir.new_in("/tmp","bfiles-download-")?
+        defer dir.close_quiet()
+        let root=dir.path()
+        let f=std.sys.Fs.open("${root}/exists.log",.CreateNew)?
+        std.sys.Fs.close_quiet(move f)
+        assert bfiles_save_name(".npmrc","id1")=="npmrc"
+        assert bfiles_save_name("\u{200b}.envrc","id2")=="envrc"
+        assert bfiles_save_name("\u{202e}gol.sh","id3")=="gol.sh"
+        assert bfiles_save_name("dir/run.log","id4")=="run.log"
+        assert bfiles_save_name("...","id5")=="id5"
+        assert bfiles_header_filename("attachment; filename*=UTF-8''%2Enpmrc","id6")=="npmrc"
+        let body=std.bytes.Bytes.with_capacity(4)
+        body.push_str("mine")
+        bfiles_write("${root}/exists.log",body,false,"id7")?
+        assert std.sys.Fs.read_text("${root}/exists.log")?=="mine"
+        assert try { bfiles_write("${root}/exists.log",body.clone(),true,"id7")?; false } catch { BFailure{..}=>true }
+        assert std.sys.Fs.read_text("${root}/exists.log")?=="mine"
+    }
+}
+
+test "file helpers use Board's file_exists, attachment limits and failure text" {
+    let exists=bfiles_file_exists("taken.log")
+    assert exists.reason=="file_exists"
+    assert exists.exit==2u8
+    assert exists.message=="taken.log is already here, and download keeps it: give download a path to save the attachment elsewhere."
+    assert exists.next_cmd[0][1]=="download"
+    let many=bfiles_too_many(11u64)
+    assert many.reason=="too_many_attachments" && many.exit==2u8
+    assert many.message=="Can't attach 11 files. A message carries at most 10."
+    let missing=bfiles_missing_attach("missing.png","post")
+    assert missing.reason=="file_not_found" && missing.exit==2u8
+    assert missing.message=="Can't attach missing.png. There's no such file."
+    assert missing.next_cmd.len()==0u64
+    let stdin=bfiles_missing_attach("-","reply")
+    assert stdin.message=="Can't attach -: stdin is for the message's text. Pass - as the text to read it from stdin."
+    assert stdin.next_cmd[0][1]=="reply"
+    let big=bfiles_too_large("big.bin")
+    assert big.exit==1u8 && big.reason=="payload_too_large"
+    assert big.message=="Can't attach big.bin. It's over 100 MB, the most an attachment can be."
+    assert bfiles_type_of("shot.PNG")=="image/png"
+    assert bfiles_type_of("noext")=="application/octet-stream"
+    let mismatch=bfiles_mismatched("/x/shot.png","image/png")
+    assert mismatch.reason=="attachment_type_mismatch" && mismatch.exit==2u8
+    assert mismatch.message=="Can't attach /x/shot.png. Its name says image/png, but its bytes aren't that type."
+    assert mismatch.hint=="Give it the extension of the format it holds, or save it as a real one, and attach it again"
+}
+
+test "download flag-like ids are marked only for download" {
+    let meta=board_meta()
+    let ids: Vec<str>=Vec.new()
+    ids.push("download".clone())
+    ids.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
+    ids.push("copy.log".clone())
+    let marked=bfiles_mark_args(meta.clone(),ids)
+    assert marked[1]=="\u{0}-Pj4-Pj4-Pj4-Pj4-Pj4-A"
+    assert bfiles_unmark(marked[1].clone())=="-Pj4-Pj4-Pj4-Pj4-Pj4-A"
+    let other: Vec<str>=Vec.new()
+    other.push("read".clone())
+    other.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
+    let kept=bfiles_mark_args(meta.clone(),other)
+    assert kept[1]=="-Pj4-Pj4-Pj4-Pj4-Pj4-A"
+    let prefixed: Vec<str>=Vec.new()
+    prefixed.push("--url".clone())
+    prefixed.push("http://127.0.0.1:9/workspaces/test".clone())
+    prefixed.push("download".clone())
+    prefixed.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
+    let after=bfiles_mark_args(meta,prefixed)
+    assert after[3]=="\u{0}-Pj4-Pj4-Pj4-Pj4-Pj4-A"
+}
+
+test "download response header capture and 404 failure match Board" {
+    let raw=std.bytes.Bytes.with_capacity(64)
+    raw.push_str("inline; filename*=UTF-8''run.log\n")
+    raw.push_bytes([137u8,80u8,78u8,71u8])
+    let split=bfiles_split_capture(raw)
+    assert split.0=="inline; filename*=UTF-8''run.log"
+    assert split.1.len()==4u64
+    assert bfiles_header_filename(split.0.clone(),"id1")=="run.log"
+    let body=std.bytes.Bytes.with_capacity(64)
+    body.push_str("{\"error\":{\"code\":\"attachment_not_found\",\"message\":\"not found\"}}")
+    let r=BResp{status:404i64,flags:1i32,retry:0i32,body:body}
+    let f=bfiles_download_failure(r,"Yt2mR8vQ1x0pLk3sF7dA9w")
+    assert f.exit==1u8
+    assert f.reason=="attachment_not_found"
+    assert f.message=="Couldn't find attachment Yt2mR8vQ1x0pLk3sF7dA9w."
+    assert f.data_code=="attachment_not_found"
+}

@@ -90,8 +90,8 @@ success; `E1` = exit 1 failure; `E2` = exit 2 usage/missing input/no board.
 | `actors [prefix]` | `@handle  name  id` rows; optional `(more not shown: ...)` | `{actors, next}` | `no actors yet`, `no actors under <prefix>`, `no actors after that page` | err / E1/E2 | Gap: bearer unavailable; default differs |
 | `read` (message/link) | `formatThreads`: root block and indented replies, then schedule lines unless narrowed | `{...thread, replies}` | thread with root and no replies formats root; schedule lines omitted if narrowed | err / E1/E2; unknown channel E1 | Gap: bearer unavailable; default differs |
 | `read` (channel/all) | `all channels · N threads · cursor <cursor>` or `<target> · ...`, then `formatThreadSummaries` blocks; optional scanned, older/more/new-since lines | `result(page)` (`threads`, `cursor`, `older`, ...) | header line with `0 threads` and no blocks; nonexistent channel is E1 `channel_not_found` | err / E1/E2 | Gap: bearer unavailable; default differs |
-| `post <channel\|id> [text]` | `messageRef(id)`; `mentioned  <name>  @<handle>` lines for resolved mentions; warnings to stderr | `{message, outcome:"posted", mentions?}` | text optional only with `--attach` | err / E1/E2 | Gap: bearer unavailable |
-| `reply <id> [text]` | Same as `post` (`messageRef`, mention lines) | `{message, outcome:"posted", mentions?}` | text optional with `--attach` | err / E1/E2 | Gap: bearer unavailable |
+| `post <channel\|id> [text]` | `messageRef(id)`; `mentioned  <name>  @<handle>` lines for resolved mentions; warnings to stderr | `{message, outcome:"posted", mentions?}` | text optional only with `--attach` | err / E1/E2 | `--attach` file reading/upload flow wired in `files.blood`; bearer unavailable |
+| `reply <id> [text]` | Same as `post` (`messageRef`, mention lines) | `{message, outcome:"posted", mentions?}` | text optional with `--attach` | err / E1/E2 | `--attach` file reading/upload flow wired in `files.blood`; bearer unavailable |
 | `schedule <target> [text]` | Two lines from `formatSchedule`: header, indented text | `{schedule, outcome:"scheduled", mentions?}` | requires time flag (`--in/--at/--every`) else E2 | err / E1/E2 | Gap: not implemented in atlas-2 |
 | `schedule cancel <schedule>` | `canceled <id>` or `<id> is already <state>` | `{schedule, outcome:"canceled"\|"unchanged"}` | already-state line / unchanged | err / E1/E2 | Gap: not implemented |
 | `schedules [id]` | `formatSchedule` rows, or one schedule for a schedule ID | `{schedules:[...]}` | `no pending schedules`, or `no schedules` with `--all` | err / E1/E2 | Gap: not implemented |
@@ -108,7 +108,7 @@ success; `E1` = exit 1 failure; `E2` = exit 2 usage/missing input/no board.
 | `sources <key> read <target>` | `formatSourceRead`: header, message blocks, file lines, more/limit lines | `result(read)` source-read object | `<where>\nno messages`; JSON empty messages | err / E1/E2 | Gap: not implemented |
 | `sources <key> events [channel]` | One line per event: `createdAt  channel  event.kind  author.handle  detail` | `{events:[...]}` | `no events` / `{events:[]}` | err / E1/E2 | Gap: not implemented |
 | `sources <key> join <channel>` | `joined #name` or `already in #name` | `{...joined, outcome:"joined"\|"unchanged"}` | already-in line / unchanged | err / E1/E2 | Gap: not implemented |
-| `download <id> [path]` | With path `-`: raw bytes stdout; otherwise saves file and prints saved path | `{attachment:{id}, path, outcome:"downloaded"}` (except `-`) | — | err / E1/E2; existing path E2 file_exists | Gap: not implemented |
+| `download <id> [path]` | With path `-`: raw bytes stdout; otherwise saves file and prints saved path | `{attachment:{id}, path, outcome:"downloaded"}` (except `-`) | — | err / E1/E2; existing path E2 file_exists | Implemented in `files.blood`; local help/usage/file behavior tested, bearer network path blocked |
 | `conformance` | `formatConformance`: group headings, status-padded check rows, details, summary counts | report object | zero checks still prints summary | err for failures; E1 if report not ok, E2 missing scratch board | Gap: not implemented |
 | `tasks` / `tasks [channel]` | `formatTasks`: padded rows `#id  state  first line  note`; optional `(more not shown: ...)` | `result(page)` (`tasks`, `cursor`) | `no open tasks`, `no <state> tasks`, `no open tasks in <channel>` | err / E1/E2; tuple unknown channel E1 | Gap: bearer unavailable; default formatting differs |
 | `tasks create <channel\|id> [text]` | `messageRef(task.id)`, or `claimLine` with `--claim`; `--file` plan prints `formatTasks` rows; mention lines | `{task, outcome:"created", claim?:{epoch,until}, mentions?}`; plan `{tasks: made}` | text required for channel; `--file` needs plan | err / E1/E2 | Gap: bearer unavailable |
@@ -202,9 +202,11 @@ Covered output:
 Still blocked/open:
 - Every `bearer` command stays unavailable until real bearer access lands
   (Keyring design, approval, no bypass). `schedule`, `typing`, and `conformance`
-  have pure formatter coverage but their commands remain marked unavailable;
-  `download` is not ported yet. `tail`/`wait` stay with Beacon; `sync`/`sources`
-  wait for Bridge.
+  have pure formatter coverage but their commands remain marked unavailable.
+  `download` and `post`/`reply --attach` have their argument, filename, file
+  error and upload/download flow implemented in `src/cli/files.blood`, but
+  their network execution remains blocked until bearer access lands.
+  `tail`/`wait` stay with Beacon; `sync`/`sources` wait for Bridge.
 - The "not available in this version" help suffix stays per command until that
   command works against a real server.
 

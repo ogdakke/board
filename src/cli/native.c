@@ -17,6 +17,9 @@ struct buffer {
     size_t length, capacity, limit;
     int overflow;
     int json, session, retry, challenge;
+    int capture;
+    char *disposition;
+    size_t disposition_len;
     const char *challenge_metadata;
 };
 
@@ -50,6 +53,11 @@ static size_t header(char *p, size_t size, size_t count, void *ctx) {
     size_t n = size * count;
     if (n >= 5 && !memcmp(p, "HTTP/", 5)) {
         b->json = b->session = b->retry = b->challenge = 0;
+        if (b->capture) {
+            free(b->disposition);
+            b->disposition = NULL;
+            b->disposition_len = 0;
+        }
         return n;
     }
     char *colon = memchr(p, ':', n);
@@ -58,6 +66,20 @@ static size_t header(char *p, size_t size, size_t count, void *ctx) {
     const char *v = colon + 1, *end = p + n;
     while (v < end && (*v == ' ' || *v == '\t')) v++;
     while (end > v && strchr(" \t\r\n", end[-1])) end--;
+    if (b->capture && key == 19 && !strncasecmp(p, "Content-Disposition", key)) {
+        free(b->disposition);
+        b->disposition = NULL;
+        b->disposition_len = 0;
+        size_t len = (size_t)(end - v);
+        char *copy = malloc(len + 1);
+        if (copy) {
+            memcpy(copy, v, len);
+            copy[len] = 0;
+            b->disposition = copy;
+            b->disposition_len = len;
+        }
+        return n;
+    }
     if (key == 12 && !strncasecmp(p, "Content-Type", key)) {
         const char *semi = memchr(v, ';', end - v);
         if (!semi) semi = end;
@@ -107,7 +129,9 @@ int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
     char *target = string(url, url_len), *verb = string(method, method_len);
     CURL *curl = curl_easy_init();
     struct curl_slist *list = NULL;
-    struct buffer b = {.limit = limit};
+    int capture = (limit >> 63) & 1;
+    uint64_t body_limit = capture ? (limit & ~(1ULL << 63)) : limit;
+    struct buffer b = {.limit = body_limit, .capture = capture};
     int result = 1;
     char *metadata = NULL;
     if (!target || !verb || !curl || headers(fields, fields_len, &list)) goto done;
@@ -150,6 +174,18 @@ int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
         result = b.overflow ? 2 : 1;
         goto done;
     }
+    if (capture) {
+        size_t dlen = b.disposition ? b.disposition_len : 0;
+        size_t total = dlen + 1 + b.length;
+        unsigned char *combined = malloc(total ? total : 1);
+        if (!combined) goto done;
+        if (dlen) memcpy(combined, b.disposition, dlen);
+        combined[dlen] = '\n';
+        if (b.length) memcpy(combined + dlen + 1, b.data, b.length);
+        free(b.data);
+        b.data = combined;
+        b.length = total;
+    }
     *status = (int32_t)code;
     *flags = b.json + 2 * b.session + 4 * b.challenge;
     *retry = b.retry;
@@ -159,6 +195,7 @@ int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
     result = 0;
 done:
     free(b.data);
+    free(b.disposition);
     curl_slist_free_all(list);
     curl_easy_cleanup(curl);
     free(metadata);
