@@ -583,6 +583,70 @@ def main():
         finally:
             proxy.close()
 
+        # SIGSTOP/SIGCONT and SIGWINCH are spurious wakes: idle tail/wait continue,
+        # print the next event, and SIGINT still exits 130.
+        procs = {}
+        initial = {}
+        for side in ("ref", "plasma"):
+            lp = h.tail_start(side, ["tail", "dev", "--last", "1"])
+            line = lp.line(10)
+            assert line is not None, ("tail signal-idle initial missing", side)
+            initial[side] = [line]
+            procs[side] = lp
+        time.sleep(0.3)
+        for side, lp in procs.items():
+            lp.p.send_signal(signal.SIGSTOP)
+        time.sleep(0.2)
+        for side, lp in procs.items():
+            lp.p.send_signal(signal.SIGCONT)
+            lp.p.send_signal(signal.SIGWINCH)
+        time.sleep(0.3)
+        h.ref_post("dev", "after sigcont winch tail")
+        res = {}
+        for side, lp in procs.items():
+            line = lp.line(10)
+            assert line is not None, ("tail signal-idle next event missing", side)
+            r = lp.interrupt()
+            rest = [x for x in r["stdout"].splitlines() if x]
+            r["stdout"] = "\n".join(initial[side] + [line] + rest)
+            res[side] = r
+        h.compare("tail-signals-idle", res)
+        assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-signals-idle", res)
+
+        procs = {side: h.start_raw(side, "wait", "dev", "--timeout", "10") for side in ("ref", "plasma")}
+        time.sleep(0.5)
+        for side, p in procs.items():
+            p.send_signal(signal.SIGSTOP)
+        time.sleep(0.2)
+        for side, p in procs.items():
+            p.send_signal(signal.SIGCONT)
+            p.send_signal(signal.SIGWINCH)
+        time.sleep(0.3)
+        h.ref_post("dev", "after sigcont winch wait")
+        out = {}
+        for side, p in procs.items():
+            o, e = p.communicate(timeout=12)
+            out[side] = {"rc": p.returncode, "stdout": o, "stderr": e}
+            assert p.returncode == 0, ("wait-signals-idle", side, out[side])
+        h.compare("wait-signals-idle", out)
+
+        procs = {side: h.start_raw(side, "wait", "dev", "--timeout", "10") for side in ("ref", "plasma")}
+        time.sleep(0.5)
+        for side, p in procs.items():
+            p.send_signal(signal.SIGSTOP)
+        time.sleep(0.2)
+        for side, p in procs.items():
+            p.send_signal(signal.SIGCONT)
+            p.send_signal(signal.SIGWINCH)
+        time.sleep(0.3)
+        out = {}
+        for side, p in procs.items():
+            p.send_signal(signal.SIGINT)
+            o, e = p.communicate(timeout=8)
+            out[side] = {"rc": p.returncode, "stdout": o, "stderr": e}
+        h.compare("wait-signals-sigint", out)
+        assert out["ref"]["rc"] == 130 and out["plasma"]["rc"] == 130, ("wait-signals-sigint", out)
+
         # tail first-request retry: server unavailable at start, then up.
         sp = _urlsplit(h.url)
         def penv_for(proxy):
@@ -660,6 +724,59 @@ def main():
                 res[side] = r
             h.compare("tail-retry-initial-after", res)
             assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-retry-initial-after", res)
+        finally:
+            proxy.close()
+
+        # SIGSTOP/SIGCONT and SIGWINCH during retry backoff do not abort or shorten it.
+        proxy = Proxy(sp.port, up=False)
+        try:
+            env = penv_for(proxy)
+            procs = {side: h.tail_start(side, ["tail", "dev", "--last", "1"], env=env) for side in ("ref", "plasma")}
+            time.sleep(0.35)
+            for side, lp in procs.items():
+                lp.p.send_signal(signal.SIGSTOP)
+            time.sleep(0.15)
+            for side, lp in procs.items():
+                lp.p.send_signal(signal.SIGCONT)
+                lp.p.send_signal(signal.SIGWINCH)
+            time.sleep(0.25)
+            proxy.up = True
+            res = {}
+            for side, lp in procs.items():
+                line = lp.line(15)
+                assert line is not None, ("tail signals-backoff line missing", side)
+                r = lp.interrupt()
+                r["stdout"] = line
+                res[side] = r
+            h.compare("tail-signals-backoff", res)
+            assert res["ref"]["rc"] == 130 and res["plasma"]["rc"] == 130, ("tail-signals-backoff", res)
+        finally:
+            proxy.close()
+
+        proxy = Proxy(sp.port, up=False)
+        try:
+            env = penv_for(proxy)
+            procs = {side: h.start_raw(side, "wait", "dev", "--timeout", "10", env=env) for side in ("ref", "plasma")}
+            time.sleep(0.35)
+            for side, p in procs.items():
+                p.send_signal(signal.SIGSTOP)
+            time.sleep(0.15)
+            for side, p in procs.items():
+                p.send_signal(signal.SIGCONT)
+                p.send_signal(signal.SIGWINCH)
+            time.sleep(0.25)
+            proxy.up = True
+            deadline = time.monotonic() + 10
+            while (proxy.requests < 4 or sum(1 for l in proxy.lines if "wait=25" in l) < 2) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert proxy.requests >= 4 and sum(1 for l in proxy.lines if "wait=25" in l) >= 2, ("wait signals-backoff recover", proxy.requests, proxy.lines)
+            h.ref_post("dev", "after sigcont winch backoff wait")
+            out = {}
+            for side, p in procs.items():
+                o, e = p.communicate(timeout=12)
+                out[side] = {"rc": p.returncode, "stdout": o, "stderr": e}
+                assert p.returncode == 0, ("wait-signals-backoff", side, out[side])
+            h.compare("wait-signals-backoff", out)
         finally:
             proxy.close()
 

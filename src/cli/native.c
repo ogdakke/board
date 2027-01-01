@@ -180,6 +180,8 @@ struct pending_request {
     unsigned char *url, *method, *fields, *body;
     uint64_t url_len, method_len, fields_len, body_len, limit, timeout;
     pthread_t thread;
+    pthread_mutex_t lock;
+    CURLM *multi;
     int pipefd[2];
     atomic_int cancel;
     int result;
@@ -206,13 +208,13 @@ static int set_nonblock_cloexec(int fd) {
 static void *pending_run(void *ctx) {
     struct pending_request *pr = ctx;
     CURL *curl = NULL;
-    CURLM *multi = NULL;
+    CURLM *multi = pr->multi;
     struct curl_slist *list = NULL;
     struct buffer b = {.limit = pr->limit};
     char *target = NULL, *verb = NULL, *metadata = NULL;
     int rc = 1;
+    if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
     curl = curl_easy_init();
-    multi = curl_multi_init();
     target = string(pr->url, pr->url_len);
     verb = string(pr->method, pr->method_len);
     if (!curl || !multi || !target || !verb || headers(pr->fields, pr->fields_len, &list)) goto done;
@@ -255,7 +257,11 @@ static void *pending_run(void *ctx) {
         if (mc != CURLM_OK) goto done;
         if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
         if (!running) break;
+#if LIBCURL_VERSION_NUM >= 0x074400
+        mc = curl_multi_poll(multi, NULL, 0, 60000, NULL);
+#else
         mc = curl_multi_poll(multi, NULL, 0, 50, NULL);
+#endif
         if (mc != CURLM_OK) goto done;
         if (atomic_load_explicit(&pr->cancel, memory_order_relaxed)) { rc = 3; goto done; }
     }
@@ -282,9 +288,13 @@ static void *pending_run(void *ctx) {
     b.data = NULL;
     rc = 0;
 done:
-    if (multi && curl) curl_multi_remove_handle(multi, curl);
+    pthread_mutex_lock(&pr->lock);
+    CURLM *owned = pr->multi;
+    pr->multi = NULL;
+    pthread_mutex_unlock(&pr->lock);
+    if (owned && curl) curl_multi_remove_handle(owned, curl);
     if (curl) curl_easy_cleanup(curl);
-    if (multi) curl_multi_cleanup(multi);
+    if (owned) curl_multi_cleanup(owned);
     curl_slist_free_all(list);
     free(b.data);
     free(metadata);
@@ -320,15 +330,29 @@ int32_t plasma_cli_http_start(const unsigned char *url, uint64_t url_len,
     pr->fields_len = fields_len; pr->body_len = body_len;
     pr->limit = limit; pr->timeout = timeout;
     atomic_init(&pr->cancel, 0);
+    if (pthread_mutex_init(&pr->lock, NULL) != 0) {
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
+    pr->multi = curl_multi_init();
+    if (!pr->multi) {
+        pthread_mutex_destroy(&pr->lock);
+        free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
+        return 1;
+    }
     if (pipe(pr->pipefd) != 0 || set_nonblock_cloexec(pr->pipefd[0]) != 0 ||
             set_nonblock_cloexec(pr->pipefd[1]) != 0) {
         if (pr->pipefd[0] >= 0) close(pr->pipefd[0]);
         if (pr->pipefd[1] >= 0) close(pr->pipefd[1]);
+        curl_multi_cleanup(pr->multi);
+        pthread_mutex_destroy(&pr->lock);
         free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
         return 1;
     }
     if (pthread_create(&pr->thread, NULL, pending_run, pr) != 0) {
         close(pr->pipefd[0]); close(pr->pipefd[1]);
+        curl_multi_cleanup(pr->multi);
+        pthread_mutex_destroy(&pr->lock);
         free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
         return 1;
     }
@@ -355,6 +379,7 @@ int32_t plasma_cli_http_finish(uint64_t handle, int32_t *status, int32_t *flags,
     if (length) *length = rc == 0 ? pr->length : 0;
     close(pr->pipefd[0]);
     close(pr->pipefd[1]);
+    pthread_mutex_destroy(&pr->lock);
     free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
     return rc;
 }
@@ -363,10 +388,17 @@ void plasma_cli_http_abort(uint64_t handle) {
     if (!handle) return;
     struct pending_request *pr = (struct pending_request *)(uintptr_t)handle;
     atomic_store_explicit(&pr->cancel, 1, memory_order_relaxed);
+    pthread_mutex_lock(&pr->lock);
+    CURLM *multi = pr->multi;
+#if LIBCURL_VERSION_NUM >= 0x074400
+    if (multi) curl_multi_wakeup(multi);
+#endif
+    pthread_mutex_unlock(&pr->lock);
     pthread_join(pr->thread, NULL);
     if (pr->result == 0 && pr->frame) free((void *)(uintptr_t)pr->frame);
     close(pr->pipefd[0]);
     close(pr->pipefd[1]);
+    pthread_mutex_destroy(&pr->lock);
     free(pr->url); free(pr->method); free(pr->fields); free(pr->body); free(pr);
 }
 

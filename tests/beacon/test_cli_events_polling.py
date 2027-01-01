@@ -19,6 +19,30 @@ sys.path.insert(0, str(HERE))
 import test_cli_events_differential as diff  # noqa: E402
 
 
+def proc_cpu_ms(pid):
+    """Monotonic CPU time of all threads in pid, in milliseconds (schedstat ns; fallback ticks)."""
+    tasks = pathlib.Path(f"/proc/{pid}/task")
+    ns = 0
+    seen = False
+    for t in tasks.iterdir():
+        try:
+            ns += int((t / "schedstat").read_text().split()[0])
+            seen = True
+        except Exception:
+            pass
+    if seen:
+        return ns / 1_000_000.0
+    ticks = 0
+    for t in tasks.iterdir():
+        try:
+            raw = (t / "stat").read_text()
+            rest = raw[raw.rfind(")") + 2:].split()
+            ticks += int(rest[11]) + int(rest[12])
+        except Exception:
+            pass
+    return ticks * 1000.0 / os.sysconf("SC_CLK_TCK")
+
+
 def wait_params(line):
     try:
         target = line.split(" ")[1]
@@ -36,9 +60,22 @@ def measure(h, sp, name, argv, seconds, scratch_line):
     env["BOARD_URL"] = f"http://127.0.0.1:{proxy.port}{sp.path}"
     lp = h.tail_start("plasma", argv, env=env)
     t0 = time.monotonic()
+    cpu_start = None
+    cpu_warm = None
+    warm_at = None
     while time.monotonic() - t0 < seconds:
+        if cpu_start is None:
+            try: cpu_start = proc_cpu_ms(lp.p.pid)
+            except Exception: pass
+        if cpu_warm is None and proxy.requests >= 1:
+            try:
+                cpu_warm = proc_cpu_ms(lp.p.pid)
+                warm_at = time.monotonic()
+            except Exception: pass
         time.sleep(min(0.1, max(0.0, seconds - (time.monotonic() - t0))))
     t_before = time.monotonic()
+    try: cpu_end = proc_cpu_ms(lp.p.pid)
+    except Exception: cpu_end = None
     with proxy.lock:
         requests = proxy.requests
         lines = list(proxy.lines)
@@ -65,6 +102,8 @@ def measure(h, sp, name, argv, seconds, scratch_line):
         "request_lines": lines,
         "wait_parameters": waits,
         "request_intervals_ms": intervals_ms,
+        "cpu_ms_total_window": None if cpu_start is None or cpu_end is None else round(cpu_end - cpu_start, 3),
+        "idle_cpu_ms_over_60s": None if cpu_warm is None or warm_at is None or cpu_end is None or t_before <= warm_at else round((cpu_end - cpu_warm) * 60.0 / (t_before - warm_at), 3),
         "sigint_to_exit_130_ms": round((t_exit - t_sig) * 1000.0, 1),
         "exit": rc,
         "stdout": lp.buf[lp.p.stdout.fileno()].decode("utf-8", "replace"),

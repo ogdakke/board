@@ -704,19 +704,29 @@ priv fn bhttp_interruptible(ctx: BCtx, method: str, path: str, query: str, body:
         },
         .None=>{},
     }
-    let events: Vec<std.sys.PollEvent>=Vec.new()
-    let ready=try { std.sys.Poll.wait(mut poll, mut events, .None)? } catch { std.sys.IoError { kind:_, path:_ }=>{ Native.request_abort(handle); fail bf_class("platform", "poll_failed", "Couldn't wait for the board.") } }
     let saw_done=false
     let saw_sig=false
-    if ready>0u64 {
-        for ev in events {
-            if ev.token.raw==1u64 { saw_done=true }
-            if ev.token.raw==2u64 { saw_sig=true }
+    while !saw_done && !saw_sig {
+        let events: Vec<std.sys.PollEvent>=Vec.new()
+        let wait_res=try std.sys.Poll.wait(mut poll, mut events, .None)
+        match wait_res {
+            .Ok(_)=>{
+                for ev in events {
+                    if ev.token.raw==1u64 && (ev.readable || ev.hangup || ev.error) { saw_done=true }
+                    if ev.token.raw==2u64 { saw_sig=true }
+                }
+            },
+            .Err(err)=>{
+                if !err.is_interrupted() {
+                    Native.request_abort(handle)
+                    fail bf_class("platform", "poll_failed", "Couldn't wait for the board.")
+                }
+            },
         }
     }
     if sig_registered { std.sys.Poll.deregister(mut poll, sig_raw) ?? () }
     std.sys.Poll.deregister(mut poll, fd) ?? ()
-    if saw_sig || !saw_done {
+    if saw_sig {
         Native.request_abort(handle)
         fail bf_class("canceled", "interrupted", "Interrupted.")
     }
