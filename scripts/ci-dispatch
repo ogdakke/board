@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Start one hosted candidate CI run through the main-branch bot dispatcher.
+
+Refuses dirty trees, missing/red/stale preflight records, branch heads that do
+not match local HEAD, and branches that already have a run for the same SHA.
+Cancels older unfinished runs on the branch, dispatches candidate-ci.yml on
+main, waits for the resulting Plasma checks run, and reports failure details.
+The worker who started the run owns the fix.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BRANCH_RE = re.compile(r"^swarm/candidate-[a-z0-9-]+$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+UNFINISHED = {"queued", "in_progress", "waiting", "requested", "pending"}
+FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required"}
+ALLOWED_REISSUE_CONCLUSIONS = {"cancelled", "startup_failure", "skipped", "neutral", "stale"}
+
+
+def candidate_run_title(branch: str, sha: str) -> str:
+    return f"Candidate CI dispatch {branch} {sha}"
+
+
+def same_sha_block_reason(runs: list[dict], commit: str) -> tuple[dict | None, str, list[str]]:
+    """Return (blocking_run, reason, allowed_notes) for existing same-SHA runs.
+
+    Unfinished, green and failed runs block a duplicate dispatch. Cancelled and
+    startup_failure runs do not block; each allowed reissue is explained in
+    the returned notes for printing.
+    """
+    blocking: dict | None = None
+    reason = ""
+    notes: list[str] = []
+    for run in runs:
+        if run.get("head_sha") != commit:
+            continue
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+        url = run.get("html_url") or str(run.get("id"))
+        if status in UNFINISHED or (status is not None and status != "completed"):
+            return run, f"unfinished run {url} has status={status}", notes
+        if conclusion == "success":
+            return run, f"green run {url} has conclusion=success", notes
+        if conclusion in FAILED_CONCLUSIONS:
+            return run, f"failed run {url} has conclusion={conclusion}", notes
+        if conclusion in ALLOWED_REISSUE_CONCLUSIONS:
+            notes.append(f"existing run {url} has conclusion={conclusion}; allowing a new dispatch")
+            continue
+        notes.append(f"existing run {url} has conclusion={conclusion}; allowing a new dispatch")
+    return blocking, reason, notes
+
+
+class DispatchError(RuntimeError):
+    pass
+
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git(*args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
+
+
+def derive_lane(branch: str) -> str:
+    match = re.fullmatch(r"swarm/candidate-([a-z0-9-]+)", branch)
+    base = f"candidate-{match.group(1)}" if match else ROOT.name
+    value = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")
+    return value or "candidate"
+
+
+def repo_slug() -> str:
+    if os.environ.get("GITHUB_REPOSITORY"):
+        return os.environ["GITHUB_REPOSITORY"]
+    try:
+        url = git("remote", "get-url", "origin")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    match = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url)
+    return match.group(1) if match else ""
+
+
+def run_gh(args: list[str], payload=None, timeout: int = 90) -> str:
+    command = ["gh", *args]
+    text = None if payload is None else json.dumps(payload)
+    try:
+        result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DispatchError(f"gh {' '.join(args[:2])} failed: {type(exc).__name__}") from exc
+    if result.returncode != 0:
+        message = result.stderr.strip().replace("\n", " ")[:400]
+        raise DispatchError(f"gh {' '.join(args[:3])} failed: {message}")
+    return result.stdout
+
+
+class GhApi:
+    def __init__(self, repo: str) -> None:
+        self.repo = repo
+
+    def json(self, method: str, path: str, payload=None):
+        args = ["api", "--method", method, path]
+        if payload is not None:
+            args.extend(["--input", "-"])
+        output = run_gh(args, payload=payload)
+        if not output.strip():
+            return None
+        try:
+            return json.loads(output)
+        except ValueError as exc:
+            raise DispatchError(f"GitHub API returned invalid JSON for {method} {path}") from exc
+
+    def text(self, path: str) -> str:
+        return run_gh(["api", path])
+
+    def runs(self, workflow: str, query: str) -> list[dict]:
+        all_runs: list[dict] = []
+        for page in range(1, 21):
+            path = f"repos/{self.repo}/actions/workflows/{workflow}/runs?{query}&per_page=100&page={page}"
+            payload = self.json("GET", path)
+            if not isinstance(payload, dict):
+                raise DispatchError(f"unexpected GitHub workflow runs response for {workflow}")
+            runs = list(payload.get("workflow_runs") or [])
+            all_runs.extend(runs)
+            if len(runs) < 100:
+                break
+        return all_runs
+
+
+def validate_record(record, commit: str, tree: str) -> str | None:
+    if not isinstance(record, dict):
+        return "record is not a JSON object"
+    if record.get("schemaVersion") != 1:
+        return "unsupported record schemaVersion"
+    if record.get("commit") != commit:
+        return f"record commit {record.get('commit')} does not equal {commit}"
+    if record.get("tree") != tree:
+        return f"record tree {record.get('tree')} does not equal {tree}"
+    if record.get("status") != "green":
+        failed = [str(row.get("stage")) for row in record.get("results", []) if isinstance(row, dict) and row.get("status") != "pass"]
+        return "record is not green" + (f" (failed: {', '.join(failed[:8])})" if failed else "")
+    results = record.get("results")
+    if not isinstance(results, list) or not results:
+        return "record has no results"
+    bad = [str(row.get("stage")) for row in results if not isinstance(row, dict) or row.get("status") != "pass"]
+    if bad:
+        return f"record contains non-passing stages: {', '.join(bad[:8])}"
+    if record.get("heavy", {}).get("admitted") is not True:
+        return "record was not produced through shared heavy admission"
+    return None
+
+
+def find_record(heavy_root: pathlib.Path, branch: str, lane: str | None,
+                commit: str, tree: str, record_dir: pathlib.Path | None) -> tuple[pathlib.Path, dict]:
+    if record_dir is not None:
+        candidates = [record_dir / f"{commit}.json"]
+    else:
+        lane_name = lane or derive_lane(branch)
+        candidates = [heavy_root / "out" / lane_name / "preflight" / "records" / f"{commit}.json"]
+        candidates.extend(sorted(heavy_root.glob(f"out/*/preflight/records/{commit}.json")))
+    seen = set()
+    errors = []
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"{path}: invalid JSON ({type(exc).__name__})")
+            continue
+        problem = validate_record(record, commit, tree)
+        if problem is None:
+            return path, record
+        errors.append(f"{path}: {problem}")
+    if errors:
+        raise DispatchError("no green exact-commit preflight record: " + "; ".join(errors[:4]))
+    raise DispatchError(f"no preflight record for {commit} under {heavy_root / 'out'}")
+
+
+def clean_line(line: str) -> str:
+    value = ANSI_RE.sub("", line).rstrip("\r\n")
+    value = re.sub(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z\s+", "", value)
+    return value.strip()
+
+
+def first_error_line(lines: list[str]) -> str:
+    cleaned = [clean_line(line) for line in lines]
+    cleaned = [line for line in cleaned if line]
+    generic = re.compile(r"##\[error\]Process completed with exit code", re.I)
+    pattern = re.compile(
+        r"(?i)(fail:|^fail\b|assertionerror|traceback|##\[error\]|error:|err!|fatal:|"
+        r"panic:|exception|mismatch|not found|failed)"
+    )
+    for line in cleaned:
+        if generic.search(line):
+            continue
+        if pattern.search(line):
+            return line[:500]
+    for line in cleaned:
+        if "##[error]" in line:
+            return line[:500]
+    for line in reversed(cleaned):
+        if not line.startswith("##[group]") and not line.startswith("##[endgroup]"):
+            return line[:500]
+    return "no error line captured"
+
+
+def failure_summary(api: GhApi, run: dict, label: str = "run") -> str:
+    run_id = run.get("id")
+    url = run.get("html_url") or f"https://github.com/{api.repo}/actions/runs/{run_id}"
+    lines = [
+        f"{label} failed: {url}",
+        f"conclusion: {run.get('conclusion') or run.get('status')}",
+    ]
+    try:
+        jobs_payload = api.json("GET", f"repos/{api.repo}/actions/runs/{run_id}/jobs?per_page=100")
+        jobs = jobs_payload.get("jobs", []) if isinstance(jobs_payload, dict) else []
+    except DispatchError as exc:
+        lines.append(f"jobs lookup failed: {exc}")
+        return "\n".join(lines)
+    bad_jobs = [job for job in jobs if job.get("conclusion") not in (None, "success", "skipped")]
+    bad_jobs.sort(key=lambda job: (job.get("conclusion") != "failure", job.get("name") or ""))
+    if not bad_jobs:
+        lines.append("failed job: unavailable")
+        lines.append("failed step: unavailable")
+        lines.append("first error: no failed job reported")
+        return "\n".join(lines)
+    job = bad_jobs[0]
+    job_name = job.get("name") or job.get("id")
+    steps = job.get("steps") or []
+    bad_steps = [step for step in steps if step.get("conclusion") not in (None, "success", "skipped")]
+    step_name = (bad_steps[0].get("name") if bad_steps else None) or "unavailable"
+    error = "log unavailable"
+    try:
+        log = api.text(f"repos/{api.repo}/actions/jobs/{job['id']}/logs")
+        error = first_error_line(log.splitlines())
+    except DispatchError:
+        pass
+    lines.extend([
+        f"failed job: {job_name}",
+        f"failed step: {step_name}",
+        f"first error: {error}",
+    ])
+    return "\n".join(lines)
+
+
+def dispatch(api: GhApi, branch: str, commit: str, timeout: int, poll: float) -> int:
+    print(f"preflight record accepted for {commit}", flush=True)
+    existing = api.runs("ci.yml", f"branch={urllib.parse.quote(branch, safe='')}")
+    blocker, reason, reissue_notes = same_sha_block_reason(existing, commit)
+    for note in reissue_notes:
+        print(note, flush=True)
+    if blocker is not None:
+        raise DispatchError(f"branch {branch} already has a run for {commit}: {reason}")
+    before_ci_ids = {run.get("id") for run in existing}
+    for run in sorted(existing, key=lambda item: item.get("created_at", "")):
+        if run.get("status") not in UNFINISHED:
+            continue
+        print(f"cancelling older unfinished run {run.get('id')} {run.get('html_url')}", flush=True)
+        try:
+            api.json("POST", f"repos/{api.repo}/actions/runs/{run['id']}/cancel")
+        except DispatchError as exc:
+            if "HTTP 409" not in str(exc):
+                raise
+
+    try:
+        candidate_runs = api.runs("candidate-ci.yml", "branch=main&event=workflow_dispatch")
+    except DispatchError as exc:
+        raise DispatchError(
+            "candidate-ci.yml is not available on main; merge it before dispatching "
+            f"({exc})"
+        ) from exc
+    before_candidate_ids = {run.get("id") for run in candidate_runs}
+    expected_title = candidate_run_title(branch, commit)
+    api.json(
+        "POST",
+        f"repos/{api.repo}/actions/workflows/candidate-ci.yml/dispatches",
+        {"ref": "main", "inputs": {"branch": branch, "sha": commit}},
+    )
+    deadline = time.monotonic() + timeout
+    new_run = None
+    candidate_run = None
+    last_status = None
+    while time.monotonic() < deadline:
+        if candidate_run is None or candidate_run.get("status") != "completed":
+            try:
+                current_candidates = api.runs("candidate-ci.yml", "branch=main&event=workflow_dispatch")
+                fresh = [
+                    run for run in current_candidates
+                    if run.get("id") not in before_candidate_ids
+                    and run.get("display_title") == expected_title
+                ]
+                if candidate_run is not None:
+                    own = [run for run in fresh if run.get("id") == candidate_run.get("id")]
+                    if own:
+                        candidate_run = own[0]
+                elif fresh:
+                    candidate_run = sorted(fresh, key=lambda item: item.get("created_at", ""), reverse=True)[0]
+                    print(
+                        f"dispatch workflow run {candidate_run.get('id')} "
+                        f"title={expected_title!r} {candidate_run.get('html_url')}",
+                        flush=True,
+                    )
+            except DispatchError:
+                pass
+        if candidate_run is not None and candidate_run.get("status") == "completed":
+            if candidate_run.get("conclusion") != "success":
+                print(failure_summary(api, candidate_run, "candidate dispatch workflow"), file=sys.stderr)
+                return 1
+            # A successful tiny dispatcher should have created the real run.
+        try:
+            current = api.runs("ci.yml", f"branch={urllib.parse.quote(branch, safe='')}")
+        except DispatchError as exc:
+            print(f"waiting: GitHub run lookup failed: {exc}", file=sys.stderr)
+            time.sleep(poll)
+            continue
+        fresh_ci = [
+            run for run in current
+            if run.get("id") not in before_ci_ids and run.get("head_sha") == commit
+        ]
+        if fresh_ci:
+            new_run = sorted(fresh_ci, key=lambda item: item.get("created_at", ""), reverse=True)[0]
+            status = new_run.get("status")
+            if status != last_status:
+                print(f"run {new_run.get('id')} status={status} {new_run.get('html_url')}", flush=True)
+                last_status = status
+            if status == "completed":
+                if new_run.get("conclusion") == "success":
+                    print(f"candidate CI green: {new_run.get('html_url')}", flush=True)
+                    return 0
+                print(failure_summary(api, new_run), file=sys.stderr)
+                print(f"owner: the worker who started this run owns the fix", file=sys.stderr)
+                return 1
+        time.sleep(poll)
+    if new_run is not None:
+        print(f"candidate run still {new_run.get('status')} after {timeout}s: {new_run.get('html_url')}", file=sys.stderr)
+    elif candidate_run is not None:
+        print(f"dispatch workflow did not start ci.yml within {timeout}s: {candidate_run.get('html_url')}", file=sys.stderr)
+    else:
+        print(f"no new candidate run appeared within {timeout}s", file=sys.stderr)
+    return 1
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--branch", required=True)
+    parser.add_argument("--sha", help="must equal local HEAD when supplied")
+    parser.add_argument("--lane")
+    parser.add_argument("--heavy-root", type=pathlib.Path, default=pathlib.Path(os.environ.get("HEAVY_ROOT", "/home/dw/plasma-build")))
+    parser.add_argument("--record-dir", type=pathlib.Path)
+    parser.add_argument("--repo", default=repo_slug())
+    parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--poll", type=float, default=10.0)
+    args = parser.parse_args(argv)
+
+    try:
+        if BRANCH_RE.fullmatch(args.branch) is None:
+            raise DispatchError("branch must match ^swarm/candidate-[a-z0-9-]+$")
+        if not args.repo or "/" not in args.repo:
+            raise DispatchError("repository must be owner/name (use --repo or GITHUB_REPOSITORY)")
+        status = git("status", "--porcelain")
+        if status.strip():
+            raise DispatchError("dirty tree: commit or discard changes before dispatching")
+        commit = git("rev-parse", "HEAD")
+        tree = git("rev-parse", "HEAD^{tree}")
+        if SHA_RE.fullmatch(commit) is None:
+            raise DispatchError("HEAD is not a full commit SHA")
+        if args.sha and args.sha != commit:
+            raise DispatchError(f"--sha {args.sha} does not equal local HEAD {commit}")
+        record_path, _record = find_record(
+            args.heavy_root, args.branch, args.lane, commit, tree, args.record_dir
+        )
+        print(f"preflight record: {record_path}", flush=True)
+        api = GhApi(args.repo)
+        ref = api.json("GET", f"repos/{args.repo}/git/ref/heads/{args.branch}")
+        remote_head = ref.get("object", {}).get("sha") if isinstance(ref, dict) else None
+        if remote_head != commit:
+            raise DispatchError(
+                f"remote branch {args.branch} head {remote_head or 'unknown'} does not equal local HEAD {commit}; push first"
+            )
+        return dispatch(api, args.branch, commit, args.timeout, args.poll)
+    except DispatchError as exc:
+        print(f"ci-dispatch refused/failed: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

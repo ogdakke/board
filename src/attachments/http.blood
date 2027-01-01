@@ -146,7 +146,7 @@ priv fn inline_type(media:str)->bool {
 }
 priv fn timestamp(ms:i64)->str fails {plasma.attachments.Error} {
     if ms<0i64 || ms>9223372036854i64 {fail plasma.attachments.Error.InvalidRequest}
-    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    plasma.schemas.rfc3339_ms(ms)
 }
 priv fn utf16_units(s:str)->u64 {
     let units=0u64
