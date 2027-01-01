@@ -13,6 +13,7 @@ import { navigate } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
 import { LabelEditor,LabelFilterBar } from "../components/labels"
+import { typingText,useTyping } from "./typing"
 import { touches,useLiveListener } from "../lib/live"
 import { MessageBody } from "./message-body"
 import {useMentionLabels,renderMentionText} from "./mention-labels"
@@ -83,6 +84,14 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const can=ctx.api.canWrite(op)
   useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
   useEffect(()=>{if(!action.busy)pending.current=null},[replyTo])
+  const hasDraft=!!text.trim()
+  useEffect(()=>{
+    if(!thread||!hasDraft||action.busy||!ctx.api.canWrite("typing"))return
+    const c=new AbortController()
+    const ping=()=>{if(!c.signal.aborted)void ctx.api.typingStart(c.signal,thread.message.id,undefined,30).catch(()=>{})}
+    ping();const timer=window.setInterval(ping,20000)
+    return()=>{c.abort();window.clearInterval(timer)}
+  },[thread?.message.id,hasDraft,action.busy,ctx.api])
   useEffect(()=>{if(!editing&&restore.current){trigger.current?.focus();restore.current=false}},[editing,thread])
   function addFiles(chosen:File[]){
     if(action.busy||!chosen.length)return
@@ -245,6 +254,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
 }
 export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;reload:()=>void}){
   const [target,setTarget]=useState<string|undefined>(),[replyLocked,setReplyLocked]=useState(false)
+  const typing=useTyping(ctx.api,data.message.channel,data.message.id,ctx.actorId)
   // Replies loaded before the newest page, oldest first. `older` is the cursor for the next earlier page once one has loaded.
   const [earlier,setEarlier]=useState<Message[]>([]),[older,setOlder]=useState<string|null|undefined>()
   const loader=useAction(ctx.onSessionEnd)
@@ -253,7 +263,7 @@ export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;re
   const canReply=!data.message.deleted&&ctx.api.canWrite("post")
   function chooseReply(id:string){if(replyLocked||!canReply)return;setTarget(id);requestAnimationFrame(()=>document.getElementById("compose-text")?.focus())}
   function loadEarlier(){if(!olderCursor||loader.busy)return;loader.run(s=>ctx.api.threadBefore(s,data.message.id,olderCursor),page=>{setEarlier(e=>[...page.replies.filter(r=>!e.some(x=>x.id===r.id)),...e]);setOlder(page.older)})}
-  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
+  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{typing.length>0&&<p className="typing-indicator" role="status" aria-live="polite">{typingText(typing)}</p>}{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)

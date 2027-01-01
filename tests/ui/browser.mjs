@@ -245,6 +245,37 @@ try {
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
 
+
+// Ephemeral typing presence: snapshot updates the open thread, filters the
+// reader's own actor, and a non-empty reply draft announces presence.
+{
+  const typingFixture=await makeFixture();
+  typingFixture.setSession({state:"signedIn",actor:{id:"person-1",name:"Alex Morgan",kind:"person"},workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations:["channels","threads","message","post","label","typing","listTyping"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"});
+  typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true},status:"running tests"},{thread:"r1",channel:"engineering",actor:{id:"person-1",name:"Alex Morgan",kind:"person",handle:"alex",verified:true}}]);
+  let tb;
+  try {
+    tb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await tb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(typingFixture.origin+"/board/thread?workspace=w1&root=r1");
+    await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+    const indicator=page.locator(".typing-indicator");
+    await indicator.getByText("Build worker: running tests",{exact:true}).waitFor();
+    assert.equal(await indicator.getByText(/Alex Morgan/).count(),0,"own presence is hidden");
+    await page.getByRole("textbox",{name:"Write a reply"}).fill("Typing draft");
+    const until=Date.now()+5000;while(Date.now()<until&&typingFixture.typingPosts().length===0)await page.waitForTimeout(50);
+    assert.ok(typingFixture.typingPosts().length>0,"composer sends typing presence");
+    assert.equal(typingFixture.typingPosts()[0].id,"r1");
+    typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"person-1",name:"Alex Morgan",kind:"person",handle:"alex",verified:true}}]);
+    await indicator.waitFor({state:"detached",timeout:5000});
+    typingFixture.setTyping([{thread:"r1",channel:"engineering",actor:{id:"agent-1",name:"Build worker",kind:"agent",handle:"build",verified:true}}]);
+    await indicator.getByText("Build worker is typing…",{exact:true}).waitFor();
+    await axe(page,"typing presence");
+    assert.deepEqual(errors,[],"no page errors in typing presence test");
+    console.log("PASS: ephemeral typing presence uses the authorized snapshot, excludes self, and the composer announces the draft.");
+  } finally {typingFixture.setSession(null);await tb?.close();await typingFixture.close()}
+}
+
 // Human browser workflows: edit labels, label a new thread, filter channels
 // and queue by label/channel/owner, and list/unfollow followed items.
 {

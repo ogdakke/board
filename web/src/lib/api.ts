@@ -21,6 +21,8 @@ export type Inbox = {items:{thread:string;message:string|null;first:Message;last
 export type InboxState = "all"|"unread"|"read"|"snoozed"
 export type FollowTarget = {channel:string}|{thread:string}
 export type FollowEntry={kind?:string;channel?:string;thread?:string|null;by?:string;at?:string}
+export type TypingEntry={thread:string;channel:string;actor:{id?:string;name?:string|null;handle?:string|null;kind?:string;verified?:boolean;via?:{name:string;environment?:string|null}};status?:string}
+export type TypingPage={typing:TypingEntry[];cursor:string}
 export type ClaimProof = {epoch:number;token:string;until:string}
 export class ApiError extends Error {
   constructor(public kind:"unsupported"|"unavailable"|"signedOut"|"denied"|"missing"|"conflict"|"invalid"|"tooLarge"|"unknownCommit", public code?:string) { super(kind) }
@@ -258,6 +260,8 @@ export class BoardApi {
   async following(signal:AbortSignal,what:FollowTarget):Promise<boolean>{return list(await this.call("follows","/me/inbox/follows"+query(what),signal),"follows",x=>obj(x)?x:bad()).list.length>0}
   async follows(signal:AbortSignal,after?:string,limit=50):Promise<{follows:FollowEntry[];older:string|null}>{const raw=await this.call("follows","/me/inbox/follows"+query({before:after,limit}),signal);const r=list(raw,"follows",x=>{if(!obj(x))return bad();if(typeof x.channel!=="string"&&typeof x.thread!=="string")return bad();return x as FollowEntry});return {follows:r.list,older:typeof r.raw.older==="string"?r.raw.older:null}}
   follow(signal:AbortSignal,what:FollowTarget,on:boolean){const op=on?"follow":"unfollow";return this.call(op,"/me/inbox/"+op,signal,what)}
+  async typingStart(signal:AbortSignal,id:string,status?:string,lease?:number){if(!this.canWrite("typing"))throw new ApiError("unsupported");const body:Record<string,unknown>={};if(status)body.status=status;if(lease)body.lease=lease;const r=await this.call("typing","/messages/"+idPath(id)+"/typing",signal,body);if(!obj(r)||!Array.isArray(r.targets))throw new ApiError("unavailable")}
+  async typingList(signal:AbortSignal,channel?:string,after?:string,wait=15):Promise<TypingPage>{const r=await this.call("listTyping","/typing"+query({channel,after,wait}),signal);if(!obj(r)||!Array.isArray(r.typing)||!nonempty(r.cursor))return bad();const typing:TypingEntry[]=r.typing.flatMap(x=>{if(!obj(x)||!nonempty(x.thread)||typeof x.channel!=="string"||!obj(x.actor)||(!nonempty(x.actor.name)&&!nonempty(x.actor.handle)))return [];return [{thread:x.thread,channel:x.channel,actor:x.actor as TypingEntry["actor"],...(typeof x.status==="string"?{status:x.status}:{})}]});return {typing,cursor:r.cursor}}
   /** Sends one file's bytes. Until a post links it, it is private and expires, so a failed upload is safe to repeat. */
   async upload(signal:AbortSignal,channel:string,file:File):Promise<Attachment>{
     if(!this.canWrite("uploadAttachment"))throw new ApiError("unsupported")

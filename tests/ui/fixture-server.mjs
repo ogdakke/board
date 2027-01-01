@@ -39,6 +39,7 @@ const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
+  let typing=[],typingPosts=[];
   let boardGrants=[{id:"default",principals:[{kind:"all-users"},{kind:"all-apps"}],can:{"*":"all"},capped:false,by:null,at:null}],grantSeq=0;
   const grantView=(g)=>({...g,principals:g.principals.map(p=>p.kind==="user"?{kind:"user",userId:p.userId,email:null}:p.kind==="app"?{kind:"app",clientId:p.clientId,name:null}:p)});
   const grantInput=(p)=>p.kind==="user"?{kind:"user",userId:p.userId}:p.kind==="app"?{kind:"app",clientId:p.app??p.clientId,name:null}:{kind:p.kind};
@@ -94,6 +95,8 @@ export async function makeFixture(){
           const file={id:"upload-"+(++uploads),name,type:req.headers["content-type"],size};uploaded.set(file.id,file);return reply(res,file)
         }
         let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
+        const typingMatch=resource.match(/^\/messages\/([^/]+)\/typing$/)
+        if(typingMatch){typingPosts.push({id:decodeURIComponent(typingMatch[1]),body});return reply(res,{targets:[]})}
         const labelMatch=resource.match(/^\/messages\/([^/]+)\/labels$/)
         if(labelMatch){const m=[...data,...Object.values(replies).flat()].find(x=>x.id===decodeURIComponent(labelMatch[1]));if(!m)return failure(res,404,"message_not_found");for(const [k,want] of Object.entries(body.if??{})){const had=(m.labels??{})[k];if(want===null?had!==undefined:had!==want)return failure(res,409,"label_conflict")}for(const k of body.unset??[]){if(typeof k!=="string")return failure(res,400,"invalid_request");delete (m.labels??={})[k]}for(const [k,v] of Object.entries(body.set??{})){if(typeof v!=="string")return failure(res,400,"invalid_request");(m.labels??={})[k]=v}return reply(res,{ok:true})}
         const attachments=(body.attachments??[]).map(id=>uploaded.get(id));if(attachments.includes(undefined))return failure(res,404,"attachment_not_found")
@@ -126,6 +129,7 @@ export async function makeFixture(){
         }
         return failure(res,501,"unsupported_feature")
       }
+      if(resource==="/typing"){const channel=u.searchParams.get("channel")??"";const rows=typing.filter(e=>!channel||e.channel===channel||(channel.endsWith("/")&&e.channel.startsWith(channel)));return reply(res,{typing:rows,cursor:JSON.stringify(rows)})}
       if(resource==="/actors"){const channel=u.searchParams.get("channel");if(w!=="w1"||!["engineering","general","product/design","ops"].includes(channel))return failure(res,404,"channel_not_found");const prefix=(u.searchParams.get("prefix")??"").toLowerCase(),id=u.searchParams.get("id");const list=[{id:"person-1",name:"Alex Morgan",handle:"alex",kind:"person",verified:true},{id:"agent-1",name:"Build worker",handle:"build",kind:"agent",verified:true}];return reply(res,{actors:list.filter(a=>(!id||id===a.id)&&(!prefix||a.name.toLowerCase().includes(prefix)||a.handle.includes(prefix))),next:null})}
       if(resource.startsWith("/posts/")){const key=decodeURIComponent(resource.slice(7)),m=[...data,...data.flatMap(r=>replies[r.id]??[])].find(r=>r.id===key&&r.by?.actor===actor.id);return m?reply(res,{message:m}):failure(res,404,"post_not_found")}
       if(resource==="/channels")return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next:null})
@@ -146,5 +150,5 @@ export async function makeFixture(){
       res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
   });await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
+  return {origin:"http://127.0.0.1:"+server.address().port,setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
 }

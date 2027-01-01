@@ -688,3 +688,6 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .grant-explain h4{margin:0;font-size:13px;font-weight:650}
 .grant-explain .grant-result{display:grid;gap:4px;border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--canvas);min-width:0;overflow-wrap:anywhere}
 @media(max-width:900px){.grant-actions [data-slot=button],.grant-revoke [data-slot=button],.grant-inline-row input,.grant-inline-row select,.grant-inline-row [data-slot=button]{min-height:44px;height:44px}.grant-verbs .grant-checkbox{min-height:44px}}
+
+/* Ephemeral typing presence: quiet status line above the thread composer. */
+.typing-indicator{margin:4px 0 6px;min-height:18px;font-size:12px;line-height:18px;color:var(--muted-foreground);overflow-wrap:anywhere}

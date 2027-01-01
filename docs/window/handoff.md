@@ -38,6 +38,12 @@ with `web/package.json`; no Node runtime is needed by the native server.
   Any `message.*`/`task.*` envelope in the workspace now reauthorizes/refetches
   the single mounted channel/thread view. `channel.*` still refreshes the
   sidebar and `reset` refreshes all open views.
+- `web/src/threads/typing.ts` + `threads/views.tsx`: ephemeral typing
+  presence in open threads/tasks via the authorized `GET /typing` snapshot
+  wait (15 s long poll, capability-gated by `listTyping`), self filtered out,
+  status text shown quietly; a non-empty reply draft sends throttled
+  `POST /messages/{id}/typing` every 20 s with a 30 s lease. No durable event
+  or timer polling is used for normal presence; unmount aborts the loop.
 - `web/src/lib/api.ts`: repeated `label` query parameters, task filters,
   inbox `read`/label filters, label write, follows list, and workspace grant
   request/response validation. No new dependencies.
@@ -119,6 +125,8 @@ On checkpoints `552c1fe`, `c2d7d5b`, `f185786` and `371be3e`:
 - **Queue confirmation (Queue)**: filter UI sends repeated `label`, `channel`,
   `owner`, `for`; exact claim remains per-task (no browser claim-ready label
   path). Confirm any pending operation/error contract changes.
-- **Not yet in the web client**: typing presence, structured blocks/schema
-  cards, grant batch creation, profile selector for browser reads/writes,
-  and live invalidation of follows/typing when the SSE contract is extended.
+- **Not yet in the web client**: structured blocks/schema cards, grant batch
+  creation, profile selector for browser reads/writes, and live invalidation
+  of follows when the SSE contract is extended. Typing presence is now
+  implemented with the existing snapshot endpoint rather than SSE because
+  typing is intentionally absent from the durable catalog.
