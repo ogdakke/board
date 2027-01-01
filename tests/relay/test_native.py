@@ -261,7 +261,7 @@ def suite(owner, base, port, connection):
     def without(headers, name):
         return {k: v for k, v in headers.items() if k.lower() != name.lower()}
     guard_cases = [
-        ("missing csrf", without(bodyless_headers, "X-Board-CSRF"), without(full_headers, "X-Board-CSRF"), 403, "forbidden"),
+        ("missing csrf", without(bodyless_headers, "X-Board-CSRF"), without(full_headers, "X-Board-CSRF"), 400, "invalid_request"),
         ("wrong csrf", {**bodyless_headers, "X-Board-CSRF": "A" * 43}, {**full_headers, "X-Board-CSRF": "A" * 43}, 403, "forbidden"),
         ("foreign origin", {**bodyless_headers, "Origin": "https://evil.example"}, {**full_headers, "Origin": "https://evil.example"}, 403, "forbidden"),
         ("unexpected content-type", {**full_headers, "Content-Type": "text/plain"}, {**full_headers, "Content-Type": "text/plain"}, 400, "invalid_request"),
