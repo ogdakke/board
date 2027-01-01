@@ -7,7 +7,10 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import subprocess
+import sys
+import tarfile
 import tempfile
 import types
 import unittest
@@ -152,6 +155,211 @@ class ToolCheckTests(unittest.TestCase):
 
         errors, _, _ = self.check(run_cmd=run_wrong)
         self.assertIn("host blood version mismatch", "\n".join(errors))
+
+
+class CompileToolchainTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_obj = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self.tmp_obj.name)
+
+    def tearDown(self):
+        self.tmp_obj.cleanup()
+
+    def test_compile_requirements_exist_only_for_selected_compile_suite(self):
+        table = json.loads((ROOT / ".github/ci/suites.json").read_text(encoding="utf-8"))
+        by_id = {row["id"]: row for row in table["suites"]}
+        self.assertEqual(preflight.required_compile_tools(["auth-keyring"], by_id, ROOT),
+                         ["clang", "libcurl"])
+        self.assertEqual(preflight.required_compile_tools(["build-provenance"], by_id, ROOT), [])
+        self.assertEqual(preflight.required_compile_tools(["core-domain"], by_id, ROOT), [])
+
+    def test_missing_clang_and_libcurl_headers_are_clear(self):
+        errors, _ = preflight.check_compile_toolchain(self.tmp, ["clang", "libcurl"])
+        text = "\n".join(errors)
+        self.assertIn("missing required compile tool 'clang'", text)
+        self.assertIn("missing required libcurl headers", text)
+
+        toolchain = self.tmp / "partial"
+        (toolchain / "bin").mkdir(parents=True)
+        (toolchain / "wrapper").mkdir(parents=True)
+        (toolchain / "bin" / "clang").write_text("#!/bin/sh\nexit 0\n")
+        (toolchain / "bin" / "clang").chmod(0o755)
+        (toolchain / "wrapper" / "clang").write_text("#!/bin/sh\nexit 0\n")
+        (toolchain / "wrapper" / "clang").chmod(0o755)
+
+        def fake_run(argv, timeout=None):
+            return Result(0, "clang version 18.1.3 (fake)\n")
+
+        errors, info = preflight.check_compile_toolchain(toolchain, ["clang", "libcurl"], run_cmd=fake_run)
+        self.assertEqual(errors, [f"missing required libcurl headers in preflight toolchain: "
+                                     f"{toolchain / 'include' / 'curl' / 'curl.h'} "
+                                     "(need curl/curl.h)"])
+        self.assertEqual(info["clangVersion"], "clang version 18.1.3 (fake)")
+
+    def test_extraction_missing_clang_or_libcurl_headers_gives_clear_message(self):
+        for marker, expected in (
+            ("PREFLIGHT_MISSING_CLANG", "missing required compile tool 'clang'"),
+            ("PREFLIGHT_MISSING_LIBCURL_HEADERS", "missing required libcurl headers"),
+        ):
+            with self.subTest(marker=marker):
+                fake_docker = self.tmp / f"docker-{marker}"
+                fake_docker.write_text(f"#!/bin/sh\necho {marker} >&2\nexit 41\n")
+                fake_docker.chmod(0o755)
+                heavy_root = self.tmp / f"heavy-{marker}"
+                errors, info = preflight.prepare_compile_toolchain(
+                    heavy_root, "sha256:fakeimage", str(fake_docker), ["clang", "libcurl"]
+                )
+                self.assertEqual(info, {})
+                self.assertIn(expected, "\n".join(errors))
+                self.assertIn("sha256:fakeimage", "\n".join(errors))
+
+    def test_present_prepared_toolchain_checks_and_runs_suite_command(self):
+        payload_dir = self.tmp / "payload"
+        (payload_dir / "bin").mkdir(parents=True)
+        (payload_dir / "include" / "curl").mkdir(parents=True)
+        (payload_dir / "lib" / "clang" / "18" / "include").mkdir(parents=True)
+        fake_clang = payload_dir / "bin" / "clang"
+        fake_clang.write_text(
+            "#!/bin/sh\n"
+            "for arg in \"$@\"; do\n"
+            "  if [ \"$arg\" = \"--version\" ]; then echo 'clang version 18.1.3 (fake)'; exit 0; fi\n"
+            "done\n"
+            "exit 0\n"
+        )
+        fake_clang.chmod(0o755)
+        (payload_dir / "include" / "curl" / "curl.h").write_text("/* fake curl header */\n")
+        payload = self.tmp / "payload.tar"
+        with tarfile.open(payload, "w") as archive:
+            archive.add(payload_dir / "bin", arcname="./bin")
+            archive.add(payload_dir / "include", arcname="./include")
+            archive.add(payload_dir / "lib", arcname="./lib")
+        fake_docker = self.tmp / "fake-docker"
+        fake_docker.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f"cat {str(payload)!r}\n"
+        )
+        fake_docker.chmod(0o755)
+        heavy_root = self.tmp / "heavy"
+        errors, info = preflight.prepare_compile_toolchain(
+            heavy_root, "sha256:present", str(fake_docker), ["clang", "libcurl"]
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(info["clangVersion"], "clang version 18.1.3 (fake)")
+        self.assertTrue(pathlib.Path(info["libcurlHeader"]).is_file())
+        wrapper_dir = pathlib.Path(info["directory"]) / "wrapper"
+        env = dict(os.environ)
+        env["PATH"] = str(wrapper_dir) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run(["clang", "--version"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("clang version 18.1.3 (fake)", result.stdout)
+        suite = self.tmp / "fake-suite.sh"
+        suite.write_text("#!/bin/sh\nset -eu\nclang --version >/dev/null\n")
+        result = subprocess.run(["sh", str(suite)], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_environment_failure_makes_cache_red_and_from_suite_auth_keyring_reruns_only_it(self):
+        table = json.loads((ROOT / ".github/ci/suites.json").read_text(encoding="utf-8"))
+        by_id = {row["id"]: row for row in table["suites"]}
+        selected = ["auth-keyring", "build-provenance"]
+        blobs = preflight.git_tracked_blobs(ROOT)
+        build_dir = self.tmp / "build"
+        build_key = "k" * 64
+        commit = "c" * 40
+        binary = "b" * 64
+
+        def partition(from_suite=None):
+            return preflight.suites_to_run(
+                selected, by_id, "sqlite", build_dir,
+                commit=commit, tree="t" * 40, binary_sha256=binary,
+                build_key=build_key, tracked_blobs=blobs,
+                from_suite=from_suite,
+            )
+
+        to_run, reused, hashes = partition()
+        self.assertEqual(to_run, selected)
+        updated = preflight.update_suite_cache(
+            build_dir, "sqlite", to_run, hashes,
+            "- FAIL `auth-keyring` [sqlite 1] exit=127: `sh tests/keyring/run_profiles.sh http sqlite`\n"
+            "- PASS `build-provenance` [sqlite 4]: `python3 -m unittest discover -s tests/c8 -p test_*.py`\n"
+            "- totals: ran=1 skipped=0 failed=1\n",
+            commit=commit, tree="t" * 40, binary_sha256=binary, build_key=build_key,
+        )
+        self.assertEqual(updated["failed"], ["auth-keyring"])
+        self.assertEqual(updated["passed"], ["build-provenance"])
+        self.assertFalse(preflight.suite_cache_path(build_dir, "sqlite", "auth-keyring").exists())
+        self.assertTrue(preflight.suite_cache_path(build_dir, "sqlite", "build-provenance").exists())
+        to_run, reused, _ = partition(from_suite="auth-keyring")
+        self.assertEqual(to_run, ["auth-keyring"])
+        self.assertEqual(reused, ["build-provenance"])
+
+
+class PythonImportCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp_obj = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self.tmp_obj.name)
+        self.root = self.tmp / "repo"
+        (self.root / "tests" / "keyring").mkdir(parents=True)
+        (self.root / "tests" / "keyring" / "run_profiles.sh").write_text(
+            "#!/bin/sh\nSQLITE_TEST=test_mcp_profiles.py\n", encoding="utf-8",
+        )
+        self.test_file = self.root / "tests" / "keyring" / "test_mcp_profiles.py"
+        self.tracked = [
+            "tests/keyring/run_profiles.sh",
+            "tests/keyring/test_mcp_profiles.py",
+        ]
+        self.by_id = {
+            "auth-keyring": {
+                "id": "auth-keyring",
+                "shard": "live-web",
+                "paths": ["^tests/keyring/"],
+                "sqlite": [{"argv": ["sh", "tests/keyring/run_profiles.sh", "http", "sqlite"]}],
+                "postgres": [],
+            }
+        }
+        self.venv = self.tmp / "venv"
+        (self.venv / "bin").mkdir(parents=True)
+        site = self.tmp / "site"
+        site.mkdir()
+        (site / "present_fake_module.py").write_text("VALUE = 1\n", encoding="utf-8")
+        wrapper = self.venv / "bin" / "python"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"PYTHONPATH={shlex.quote(str(site))} exec {shlex.quote(sys.executable)} \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp_obj.cleanup()
+
+    def test_missing_third_party_module_names_module_and_importing_file(self):
+        self.test_file.write_text(
+            "from present_fake_module import VALUE\n"
+            "import missing_fake_module\n",
+            encoding="utf-8",
+        )
+        errors, info = preflight.check_suite_python_imports(
+            self.root, ["auth-keyring"], self.by_id, self.venv,
+            tracked_paths=self.tracked,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("missing_fake_module", errors[0])
+        self.assertIn("tests/keyring/test_mcp_profiles.py", errors[0])
+        self.assertNotIn("present_fake_module", "\n".join(errors))
+        self.assertEqual(info["modules"], ["missing_fake_module", "present_fake_module"])
+
+    def test_present_third_party_module_passes(self):
+        self.test_file.write_text(
+            "from present_fake_module import VALUE\n",
+            encoding="utf-8",
+        )
+        errors, info = preflight.check_suite_python_imports(
+            self.root, ["auth-keyring"], self.by_id, self.venv,
+            tracked_paths=self.tracked,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(info["modules"], ["present_fake_module"])
 
 
 class BuildKeyTests(unittest.TestCase):
