@@ -35,7 +35,7 @@ def prepare(inst):
         ("INSERT INTO labels(workspace_id,message_id,key,value) VALUES(?,?,?,?)", (inst.ws, tmpl[0], "kind", "bug")),
         ("UPDATE inbox SET at_ms=? WHERE workspace_id=? AND actor_id=? AND item_id=?", (base_ms + 1000, inst.ws, mid, tmpl[0])),
     ]
-    for i in range(499):
+    for i in range(500):
         mid_msg = secrets.token_urlsafe(32)
         ms = base_ms + i
         statements.append(("INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES(?,?,?,?,NULL,NULL,?,?,NULL,NULL,?,?,NULL,?,1,1)", (inst.ws, mid_msg, tmpl[1], mid_msg, owner[2], tmpl[2], f"@[{mid}] row {i}", ms, False)))
@@ -47,7 +47,10 @@ def prepare(inst):
 
 def measure(inst, member):
     inst.switch(member)
-    path = inst.route("/me/inbox") + "?label=kind%3Dbug&limit=500"
+    # None of the 501 labelled rows match this filter, so the page times the
+    # 500-row label-filter look itself (no 500 item-view render) and still
+    # reports older.
+    path = inst.route("/me/inbox") + "?label=kind%3Dmissing&limit=500"
     times = []
     count = 0
     for _ in range(5):
@@ -55,7 +58,9 @@ def measure(inst, member):
         r = inst.raw(path)
         dt = (time.perf_counter() - t) * 1000
         assert r["status"] == 200, r["body"][:200]
-        count = len(json.loads(r["body"])["items"])
+        body = json.loads(r["body"])
+        assert body["older"] is not None, body
+        count = len(body["items"])
         times.append(dt)
     times.sort()
     return {"items": count, "median_ms": round(times[2], 1), "min_ms": round(times[0], 1), "max_ms": round(times[-1], 1), "runs": [round(x, 1) for x in times]}
