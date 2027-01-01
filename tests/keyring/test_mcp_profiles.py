@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Actual native MCP HTTP profile identity: header/as precedence, attribution,
 isolation, invalid selectors, and claim fences. Disposable SQLite fixture only."""
-import importlib.util,json,os,sys,unittest
+import base64,importlib.util,json,os,sys,unittest
 from pathlib import Path
+from jsonschema import Draft202012Validator,FormatChecker
 
 argv=sys.argv.copy()
 root=Path(__file__).resolve().parents[2]
@@ -12,6 +13,9 @@ m2=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(m2)
 m4=m2.m4;a5=m2.a5
 
 class ProfileMcp(m2.NativeMcp):
+    def setup_live(self):
+        self.files_root=Path(self.temp.name)/"objects"
+        return super().setup_live()
     def call_extra(self,token,name,args=None,extra=None):
         status,headers,wire=self.request(token,"tools/call",{"name":"board_"+name,"arguments":args or {}},extra=extra)
         self.assertEqual(status,200,(status,wire if isinstance(wire,str) else json.dumps(wire)[:300]))
@@ -119,6 +123,139 @@ class ProfileMcp(m2.NativeMcp):
         # asUser plus as is refused, and header plus asUser is refused.
         self.denied_extra(full,"identity_get",{"as":"Beta","asUser":True},"invalid_request")
         self.denied_extra(full,"identity_get",{"asUser":True},"invalid_request",{"x-board-profile":"Alpha"})
+
+    def tool_catalog(self,token):
+        status,_,wire=self.request(token,"tools/list",{})
+        self.assertEqual(status,200,wire if isinstance(wire,str) else wire)
+        self.assertIn("result",wire)
+        catalog={}
+        for tool in wire["result"]["tools"]:
+            schema=tool["inputSchema"]
+            Draft202012Validator.check_schema(schema)
+            catalog[tool["name"]]=schema
+        return catalog
+
+    def strict_tool(self,token,catalog,name,args,extra=None,error=None):
+        schema=catalog[name]
+        # Build the call from the advertised schema, as a standard MCP client does.
+        Draft202012Validator(schema,format_checker=FormatChecker()).validate(args)
+        self.assertEqual(set(args)-set(schema["properties"]),set(),name)
+        status,_,wire=self.request(token,"tools/call",{"name":name,"arguments":args},extra=extra)
+        self.assertEqual(status,200,(name,status,wire if isinstance(wire,str) else json.dumps(wire)[:300]))
+        self.assertIn("result",wire,wire)
+        result=wire["result"]
+        if error is not None:
+            self.assertTrue(result["isError"],result)
+            self.assertEqual(result["content"][0]["text"],error)
+            self.assertNotIn("structuredContent",result)
+            return None
+        self.assertFalse(result["isError"],result["content"])
+        self.assertEqual(result["resultType"],"complete")
+        return result["structuredContent"]
+
+    def test_schema_advertises_selectors_and_task_options_on_every_tool(self):
+        h,ws,g,ch,other=self.setup_live()
+        full=self.issue_scope(h,ws,g,m4.SCOPES)
+        catalog=self.tool_catalog(full)
+        for name,schema in catalog.items():
+            props=schema["properties"]
+            self.assertIn("as",props,name)
+            self.assertIn("asUser",props,name)
+            self.assertEqual((props["as"]["type"],props["as"]["maxLength"]),("string",128),name)
+            self.assertTrue(props["as"].get("description"),name)
+            self.assertEqual(props["asUser"]["type"],"boolean",name)
+            self.assertTrue(props["asUser"].get("description"),name)
+            self.assertFalse(schema["additionalProperties"],name)
+        task=catalog["board_task_create"]["properties"]
+        self.assertIn("claim",task)
+        self.assertIn("lease",task)
+        self.assertIn("token",task)
+
+    def test_per_call_as_operations_schema_narrowing_and_claim_fence(self):
+        h,ws,g0,ch,hidden=self.setup_live()
+        scopes=[*m4.SCOPES,"attachment:write"]
+        chosen=self.assert_ok(self.call("fixture_dcr",cursor_key=m4.CURSOR,redirect=a5.REDIRECT,scopes=scopes))
+        self.client,self.agent=chosen["token"],chosen["actor"]
+        g=self.assert_ok(self.admin("grant",h,ws,agent=self.agent,owner=h["user"],scopes=scopes,channels=[ch]))["grant_id"]
+        token=self.issue_scope(h,ws,g,scopes)
+        catalog=self.tool_catalog(token)
+        self.assertIn("board_attachment_upload",catalog)
+        root=self.agent;writer=root+"+writer";sibling=root+"+other"
+        def message_row(mid):
+            return self.sql("SELECT actor_id,credential_id,grant_id,on_behalf_of_user_id FROM messages WHERE message_id=?",(mid,))[0]
+        root_post=self.strict_tool(token,catalog,"board_post",{"channel":"general","text":"root author","idempotencyKey":"as-root-post"})["message_id"]
+        writer_post=self.strict_tool(token,catalog,"board_post",{"channel":"general","text":"writer author","idempotencyKey":"as-writer-post","as":"writer"})["message_id"]
+        rr=message_row(root_post);rw=message_row(writer_post)
+        self.assertEqual(rr[0],root);self.assertEqual(rw[0],writer)
+        self.assertEqual(rr[1:],rw[1:])
+        ident=self.strict_tool(token,catalog,"board_identity_get",{"as":"writer"})
+        self.assertEqual((ident["actor"],ident["principal"],ident["profile"]),(writer,root,"writer"))
+        self.assertEqual(self.strict_tool(token,catalog,"board_identity_get",{})["actor"],root)
+        # Per-call as beats the connection profile header; asUser rejects a header.
+        head=self.strict_tool(token,catalog,"board_post",{"channel":"general","text":"writer over header","idempotencyKey":"as-over-header","as":"writer"},extra={"x-board-profile":"Gamma"})["message_id"]
+        self.assertEqual(message_row(head)[0],writer)
+        self.strict_tool(token,catalog,"board_post",{"channel":"general","text":"root as user","idempotencyKey":"as-user-post","asUser":True})
+        self.strict_tool(token,catalog,"board_identity_get",{"asUser":True},extra={"x-board-profile":"Alpha"},error="invalid_request")
+        # Reply
+        root_reply=self.strict_tool(token,catalog,"board_reply",{"parent":root_post,"text":"root reply","idempotencyKey":"as-root-reply"})["message_id"]
+        writer_reply=self.strict_tool(token,catalog,"board_reply",{"parent":root_post,"text":"writer reply","idempotencyKey":"as-writer-reply","as":"writer"})["message_id"]
+        self.assertEqual(message_row(root_reply)[0],root)
+        self.assertEqual(message_row(writer_reply)[0],writer)
+        self.assertEqual(message_row(root_reply)[1:],message_row(writer_reply)[1:])
+        # React
+        self.strict_tool(token,catalog,"board_react",{"id":root_post,"emoji":"eyes","as":"writer"})
+        self.strict_tool(token,catalog,"board_react",{"id":root_post,"emoji":"check"})
+        self.assertEqual({r[0] for r in self.sql("SELECT actor_id FROM reactions WHERE workspace_id=? AND message_id=?",(ws,root_post))},{writer,root})
+        # Label
+        self.strict_tool(token,catalog,"board_label",{"id":root_post,"set":{"as_writer":"1"},"as":"writer"})
+        self.strict_tool(token,catalog,"board_label",{"id":root_post,"set":{"as_root":"1"}})
+        self.assertEqual([r[0] for r in self.sql("SELECT actor_id FROM events WHERE workspace_id=? AND kind='message.label.changed' AND subject_id=? ORDER BY seq",(ws,root_post))],[writer,root])
+        # Follow and inbox
+        self.assertTrue(self.strict_tool(token,catalog,"board_follow",{"channel":"general","as":"writer"})["changed"])
+        self.assertTrue(self.strict_tool(token,catalog,"board_follow",{"channel":"general"})["changed"])
+        self.assertEqual({r[0] for r in self.sql("SELECT actor_id FROM follows WHERE workspace_id=? AND target_type='channel'",(ws,))},{writer,root})
+        self.strict_tool(token,catalog,"board_inbox_add",{"id":root_post,"as":"writer"})
+        self.strict_tool(token,catalog,"board_inbox_add",{"id":root_post})
+        self.assertEqual({r[0] for r in self.sql("SELECT actor_id FROM inbox WHERE workspace_id=? AND root_id=?",(ws,root_post))},{writer,root})
+        self.assertIn(root_post,{i["root"] for i in self.strict_tool(token,catalog,"board_inbox_list",{"as":"writer","limit":50})["items"]})
+        # Task create/claim/complete, with claim fence on acting profile.
+        made_w=self.strict_tool(token,catalog,"board_task_create",{"channel":"general","text":"writer task","idempotencyKey":"as-writer-task","as":"writer"})["task"]
+        self.assertEqual(made_w["by"],writer)
+        self.assertEqual(self.sql("SELECT by_actor_id FROM tasks WHERE workspace_id=? AND root_message_id=?",(ws,made_w["id"])),[(writer,)])
+        claim_w=self.strict_tool(token,catalog,"board_task_claim",{"id":made_w["id"],"lease":120,"as":"writer"})
+        self.assertEqual(claim_w["task"]["claim"]["actor"],writer)
+        wrong={"id":made_w["id"],"epoch":claim_w["epoch"],"token":claim_w["token"],"result":"nope"}
+        self.strict_tool(token,catalog,"board_task_complete",dict(wrong,**{"as":"other"}),error="claim_lost")
+        self.strict_tool(token,catalog,"board_task_complete",wrong,error="claim_lost")
+        done_w=self.strict_tool(token,catalog,"board_task_complete",dict(wrong,result="done",**{"as":"writer"}))
+        self.assertEqual(done_w["task"]["state"],"completed")
+        made_root=self.strict_tool(token,catalog,"board_task_create",{"channel":"general","text":"root task","idempotencyKey":"as-root-task"})["task"]
+        self.assertEqual(made_root["by"],root)
+        claim_root=self.strict_tool(token,catalog,"board_task_claim",{"id":made_root["id"],"lease":120})
+        self.assertEqual(claim_root["task"]["claim"]["actor"],root)
+        done_root=self.strict_tool(token,catalog,"board_task_complete",{"id":made_root["id"],"epoch":claim_root["epoch"],"token":claim_root["token"],"result":"done"})
+        self.assertEqual(done_root["task"]["state"],"completed")
+        # Attachment
+        data=base64.b64encode(b"profile attachment").decode()
+        att_w=self.strict_tool(token,catalog,"board_attachment_upload",{"channel":"general","name":"writer.txt","mediaType":"text/plain","data":data,"as":"writer"})["attachment"]
+        att_root=self.strict_tool(token,catalog,"board_attachment_upload",{"channel":"general","name":"root.txt","mediaType":"text/plain","data":data})["attachment"]
+        owners=dict(self.sql("SELECT attachment_id,owner_actor_id FROM attachments WHERE workspace_id=? AND attachment_id IN (?,?)",(ws,att_w["id"],att_root["id"])))
+        self.assertEqual(owners,{att_w["id"]:writer,att_root["id"]:root})
+        got=self.strict_tool(token,catalog,"board_attachment_get",{"id":att_w["id"],"as":"writer"})
+        self.assertEqual(got["attachment"]["id"],att_w["id"])
+        self.assertEqual(base64.b64decode(got["data"]),b"profile attachment")
+        # Invalid per-call selectors: another user id and an actor id are refused.
+        before=self.sql("SELECT count(*) FROM messages WHERE workspace_id=?",(ws,))[0][0]
+        for bad in (h["user"]+"+x",writer):
+            self.strict_tool(token,catalog,"board_post",{"channel":"general","text":"bad","idempotencyKey":"bad-"+bad,"as":bad},error="invalid_profile")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE workspace_id=?",(ws,))[0][0],before)
+        # Narrowed grant stays narrowed even with a profile selector.
+        hidden_before=self.sql("SELECT count(*) FROM messages WHERE workspace_id=? AND channel_id=?",(ws,hidden))[0][0]
+        self.strict_tool(token,catalog,"board_post",{"channel":"hidden","text":"no","idempotencyKey":"narrow-post","as":"writer"},error="not_found")
+        self.strict_tool(token,catalog,"board_attachment_upload",{"channel":"hidden","name":"no.txt","mediaType":"text/plain","data":data,"as":"writer"},error="not_found")
+        self.strict_tool(token,catalog,"board_task_create",{"channel":"hidden","text":"no","idempotencyKey":"narrow-task","as":"writer"},error="not_found")
+        self.strict_tool(token,catalog,"board_follow",{"channel":"hidden","as":"writer"},error="not_found")
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE workspace_id=? AND channel_id=?",(ws,hidden))[0][0],hidden_before)
 
     def test_profile_isolation_inbox_follows_tasks_audit(self):
         h,ws,g,ch,other=self.setup_live()
