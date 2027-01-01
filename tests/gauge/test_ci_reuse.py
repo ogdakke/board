@@ -191,15 +191,15 @@ def make_scenario(tmp: pathlib.Path, fixtures: list[str] | None = None,
         },
     }
     jobs = [
-        {"id": 1, "name": "plan", "status": "completed", "conclusion": "success"},
-        {"id": 2, "name": "native-root-build", "status": "completed", "conclusion": "success"},
-        {"id": 3, "name": "native-unit-tests", "status": "completed", "conclusion": "success"},
-        {"id": 4, "name": "fast-smoke", "status": "completed", "conclusion": "success"},
-        {"id": 5, "name": "fast-result", "status": "completed", "conclusion": "success"},
-        {"id": 6, "name": "fast-risk-live-web-sqlite / run", "status": "completed", "conclusion": "success"},
-        {"id": 7, "name": "fast-risk-live-web-postgres / run", "status": "completed", "conclusion": "success"},
+        {"id": 1, "name": "plan", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 2, "name": "native-root-build", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 3, "name": "native-unit-tests", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 4, "name": "fast-smoke", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 5, "name": "fast-result", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 6, "name": "fast-risk-live-web-sqlite / run", "status": "completed", "conclusion": "success", "run_attempt": 1},
+        {"id": 7, "name": "fast-risk-live-web-postgres / run", "status": "completed", "conclusion": "success", "run_attempt": 1},
         *[
-            {"id": 20 + i, "name": f"fixture-{fid}", "status": "completed", "conclusion": "success"}
+            {"id": 20 + i, "name": f"fixture-{fid}", "status": "completed", "conclusion": "success", "run_attempt": 1}
             for i, fid in enumerate(fixtures)
         ],
     ]
@@ -450,7 +450,7 @@ class ReuseVerifierTests(unittest.TestCase):
         del decision["jobs"][RID][5]
         result = verify(plan, decision, self.tmp)
         self.assertFalse(result["reuse"])
-        self.assertIn("missing or ambiguous", result["reason"])
+        self.assertIn("missing expected jobs", result["reason"])
 
     def test_evidence_missing_expired_or_wrong_attempt_declines(self):
         plan, decision = make_scenario(self.tmp)
@@ -654,6 +654,163 @@ class ReuseResultValidationTests(unittest.TestCase):
         self.assertIn("actions/download-artifact", fast_result)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", fast_result)
         self.assertIn("DISPATCH_INPUTS: ${{ toJSON(inputs) }}", fast_result)
+
+
+REAL_RUN_FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures/reuse-run-53193587087"
+
+
+class RealRunFixtureApi:
+    """API shim backed by the saved public answers and artifacts of run 53193587087."""
+
+    def __init__(self, run=None, jobs=None, artifacts=None, workflow=None, downloads=None):
+        self.run_data = copy.deepcopy(run) if run is not None else json.loads(
+            (REAL_RUN_FIXTURE / "run.json").read_text(encoding="utf-8")
+        )
+        self.jobs = copy.deepcopy(jobs) if jobs is not None else json.loads(
+            (REAL_RUN_FIXTURE / "jobs.json").read_text(encoding="utf-8")
+        )["jobs"]
+        if artifacts is not None:
+            self.artifacts = copy.deepcopy(artifacts)
+        else:
+            self.artifacts = json.loads(
+                (REAL_RUN_FIXTURE / "artifacts.json").read_text(encoding="utf-8")
+            )["artifacts"]
+        self.summary_data = copy.deepcopy(self.run_data)
+        self.workflow = copy.deepcopy(workflow) if workflow is not None else json.loads(
+            (REAL_RUN_FIXTURE / "workflow.json").read_text(encoding="utf-8")
+        )
+        if downloads is not None:
+            self.downloads = dict(downloads)
+        else:
+            self.downloads = {
+                int(path.stem): path.read_bytes()
+                for path in sorted((REAL_RUN_FIXTURE / "artifacts").glob("*.zip"))
+            }
+
+    def get_workflow(self, path):
+        return copy.deepcopy(self.workflow)
+
+    def list_workflow_runs(self, path):
+        return [copy.deepcopy(self.summary_data)]
+
+    def get_run(self, rid):
+        return copy.deepcopy(self.run_data)
+
+    def list_run_jobs(self, rid):
+        return copy.deepcopy(self.jobs)
+
+    def list_run_artifacts(self, rid):
+        return copy.deepcopy(self.artifacts)
+
+    def download_artifact(self, aid):
+        return self.downloads[aid]
+
+
+class RealRunFixtureTests(unittest.TestCase):
+    candidates = [53193587087]
+    current_main_run = 53194878368
+
+    def setUp(self):
+        self.tmp_obj = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self.tmp_obj.name)
+        self.downloads = {
+            int(path.stem): path.read_bytes()
+            for path in sorted((REAL_RUN_FIXTURE / "artifacts").glob("*.zip"))
+        }
+        artifacts = json.loads(
+            (REAL_RUN_FIXTURE / "artifacts.json").read_text(encoding="utf-8")
+        )["artifacts"]
+        plan_artifact = next(a for a in artifacts if a["name"] == "plasma-ci-plan-53193587087-1")
+        raw = self.downloads[plan_artifact["id"]]
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.plan = json.loads(archive.read("ci-plan.json"))
+        self.metrics_artifact = next(
+            a for a in artifacts if a["name"] == "plasma-ci-fast-metrics-53193587087-1"
+        )
+
+    def tearDown(self):
+        self.tmp_obj.cleanup()
+
+    def verify_real(self, api=None, plan=None, main_inputs="null"):
+        return ci_reuse.verify_reuse(
+            self.plan if plan is None else plan, ROOT, REPO, self.current_main_run,
+            api=api or RealRunFixtureApi(downloads=self.downloads),
+            event="push", ref="refs/heads/main", main_inputs=main_inputs,
+        )
+
+    def mutate_job(self, name, **changes):
+        jobs = json.loads((REAL_RUN_FIXTURE / "jobs.json").read_text(encoding="utf-8"))
+        for job in jobs["jobs"]:
+            if job.get("name") == name:
+                job.update(changes)
+        return RealRunFixtureApi(jobs=jobs["jobs"], downloads=self.downloads)
+
+    def test_real_run_artifacts_and_api_reuse_for_cd13fe9(self):
+        result = self.verify_real()
+        self.assertTrue(result["reuse"], result)
+        self.assertEqual(result["candidate"], "cd13fe941062a0e6f20f55a82ee6e6253d22efe0")
+        self.assertEqual(result["candidateRunId"], 53193587087)
+        self.assertEqual(result["candidateRunAttempt"], 1)
+        self.assertEqual(result["candidateBinarySha256"], "8fd8b17a28cde644c3ebd932e66a71def9a7fb12018b7f79acac9560cf908482")
+        self.assertEqual(len(result["artifacts"]), 6)
+
+    def test_real_run_fast_result_failed_cancelled_or_running_declines(self):
+        for label, changes in (
+            ("failed", {"status": "completed", "conclusion": "failure"}),
+            ("cancelled", {"status": "completed", "conclusion": "cancelled"}),
+            ("running", {"status": "in_progress", "conclusion": None}),
+        ):
+            with self.subTest(label=label):
+                result = self.verify_real(api=self.mutate_job("fast-result", **changes))
+                self.assertFalse(result["reuse"], result)
+                self.assertIn("fast-result", result["reason"])
+
+    def test_real_run_later_failed_attempt_and_job_attempt_mismatch_decline(self):
+        run = json.loads((REAL_RUN_FIXTURE / "run.json").read_text(encoding="utf-8"))
+        run.update(run_attempt=2, conclusion="failure")
+        result = self.verify_real(api=RealRunFixtureApi(run=run, downloads=self.downloads))
+        self.assertFalse(result["reuse"], result)
+        result = self.verify_real(
+            api=self.mutate_job("fast-result", run_attempt=2)
+        )
+        self.assertFalse(result["reuse"], result)
+        self.assertIn("run attempt", result["reason"])
+
+    def test_real_run_wrong_sha_declines(self):
+        run = json.loads((REAL_RUN_FIXTURE / "run.json").read_text(encoding="utf-8"))
+        run["head_sha"] = "f" * 40
+        api = RealRunFixtureApi(run=run, downloads=self.downloads)
+        api.summary_data["head_sha"] = "f" * 40
+        result = self.verify_real(api=api)
+        self.assertFalse(result["reuse"], result)
+        self.assertIn("no successful attempt-1 candidate run", result["reason"])
+        # Summary says the right SHA but the run detail lookup is wrong.
+        run_wrong_detail = RealRunFixtureApi(downloads=self.downloads)
+        run_wrong_detail.run_data["head_sha"] = "f" * 40
+        result = self.verify_real(api=run_wrong_detail)
+        self.assertFalse(result["reuse"], result)
+        self.assertIn("head SHA mismatch", result["reason"])
+
+    def test_real_run_api_and_metrics_must_agree_on_other_jobs(self):
+        result = self.verify_real(
+            api=self.mutate_job("native-unit-tests", status="completed", conclusion="failure")
+        )
+        self.assertFalse(result["reuse"], result)
+        self.assertIn("does not match candidate metrics", result["reason"])
+
+        metrics = json.loads(
+            zipfile.ZipFile(io.BytesIO(self.downloads[self.metrics_artifact["id"]])).read(
+                "ci-fast-metrics.json"
+            )
+        )
+        metrics["jobResults"]["fast-smoke"] = "failure"
+        downloads = dict(self.downloads)
+        downloads[self.metrics_artifact["id"]] = zip_bytes({
+            "ci-fast-metrics.json": json.dumps(metrics).encode()
+        })
+        result = self.verify_real(api=RealRunFixtureApi(downloads=downloads))
+        self.assertFalse(result["reuse"], result)
+        self.assertIn("does not match candidate metrics", result["reason"])
 
 
 class FailureSummaryTests(unittest.TestCase):
