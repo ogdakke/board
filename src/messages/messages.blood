@@ -429,15 +429,21 @@ priv fn reaction_views(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,b
 priv fn principal_of(a:plasma.db.sqlite.Actor) -> Option<str> {
     .Some(plasma.auth.accounts.principal_id(a.actor_id))
 }
-priv fn actor_via(a:plasma.db.sqlite.Actor) -> Option<ActorVia> {
+priv fn actor_via(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> Option<ActorVia> needs {sql.Db} fails {sql.Error} {
     if plasma.auth.accounts.profile_path(a.actor_id) is .Some(_) {
-        let bs:[u8]=a.handle
-        let at=0u64
-        while at<bs.len && bs[at]!=47u8 {at+=1u64}
-        if at>0u64 && at<bs.len {
-            let name=std.text.from_utf8_slice(bs[..at]) ?? return .None
-            return .Some(ActorVia{name:name.clone(),environment:.None})
+        // A profile acts through its root principal. Prefer a readable root
+        // handle; native accounts without one keep the root display name.
+        let principal=plasma.auth.accounts.principal_id(a.actor_id)
+        let name=match plasma.db.sqlite.auth_actor(scope,principal.clone())? {
+            .Some(p)=>if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()},
+            .None=>{
+                let bs:[u8]=a.handle
+                let at=0u64
+                while at<bs.len && bs[at]!=47u8 {at+=1u64}
+                if at>0u64 && at<bs.len {std.text.from_utf8_slice(bs[..at]) ?? return .None} else {return .None}
+            },
         }
+        return .Some(ActorVia{name:name.clone(),environment:.None})
     }
     .None
 }
@@ -449,13 +455,13 @@ pub fn write_actor(mut w:std.json.Writer,a:ActorView) {
     }
     w.end_object()
 }
-priv fn actor_view(a:plasma.db.sqlite.Actor) -> ActorView {
-    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true,via:actor_via(a)}
+priv fn actor_view(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> ActorView needs {sql.Db} fails {sql.Error} {
+    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true,via:actor_via(scope,a)?}
 }
 priv fn view(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:principal_of(actor.clone()),profile:actor_view(actor.clone())}
+    let author=AuthorView {actor:m.actor_id.clone(),principal:principal_of(actor.clone()),profile:actor_view(scope,actor.clone())?}
     MessageView{id:m.message_id.clone(),no_sync:plasma.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
@@ -881,5 +887,5 @@ priv fn typing_visible_view(scope:plasma.db.sqlite.Scope,root:plasma.db.sqlite.M
         let .Some(m)=plasma.db.sqlite.membership(scope,u)? else {return .None}
         if !m.active {return .None}
     }
-    .Some(plasma.typing.View{thread:root.message_id.clone(),channel:ch.path.clone(),actor:actor_view(a),status:entry.status.clone()})
+    .Some(plasma.typing.View{thread:root.message_id.clone(),channel:ch.path.clone(),actor:actor_view(scope,a)?,status:entry.status.clone()})
 }
