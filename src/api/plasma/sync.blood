@@ -309,7 +309,7 @@ priv fn serve_index_after(got:Option<str>, low:i64, high:i64) -> Option<i64> fai
     .Some(n)
 }
 
-priv fn sync_inner(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {plasma.sync.Error,Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn sync_inner(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {plasma.sync.Error,Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     let w=std.json.Writer.new()
     match req.route_id {
         SYNC_IMPORT=>{
@@ -437,23 +437,51 @@ priv fn sync_inner(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws
             w.end_array();w.end_object();reply(200u16,w.finish())
         },
         SOURCE_READ=>{
-            let _key=path_arg(req,1u64,64u64)?
+            let key=path_arg(req,1u64,64u64)?
             let qs=query(req,["target","limit","after"],[])?
             let target=q(qs,"target") ?? fail Error.InvalidRequest
             if target=="" || plasma.sync.model.units(target)>4000u64 {fail Error.InvalidRequest}
-            let _limit=serve_index_after(q(qs,"limit"),1i64,200i64)?
-            if q(qs,"after") is .Some(a) {if a=="" || plasma.sync.model.units(a)>400u64 {fail Error.InvalidRequest}}
-            err(404u16,"not_synced_here")
+            let limit=serve_index_after(q(qs,"limit"),1i64,200i64)? ?? 50i64
+            let after=q(qs,"after")
+            if after is .Some(a) {if a=="" || plasma.sync.model.units(a)>400u64 {fail Error.InvalidRequest}}
+            match plasma.sync.read_source_route(p,rid,ws,key,target,limit,after) {
+                .Some(resp)=>resp,
+                .None=>err(404u16,"not_synced_here"),
+            }
         },
         SOURCE_JOIN=>{
-            let _key=path_arg(req,1u64,64u64)?
+            let key=path_arg(req,1u64,64u64)?
             let v=body(req,["target"],[],16384u64)?
             let target=srequired(v,"target")?
             if plasma.sync.model.units(target)>4000u64 {fail Error.InvalidRequest}
-            err(404u16,"not_synced_here")
+            match plasma.sync.join_source_route(p,rid,ws,key,target) {
+                .Some(resp)=>resp,
+                .None=>err(404u16,"not_synced_here"),
+            }
         },
         WEBHOOK=>err(404u16,"not_synced_here"),
-        SYNC_CREATE | SYNC_LIST | SYNC_REMOVE=>err(501u16,"no_managed_sync"),
+        SYNC_CREATE=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let v=body(req,["channel","source","slack","connect"],[],131072u64)?
+            let o=plasma.sync.managed_create(p,ws,rid,v)?
+            plasma.sync.managed_outcome_response(o)
+        },
+        SYNC_LIST=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let qs=query(req,["channel"],[])?
+            let o=plasma.sync.managed_list(p,ws,rid,q(qs,"channel"))?
+            plasma.sync.managed_outcome_response(o)
+        },
+        SYNC_REMOVE=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let id=path_arg(req,1u64,128u64)?
+            if req.body_bytes().len()>0u64 {let _=body(req,[],[],8192u64)?}
+            let o=plasma.sync.managed_remove(p,ws,rid,id)?
+            plasma.sync.managed_outcome_response(o)
+        },
         WATCHERS_LIST=>{
             let _=query(req,[],[])?
             let r=plasma.sync.watchers_view(p,rid,ws)?
@@ -475,7 +503,7 @@ priv fn sync_inner(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws
     }
 }
 
-pub fn handle_sync(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+pub fn handle_sync(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     try { sync_inner(c,req,p,ws,rid)? } catch {
         plasma.sync.Error.InvalidRequest | plasma.sync.Error.BadOrigin | plasma.sync.Error.BadPerson | plasma.sync.Error.BadInbox | plasma.sync.Error.TooMany | plasma.sync.Error.EmojiInvalid=>err(400u16,"invalid_request"),
         plasma.sync.Error.Forbidden | plasma.sync.Error.Narrowed | plasma.sync.Error.BadAuthor=>err(403u16,"forbidden"),

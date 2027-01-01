@@ -382,8 +382,17 @@ priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Erro
     w.begin_object();w.key("channel");channel(mut w,ch)?;w.end_object()
     reply(200u16,w.finish())
 }
-priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
-    if req.route_id==WEBHOOK {return err(404u16,"not_synced_here")}
+priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    if req.route_id==WEBHOOK {
+        let ws=path_arg(req,0u64,128u64)?
+        let key=path_arg(req,1u64,64u64)?
+        let _=query(req,[],[])?
+        let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+        match plasma.sync.webhook_dispatch(ws,audience,key,req) {
+            .Some(resp)=>return resp,
+            .None=>return err(404u16,"not_synced_here"),
+        }
+    }
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let ws=path_arg(req,0u64,128u64)?
@@ -439,7 +448,12 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
                 _=>fail Error.InvalidRequest,
             }
             let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,extras(v)?)?
-            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let resp=single_message(plasma.messages.read_message(p,rid,ws,r.result_ref.clone())?)?
+            if !r.replayed {
+                let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+                let _=plasma.sync.outbound_created(ws,audience,rid.clone(),r.result_ref.clone())
+            }
+            resp
         },
         GET_MESSAGE=>{
             let id=path_arg(req,1u64,128u64)?
@@ -457,13 +471,23 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["text","revision"],["labels","attachments","blocks"],131072u64)?
             let r=plasma.messages.edit(p,rid,ws,path_arg(req,1u64,128u64)?,required(v,"text")?,revision(v)?)?
-            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let resp=single_message(plasma.messages.read_message(p,rid,ws,r.result_ref.clone())?)?
+            if r.changed {
+                let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+                let _=plasma.sync.outbound_edited(ws,audience,rid.clone(),r.result_ref.clone())
+            }
+            resp
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["revision"],[],8192u64)?
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
-            single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
+            let resp=single_message(plasma.messages.read_message(p,rid,ws,r.result_ref.clone())?)?
+            if r.changed {
+                let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+                let _=plasma.sync.outbound_deleted(ws,audience,rid.clone(),r.result_ref.clone())
+            }
+            resp
         },
         GET_POST=>{
             let m=try {plasma.messages.read_post(p,rid,ws,path_arg(req,1u64,800u64)?)?} catch {
@@ -537,7 +561,10 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let v=body(req,["emoji","remove"],[],8192u64)?
             let id=path_arg(req,1u64,128u64)?
             let emoji=required(v,"emoji")?
-            let _=if remove_flag(v)? {plasma.interactions.remove_reaction(p,rid,ws,id,emoji)?} else {plasma.interactions.add_reaction(p,rid,ws,id,emoji)?}
+            let removed=remove_flag(v)?
+            let _=if removed {plasma.interactions.remove_reaction(p,rid.clone(),ws,id.clone(),emoji.clone())?} else {plasma.interactions.add_reaction(p,rid.clone(),ws,id.clone(),emoji.clone())?}
+            let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+            let _=plasma.sync.outbound_reaction(ws,audience,rid.clone(),id,emoji,!removed)
             reply(200u16,"{\"ok\":true}")
         },
         LIST_TASKS=>{
@@ -640,7 +667,7 @@ priv fn missing(req:http.Request) -> http.Response {
     }
 }
 
-pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     try {handle_inner(c,req)?} catch {
         plasma.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
         plasma.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),
@@ -767,7 +794,7 @@ priv fn workspace_actors(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:st
     reply(200u16,w.finish())
 }
 
-priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     try {handle_inner(c,req)?} catch {
         plasma.tasks.Error.InvalidRequest=>err(400u16,"invalid_request"),
         plasma.tasks.Error.InvalidNeeds=>err(400u16,"invalid_needs"),

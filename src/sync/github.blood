@@ -38,9 +38,9 @@ pub fn github_author(user:std.json.Value)->PlatformAuthor {
 
 priv fn push_label(out:Vec<plasma.messages.LabelView>,key:str,value:str)->Vec<plasma.messages.LabelView> {
     let result:Vec<plasma.messages.LabelView>=[]
-    if !plasma.messages.valid_label_key(key.clone()) {return out}
+    if !plasma.messages.valid_label_key(key.clone()) {return out.clone()}
     let v=label_value(value)
-    if v=="" {return out}
+    if v=="" {return out.clone()}
     let replaced=false
     for l in out {
         if l.key==key {
@@ -250,7 +250,7 @@ priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Reque
         let channel_ext=github_channel_ext(cfg.key.clone(),repo.clone(),pull)
         let thread_ext=github_thread_ext(cfg.key.clone(),repo.clone(),number.clone(),pull)
         let channel_path=if pull {route.pulls.clone()} else {route.issues.clone()}
-        let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:channel_path,
+        let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:channel_path.clone(),
             title:if pull {"PR #${number}: ${title}"} else {"Issue #${number}: ${title}"},
             url:url.clone(),body:.None,create_root:false,retitled:false,reply:.None,labels:labels,unset:Vec.new<str>(),owns:Vec.new<str>(),author:sender.clone()}
         // Owned prefixes: only when payload has arrays (a trimmed event leaves labels alone).
