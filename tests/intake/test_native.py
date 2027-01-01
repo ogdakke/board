@@ -1,5 +1,5 @@
 """Intake inbox parity: follows/subtrees, filters, provenance and event coalescing (non-profile candidate)."""
-import base64, datetime, json, os, sqlite3, subprocess, sys, tempfile, unittest
+import base64, datetime, hashlib, json, os, secrets, sqlite3, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, quote
 BIN, HELPER, PYTHON = map(os.path.abspath, sys.argv[1:4])
@@ -61,6 +61,9 @@ class Intake(unittest.TestCase):
     def route(self,path):return self.base+path
     def sql(self,statement,params=()):
         with sqlite3.connect(self.db) as db:return db.execute(statement,params).fetchall()
+    def bulk_execute(self,statements):
+        with sqlite3.connect(self.db) as db:
+            for statement,params in statements:db.execute(statement,params)
     def switch(self,who):
         self.cookies,self.csrf,_=who
     def member(self):
@@ -324,5 +327,46 @@ class Intake(unittest.TestCase):
         page=self.req(events+"?after="+quote(c2));self.assertEqual(len(page["events"]),1,page)
         self.assertEqual((page["events"][0]["change"],page["events"][0]["item"]["thread"],page["events"][0]["item"]["snoozed"]),("woke",two,None))
         self.assertEqual(page["events"][0]["item"]["version"],woke["version"])
+
+
+    def test_board_inbox_mcp_page_cost_constant(self):
+        # The MCP/CLI page loads root/reply messages, channels and access in
+        # bounded batches, so limit 50 and limit 500 issue the same statement
+        # count (not one or more queries per notification row).
+        self.channel("dev")
+        posts=self.route("/messages");owner=self.owner
+        template=self.req(posts,{"channel":"dev","text":"seed"})
+        tmpl=self.sql("SELECT message_id,channel_id,credential_id,created_ms FROM messages WHERE workspace_id=? AND message_id=?",(self.ws,template["message"]["id"]))[0]
+        owner_uid=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
+        base_ms=tmpl[3]-20000
+        agent="app_"+secrets.token_urlsafe(24);grant="grant_"+secrets.token_urlsafe(24);cid="cred_"+secrets.token_urlsafe(24)
+        token=secrets.token_urlsafe(32);digest=hashlib.sha256(token.encode()).hexdigest()
+        scopes=["board:read","inbox:read","actor:read","message:write","interaction:write","task:read","task:work","task:manage","attachment:write","events:read"]
+        audience="urn:plasma:cli";now_ms=int(time.time()*1000)
+        stmts=[
+            ("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(agent,"agent",None,"bench_"+agent[-8:],"Bench App",None,True)),
+            ("INSERT INTO delegations(workspace_id,grant_id,actor_id,owner_user_id,service_actor_id,scopes_json,expires_ms,revoked_ms,persistent) VALUES(?,?,?,?,?,?,?,?,?)",(self.ws,grant,agent,owner_uid,None,json.dumps(scopes),0,None,True)),
+            ("INSERT INTO grant_can_rules(workspace_id,grant_id,basis,pattern,anchor_id,permissions,level) VALUES(?,?,?,?,?,?,?)",(self.ws,grant,"path","*",None,63,3)),
+            ("INSERT INTO credentials(credential_id,actor_id,kind,audience,scopes_json,expires_ms,revoked_ms,digest_or_issuer_ref,workspace_id,grant_id) VALUES(?,?,?,?,?,?,?,?,?,?)",(cid,agent,"local-cli",audience,json.dumps(scopes),now_ms+3600000,None,digest,self.ws,grant)),
+        ]
+        msg_sql="INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ibx_sql="INSERT INTO inbox(workspace_id,actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+        msgs=[];ibx=[]
+        for i in range(500):
+            root=secrets.token_urlsafe(32);reply=secrets.token_urlsafe(32);ms=base_ms+i*2
+            msgs.append((self.ws,root,tmpl[1],root,None,None,owner[2],tmpl[2],None,None,f"root {i}",ms,None,False,1,1))
+            msgs.append((self.ws,reply,tmpl[1],root,root,None,owner[2],tmpl[2],None,None,f"reply {i}",ms+1,None,False,1,1))
+            ibx.append((self.ws,agent,reply,root,reply,'["mention"]',reply,1,None,None,ms+1,1))
+        self.bulk_execute(stmts)
+        self.bulk_execute([(msg_sql,row) for row in msgs]+[(ibx_sql,row) for row in ibx])
+        def page(limit):
+            raw=self.call("inbox_page",workspace=self.ws,token=token,audience=audience,limit=limit)
+            self.assertEqual(raw["status"],200,raw)
+            return raw,json.loads(raw["body"])
+        raw50,page50=page(50);raw500,page500=page(500)
+        self.assertEqual(len(page50["items"]),50)
+        self.assertEqual(len(page500["items"]),500)
+        self.assertIsNotNone(page50["older"]);self.assertIsNotNone(page500["older"])
+        self.assertEqual(raw50["statements"],raw500["statements"],(raw50["statements"],raw500["statements"]))
 
 if __name__=="__main__":unittest.main(verbosity=2)

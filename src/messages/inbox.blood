@@ -93,15 +93,11 @@ priv fn inbox_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sql
     follow_read(s,r,own_target(s,r,m)?)?
     m
 }
-priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
-    if plasma.db.sqlite.inbox_removed(row) {fail Error.NotInInbox}
-    let m=inbox_message(s,r,row.root_id)?
-    if m.deleted {fail Error.NotInInbox}
-    if row.reply_id is .Some(id) {if find_message(s,id)?.deleted {fail Error.NotInInbox}}
-    let t=own_target(s,r,m)?
-    t.owner_actor_id=.Some(row.actor_id.clone())
-    t.object_id=.Some(row.item_id.clone())
-    let _=plasma.workspaces.consume(r.ctx,op,t)?
+priv fn notification_finish(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str,t:plasma.auth.policy.Target)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    let op_target=t.clone()
+    op_target.owner_actor_id=.Some(row.actor_id.clone())
+    op_target.object_id=.Some(row.item_id.clone())
+    let _=plasma.workspaces.consume(r.ctx,op,op_target)?
     let stored=try {std.json.decode<Vec<str>>(row.reasons_json)?} catch {_=>fail Error.Corrupt}
     let reasons=try {plasma.interactions.inbox_reasons(stored,[])?} catch {_=>fail Error.Corrupt}
     // A snooze that has run out is over, and brought its item back then.
@@ -109,6 +105,14 @@ priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.Inbo
     let at=row.at_ms
     if snoozed is .Some(ms) {if ms<=plasma.db.sqlite.clock_ms(s) {snoozed=.None;if ms>at {at=ms}}}
     Notification{id:row.item_id.clone(),root:row.root_id.clone(),reply:row.reply_id.clone(),reasons,unread_from:row.unread_from.clone(),unread_count:row.unread_count,unread_task:row.unread_task.clone(),snoozed_until_ms:snoozed,at_ms:at,version:row.version}
+}
+priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    if plasma.db.sqlite.inbox_removed(row) {fail Error.NotInInbox}
+    let m=inbox_message(s,r,row.root_id)?
+    if m.deleted {fail Error.NotInInbox}
+    if row.reply_id is .Some(id) {if find_message(s,id)?.deleted {fail Error.NotInInbox}}
+    let t=own_target(s,r,m)?
+    notification_finish(s,r,row,op,t)?
 }
 // An ID names the message added by itself, else the item for its thread.
 priv fn named_item(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.InboxItem needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
@@ -144,6 +148,117 @@ priv fn own_writer(s:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,ri
 priv fn known_state(state:str) fails {Error} {
     if state!="all" && state!="unread" && state!="read" && state!="snoozed" {fail Error.InvalidRequest}
 }
+priv struct InboxWindow {pub rows:Vec<plasma.db.sqlite.InboxItem>,pub next:Option<ThreadCursor>}
+priv fn inbox_window(s:plasma.db.sqlite.Scope,r:Reader,unread:bool,read:bool,snoozed:bool,wants:Vec<plasma.db.sqlite.LabelMatch>,before:ThreadCursor,limit:i64)->InboxWindow needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    // Board looks at up to 500 raw items before testing each item's thread-root
+    // labels. Reuse inbox_rows_filtered without SQL label filtering, then load
+    // all page root labels in one bounded query.
+    let raw_limit=if wants.len()==0u64 {if limit==500i64 {501i64} else {limit+1i64}} else {501i64}
+    let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,[],plasma.db.sqlite.TimelineKey{ms:before.ms,id:before.id.clone()},raw_limit)?
+    let page_roots:Vec<str>=[]
+    let pi=0u64
+    while pi<rows.len() && pi<500u64 {page_roots.push(rows[pi].root_id.clone());pi+=1u64}
+    let page_labels:Vec<plasma.db.sqlite.RootLabel>=if wants.len()==0u64 {[]} else {plasma.db.sqlite.root_labels(s,page_roots)?}
+    let matched:Vec<plasma.db.sqlite.InboxItem>=[]
+    let reached:Option<ThreadCursor>=.None
+    let looked=0u64
+    let stopped=false
+    for row in rows {
+        if matched.len()>=limit.to_u64() || looked>=500u64 {stopped=true;break}
+        looked+=1u64
+        reached=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
+        if !root_matches_labels(page_labels,row.root_id,wants) {continue}
+        matched.push(row.clone())
+    }
+    InboxWindow{rows:matched,next:if stopped {reached} else {.None}}
+}
+priv fn loaded_message(messages:Vec<plasma.db.sqlite.Message>,id:str)->Option<plasma.db.sqlite.Message> {
+    for m in messages.view_of() {if m.message_id==id {return .Some(m.clone())}}
+    .None
+}
+priv fn loaded_channel(channels:Vec<plasma.db.sqlite.Channel>,id:str)->Option<plasma.db.sqlite.Channel> {
+    for ch in channels.view_of() {if ch.channel_id==id {return .Some(ch.clone())}}
+    .None
+}
+priv fn listed(ids:Vec<str>,id:str)->bool {
+    for x in ids.view_of() {if x==id {return true}}
+    false
+}
+priv fn page_target(r:Reader,ws:str,base:plasma.auth.policy.Target,channels:Vec<plasma.db.sqlite.Channel>,accessible:Vec<str>,human_found:bool,human_active:bool,m:plasma.db.sqlite.Message)->plasma.auth.policy.Target fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error} {
+    let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
+    let .Some(row)=loaded_channel(channels,m.channel_id.clone()) else {
+        if p.kind==plasma.auth.policy.PrincipalKind.Human {fail Error.Corrupt}
+        fail plasma.auth.agents.Error.NotFound
+    }
+    let users:Vec<str>=[]
+    let services:Vec<str>=[]
+    if p.kind==plasma.auth.policy.PrincipalKind.Human {
+        let .Some(uid)=p.user_id else {fail plasma.workspaces.Error.AuthUnavailable}
+        if row.visibility=="restricted" && listed(accessible,row.channel_id.clone()) {users.push(uid.clone())}
+    } else if row.visibility=="restricted" {
+        if p.kind==plasma.auth.policy.PrincipalKind.Agent {
+            let .Some(uid)=p.on_behalf_of_user_id.clone() else {fail plasma.auth.agents.Error.InvalidCredential}
+            if !human_found {fail plasma.auth.agents.Error.RevokedCredential}
+            if human_active && listed(accessible,row.channel_id.clone()) {users.push(uid)}
+        } else if p.kind==plasma.auth.policy.PrincipalKind.Service {
+            if listed(accessible,row.channel_id.clone()) {services.push(p.actor_id.clone())}
+        } else {fail plasma.auth.agents.Error.InvalidCredential}
+    }
+    let t=base.clone()
+    t.channel_id=.Some(row.channel_id.clone())
+    t.channel=.Some(plasma.auth.policy.Channel{workspace_id:ws.clone(),id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),explicit_users:users,explicit_services:services})
+    t.object_id=.Some(m.message_id.clone())
+    t.owner_actor_id=.Some(m.actor_id.clone())
+    t
+}
+priv fn notifications(s:plasma.db.sqlite.Scope,r:Reader,rows:Vec<plasma.db.sqlite.InboxItem>)->Vec<Notification> needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if rows.len()==0u64 {return []}
+    let .Some(p)=r.ctx.principal else {fail Error.Corrupt}
+    let ids:Vec<str>=[]
+    for row in rows.view_of() {
+        ids.push(row.root_id.clone())
+        if row.reply_id is .Some(id) {ids.push(id.clone())}
+    }
+    let messages=plasma.db.sqlite.messages_by_ids(s,ids)?
+    let channel_ids:Vec<str>=[]
+    for m in messages.view_of() {channel_ids.push(m.channel_id.clone())}
+    let channels=plasma.db.sqlite.channels_by_ids(s,channel_ids)?
+    let restricted:Vec<str>=[]
+    for ch in channels.view_of() {if ch.visibility=="restricted" {restricted.push(ch.channel_id.clone())}}
+    let human_found=true
+    let human_active=true
+    let access_actor=""
+    if restricted.len()>0u64 {
+        if p.kind==plasma.auth.policy.PrincipalKind.Human || p.kind==plasma.auth.policy.PrincipalKind.Service {
+            access_actor=p.actor_id.clone()
+        } else if p.kind==plasma.auth.policy.PrincipalKind.Agent {
+            if p.on_behalf_of_user_id is .Some(uid) {
+                if plasma.db.sqlite.delegated_human_actor(s,uid)? is .Some(h) {
+                    human_active=h.active
+                    if h.active {access_actor=h.actor_id.clone()}
+                } else {human_found=false}
+            } else {human_found=false}
+        }
+    }
+    let accessible=if access_actor!="" {plasma.db.sqlite.accessible_channels(s,access_actor,restricted)?} else {[]}
+    let base=plasma.workspaces.workspace_target(s)?
+    let ws=plasma.db.sqlite.workspace(s)
+    let out:Vec<Notification>=[]
+    for row in rows {
+        let .Some(root)=loaded_message(messages,row.root_id) else {fail Error.MessageNotFound}
+        let t=page_target(r,ws,base,channels,accessible,human_found,human_active,root)?
+        let _=follow_read(s,r,t)?
+        if root.deleted {fail Error.NotInInbox}
+        let reply_deleted=false
+        if row.reply_id is .Some(id) {
+            let .Some(reply)=loaded_message(messages,id) else {fail Error.MessageNotFound}
+            reply_deleted=reply.deleted
+        }
+        if reply_deleted {fail Error.NotInInbox}
+        out.push(notification_finish(s,r,row,"inbox.read_self",t)?)
+    }
+    out
+}
 pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxPage needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     known_state(q.state)?
@@ -159,28 +274,9 @@ pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,
         let r=reader(s,.Delegated(v.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        // Board looks at up to 500 raw items before testing each item's
-        // thread-root labels. Reuse inbox_rows_filtered without SQL label
-        // filtering, then load all page root labels in one bounded query.
-        let raw_limit=if wants.len()==0u64 {if limit==500i64 {501i64} else {limit+1i64}} else {501i64}
-        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,[],plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},raw_limit)?
-        let page_roots:Vec<str>=[]
-        let pi=0u64
-        while pi<rows.len() && pi<500u64 {page_roots.push(rows[pi].root_id.clone());pi+=1u64}
-        let page_labels:Vec<plasma.db.sqlite.RootLabel>=if wants.len()==0u64 {[]} else {plasma.db.sqlite.root_labels(s,page_roots)?}
-        let items:Vec<Notification>=[]
-        let reached:Option<ThreadCursor>=.None
-        let looked=0u64
-        let stopped=false
-        for row in rows {
-            if items.len()>=limit.to_u64() || looked>=500u64 {stopped=true;break}
-            looked+=1u64
-            reached=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
-            if !root_matches_labels(page_labels,row.root_id,wants) {continue}
-            items.push(notification(s,r,row,"inbox.read_self")?)
-        }
-        let next:Option<ThreadCursor>=if stopped {reached} else {.None}
-        InboxPage{items,next,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
+        let window=inbox_window(s,r,unread,read,snoozed,wants,ThreadCursor{ms:k.ms,id:k.id.clone()},limit)?
+        let items=notifications(s,r,window.rows)?
+        InboxPage{items,next:window.next,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
     })?
 }
 priv fn root_matches_labels(labels:Vec<plasma.db.sqlite.RootLabel>,root:str,wants:Vec<plasma.db.sqlite.LabelMatch>) -> bool {

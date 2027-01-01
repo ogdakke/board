@@ -104,6 +104,15 @@ pub fn channel(scope: Scope,id: str) -> Option<Channel> needs { sql.Db } fails {
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id=$id")?
 }
 
+// Bounded batch lookups for page projections: one statement for a whole page
+// instead of one per item. Callers retain per-row decision order and errors.
+pub fn channels_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Channel> needs { sql.Db } fails { sql.Error,Error } {
+    if ids.len()==0u64 {return []}
+    if ids.len()>1000u64 {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(ids)}")?
+}
+
 pub fn channel_path(scope: Scope,path: str) -> Option<Channel> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path=$path")?
@@ -148,6 +157,21 @@ pub fn change_membership(scope:Scope,user_id:str,old_role:str,old_active:bool,ro
 pub fn channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM channel_access WHERE workspace_id=$ws AND channel_id=$channel_id AND actor_id=$actor_id")? == 1
+}
+
+@derive(sql.Row)
+priv struct AccessibleChannelId {pub channel_id:str}
+
+// Explicit channel ACLs for one actor over a bounded set of channels, in one
+// statement for a page. The caller preserves the single-channel decision rule.
+pub fn accessible_channels(scope:Scope,actor_id:str,ids:Vec<str>) -> Vec<str> needs { sql.Db } fails { sql.Error,Error } {
+    if ids.len()==0u64 {return []}
+    if ids.len()>1000u64 {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    let rows=select<AccessibleChannelId>(scope,sql"SELECT channel_id FROM channel_access WHERE workspace_id=$ws AND actor_id=$actor_id AND channel_id IN ${sql.list(ids)}")?
+    let out:Vec<str>=[]
+    for row in rows {out.push(row.channel_id.clone())}
+    out
 }
 
 pub fn add_channel_access(scope:Scope,channel_id:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
@@ -228,6 +252,15 @@ pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool nee
 pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
+}
+
+// Page batch of root and reply messages; bounded by 500 inbox items, each with
+// at most one root and one reply ID. Output shape/order is the caller's job.
+pub fn messages_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
+    if ids.len()==0u64 {return []}
+    if ids.len()>1000u64 {fail Error.InvalidInput}
+    let ws=scope.workspace_id
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id IN ${sql.list(ids)}")?
 }
 
 // The trusted service must already authorize exact channel. All pagination is

@@ -46,6 +46,11 @@ class PgIntake(base.Intake):
         with self.connect() as db:
             r=db.execute(statement.replace("?","%s"),params)
             return r.fetchall() if r.description else []
+    def bulk_execute(self,statements):
+        with self.connect() as db:
+            with db.cursor() as cur:
+                for statement,params in statements:
+                    cur.execute(statement.replace("?","%s"),params)
 
 if __name__=="__main__":
     with cluster(os.environ["D2_PG_NATIVE"]) as (cfg,data):

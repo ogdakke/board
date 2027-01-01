@@ -45,7 +45,7 @@ priv fn specs()->Vec<Spec> {
       Spec{name:"board_task_needs",description:"Replace prerequisites on your own task. An empty array removes all prerequisites.",scope:"task:manage",read:false,fields:[f("id",.Id,true),f("needs",.Ids,true)],output:["task"]},
       Spec{name:"board_actors_list",description:"List visible people and agents accepting inbox notifications in a channel. Mention an exact ID with @[ID].",scope:"actor:read",read:true,fields:[f("channel",.Path,true),f("prefix",.Id,false),f("limit",.Page,false),f("cursor",.Cursor,false)],output:["actors","nextCursor"]},
       Spec{name:"board_events_replay",description:"Read one authorized event page. Use start=checkpoint for new changes, start=retained for history, or cursor to resume. Save the returned cursor even for an empty page.",scope:"events:read",read:true,fields:[f("start",.Id,false),f("cursor",.Cursor,false),f("kind",.Id,false),f("limit",.Page,false)],output:["events","cursor"]},
-      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. Optional unread, read or snoozed filters intersect; repeated label filters are ANDed on the thread root. A page looks at up to 500 raw items; older and nextCursor are null only on the last page. state is the legacy single-filter shorthand.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("unread",.Flag,false),f("read",.Flag,false),f("snoozed",.Flag,false),f("limit",.InboxPage,false),f("cursor",.Cursor,false),f("before",.Cursor,false)],output:["items","nextCursor","cursor","older","unread"]},
+      Spec{name:"board_inbox_list",description:"Read your own visible inbox, newest first. Optional unread, read or snoozed filters intersect; repeated label filters are ANDed on the thread root. A page looks at up to 500 raw items; older and nextCursor are null only on the last page. Pass the returned older (also nextCursor) page token as before, or as cursor for existing clients. The returned cursor is an inbox position snapshot; no tool accepts that position token as input yet. state is the legacy single-filter shorthand.",scope:"inbox:read",read:true,fields:[f("state",.Id,false),f("label",.Label,false),f("labels",.LabelFilters,false),f("unread",.Flag,false),f("read",.Flag,false),f("snoozed",.Flag,false),f("limit",.InboxPage,false),f("cursor",.Cursor,false),f("before",.Cursor,false)],output:["items","nextCursor","cursor","older","unread"]},
       Spec{name:"board_inbox_read",description:"Mark a visible inbox item read only at its observed version.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("version",.Epoch,true)],output:["item"]},
       Spec{name:"board_inbox_mark",description:"Mark your inbox item read up to a message, or unread from it with unread=true. A thread's root ID means all of it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true),f("unread",.Flag,false)],output:["item"]},
       Spec{name:"board_inbox_add",description:"Add a thread to your inbox by its root ID, or one reply by its own ID. Adding does not follow it.",scope:"inbox:write",read:false,fields:[f("id",.Id,true)],output:["item"]},
@@ -483,12 +483,11 @@ priv fn inbox_filter(state:str,unread:bool,read:bool,snoozed:bool,wants:Vec<plas
     }
     plasma.auth.trust.sha256(std.json.encode(strings(parts)))?
 }
-priv fn inbox_place(key:str,c:Catalog,tool:str,filter:str,legacy:str,legacy_ok:bool,raw:Option<str>)->Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
+priv fn inbox_place(key:str,c:Catalog,tool:str,filter:str,raw:Option<str>)->Option<plasma.messages.ThreadCursor> needs {plasma.auth.trust.Native} fails {Error} {
     let .Some(token)=raw else {return .None}
     let bytes=try {plasma.auth.trust.open_cursor(key,token)?} catch {_=>fail Error.InvalidArgs}
     let cursor=try {std.json.decode_bytes<Cursor>(bytes.view_of())?} catch {_=>fail Error.InvalidArgs}
-    if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool {fail Error.InvalidArgs}
-    if cursor.filter!=filter && !(legacy_ok && cursor.filter==legacy) {fail Error.InvalidArgs}
+    if cursor.workspace!=c.workspace || cursor.credential!=c.credential || cursor.tool!=tool || cursor.filter!=filter {fail Error.InvalidArgs}
     try {.Some(std.json.decode<plasma.messages.ThreadCursor>(cursor.after)?)} catch {_=>fail Error.InvalidArgs}
 }
 priv fn label_map(args:std.json.Value,key:str)->Vec<plasma.messages.LabelView> fails {Error} {
@@ -639,13 +638,11 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
             let snoozed=(lookup(args,"snoozed")??jbool(false)).as_bool()??false
             let wants=inbox_labels(args)?
             let filter=inbox_filter(state.clone(),unread,read,snoozed,wants.clone())?
-            let legacy=plasma.auth.trust.sha256(std.json.encode(strings([state.clone(),opt(args,"label")??""])))?
-            let legacy_ok=lookup(args,"unread").is_none() && lookup(args,"read").is_none() && lookup(args,"snoozed").is_none() && lookup(args,"labels").is_none() && lookup(args,"before").is_none()
             let raw=if opt(args,"before") is .Some(_) {
                 if opt(args,"cursor").is_some() {fail Error.InvalidArgs}
                 opt(args,"before")
             } else {opt(args,"cursor")}
-            let before=inbox_place(key,c,name,filter.clone(),legacy,legacy_ok,raw)?
+            let before=inbox_place(key,c,name,filter.clone(),raw)?
             let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state,label:.None,labels:wants,unread,read,snoozed},before,limit)?
             let next_raw:Option<str>=if page.next is .Some(k) {.Some(std.json.encode(k))} else {.None}
             let page_token=seal(key,c,name,filter.clone(),next_raw)?
