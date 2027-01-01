@@ -125,6 +125,17 @@ pub struct DelegationRequest {
     pub channels: Vec<Channel>,
     pub expires_at: Option<i64>,
 }
+// Patterns computed inside the authoritative grant-write transaction from the
+// stored grant and the validated proposal. `spots` are the stored/grant rule
+// patterns that checkGrantChange tests under each changed/revoked pattern;
+// `everyone` is the proposed state's `everyone` rules for admission.
+pub struct GrantWrite {
+    pub changed: Vec<str>,
+    pub revoked: Vec<str>,
+    pub spots: Vec<str>,
+    pub everyone: Vec<CanLine>,
+}
+
 pub struct Target {
     // Requested workspace and channel are matched against resolved DB row scope.
     pub workspace_id: Option<str>,
@@ -145,6 +156,7 @@ pub struct Target {
     pub session_credential_id: Option<str>,
     pub delegation_request: Option<DelegationRequest>,
     pub current_grant: Option<Grant>,
+    pub grant_write: Option<GrantWrite> = .None,
 }
 
 pub struct ActorAttribution {
@@ -372,7 +384,7 @@ struct Rule { scope: str, min_role: u8, delegates: bool }
 priv struct OpRule { op: str, scope: str, min_role: u8, delegates: bool }
 // The single operation table: policy rules, narrowing coverage and the
 // exhaustiveness test all read these rows.
-priv const OP_RULES:[OpRule;65]=[
+priv const OP_RULES:[OpRule;68]=[
     OpRule{op:"actor.discover",scope:"actor:read",min_role:1u8,delegates:true},
     OpRule{op:"actor.list",scope:"board:read",min_role:1u8,delegates:false},
     OpRule{op:"attachment.delete_self",scope:"attachment:write",min_role:2u8,delegates:true},
@@ -389,6 +401,9 @@ priv const OP_RULES:[OpRule;65]=[
     OpRule{op:"events.list",scope:"events:read",min_role:1u8,delegates:true},
     OpRule{op:"events.replay",scope:"events:read",min_role:1u8,delegates:true},
     OpRule{op:"events.stream",scope:"events:read",min_role:1u8,delegates:true},
+    OpRule{op:"grant.board_create",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"grant.board_revoke",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"grant.board_update",scope:"workspace:manage",min_role:3u8,delegates:false},
     OpRule{op:"grant.create",scope:"delegation:manage",min_role:2u8,delegates:false},
     OpRule{op:"grant.list",scope:"workspace:manage",min_role:3u8,delegates:false},
     OpRule{op:"grant.revoke",scope:"delegation:manage",min_role:2u8,delegates:false},
@@ -621,6 +636,21 @@ pub fn schema_manage_allowed(ctx:AuthContext)->bool {
     let root:Vec<CanLine>=[]
     for r in g.can {if r.pattern=="*"&&r.anchor_id.is_none() {root.push(r.clone())}}
     (can_resolve(root,"*","",CAN_ALL) & CAN_MANAGE)!=0i64
+}
+// Early grant-route gate: revalidate, require an admin workspace role and
+// the credential/grant workspace:manage scope before any grant or principal
+// lookup. Unlike workspace.update it does not require manage everywhere from
+// a narrowed caller; changed-pattern checks still run for each grant write.
+pub fn workspace_manage_scope(ctx:AuthContext)->bool {
+    if revalidate(ctx).is_some() {return false}
+    let .Some(p)=ctx.principal else {return false}
+    let ws=ctx.board_access.workspace_id
+    if ws=="" || !ctx.board_access.admitted || effective_role(ctx,p,ws)<3u8 {return false}
+    if p.kind!=PrincipalKind.Human {
+        let .Some(g)=ctx.grant else {return false}
+        if g.workspace_id!=ws {return false}
+    }
+    scope_permitted(ctx,p,"workspace:manage")
 }
 fn extra_permission(ctx: AuthContext,p: Principal,t: Target,op: str,rank:u8) -> Option<AuthError> {
     // A session is the person's. An inbox is one actor's alone: a profile's
