@@ -170,6 +170,29 @@ pub fn auth_actor(scope:Scope,actor_id:str) -> Option<Actor> needs { sql.Db } fa
     one<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE actor_id=$actor_id")?
 }
 
+@derive(sql.Row)
+priv struct PendingProfileRow {pub principal_id:str}
+// The persisted profile/principal pair for this workspace, for parking a
+// hidden arrival that could become readable later.
+pub fn pending_profile_principal(scope:Scope,actor_id:str) -> Option<str> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<PendingProfileRow>(scope,sql"SELECT principal_id FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$actor_id")?
+}
+
+// An agent/service actor remains a workspace app while its actor is active,
+// its OAuth client (if any) is active, and at least one delegation binds it
+// to this workspace with an active owner (or as a service). Grant expiry or
+// revocation does not erase the workspace binding; deactivated accounts and
+// disabled clients are excluded.
+pub fn pending_app_bound(scope:Scope,actor_id:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let bound=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations d WHERE d.workspace_id=$ws AND d.actor_id=$actor_id AND (d.service_actor_id IS NOT NULL OR EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.user_id=m.user_id WHERE m.workspace_id=$ws AND m.user_id=d.owner_user_id AND m.active=${db_bool(true)} AND u.active=${db_bool(true)}))")?
+    if bound==0i64 {return false}
+    let clients=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM mcp_oauth_clients WHERE actor_id=$actor_id")?
+    if clients==0i64 {return true}
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM mcp_oauth_clients WHERE actor_id=$actor_id AND active=${db_bool(true)}")?>0i64
+}
+
 // A live actor visible in this workspace by ID or handle: member, met profile, or delegated agent.
 pub fn visible_actor(scope:Scope,by_id:bool,value:str) -> Option<Actor> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id

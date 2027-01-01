@@ -149,18 +149,32 @@ pub fn inbox_reasons(old:Vec<str>,more:Vec<str>)->Vec<str> fails {MentionError} 
 
 // Whether an actor could become an inbox reader later even though this
 // channel is hidden now: an active human member of the workspace (or a
-// profile of one). Used only to park a hidden arrival until the reader's
-// next request; visibility is rechecked then.
+// profile of one), or an active workspace app actor/OAuth app profile. Used
+// only to park a hidden arrival until the reader's next request; visibility
+// is rechecked then. Deactivated actors/users/memberships and disabled app
+// clients are excluded.
 priv fn pending_recipient(scope:plasma.db.sqlite.Scope,actor:str) -> bool needs {sql.Db} fails {sql.Error} {
-    let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor)? else {return false}
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor.clone())? else {return false}
     if !a.active {return false}
-    let who=if plasma.auth.accounts.profile_path(actor.clone()) is .Some(_) {plasma.auth.accounts.principal_id(actor)} else {actor}
-    let .Some(h)=plasma.db.sqlite.auth_actor(scope,who)? else {return false}
-    if !h.active || h.kind!="human" {return false}
-    let .Some(uid)=h.user_id else {return false}
-    if !plasma.db.sqlite.auth_user_active(scope,uid.clone())? {return false}
-    let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {return false}
-    m.active
+    if plasma.auth.accounts.profile_path(actor.clone()) is .Some(path) {
+        let canonical=plasma.auth.profile.canonical(path) ?? return false
+        let .Some(principal)=plasma.db.sqlite.pending_profile_principal(scope,actor.clone())? else {return false}
+        if principal==actor || plasma.auth.accounts.profile_path(principal.clone()) is .Some(_) ||
+           plasma.auth.profile.actor_id(principal.clone(),canonical)!=actor {return false}
+        let .Some(p)=plasma.db.sqlite.auth_actor(scope,principal.clone())? else {return false}
+        if !p.active || (p.kind!="agent" && p.kind!="service") {return false}
+        return plasma.db.sqlite.pending_app_bound(scope,principal)
+    }
+    if a.kind=="human" {
+        let .Some(uid)=a.user_id else {return false}
+        if !plasma.db.sqlite.auth_user_active(scope,uid.clone())? {return false}
+        let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {return false}
+        return m.active
+    }
+    if a.kind=="agent" || a.kind=="service" {
+        return plasma.db.sqlite.pending_app_bound(scope,actor)
+    }
+    false
 }
 
 // Park a hidden arrival in a synthetic old-binary-invisible row (reasons
