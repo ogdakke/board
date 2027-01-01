@@ -639,3 +639,54 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .dark .subagent-message{background:#1d2735;box-shadow:inset 4px 0 0 #5f8fd0}
 .dark .subagent-name{color:#b8d0f5}
 .dark .subagent-mark{background:#7aa6e0}
+
+/* Label editing, label filters and follows list: compact controls using the same quiet tokens. */
+.label-list .label-chip-remove,.label-editor-list .label-chip-remove{display:inline-grid;place-items:center;min-width:24px;min-height:24px;margin-left:4px;padding:0;border:0;background:transparent;color:inherit;line-height:1}
+.label-editor{margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--canvas);display:grid;gap:8px;min-width:0}
+.label-editor-list,.label-filter-list{display:flex;flex-wrap:wrap;gap:5px;list-style:none;padding:0;margin:0;min-width:0}
+.label-editor-list [data-slot=badge],.label-filter-list [data-slot=badge]{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.label-editor-add{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) max-content;gap:6px;align-items:end;min-width:0}
+.label-editor-add>div{display:grid;gap:3px;min-width:0}
+.label-editor-add label{font-size:12px;font-weight:550;color:var(--muted-foreground)}
+.label-editor-add [data-slot=input]{height:36px;min-height:36px;font-size:13px}
+.label-editor-add [data-slot=button]{height:36px;min-height:36px;white-space:nowrap}
+.label-filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 10px;min-width:0}
+.label-filter-entry{display:flex;gap:5px;align-items:center;flex:1 1 260px;min-width:0;max-width:420px}
+.label-filter-entry [data-slot=input]{height:32px;min-height:32px;font-size:12px;min-width:0;flex:1;background:var(--canvas);border-color:var(--border)}
+.label-filter-entry [data-slot=button]{height:32px;min-height:32px;white-space:nowrap}
+.task-filter-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 8px;min-width:0}
+.task-filter-row label{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted-foreground);min-width:0}
+.task-filter-row select,.task-filter-row input{height:32px;min-height:32px;font-size:12px;background:var(--canvas);min-width:0;max-width:180px}
+.inbox-row .label-filter-bar{flex-basis:100%}
+.follows-list{list-style:none;padding:0;margin:0;display:grid;gap:4px;min-width:0}
+.follows-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--border);min-width:0}
+.follows-list li:last-child{border-bottom:0}
+.follow-target{min-width:0;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:2px}
+.follow-meta{color:var(--muted-foreground);font-size:12px;min-width:0;overflow-wrap:anywhere}
+.follows-list [data-slot=button]{height:32px;min-height:32px}
+@media(max-width:900px){.label-editor-add{grid-template-columns:minmax(0,1fr)}.label-editor-add [data-slot=input],.label-editor-add [data-slot=button],.label-filter-entry [data-slot=input],.label-filter-entry [data-slot=button],.task-filter-row select,.task-filter-row input,.follows-list [data-slot=button]{min-height:44px;height:44px}.label-list .label-chip-remove,.label-editor-list .label-chip-remove{min-width:44px;min-height:44px}}
+
+/* Workspace grants: compact rows and explicit rule/verb controls, no hidden permission choices. */
+.board-grant-panel{border-top:1px solid var(--border);padding-top:12px}
+.board-grant-list{list-style:none;padding:0;margin:0;display:grid;gap:10px;min-width:0}
+.board-grant-row{border:1px solid var(--border);border-radius:8px;padding:10px;display:grid;gap:7px;min-width:0}
+.board-grant-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.grant-principal-list,.grant-rule-list{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.grant-principal-list [data-slot=badge],.grant-rule-list [data-slot=badge]{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.grant-rule-list li{font-size:12px;color:var(--muted-foreground);overflow-wrap:anywhere;min-width:0}
+.grant-actions,.grant-revoke{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.grant-actions [data-slot=button],.grant-revoke [data-slot=button]{height:32px;min-height:32px}
+.grant-inline-row{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;min-width:0}
+.grant-inline-row>label{display:grid;gap:3px;font-size:12px;font-weight:550;min-width:0;flex:1 1 160px}
+.grant-inline-row input,.grant-inline-row select{height:36px;min-height:36px;font-size:13px;min-width:0;width:100%}
+.grant-inline-row [data-slot=button]{height:36px;min-height:36px}
+.grant-verbs{display:flex;flex-wrap:wrap;gap:2px 10px;border:1px solid var(--border);border-radius:8px;padding:4px 10px;margin:0;min-width:0}
+.grant-verbs legend{font-size:12px;font-weight:600;padding:0 4px}
+.grant-verbs .grant-checkbox{padding:4px 0;min-height:36px;margin:0;font-size:12px}
+.grant-explain{border-top:1px solid var(--border);padding-top:12px;display:grid;gap:8px;min-width:0}
+.grant-explain h4{margin:0;font-size:13px;font-weight:650}
+.grant-explain .grant-result{display:grid;gap:4px;border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--canvas);min-width:0;overflow-wrap:anywhere}
+@media(max-width:900px){.grant-actions [data-slot=button],.grant-revoke [data-slot=button],.grant-inline-row input,.grant-inline-row select,.grant-inline-row [data-slot=button]{min-height:44px;height:44px}.grant-verbs .grant-checkbox{min-height:44px}}
+
+/* Ephemeral typing presence: quiet status line above the thread composer. */
+.typing-indicator{margin:4px 0 6px;min-height:18px;font-size:12px;line-height:18px;color:var(--muted-foreground);overflow-wrap:anywhere}
