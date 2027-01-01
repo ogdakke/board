@@ -534,11 +534,18 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 plasma.interactions.append_inbox_events(scope,ch.actor.actor_id,changes)?
             },
             .Existing(_)=>{
-                let m=message(scope,id)?
+                // Board adopt authorizes label.write on the message's channel,
+                // then checks the thread itself: reply, deleted, task already.
+                if !valid_id(id) {fail Error.InvalidRequest}
+                let .Some(m)=plasma.db.sqlite.message(scope,id)? else {fail plasma.messages.Error.MessageNotFound}
                 let t=target(scope,ctx,m)?
-                let _=plasma.workspaces.consume(ctx,"task.create",t)?
-                let op=if m.actor_id==plasma.auth.accounts.acting(p) {"message.edit_self"} else {"message.moderate"}
-                let _=plasma.workspaces.consume(ctx,op,t)?
+                t.label_kind=.Some(plasma.auth.policy.LabelKind.Ordinary)
+                let _=try {plasma.workspaces.consume(ctx,"label.write",t)?} catch {
+                    plasma.auth.policy.AuthError.NotFound=>fail plasma.messages.Error.MessageNotFound,
+                    _=>?,
+                }
+                if m.root_id is .Some(_) {fail Error.InvalidRequest}
+                if m.deleted {fail plasma.messages.Error.MessageDeleted}
                 if plasma.db.sqlite.task(scope,id)? is .Some(_) {fail Error.AlreadyTask}
                 if idem is .Some(k) {
                     let bs:[u8]=k.key
