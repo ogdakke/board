@@ -135,6 +135,48 @@ priv fn bfmt_shorten(s: str, max_units: u64)->str {
     "${bfmt_take_chars(s,max_units-1u64)}…"
 }
 
+// Shared Board INVISIBLE predicate: Unicode \p{Cf} plus U+2028/U+2029, as
+// Node v26.14.0 / Unicode 17.0 matches /[\p{Cf}\u2028\u2029]/u.
+priv fn bfmt_invisible_char(cp: u32)->bool {
+    cp==0xADu32 || (cp>=0x600u32 && cp<=0x605u32) || cp==0x61Cu32 || cp==0x6DDu32 || cp==0x70Fu32 ||
+    (cp>=0x890u32 && cp<=0x891u32) || cp==0x8E2u32 || cp==0x180Eu32 || (cp>=0x200Bu32 && cp<=0x200Fu32) ||
+    (cp>=0x2028u32 && cp<=0x202Eu32) || (cp>=0x2060u32 && cp<=0x2064u32) || (cp>=0x2066u32 && cp<=0x206Fu32) ||
+    cp==0xFEFFu32 || (cp>=0xFFF9u32 && cp<=0xFFFBu32) || cp==0x110BDu32 || cp==0x110CDu32 ||
+    (cp>=0x13430u32 && cp<=0x1343Fu32) || (cp>=0x1BCA0u32 && cp<=0x1BCA3u32) ||
+    (cp>=0x1D173u32 && cp<=0x1D17Au32) || cp==0xE0001u32 || (cp>=0xE0020u32 && cp<=0xE007Fu32)
+}
+
+priv fn bfmt_codepoints(s: str)->Vec<u32> {
+    let b:[u8]=s
+    let cps:Vec<u32>=Vec.new()
+    let cp=0u32
+    let left=0u8
+    for c in b {
+        if c<128u8 { cp=c.to_u32(); left=0u8 }
+        else if c>=240u8 { cp=(c&7u8).to_u32(); left=3u8 }
+        else if c>=224u8 { cp=(c&15u8).to_u32(); left=2u8 }
+        else if c>=192u8 { cp=(c&31u8).to_u32(); left=1u8 }
+        else { cp=(cp<<6u32)|(c&63u8).to_u32(); left-=1u8 }
+        if left==0u8 { cps.push(cp) }
+    }
+    cps
+}
+
+priv fn bfmt_append_cp(mut out:std.bytes.Bytes,cp:u32) {
+    if cp<128u32 { out.push_byte(cp.to_u8()) }
+    else if cp<2048u32 { out.push_byte((192u32|(cp>>6u32)).to_u8()); out.push_byte((128u32|(cp&63u32)).to_u8()) }
+    else if cp<65536u32 {
+        out.push_byte((224u32|(cp>>12u32)).to_u8())
+        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
+        out.push_byte((128u32|(cp&63u32)).to_u8())
+    } else {
+        out.push_byte((240u32|(cp>>18u32)).to_u8())
+        out.push_byte((128u32|((cp>>12u32)&63u32)).to_u8())
+        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
+        out.push_byte((128u32|(cp&63u32)).to_u8())
+    }
+}
+
 priv fn bfmt_u16_from_str(s: str)->Vec<u16> {
     let b:[u8]=s
     let out: Vec<u16>=Vec.new()

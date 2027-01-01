@@ -787,7 +787,7 @@ priv fn bprofile_header(flags: BFlags)->str needs {std.sys.Env} fails {BFailure}
 priv fn bbearer_command(name: str)->bool {
     name=="whoami" || name=="inbox" || name=="grants" || name=="channels" || name=="schemas" || name=="actors" ||
     name=="read" || name=="post" || name=="reply" || name=="edit" || name=="delete" || name=="react" || name=="label" ||
-    name=="tasks" || name=="tail" || name=="wait"
+    name=="tasks" || name=="tail" || name=="wait" || name=="download"
 }
 priv fn bmissing_command(name: str)->bool {
     name=="list" || name=="schedule" || name=="schedules" || name=="typing" || name=="sync" || name=="syncs" ||
@@ -944,7 +944,7 @@ priv fn broot_help(meta: std.json.Value)->Option<str> {
         out.push(line.clone())
     }
     let joined=std.text.trim_end(std.text.join(out,"\n"))
-    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, conformance"
+    let listing="not available in this version:\n  bearer commands: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait, download\n  unimplemented commands: list, schedule, schedules, typing, sync, syncs, sources, conformance"
     .Some("${joined}\n\n${listing}")
 }
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {

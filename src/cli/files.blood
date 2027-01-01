@@ -131,53 +131,15 @@ priv fn bfiles_js_space(cp:u32)->bool {
     cp==9u32||(cp>=10u32&&cp<=13u32)||cp==32u32||cp==160u32||cp==5760u32||(cp>=8192u32&&cp<=8202u32)||cp==8232u32||cp==8233u32||cp==8239u32||cp==8287u32||cp==12288u32||cp==65279u32
 }
 
-// Pinned Board INVISIBLE = /[\p{Cf}\u2028\u2029]/guo.
-priv fn bfiles_invisible(cp:u32)->bool {
-    cp==173u32||(cp>=1536u32&&cp<=1541u32)||cp==1564u32||cp==1757u32||cp==1807u32||(cp>=2192u32&&cp<=2193u32)||cp==2274u32||cp==6158u32||
-    (cp>=8203u32&&cp<=8207u32)||(cp>=8232u32&&cp<=8238u32)||(cp>=8288u32&&cp<=8292u32)||(cp>=8294u32&&cp<=8303u32)||cp==65279u32||(cp>=65529u32&&cp<=65531u32)||
-    cp==69837u32||cp==69838u32||(cp>=78848u32&&cp<=78863u32)||(cp>=113792u32&&cp<=113795u32)||(cp>=119155u32&&cp<=119162u32)||cp==917505u32||(cp>=917536u32&&cp<=917631u32)
-}
-
-priv fn bfiles_cps(s:str)->Vec<u32> {
-    let b:[u8]=s
-    let cps:Vec<u32>=Vec.new()
-    let cp=0u32
-    let left=0u8
-    for c in b {
-        if c<128u8 { cp=c.to_u32(); left=0u8 }
-        else if c>=240u8 { cp=(c&7u8).to_u32(); left=3u8 }
-        else if c>=224u8 { cp=(c&15u8).to_u32(); left=2u8 }
-        else if c>=192u8 { cp=(c&31u8).to_u32(); left=1u8 }
-        else { cp=(cp<<6u32)|(c&63u8).to_u32(); left-=1u8 }
-        if left==0u8 { cps.push(cp) }
-    }
-    cps
-}
-
-priv fn bfiles_append_cp(mut out:std.bytes.Bytes,cp:u32) {
-    if cp<128u32 { out.push_byte(cp.to_u8()) }
-    else if cp<2048u32 { out.push_byte((192u32|(cp>>6u32)).to_u8()); out.push_byte((128u32|(cp&63u32)).to_u8()) }
-    else if cp<65536u32 {
-        out.push_byte((224u32|(cp>>12u32)).to_u8())
-        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
-        out.push_byte((128u32|(cp&63u32)).to_u8())
-    } else {
-        out.push_byte((240u32|(cp>>18u32)).to_u8())
-        out.push_byte((128u32|((cp>>12u32)&63u32)).to_u8())
-        out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8())
-        out.push_byte((128u32|(cp&63u32)).to_u8())
-    }
-}
-
 priv fn bfiles_save_name(raw:str,id:str)->str {
     let base=bfiles_basename(raw)
-    let cps=bfiles_cps(base)
+    let cps=bfmt_codepoints(base)
     let kept=std.bytes.Bytes.with_capacity(base.len)
     for cp in cps {
-        if !bfiles_invisible(cp) { bfiles_append_cp(mut kept,cp) }
+        if !bfmt_invisible_char(cp) { bfmt_append_cp(mut kept,cp) }
     }
     let visible=(try kept.into_str()).ok() ?? ""
-    let cps2=bfiles_cps(visible)
+    let cps2=bfmt_codepoints(visible)
     let first=0u64
     while first<cps2.len() {
         let cp=cps2.get(first) ?? 0u32
@@ -187,7 +149,7 @@ priv fn bfiles_save_name(raw:str,id:str)->str {
     let out=std.bytes.Bytes.with_capacity(visible.len)
     let i=first
     while i<cps2.len() {
-        bfiles_append_cp(mut out,cps2.get(i) ?? 0u32)
+        bfmt_append_cp(mut out,cps2.get(i) ?? 0u32)
         i+=1u64
     }
     let name=(try out.into_str()).ok() ?? ""
@@ -196,6 +158,7 @@ priv fn bfiles_save_name(raw:str,id:str)->str {
 
 priv fn bfiles_header_filename(disposition:str,id:str)->str {
     let marker="filename*=UTF-8''"
+    let picked=""
     match (try std.text.find(disposition.clone(),marker)).ok() {
         .Some(at)=>{
             let start=at+marker.len
@@ -205,20 +168,22 @@ priv fn bfiles_header_filename(disposition:str,id:str)->str {
                 while end<bs.len && bs[end]!=59u8 { end+=1u64 }
                 if end>start {
                     let raw=std.text.from_utf8_slice(bs[start..end]) ?? ""
-                    let decoded:Option<Vec<u8>>=try {
-                        let got=std.enc.percent_decode_bytes(raw.clone())?
-                        .Some(got)
-                    } catch { std.Malformed{..}=>.None }
-                    if decoded is .Some(bytes) {
-                        let text=std.text.from_utf8_slice(bytes.view_of()) ?? ""
-                        if text!="" { return bfiles_save_name(text,id) }
+                    match (try std.enc.percent_decode_bytes(raw.clone())) {
+                        .Ok(bytes)=>{
+                            match (try std.text.from_utf8_slice(bytes.view_of())) {
+                                .Ok(text)=>{ if text!="" { picked=text } },
+                                .Err(_)=>{},
+                            }
+                        },
+                        .Err(_)=>{},
                     }
                 }
             }
         },
         .None=>{},
     }
-    bfiles_save_name(id,id)
+    if picked=="" { picked="file" }
+    bfiles_save_name(picked,id)
 }
 
 priv fn bfiles_type_of(name:str)->str {
@@ -384,8 +349,7 @@ priv fn bfiles_split_capture(raw:std.bytes.Bytes)->(str,std.bytes.Bytes) {
     let disposition=std.text.from_utf8_slice(b[..at]) ?? ""
     let start=if at<b.len { at+1u64 } else { at }
     let body=std.bytes.Bytes.with_capacity(if b.len>start {b.len-start} else {0u64})
-    let i=start
-    while i<b.len { body.push_byte(b[i]); i+=1u64 }
+    if start<b.len { body.push_bytes(b[start..b.len]) }
     (disposition,body)
 }
 
@@ -656,6 +620,8 @@ test "download saves by Board's sanitized filename and refuses overwrite by defa
         assert bfiles_save_name("dir/run.log","id4")=="run.log"
         assert bfiles_save_name("...","id5")=="id5"
         assert bfiles_header_filename("attachment; filename*=UTF-8''%2Enpmrc","id6")=="npmrc"
+        assert bfiles_header_filename("attachment; filename*=UTF-8''%ZZrun.log","id6")=="file"
+        assert bfiles_header_filename("attachment; filename*=UTF-8''; x=y","id6")=="file"
         let body=std.bytes.Bytes.with_capacity(4)
         body.push_str("mine")
         bfiles_write("${root}/exists.log",body,false,"id7")?
@@ -731,4 +697,25 @@ test "download response header capture and 404 failure match Board" {
     assert f.reason=="attachment_not_found"
     assert f.message=="Couldn't find attachment Yt2mR8vQ1x0pLk3sF7dA9w."
     assert f.data_code=="attachment_not_found"
+}
+
+test "CLI invisible helper matches Node Unicode 17 for every code point" {
+    let spans=[0xADu32,0xADu32,0x600u32,0x605u32,0x61Cu32,0x61Cu32,0x6DDu32,0x6DDu32,0x70Fu32,0x70Fu32,
+        0x890u32,0x891u32,0x8E2u32,0x8E2u32,0x180Eu32,0x180Eu32,0x200Bu32,0x200Fu32,0x2028u32,0x202Eu32,
+        0x2060u32,0x2064u32,0x2066u32,0x206Fu32,0xFEFFu32,0xFEFFu32,0xFFF9u32,0xFFFBu32,0x110BDu32,0x110BDu32,
+        0x110CDu32,0x110CDu32,0x13430u32,0x1343Fu32,0x1BCA0u32,0x1BCA3u32,0x1D173u32,0x1D17Au32,
+        0xE0001u32,0xE0001u32,0xE0020u32,0xE007Fu32]
+    let bad=0u64
+    let cp=0u64
+    while cp<1_114_112u64 {
+        let hit=false
+        let i=0u64
+        while i<spans.len {
+            if cp>=spans[i].to_u64() && cp<=spans[i+1u64].to_u64() { hit=true; break }
+            i+=2u64
+        }
+        if bfmt_invisible_char(cp.to_u32())!=hit { bad+=1u64 }
+        cp+=1u64
+    }
+    assert bad==0u64
 }

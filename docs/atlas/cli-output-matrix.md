@@ -108,7 +108,7 @@ success; `E1` = exit 1 failure; `E2` = exit 2 usage/missing input/no board.
 | `sources <key> read <target>` | `formatSourceRead`: header, message blocks, file lines, more/limit lines | `result(read)` source-read object | `<where>\nno messages`; JSON empty messages | err / E1/E2 | Gap: not implemented |
 | `sources <key> events [channel]` | One line per event: `createdAt  channel  event.kind  author.handle  detail` | `{events:[...]}` | `no events` / `{events:[]}` | err / E1/E2 | Gap: not implemented |
 | `sources <key> join <channel>` | `joined #name` or `already in #name` | `{...joined, outcome:"joined"\|"unchanged"}` | already-in line / unchanged | err / E1/E2 | Gap: not implemented |
-| `download <id> [path]` | With path `-`: raw bytes stdout; otherwise saves file and prints saved path | `{attachment:{id}, path, outcome:"downloaded"}` (except `-`) | — | err / E1/E2; existing path E2 file_exists | Implemented in `files.blood`; local help/usage/file behavior tested, bearer network path blocked |
+| `download <id> [path]` | With path `-`: raw bytes stdout; otherwise saves file and prints saved path | `{attachment:{id}, path, outcome:"downloaded"}` (except `-`) | — | err / E1/E2; existing path E2 file_exists | Implemented in `files.blood`; bearer command, so help keeps the unavailable suffix until bearer access lands |
 | `conformance` | `formatConformance`: group headings, status-padded check rows, details, summary counts | report object | zero checks still prints summary | err for failures; E1 if report not ok, E2 missing scratch board | Gap: not implemented |
 | `tasks` / `tasks [channel]` | `formatTasks`: padded rows `#id  state  first line  note`; optional `(more not shown: ...)` | `result(page)` (`tasks`, `cursor`) | `no open tasks`, `no <state> tasks`, `no open tasks in <channel>` | err / E1/E2; tuple unknown channel E1 | Gap: bearer unavailable; default formatting differs |
 | `tasks create <channel\|id> [text]` | `messageRef(task.id)`, or `claimLine` with `--claim`; `--file` plan prints `formatTasks` rows; mention lines | `{task, outcome:"created", claim?:{epoch,until}, mentions?}`; plan `{tasks: made}` | text required for channel; `--file` needs plan | err / E1/E2 | Gap: bearer unavailable |
@@ -205,7 +205,11 @@ Still blocked/open:
   have pure formatter coverage but their commands remain marked unavailable.
   `download` and `post`/`reply --attach` have their argument, filename, file
   error and upload/download flow implemented in `src/cli/files.blood`, but
-  their network execution remains blocked until bearer access lands.
+  their network execution remains blocked until bearer access lands. `download`
+  stays in the bearer-command help listing with the same unavailable suffix.
+  `tests/atlas/cli_files_differential.py` runs both flows against a fake Board
+  HTTP contract server with pinned Board CLI (requests, files, stdout/stderr,
+  exit code), plus the upload-URL Authorization and cross-origin redirect checks.
   `tail`/`wait` stay with Beacon; `sync`/`sources` wait for Bridge.
 - The "not available in this version" help suffix stays per command until that
   command works against a real server.
