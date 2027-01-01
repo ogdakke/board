@@ -4,6 +4,7 @@ headers, RFC 8941 avatar parsing, inheritance, invalid headers, and mixed-auth
 rejection. Disposable SQLite fixture only."""
 import importlib.util,json,os,sys,unittest
 from pathlib import Path
+from urllib.parse import parse_qs,quote,urlencode,urlsplit
 
 argv=sys.argv.copy()
 root=Path(__file__).resolve().parents[2]
@@ -126,6 +127,64 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(r["status"],403)
         # Cookie-only requests remain unchanged.
         self.assertEqual(self.browser_get(base+"/channels")["status"],200)
+
+    def test_narrowed_profile_events_never_show_other_channels(self):
+        base="/workspaces/"+self.ws
+        r=self.post_json(base+"/channels",{"path":"hidden"})
+        self.json_response(r,r["status"]) if r["status"] in (200,201) else self.fail(r["body"][:200])
+        self.assertEqual(r["status"],201)
+        # A second member follows both channels as a profile identity.
+        invite=self.ok(self.admin("invite",role="member",email="member@example.invalid"))["token"]
+        owner=(self.cookies.copy(),self.csrf)
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="invite",workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        self.assertEqual(self.get("/auth/google/callback?"+urlencode(dict(state=state,code="member")))["status"],303)
+        me=self.json_response(self.get("/api/session",origin=ORIGIN));self.csrf=me["csrf"]
+        member=(self.cookies.copy(),self.csrf)
+        profile_hdr="x-board-profile: Watcher\r\n"
+        for path in ("general","hidden"):
+            r=self.browser_post(base+"/me/inbox/follow",{"channel":path},profile_hdr)
+            self.assertIn(r["status"],(200,201),r["body"][:200])
+        start=self.json_response(self.browser_get(base+"/me/inbox/events",profile_hdr),200)["cursor"]
+        # Owner writes in both channels.
+        self.cookies,self.csrf=owner
+        r=self.browser_post(base+"/messages",{"channel":"general","text":"general event"})
+        self.assertEqual(r["status"],201,r["body"][:200])
+        r=self.browser_post(base+"/messages",{"channel":"hidden","text":"hidden event"})
+        self.assertEqual(r["status"],201,r["body"][:200])
+        narrow="x-board-profile: Watcher\r\nx-board-can: general=read\r\n"
+        # /events: the profile read with narrowing sees general, never hidden.
+        r=self.browser_get(base+"/events?last=100",narrow)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        events=self.json_response(r,200)["events"]
+        channels=[e["message"]["channel"] for e in events]
+        self.assertIn("general",channels)
+        self.assertNotIn("hidden",channels)
+        # /me/inbox/events: the profile has items in both channels unfiltered...
+        self.cookies,self.csrf=member
+        def inbox_channels():
+            r=self.browser_get(base+"/me/inbox/events?after="+quote(start))
+            self.assertEqual(r["status"],200,r["body"][:200])
+            out=set()
+            for e in self.json_response(r,200)["events"]:
+                if e.get("item"):
+                    out.add(e["item"]["first"]["channel"])
+                    out.add(e["item"]["last"]["channel"])
+            return r,out
+        r,all_channels=inbox_channels()
+        self.assertEqual(all_channels,{"general","hidden"})
+        # ...but with the header profile and x-board-can narrowing, never hidden.
+        r=self.browser_get(base+"/me/inbox/events?after="+quote(start),narrow)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        narrowed=self.json_response(r,200)["events"]
+        channels=set()
+        for e in narrowed:
+            if e.get("item"):
+                channels.add(e["item"]["first"]["channel"])
+                channels.add(e["item"]["last"]["channel"])
+        self.assertTrue(channels.issubset({"general"}),channels)
+        self.assertNotIn("hidden event",r["body"])
 
     def test_denied_and_invalid_writes_leave_no_profile(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]

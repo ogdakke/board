@@ -113,9 +113,6 @@ pub fn is_or_under(above_actor:str,candidate_actor:str)->bool {
     }
     ap is .None
 }
-// Avatar URL decoration only; never fetched by this layer. HTTPS anywhere,
-// HTTP only on localhost/127.0.0.1.
-
 // RFC 8941 Item in x-board-profile: a bare token/string profile name and
 // optional avatar string parameter. Shared by workspace HTTP and MCP.
 pub struct Header {pub name:str,pub avatar:Option<str>}
@@ -173,6 +170,8 @@ pub fn parse_header(value:str)->Option<Header> {
     .Some(Header{name:name.text,avatar})
 }
 
+// Avatar URL decoration only; never fetched by this layer. HTTPS anywhere,
+// HTTP only on localhost/127.0.0.1.
 pub fn valid_avatar(s:str)->bool {
     if s.len<8u64||s.len>2048u64 {return false}
     let b:[u8]=s

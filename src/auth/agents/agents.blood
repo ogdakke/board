@@ -420,8 +420,8 @@ pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plas
             _=>?,
         }
         if needs {
-            // The enclosing write_delegated retries once with the global
-            // writer when a race invalidates its stored-row precheck.
+            // Delegated profile writes hold the global writer lock in
+            // write_delegated, so this transaction can materialize the rows.
             if !plasma.db.sqlite.can_write_global(scope) {fail sql.Error.Usage}
             try {let _=plasma.db.sqlite.install_profile(scope,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
                 plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
