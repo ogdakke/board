@@ -62,6 +62,7 @@ const serverEnv = {
   BOARD_AUTH_SESSION_KEY_FILE: secrets.session,
   BOARD_AUTH_CURSOR_KEY_FILE: secrets.cursor,
   BOARD_WEB_ROOT: web,
+  BOARD_MAX_REQUEST_BYTES: "33554432", // 16 connections -> 8 stream slots/4 per user for two tabs plus navigation
   BOARD_MIGRATIONS: "auto",
   BLOOD_WORKERS: "8",
 };
