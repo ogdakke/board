@@ -401,6 +401,7 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
              "candidate metrics native input hash mismatch")
     _require(metrics.get("webInputHash") == main_plan.get("webInputHash"),
              "candidate metrics web input hash mismatch")
+    _require("dispatchInputs" in metrics, "candidate metrics dispatch inputs missing or invalid")
     dispatch_inputs = metrics.get("dispatchInputs")
     _require(dispatch_inputs is None or isinstance(dispatch_inputs, dict),
              "candidate metrics dispatch inputs missing or invalid")
