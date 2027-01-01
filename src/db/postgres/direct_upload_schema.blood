@@ -1,0 +1,8 @@
+namespace plasma.db.postgres
+
+// V11: direct Board uploads stay quarantined here until finish and link.
+pub fn direct_uploads_migration() -> Vec<str> {
+    [
+        "CREATE TABLE direct_uploads(workspace_id TEXT COLLATE \"C\" NOT NULL REFERENCES workspaces(workspace_id), upload_id TEXT COLLATE \"C\" NOT NULL, owner_actor_id TEXT COLLATE \"C\" NOT NULL REFERENCES actors(actor_id), object_key TEXT COLLATE \"C\" NOT NULL UNIQUE, name TEXT COLLATE \"C\" NOT NULL, media_type TEXT COLLATE \"C\" NOT NULL, expected_size BIGINT NOT NULL CHECK(expected_size>0), expected_checksum TEXT COLLATE \"C\" CHECK(length(expected_checksum)=64), size BIGINT CHECK(size>=0), checksum TEXT COLLATE \"C\" CHECK(length(checksum)=64), status TEXT COLLATE \"C\" NOT NULL CHECK(status IN ('pending','finished','linked','orphan','deleted')), expires_ms BIGINT NOT NULL, created_ms BIGINT NOT NULL, PRIMARY KEY(workspace_id,upload_id))",
+    ]
+}

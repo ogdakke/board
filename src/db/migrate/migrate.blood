@@ -191,6 +191,12 @@ priv fn sqlite_manifest() -> Vec<Migration> {
         catalog_hash: "979ba6ad9b94cb64ecc1d9a152acfb353b223eef67c50b5de2b4d16b17f563d1",
         statements,
     })
+    plan.push(Migration {
+        version: 11,
+        checksum: "9b42a8de368c2afc81923120edac9248a6290c812cd3129d8fc5d42e4a44b5ec",
+        catalog_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+        statements: plasma.db.sqlite.direct_uploads_migration(),
+    })
     plan
 }
 

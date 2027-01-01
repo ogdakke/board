@@ -186,6 +186,17 @@ pub fn attach_new_task_root(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.
 // Only the uploader may link, once, in the upload's own channel.
 priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,channel:plasma.auth.policy.Target,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     for id in ids {
+        if plasma.db.sqlite.attachment(scope,id)? is .None {
+            if plasma.db.sqlite.direct_upload(scope,id)? is .Some(d) {
+                if d.owner_actor_id!=b.actor.actor_id || d.status!="finished" || d.expires_ms<=plasma.db.sqlite.clock_ms(scope) || d.size.is_none() || d.checksum.is_none() {fail Error.AttachmentNotFound}
+                let dt=channel.clone()
+                dt.object_id=.Some(id.clone());dt.owner_actor_id=.Some(d.owner_actor_id.clone())
+                let made=plasma.workspaces.consume(ctx,"attachment.upload",dt)?
+                if made.actor_id!=b.actor.actor_id || !plasma.db.sqlite.materialize_direct_upload(scope,id,d.owner_actor_id.clone(),b.channel_id.clone())? {fail Error.AttachmentNotFound}
+                if !plasma.db.sqlite.link_attachment(scope,id,made.actor_id,message_id)? {fail Error.AttachmentNotFound}
+                continue
+            }
+        }
         let row=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.AttachmentNotFound
         if row.owner_actor_id!=b.actor.actor_id || row.channel_id!=b.channel_id || row.status!="staged" || row.message_id.is_some() || row.expires_ms<=plasma.db.sqlite.clock_ms(scope) || row.size.is_none() || row.checksum.is_none() {fail Error.AttachmentNotFound}
         let t=channel.clone()

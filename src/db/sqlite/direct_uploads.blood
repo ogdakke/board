@@ -1,0 +1,67 @@
+namespace plasma.db.sqlite
+
+// A direct upload is deliberately not an attachment row until it is finished
+// and linked to a post. Quarantined metadata never appears in channel lists.
+@derive(sql.Row)
+pub struct DirectUpload {
+    pub upload_id: str,
+    pub owner_actor_id: str,
+    pub object_key: str,
+    pub name: str,
+    pub media_type: str,
+    pub expected_size: Option<i64>,
+    pub expected_checksum: Option<str>,
+    pub size: Option<i64>,
+    pub checksum: Option<str>,
+    pub status: str,
+    pub expires_ms: i64,
+    pub created_ms: i64,
+}
+
+pub struct DirectUploadIntent {
+    pub upload_id: str,
+    pub owner_actor_id: str,
+    pub object_key: str,
+    pub name: str,
+    pub media_type: str,
+    pub expected_size: i64,
+    pub expected_checksum: Option<str>,
+    pub expires_ms: i64,
+}
+
+pub fn direct_upload(scope:Scope,id:str) -> Option<DirectUpload> needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    one<DirectUpload>(scope,sql"SELECT upload_id,owner_actor_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM direct_uploads WHERE workspace_id=$ws AND upload_id=$id")?
+}
+
+pub fn create_direct_upload(scope:Scope,intent:DirectUploadIntent) needs { sql.Db } fails { sql.Error,Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    if intent.expires_ms<=now || intent.expected_size<=0i64 || !valid_object_key(intent.object_key) { fail Error.InvalidInput }
+    if intent.expected_checksum is .Some(hash) { if !valid_digest(hash) { fail Error.InvalidInput } }
+    require_one(execute(scope,sql"INSERT INTO direct_uploads(workspace_id,upload_id,owner_actor_id,object_key,name,media_type,expected_size,expected_checksum,status,expires_ms,created_ms) VALUES($ws,${intent.upload_id},${intent.owner_actor_id},${intent.object_key},${intent.name},${intent.media_type},${intent.expected_size},${intent.expected_checksum},'pending',${intent.expires_ms},$now)")?)?
+}
+
+pub fn finalize_direct_upload(scope:Scope,id:str,actor:str,key:str,size:i64,checksum:str,expires_ms:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if !valid_digest(checksum) || size<=0 || expires_ms<=scope.now_ms { fail Error.InvalidInput }
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    execute(scope,sql"UPDATE direct_uploads SET size=$size,checksum=$checksum,status='finished',expires_ms=$expires_ms WHERE workspace_id=$ws AND upload_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending' AND expires_ms>$now AND expected_size=$size")? == 1
+}
+
+// Atomically turns one finished owner-only upload into an ordinary staged
+// attachment bound to the message's channel.
+pub fn materialize_direct_upload(scope:Scope,id:str,actor:str,channel_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let now=scope.now_ms
+    let inserted=execute(scope,sql"INSERT INTO attachments(workspace_id,attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms) SELECT workspace_id,upload_id,owner_actor_id,$channel_id,NULL,object_key,name,media_type,expected_size,expected_checksum,size,checksum,'staged',expires_ms,created_ms FROM direct_uploads WHERE workspace_id=$ws AND upload_id=$id AND owner_actor_id=$actor AND status='finished' AND expires_ms>$now AND size IS NOT NULL AND checksum IS NOT NULL")?
+    if inserted==1 {
+        execute(scope,sql"UPDATE direct_uploads SET status='linked' WHERE workspace_id=$ws AND upload_id=$id AND owner_actor_id=$actor AND status='finished'")?
+    }
+    inserted==1
+}
+
+pub fn discard_direct_upload(scope:Scope,id:str,actor:str,key:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE direct_uploads SET status='orphan' WHERE workspace_id=$ws AND upload_id=$id AND owner_actor_id=$actor AND object_key=$key AND status='pending'")? == 1
+}

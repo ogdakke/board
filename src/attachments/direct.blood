@@ -1,0 +1,152 @@
+namespace plasma.attachments
+
+// Direct uploads are signed store PUTs from Board's 4 MiB client path. The
+// bytes live under a private key and metadata stays quarantined until finish
+// verifies the exact size; link then materializes an ordinary attachment row.
+pub const DIRECT_UPLOAD_TTL_MS:i64=1800000i64
+pub const DIRECT_LINK_MS:i64=900000i64
+pub struct DirectUploadTicket {pub id:str,pub url:str,pub content_type:str,pub token:str,pub expires_ms:i64}
+@derive(std.Json)
+pub struct DirectTicket {pub upload_id:str,pub workspace:str,pub key:str,pub media:str,pub size:u64,pub expires_ms:i64}
+
+// Same operator secret as cursors, separate derived key.
+priv fn direct_key(master:str)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    let raw=[0u8;32]
+    let hex=plasma.auth.trust.sha256("plasma direct upload v1\n${master}")?
+    let n=try {std.enc.hex_decode(hex,mut raw)?} catch {_=>fail plasma.auth.trust.Error.Unavailable}
+    if n!=32u64 {fail plasma.auth.trust.Error.Unavailable}
+    std.enc.base64_str(raw,.UrlNoPad)
+}
+priv fn seal_direct(master:str,t:DirectTicket)->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    plasma.auth.trust.seal_cursor(direct_key(master)?,std.json.encode(t))
+}
+pub fn open_direct_ticket(master:str,raw:str)->Option<DirectTicket> needs {plasma.auth.trust.Native} {
+    let result:Result<DirectTicket,plasma.auth.trust.Error>=try {
+        let bytes=plasma.auth.trust.open_cursor(direct_key(master)?,raw)?
+        let t:DirectTicket=try {std.json.decode_bytes<DirectTicket>(bytes.view_of())?} catch {_=>fail plasma.auth.trust.Error.InvalidInput}
+        if t.upload_id=="" || t.workspace=="" || t.size==0u64 || t.size>MAX_FILE || t.expires_ms<=0i64 || !plasma.storage.local.valid_key(t.key) || !media_ok(t.media) {
+            fail plasma.auth.trust.Error.InvalidInput
+        }
+        t
+    }
+    match result {.Ok(t)=>.Some(t),.Err(_)=>.None}
+}
+
+priv fn direct_view(d:plasma.db.sqlite.DirectUpload)->AttachmentView fails {Error} {
+    let size=d.size ?? fail Error.Corrupt
+    if size<0i64 || size>MAX_FILE.to_i64() || !name_ok(d.name) || !media_ok(d.media_type) {fail Error.Corrupt}
+    AttachmentView{id:d.upload_id.clone(),name:d.name.clone(),media_type:d.media_type.clone(),size:size.to_u64()}
+}
+priv fn stat_key(access:BlobAccess,key:str,deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
+    match access {
+        .Local(s)=>{
+            let r=try {plasma.storage.local.stat(s,key,deadline,cancelled)?} catch {e=>fail local_error(e)}
+            Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}
+        },
+        .Remote(s)=>{
+            let r=try {plasma.storage.s3.stat(s,key,deadline,cancelled)?} catch {e=>fail remote_error(e)}
+            Info{key:r.key.clone(),size:r.size,sha256:r.sha256.clone()}
+        },
+    }
+}
+
+pub fn direct_start(p:Caller,rid:str,ws:str,name:Option<str>,media:Option<str>,size:u64,expected_sha256:Option<str>,access:BlobAccess,limit:u64,origin:str,master:str,deadline:u64,cancelled:()->bool from{cancelled})->DirectUploadTicket needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if size==0u64 || size>MAX_FILE {fail Error.InvalidRequest}
+    if limit==0u64 || size>limit {fail Error.TooLarge}
+    let name=upload_name(name ?? "")?
+    let media=normalize_media(media ?? "")
+    if expected_sha256 is .Some(hash) {if !plasma.storage.local.valid_sha256(hash) {fail Error.InvalidRequest}}
+    let id=new_attachment_id()?
+    let object_key=key(access,deadline,cancelled)?
+    let expires=plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->i64 {
+        let ctx=context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        let .Some(member)=ctx.membership else {fail Error.Forbidden}
+        if !member.active || member.role=="viewer" {fail Error.Forbidden}
+        let now=plasma.db.sqlite.clock_ms(scope)
+        if now>9223372036854275807i64 {fail Error.Unavailable}
+        let exp=now+DIRECT_UPLOAD_TTL_MS
+        plasma.db.sqlite.create_direct_upload(scope,plasma.db.sqlite.DirectUploadIntent{upload_id:id.clone(),owner_actor_id:actor_id(p).clone(),object_key:object_key.clone(),name:name.clone(),media_type:media.clone(),expected_size:size.to_i64(),expected_checksum:expected_sha256.clone(),expires_ms:exp})?
+        exp
+    })?
+    let token=seal_direct(master,DirectTicket{upload_id:id.clone(),workspace:ws.clone(),key:object_key.clone(),media:media.clone(),size,expires_ms:expires})?
+    DirectUploadTicket{id:id.clone(),url:"${origin}/workspaces/${ws}/attachments/uploads/${id}/data",content_type:media,token,expires_ms:expires}
+}
+
+priv fn put_direct(access:BlobAccess,key:str,size:u64,data:[u8],deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
+    match access {
+        .Local(s)=>{
+            let req=plasma.storage.local.PutRequest{key:key.clone(),size:.None,expected_sha256:.None,limit:size}
+            let pos=0u64
+            let got=try {plasma.storage.local.put_new(s,req,deadline,{want=>
+                if pos==data.len {.Ok(.Eof)} else {
+                    let n=if data.len-pos<want {data.len-pos} else {want}
+                    let b=std.bytes.Bytes.with_capacity(n);b.push_bytes(data[pos..pos+n]);pos+=n
+                    .Ok(.Data(move b))
+                }
+            },cancelled)?} catch {e=>{
+                let mapped=match e {.AlreadyExists=>Error.Conflict,.LimitExceeded=>Error.TooLarge,.Forbidden=>Error.Forbidden,.Cancelled=>Error.Cancelled,.InvalidContent=>Error.InvalidRequest,.UnknownCommit=>Error.UnknownCommit,.Corrupt=>Error.Corrupt,_=>local_error(e)}
+                fail mapped
+            }}
+            Info{key:got.key.clone(),size:got.size,sha256:got.sha256.clone()}
+        },
+        .Remote(s)=>{
+            let req=plasma.storage.s3.PutRequest{key:key.clone(),size:.None,expected_sha256:.None,limit:size}
+            let pos=0u64
+            let got=try {plasma.storage.s3.put_new(s,req,deadline,{want=>
+                if pos==data.len {.Ok(.Eof)} else {
+                    let n=if data.len-pos<want {data.len-pos} else {want}
+                    let b=std.bytes.Bytes.with_capacity(n);b.push_bytes(data[pos..pos+n]);pos+=n
+                    .Ok(.Data(move b))
+                }
+            },cancelled)?} catch {e=>{
+                let mapped=match e {.AlreadyExists=>Error.Conflict,.LimitExceeded=>Error.TooLarge,.Forbidden=>Error.Forbidden,.Cancelled=>Error.Cancelled,.InvalidContent=>Error.InvalidRequest,.UnknownCommit=>Error.UnknownCommit,.Corrupt=>Error.Corrupt,_=>remote_error(e)}
+                fail mapped
+            }}
+            Info{key:got.key.clone(),size:got.size,sha256:got.sha256.clone()}
+        },
+    }
+}
+
+pub fn direct_put(access:BlobAccess,master:str,token:str,ws:str,id:str,content_type:Option<str>,data:[u8],deadline:u64,cancelled:()->bool from{cancelled})->() needs {std.sys.Process,std.sys.Clock,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error} {
+    let .Some(t)=open_direct_ticket(master,token) else {fail Error.Forbidden}
+    if t.workspace!=ws || t.upload_id!=id {fail Error.Forbidden}
+    let now=std.sys.Clock.now()/1_000_000u64
+    if t.expires_ms<=0i64 || now>=t.expires_ms.to_u64() {fail Error.Forbidden}
+    let .Some(ct)=content_type else {fail Error.InvalidRequest}
+    if ct!=t.media {fail Error.InvalidRequest}
+    if data.len>t.size {fail Error.TooLarge}
+    let _=put_direct(access,t.key,t.size,data,deadline,cancelled)?
+    ()
+}
+
+pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let row=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.db.sqlite.DirectUpload {
+        let ctx=context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        let .Some(d)=plasma.db.sqlite.direct_upload(scope,id)? else {fail Error.UploadNotFound}
+        if d.owner_actor_id!=actor_id(p) {fail Error.UploadNotFound}
+        d
+    })?
+    if row.status!="pending" {
+        if row.status=="finished" || row.status=="linked" {return direct_view(row)?}
+        fail Error.UploadNotFound
+    }
+    let expected=row.expected_size ?? fail Error.Corrupt
+    if expected<=0i64 || expected>MAX_FILE.to_i64() {fail Error.Corrupt}
+    let stored=try {stat_key(access,row.object_key.clone(),deadline,cancelled)?} catch {Error.NotFound=>fail Error.NotUploaded,e=>fail e}
+    if stored.size!=expected.to_u64() {fail Error.SizeMismatch}
+    plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->AttachmentView {
+        let ctx=context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        let .Some(d)=plasma.db.sqlite.direct_upload(scope,id)? else {fail Error.UploadNotFound}
+        if d.owner_actor_id!=actor_id(p) {fail Error.UploadNotFound}
+        if d.status=="finished" || d.status=="linked" {return direct_view(d)?}
+        if d.status!="pending" || d.expires_ms<=plasma.db.sqlite.clock_ms(scope) {fail Error.UploadNotFound}
+        if d.object_key!=row.object_key {fail Error.Corrupt}
+        let now=plasma.db.sqlite.clock_ms(scope)
+        if now>9223372036854175807i64 {fail Error.Unavailable}
+        if !plasma.db.sqlite.finalize_direct_upload(scope,id,actor_id(p),stored.key,stored.size.to_i64(),stored.sha256.clone(),now+DIRECT_LINK_MS)? {fail Error.UnknownCommit}
+        direct_view(plasma.db.sqlite.direct_upload(scope,id)? ?? fail Error.Corrupt)?
+    })?
+}

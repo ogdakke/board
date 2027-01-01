@@ -115,6 +115,12 @@ priv fn pg_manifest() -> Vec<Migration> {
         catalog_hash: "6d0ef4a37448344a0f61466c173298e7cd87eaa6ea08eecb44b74ebbb0408e88",
         statements,
     })
+    plan.push(Migration {
+        version: 11,
+        checksum: "2e1b5d1e2d43fdd5dc43e855488b251372c29d2557a8375212938c7e5e93489c",
+        catalog_hash: "0000000000000000000000000000000000000000000000000000000000000000",
+        statements: plasma.db.postgres.direct_uploads_migration(),
+    })
     plan
 }
 
