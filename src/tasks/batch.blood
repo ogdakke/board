@@ -34,6 +34,13 @@ priv fn valid_key(s:str) -> bool {
     for b in bs {if b==0u8 {return false};if b<128u8 || b>=192u8 {units+=1u64}}
     units>0u64 && units<=200u64
 }
+// Upstream TASK_KEY_MAX is 64; keys name a batch's own tasks for this write.
+priv fn valid_task_key(s:str) -> bool {
+    let bs:[u8]=s
+    let units=0u64
+    for b in bs {if b==0u8 {return false};if b<128u8 || b>=192u8 {units+=1u64}}
+    units>0u64 && units<=64u64
+}
 // Which earlier or later task each key names. Cycles are refused when the
 // edges are stored, by the same walk that checks a single task's.
 priv fn batch_position(tasks:Vec<BatchTask>,key:str) -> Option<u64> {
@@ -47,19 +54,28 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     for i in 0u64..tasks.len() {
         if tasks[i].needs.len()>MAX_DEPENDENCIES {fail Error.InvalidNeeds}
         if tasks[i].key is .Some(k) {
-            if !valid_key(k) {fail Error.InvalidRequest}
+            if !valid_task_key(k) {fail Error.InvalidRequest}
             if batch_position(tasks,k)!=.Some(i) {fail Error.InvalidNeeds}
         }
         for n in tasks[i].needs {if n is .Key(k) {
+            if !valid_task_key(k) {fail Error.InvalidNeeds}
             let .Some(at)=batch_position(tasks,k) else {fail Error.InvalidNeeds}
             if at==i {fail Error.InvalidNeeds}
         }}
     }
     if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
     if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
+    let profiles=match who.clone() {
+        .Browser(p)=>{
+            let need=false
+            for t in tasks {if own_profile_target(p.actor_id,t.assigned) {need=true}}
+            need
+        },
+        .Delegated(_)=>false,
+    }
     let digest=batch_digest(channel,tasks)?
     let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
-    plasma.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+    plasma.db.sqlite.write_authorized_profiles(ws,locks,true,profiles,|scope:plasma.db.sqlite.Scope| -> BatchResult {
         let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
         let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
@@ -82,7 +98,8 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
             let a=plasma.workspaces.consume(ctx,"task.create",target(scope,ctx,m)?)?
             let .Some(principal)=ctx.principal else {fail Error.Corrupt}
             let owner=(if principal.kind==plasma.auth.policy.PrincipalKind.Human {principal.user_id.clone()} else {a.on_behalf_of_user_id.clone()}) ?? fail plasma.auth.policy.AuthError.Forbidden
-            check_assignment(scope,m,t.assigned)?
+            check_assignment(scope,m,owner.clone(),t.assigned)?
+            if profiles {materialize_owned_profile(scope,principal.actor_id.clone(),t.assigned.clone())?}
             plasma.db.sqlite.insert_task(scope,id,owner,a.actor_id,"waiting",t.assigned)?
             made.push(id)
         }
