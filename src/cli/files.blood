@@ -695,22 +695,22 @@ test "file helpers use Board's file_exists, attachment limits and failure text" 
 test "download flag-like ids are marked only for download" {
     let meta=board_meta()
     let ids: Vec<str>=Vec.new()
-    ids.push("download".clone())
-    ids.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
-    ids.push("copy.log".clone())
+    ids.push("download")
+    ids.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A")
+    ids.push("copy.log")
     let marked=bfiles_mark_args(meta.clone(),ids)
     assert marked[1]=="\u{0}-Pj4-Pj4-Pj4-Pj4-Pj4-A"
     assert bfiles_unmark(marked[1].clone())=="-Pj4-Pj4-Pj4-Pj4-Pj4-A"
     let other: Vec<str>=Vec.new()
-    other.push("read".clone())
-    other.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
+    other.push("read")
+    other.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A")
     let kept=bfiles_mark_args(meta.clone(),other)
     assert kept[1]=="-Pj4-Pj4-Pj4-Pj4-Pj4-A"
     let prefixed: Vec<str>=Vec.new()
-    prefixed.push("--url".clone())
-    prefixed.push("http://127.0.0.1:9/workspaces/test".clone())
-    prefixed.push("download".clone())
-    prefixed.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A".clone())
+    prefixed.push("--url")
+    prefixed.push("http://127.0.0.1:9/workspaces/test")
+    prefixed.push("download")
+    prefixed.push("-Pj4-Pj4-Pj4-Pj4-Pj4-A")
     let after=bfiles_mark_args(meta,prefixed)
     assert after[3]=="\u{0}-Pj4-Pj4-Pj4-Pj4-Pj4-A"
 }
