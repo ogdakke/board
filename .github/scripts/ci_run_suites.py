@@ -10,6 +10,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from collections import deque
 
 PLACEHOLDER = re.compile(r"\{[a-z0-9_]+\}")
 
@@ -36,6 +37,32 @@ def sha256_file(path: pathlib.Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def write_evidence(path: str | pathlib.Path, evidence: dict) -> None:
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def run_captured(argv: list[str], cwd: pathlib.Path, env: dict[str, str]) -> tuple[int, list[str]]:
+    """Run a suite command while streaming output and keeping a bounded tail."""
+    tail: deque[str] = deque(maxlen=80)
+    proc = subprocess.Popen(
+        [str(v) for v in argv], cwd=str(cwd), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            tail.append(line.rstrip("\r\n")[:1000])
+        return proc.wait(), list(tail)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def substitute(value, mapping):
@@ -83,6 +110,7 @@ def main(argv=None) -> int:
     parser.add_argument("--fixtures-root", type=pathlib.Path, action="append")
     parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--shard", help="run only suites assigned to this risk shard")
+    parser.add_argument("--evidence-out", type=pathlib.Path, help="write per-shard suite evidence JSON")
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -161,7 +189,24 @@ def main(argv=None) -> int:
     ran = 0
     skipped = 0
     failed = 0
-    seen: dict[tuple[str, ...], str] = {}
+    seen: dict[tuple[str, ...], tuple[str, int]] = {}
+    evidence = {
+        "schemaVersion": 1,
+        "candidate": args.revision,
+        "runId": int(os.environ.get("GITHUB_RUN_ID") or 0),
+        "runAttempt": int(os.environ.get("GITHUB_RUN_ATTEMPT") or 0),
+        "shard": args.shard,
+        "backend": args.backend,
+        "planSha256": sha256_file(args.plan),
+        "tableSha256": sha256_file(table_path),
+        "selectedSuites": list(selected),
+        "suites": {},
+        "result": "fail",
+        "ran": 0,
+        "skipped": 0,
+        "failed": 0,
+        "failure": None,
+    }
     base_env = dict(os.environ)
     base_env.pop("GITHUB_TOKEN", None)
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -170,11 +215,23 @@ def main(argv=None) -> int:
         if suite is None:
             lines.append(f"- BLOCKED unknown suite id `{suite_id}`")
             failed += 1
+            evidence["suites"][suite_id] = {"status": "blocked", "commands": []}
+            if evidence["failure"] is None:
+                evidence["failure"] = {
+                    "suite": suite_id,
+                    "backend": args.backend,
+                    "command": "",
+                    "exitCode": 1,
+                    "lastErrorLines": [f"unknown suite id {suite_id}"],
+                }
             continue
         commands = suite.get(args.backend) or []
         if not commands:
             lines.append(f"- skip `{suite_id}` on `{args.backend}` (no backend command)")
+            evidence["suites"][suite_id] = {"status": "no-commands", "commands": []}
             continue
+        suite_evidence = {"status": "pass", "commands": []}
+        evidence["suites"][suite_id] = suite_evidence
         for index, command in enumerate(commands, 1):
             spec = command if isinstance(command, dict) else {"argv": command}
             if spec.get("if_file"):
@@ -185,6 +242,10 @@ def main(argv=None) -> int:
                     )
                     print(f"SKIP suite={suite_id} backend={args.backend} missing={spec['if_file']}")
                     skipped += 1
+                    suite_evidence["commands"].append({
+                        "index": index, "status": "skip", "missing": spec["if_file"],
+                    })
+                    suite_evidence["status"] = "skip"
                     continue
             argv = substitute(spec["argv"], mapping)
             env = substitute(spec.get("env") or {}, mapping)
@@ -194,27 +255,54 @@ def main(argv=None) -> int:
                     f"unresolved placeholders in suite {suite_id}: {sorted(set(left))}",
                     file=sys.stderr,
                 )
+                evidence.update({"ran": ran, "skipped": skipped, "failed": failed})
+                if args.evidence_out:
+                    write_evidence(args.evidence_out, evidence)
                 return 1
             key = command_key([str(v) for v in argv])
             if key in seen:
-                lines.append(f"- dedupe `{suite_id}` [{args.backend} {index}] identical command already run by `{seen[key]}`")
-                print(f"DEDUPE suite={suite_id} backend={args.backend} matches={seen[key]}")
+                target_suite, target_index = seen[key]
+                lines.append(f"- dedupe `{suite_id}` [{args.backend} {index}] identical command already run by `{target_suite}`")
+                print(f"DEDUPE suite={suite_id} backend={args.backend} matches={target_suite}")
                 skipped += 1
+                suite_evidence["commands"].append({
+                    "index": index,
+                    "status": "dedupe",
+                    "dedupedTo": {"suite": target_suite, "index": target_index},
+                })
                 continue
-            seen[key] = suite_id
+            seen[key] = (suite_id, index)
             full_env = dict(base_env)
             full_env.update(env)
             label = " ".join(argv)
             print(f"RUN suite={suite_id} backend={args.backend} cmd={label}", flush=True)
-            result = subprocess.run(argv, cwd=root, env=full_env)
-            if result.returncode != 0:
+            rc, tail = run_captured(argv, root, full_env)
+            if rc != 0:
                 failed += 1
-                lines.append(f"- FAIL `{suite_id}` [{args.backend} {index}] exit={result.returncode}: `{label}`")
-                print(f"FAIL suite={suite_id} exit={result.returncode}")
+                suite_evidence["commands"].append({"index": index, "status": "fail", "exitCode": rc})
+                suite_evidence["status"] = "fail"
+                lines.append(f"- FAIL `{suite_id}` [{args.backend} {index}] exit={rc}: `{label}`")
+                evidence["failure"] = {
+                    "suite": suite_id,
+                    "backend": args.backend,
+                    "command": label,
+                    "exitCode": rc,
+                    "lastErrorLines": tail,
+                }
+                print(f"FAIL suite={suite_id} exit={rc}")
                 break
             ran += 1
+            suite_evidence["commands"].append({"index": index, "status": "pass", "exitCode": 0})
             lines.append(f"- PASS `{suite_id}` [{args.backend} {index}]: `{label}`")
     lines.append(f"- totals: ran={ran} skipped={skipped} failed={failed}")
+    evidence.update({
+        "result": "pass" if failed == 0 else "fail",
+        "ran": ran,
+        "skipped": skipped,
+        "failed": failed,
+    })
+    if args.evidence_out:
+        write_evidence(args.evidence_out, evidence)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
