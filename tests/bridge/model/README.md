@@ -6,9 +6,11 @@ Board commit `4909290067f3c647939959e795be4f6fce93d401`, file
 (VM with synthetic record reads only; no upstream network, database or events).
 `decisions.blood` covers the local pure decision model; `signature_tests.blood`
 covers provider signatures, Slack entity decoding, mention/link neutralisation,
-Linear freshness and parsing helpers. `run.sh` compiles only pure `src/sync/`
-files with `src/sync/native.c` and runs the native test engine (no server, DB,
-route or runtime wiring).
+Linear freshness and parsing helpers. `events_tests.blood` covers pure Slack,
+GitHub and Linear webhook payload normalization in `events_*.blood` (no secrets,
+routes, schema, database or outbound calls). `run.sh` compiles only pure
+`src/sync/` files with `src/sync/native.c` and runs the native test engine (no
+server, DB, route or runtime wiring).
 
 Pinned upstream references:
 

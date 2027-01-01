@@ -1,0 +1,202 @@
+namespace plasma.sync
+
+// Pure Slack webhook payload normalization. No signing secret, network call,
+// database, route or runtime wiring is read or performed here.
+
+pub struct SlackParsedEvent {
+    pub kind:str,
+    pub event_id:str,
+    pub channel:str,
+    pub channel_ext:str,
+    pub thread:str,
+    pub thread_ts:Option<str>,
+    pub message_id:str,
+    pub text:str,
+    pub raw_text:str,
+    pub author:Option<PlatformAuthor>,
+    pub mentioned:Vec<PlatformAuthor>,
+    pub emoji:Option<str>,
+    pub remove:bool,
+    pub is_root:bool,
+    pub files_note:str,
+    pub challenge:Option<str>,
+    pub reason:Option<str>,
+    pub subtype:str,
+}
+
+priv fn slack_files_note(files:Vec<std.json.Value>) -> str {
+    let note=""
+    let n=0u64
+    for f in files {
+        if n>=10u64 {break}
+        let name=str_from(f,"name")
+        if name=="" {continue}
+        if n>0u64 {note.push("\n")}
+        note.push("📎 ")
+        note.push(name)
+        n+=1u64
+    }
+    note
+}
+
+priv fn slack_files(ev:std.json.Value) -> Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    match cfield(ev,"files") {
+        .Some(x)=>if x is .List{items} {for it in items.view_of() {out.push(it.clone())}},
+        .None=>{},
+    }
+    out
+}
+
+priv fn slack_author(key:str,ev:std.json.Value) -> PlatformAuthor {
+    let user=str_from(ev.clone(),"user")
+    if user!="" {
+        return PlatformAuthor{id:"${key}:user:${user}",handle:user.clone(),name:user,avatar:.None,is_bot:false,person:.None}
+    }
+    let bot=str_from(ev.clone(),"bot_id")
+    if bot!="" {
+        let username=str_from(ev.clone(),"username")
+        let name=if username!="" {username} else {bot.clone()}
+        return PlatformAuthor{id:"${key}:user:${bot}",handle:name.clone(),name:name,avatar:.None,is_bot:true,person:.None}
+    }
+    let username=str_from(ev,"username")
+    if username!="" {
+        return PlatformAuthor{id:"${key}:user:${username}",handle:username.clone(),name:username.clone(),avatar:.None,is_bot:true,person:.None}
+    }
+    PlatformAuthor{id:"${key}:system",handle:"slack",name:"Slack",avatar:.None,is_bot:true,person:.None}
+}
+
+priv fn slack_base(key:str,event_id:str,kind:str) -> SlackParsedEvent {
+    SlackParsedEvent{kind:kind.clone(),event_id:event_id.clone(),channel:"",channel_ext:"",thread:"",thread_ts:.None,
+        message_id:"",text:"",raw_text:"",author:.None,mentioned:[],emoji:.None,remove:false,is_root:false,
+        files_note:"",challenge:.None,reason:.None,subtype:""}
+}
+
+pub fn parse_slack_event(key:str,payload:str) -> Option<SlackParsedEvent> {
+    if !plasma.sync.model.valid_key(key) {return .None}
+    let parsed=(try std.json.Value.parse(payload.clone())).ok()
+    let .Some(v)=parsed else {return .None}
+    let ty=str_from(v.clone(),"type")
+    let event_id=str_from(v.clone(),"event_id")
+    if ty=="url_verification" {
+        let ev=slack_base(key.clone(),event_id,"url_verification")
+        ev.challenge=.Some(str_from(v,"challenge"))
+        return .Some(ev)
+    }
+    if ty!="event_callback" {
+        return .Some(slack_base(key.clone(),event_id,"ignored"))
+    }
+    let .Some(ex)=cfield(v,"event") else {return .Some(slack_base(key.clone(),event_id,"ignored"))}
+    let et=str_from(ex.clone(),"type")
+    let subtype=str_from(ex.clone(),"subtype")
+    let key_pref="${key}:"
+
+    if et=="channel_shared" || et=="channel_archive" || et=="channel_left" || et=="group_close" {
+        let ev=slack_base(key.clone(),event_id,"paused")
+        let ch=str_from(ex.clone(),"channel")
+        ev.channel=ch.clone()
+        ev.channel_ext="${key_pref}${ch}"
+        ev.reason=.Some(if et=="channel_shared" {"the Slack channel is shared with another organization"} else {"the Slack app can no longer reach the channel"})
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    if et=="reaction_added" || et=="reaction_removed" {
+        let ev=slack_base(key.clone(),event_id,"reaction")
+        let channel=str_from(ex.clone(),"channel")
+        let item=cfield(ex.clone(),"item") ?? std.json.Value.Null
+        let item_channel=if str_from(item.clone(),"channel")!="" {str_from(item.clone(),"channel")} else {channel}
+        let ts=str_from(item.clone(),"ts")
+        let thread_ts=if str_from(item.clone(),"thread_ts")!="" {str_from(item.clone(),"thread_ts")} else {ts.clone()}
+        let ch_ext="${key_pref}${item_channel}"
+        ev.channel=item_channel.clone()
+        ev.channel_ext=ch_ext.clone()
+        ev.thread="${ch_ext}:${thread_ts}"
+        ev.thread_ts=.Some(thread_ts)
+        ev.message_id=ts
+        ev.emoji=.Some(str_from(ex.clone(),"reaction"))
+        ev.remove=et=="reaction_removed"
+        ev.author=.Some(slack_author(key.clone(),ex.clone()))
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    if et!="message" {
+        let ev=slack_base(key.clone(),event_id,"ignored")
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    if subtype=="message_changed" {
+        let .Some(inner)=cfield(ex.clone(),"message") else {return .Some(slack_base(key,event_id,"ignored"))}
+        let channel=str_from(ex.clone(),"channel")
+        let ts=str_from(inner.clone(),"ts")
+        if channel=="" || ts=="" {return .Some(slack_base(key,event_id,"ignored"))}
+        let prev=cfield(ex.clone(),"previous_message") ?? std.json.Value.Null
+        let thread_ts=if str_from(inner.clone(),"thread_ts")!="" {str_from(inner.clone(),"thread_ts")}
+            else if str_from(prev.clone(),"thread_ts")!="" {str_from(prev.clone(),"thread_ts")}
+            else if str_from(prev.clone(),"ts")!="" {str_from(prev.clone(),"ts")} else {ts.clone()}
+        let ev=slack_base(key.clone(),event_id,"edited")
+        let raw_text=str_from(inner.clone(),"text")
+        let converted=slack_to_board(key.clone(),raw_text.clone())
+        let ch_ext="${key_pref}${channel}"
+        ev.channel=channel
+        ev.channel_ext=ch_ext.clone()
+        ev.thread="${ch_ext}:${thread_ts}"
+        ev.thread_ts=.Some(thread_ts)
+        ev.message_id=ts
+        ev.raw_text=raw_text
+        ev.text=converted.text.clone()
+        ev.mentioned=converted.mentioned.clone()
+        ev.author=.Some(slack_author(key,inner))
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    if subtype=="message_deleted" {
+        let channel=str_from(ex.clone(),"channel")
+        let prev=cfield(ex.clone(),"previous_message") ?? std.json.Value.Null
+        let ts=if str_from(ex.clone(),"deleted_ts")!="" {str_from(ex.clone(),"deleted_ts")}
+            else if str_from(prev.clone(),"ts")!="" {str_from(prev.clone(),"ts")}
+            else {str_from(ex.clone(),"ts")}
+        if channel=="" || ts=="" {return .Some(slack_base(key,event_id,"ignored"))}
+        let thread_ts=if str_from(prev.clone(),"thread_ts")!="" {str_from(prev.clone(),"thread_ts")} else {ts.clone()}
+        let ev=slack_base(key.clone(),event_id,"deleted")
+        let ch_ext="${key_pref}${channel}"
+        ev.channel=channel
+        ev.channel_ext=ch_ext.clone()
+        ev.thread="${ch_ext}:${thread_ts}"
+        ev.thread_ts=.Some(thread_ts)
+        ev.message_id=ts
+        ev.author=.Some(PlatformAuthor{id:"${key}:system",handle:"slack",name:"Slack",avatar:.None,is_bot:true,person:.None})
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    if subtype!="" && subtype!="file_share" && subtype!="thread_broadcast" && subtype!="bot_message" {
+        let ev=slack_base(key.clone(),event_id,"ignored")
+        ev.subtype=subtype
+        return .Some(ev)
+    }
+    let channel=str_from(ex.clone(),"channel")
+    let ts=str_from(ex.clone(),"ts")
+    if channel=="" || ts=="" {return .Some(slack_base(key,event_id,"ignored"))}
+    let thread_ts=if str_from(ex.clone(),"thread_ts")!="" {str_from(ex.clone(),"thread_ts")} else {ts.clone()}
+    let is_root=thread_ts==ts
+    let ch_ext="${key_pref}${channel}"
+    let raw_text0=str_from(ex.clone(),"text")
+    let files=slack_files(ex.clone())
+    let files_note=slack_files_note(files.clone())
+    let raw_text=if std.text.trim(raw_text0.clone())=="" && files.len()>0u64 {files_note.clone()} else {raw_text0}
+    let converted=slack_to_board(key.clone(),raw_text.clone())
+    let text=if std.text.trim(converted.text.clone())=="" {"(attachment)"} else {converted.text.clone()}
+    let ev=slack_base(key.clone(),event_id,"message")
+    ev.channel=channel
+    ev.channel_ext=ch_ext.clone()
+    ev.thread="${ch_ext}:${thread_ts}"
+    ev.thread_ts=.Some(thread_ts)
+    ev.message_id=ts
+    ev.raw_text=raw_text
+    ev.text=text
+    ev.author=.Some(slack_author(key,ex.clone()))
+    ev.mentioned=converted.mentioned.clone()
+    ev.is_root=is_root
+    ev.files_note=files_note
+    ev.subtype=subtype
+    .Some(ev)
+}

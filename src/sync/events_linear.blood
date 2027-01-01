@@ -1,0 +1,151 @@
+namespace plasma.sync
+
+// Pure Linear webhook payload normalization. No API key, signing secret,
+// network, database, route or runtime is read or performed here.
+
+pub struct LinearParsedEvent {
+    pub kind:str,
+    pub action:str,
+    pub issue_id:str,
+    pub identifier:str,
+    pub team:str,
+    pub title:str,
+    pub url:str,
+    pub description:str,
+    pub body:str,
+    pub state:str,
+    pub priority:i64,
+    pub priority_label:str,
+    pub project:Option<str>,
+    pub labels:Vec<str>,
+    pub assignee:Option<PlatformAuthor>,
+    pub author:Option<PlatformAuthor>,
+    pub comment_id:str,
+    pub parent_id:Option<str>,
+    pub updated_title:bool,
+    pub updated_description:bool,
+    pub archived:bool,
+    pub actor_is_app:bool,
+    pub create_root:bool,
+    pub retitled:bool,
+    pub issue_title:str,
+    pub issue_url:str,
+}
+
+priv fn linear_base(action:str) -> LinearParsedEvent {
+    LinearParsedEvent{kind:"ignored",action:action.clone(),issue_id:"",identifier:"",team:"",title:"",url:"",description:"",
+        body:"",state:"",priority:0i64,priority_label:"",project:.None,labels:[],assignee:.None,author:.None,
+        comment_id:"",parent_id:.None,updated_title:false,updated_description:false,archived:false,actor_is_app:false,
+        create_root:false,retitled:false,issue_title:"",issue_url:""}
+}
+
+priv fn linear_not_null(o:Option<std.json.Value>) -> bool {
+    match o {.Some(x)=>!x.is_null(),.None=>false}
+}
+
+priv fn linear_label_names(data:std.json.Value) -> Vec<str> {
+    let out:Vec<str>=[]
+    match cfield(data,"labels") {
+        .Some(x)=>if x is .List{items} {for it in items.view_of() {
+            let n=str_from(it.clone(),"name")
+            if n!="" {out.push(n)}
+        }},
+        .None=>{},
+    }
+    out
+}
+
+pub fn parse_linear_event(payload:str) -> Option<LinearParsedEvent> {
+    let parsed=(try std.json.Value.parse(payload.clone())).ok()
+    let .Some(v)=parsed else {return .None}
+    let ty=str_from(v.clone(),"type")
+    let action=str_from(v.clone(),"action")
+    let .Some(data)=cfield(v.clone(),"data") else {return .Some(linear_base(action))}
+    let ev=linear_base(action.clone())
+    if ty=="Issue" {
+        let id=str_from(data.clone(),"id")
+        let identifier=str_from(data.clone(),"identifier")
+        if id=="" || identifier=="" {return .Some(ev)}
+        let team_node=cfield(data.clone(),"team") ?? std.json.Value.Null
+        let team0=str_from(team_node,"key")
+        let team=if team0!="" {team0} else {linear_team_from_identifier(identifier.clone())}
+        if team=="" {return .Some(ev)}
+        let actor_x=cfield(v.clone(),"actor") ?? cfield(v.clone(),"updatedBy") ?? std.json.Value.Null
+        let state_node=cfield(data.clone(),"state") ?? std.json.Value.Null
+        let state_type=str_from(state_node.clone(),"type")
+        let state=if state_type!="" {state_type} else {
+            let nm=str_from(state_node,"name")
+            let lo=std.text.lower(nm)
+            if lo=="" {"unstarted"} else {lo}
+        }
+        let project_node=cfield(data.clone(),"project")
+        let project:Option<str>=match project_node.clone() {
+            .Some(p)=>{let n=str_from(p.clone(),"name");if n!="" {.Some(n)} else if cfield(data.clone(),"projectId").is_none() {.None} else {.None}},
+            .None=>.None,
+        }
+        let assignee_node=cfield(data.clone(),"assignee")
+        let assignee:Option<PlatformAuthor>=match assignee_node {
+            .Some(a)=>if a.is_null() {.None} else {.Some(linear_author(a))},
+            .None=>.None,
+        }
+        let updated=cfield(v.clone(),"updatedFrom") ?? std.json.Value.Null
+        let archived=if cfield(data.clone(),"archivedAt").is_some() {linear_not_null(cfield(data.clone(),"archivedAt"))} else {false}
+        let actor_ty=str_from(actor_x.clone(),"type")
+        let actor_is_app=actor_ty!="" && actor_ty!="user"
+        let retitled=action=="update" && (cfield(updated.clone(),"title").is_some() || cfield(updated.clone(),"description").is_some() || cfield(updated.clone(),"name").is_some())
+        let create_root=action=="create"
+        if action=="update" && !actor_is_app && !retitled && !archived {create_root=true}
+        if action=="update" && archived {create_root=false}
+        ev.kind="issue"
+        ev.team=team
+        ev.issue_id=id.clone()
+        ev.identifier=identifier.clone()
+        ev.title="${identifier}: ${str_from(data.clone(),"title")}"
+        ev.url=str_from(data.clone(),"url")
+        ev.description=linear_board_text(str_from(data.clone(),"description"))
+        ev.state=state
+        ev.priority=int_from(data.clone(),"priority",0i64)
+        ev.priority_label=str_from(data.clone(),"priorityLabel")
+        ev.project=project
+        ev.labels=linear_label_names(data.clone())
+        ev.assignee=assignee
+        ev.author=if actor_x.is_null() {.None} else {.Some(linear_author(actor_x))}
+        ev.updated_title=cfield(updated.clone(),"title").is_some() || cfield(updated.clone(),"name").is_some()
+        ev.updated_description=cfield(updated,"description").is_some()
+        ev.archived=archived
+        ev.actor_is_app=actor_is_app
+        ev.create_root=create_root
+        ev.retitled=retitled
+        return .Some(ev)
+    }
+    if ty=="Comment" {
+        let cid=str_from(data.clone(),"id")
+        let issue_node=cfield(data.clone(),"issue") ?? std.json.Value.Null
+        let issue_id0=str_from(data.clone(),"issueId")
+        let issue_id=if issue_id0!="" {issue_id0} else {str_from(issue_node.clone(),"id")}
+        if cid=="" || issue_id=="" {return .Some(ev)}
+        let identifier0=str_from(issue_node.clone(),"identifier")
+        let identifier=if identifier0!="" {identifier0} else {
+            let u=str_from(v.clone(),"url")
+            if linear_team_of_url(u)!="" {"${linear_team_of_url(str_from(v.clone(),"url"))}-0"} else {""}
+        }
+        let team0=if identifier!="" {linear_team_from_identifier(identifier.clone())} else {""}
+        let team=if team0!="" {team0} else {linear_team_of_url(str_from(v.clone(),"url"))}
+        if team=="" {return .Some(ev)}
+        let user_x=cfield(data.clone(),"user") ?? cfield(v.clone(),"actor") ?? std.json.Value.Null
+        let text=linear_board_text(str_from(data.clone(),"body"))
+        let parent=str_from(data.clone(),"parentId")
+        ev.kind="comment"
+        ev.comment_id=cid
+        ev.issue_id=issue_id
+        ev.identifier=identifier
+        ev.team=team
+        ev.issue_title=str_from(issue_node.clone(),"title")
+        ev.issue_url=str_from(issue_node,"url")
+        ev.body=text
+        ev.author=if user_x.is_null() {.None} else {.Some(linear_author(user_x))}
+        ev.parent_id=if parent!="" {.Some(parent)} else {.None}
+        return .Some(ev)
+    }
+    .Some(ev)
+}

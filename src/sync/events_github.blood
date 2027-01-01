@@ -1,0 +1,182 @@
+namespace plasma.sync
+
+// Pure GitHub webhook payload normalization. The route slice deduplicates
+// X-GitHub-Delivery; no secret, network, database or runtime is used here.
+
+pub struct GitHubParsedEvent {
+    pub name:str,
+    pub kind:str,
+    pub action:str,
+    pub repo:str,
+    pub pull:bool,
+    pub number:str,
+    pub title:str,
+    pub url:str,
+    pub state:str,
+    pub body:str,
+    pub author:Option<PlatformAuthor>,
+    pub comment_id:str,
+    pub review_state:str,
+    pub path:Option<str>,
+    pub line:Option<i64>,
+    pub in_reply_to:Option<str>,
+    pub subject_title:str,
+    pub subject_url:str,
+    pub head_sha:Option<str>,
+    pub labels:Vec<str>,
+    pub assignees:Vec<str>,
+    pub create_root:bool,
+    pub retitled:bool,
+    pub reply:Option<str>,
+    pub owns_labels:bool,
+    pub owns_assignees:bool,
+}
+
+priv fn github_base(name:str,action:str) -> GitHubParsedEvent {
+    GitHubParsedEvent{name:name.clone(),kind:"ignored",action:action.clone(),repo:"",pull:false,number:"",title:"",url:"",
+        state:"",body:"",author:.None,comment_id:"",review_state:"",path:.None,line:.None,in_reply_to:.None,
+        subject_title:"",subject_url:"",head_sha:.None,labels:[],assignees:[],create_root:false,retitled:false,
+        reply:.None,owns_labels:false,owns_assignees:false}
+}
+
+priv fn github_names(v:std.json.Value,k:str,field:str) -> Vec<str> {
+    let out:Vec<str>=[]
+    match cfield(v,k) {
+        .Some(x)=>if x is .List{items} {
+            for it in items.view_of() {
+                let val=str_from(it.clone(),field)
+                if val!="" {out.push(val)}
+            }
+        },
+        .None=>{},
+    }
+    out
+}
+
+priv fn github_has(v:std.json.Value,k:str) -> bool {
+    cfield(v,k).is_some()
+}
+
+pub fn parse_github_event(name:str,payload:str) -> Option<GitHubParsedEvent> {
+    let parsed=(try std.json.Value.parse(payload.clone())).ok()
+    let .Some(v)=parsed else {return .None}
+    let action=str_from(v.clone(),"action")
+    let repo=str_from(cfield(v.clone(),"repository") ?? std.json.Value.Null,"full_name")
+    let sender=cfield(v.clone(),"sender") ?? std.json.Value.Null
+    let author=github_author(sender.clone())
+    let login=str_from(sender,"login")
+    let ev=github_base(name.clone(),action.clone())
+    ev.repo=repo.clone()
+    if repo=="" {return .Some(ev)}
+    ev.author=.Some(author.clone())
+    if name=="pull_request" || name=="issues" {
+        let pull=name=="pull_request"
+        let item=cfield(v.clone(),if pull {"pull_request"} else {"issue"}) ?? return .Some(ev)
+        let number=str_or_num(item.clone(),"number")
+        if number=="" {return .Some(ev)}
+        let title0=str_from(item.clone(),"title")
+        let url=str_from(item.clone(),"html_url")
+        let state=github_item_state(item.clone(),pull)
+        let state0=if pull && action=="synchronize" {github_item_state(item.clone(),pull)} else {state}
+        ev.kind=if pull {"pr"} else {"issue"}
+        ev.pull=pull
+        ev.number=number.clone()
+        ev.title=if pull {"PR #${number}: ${title0}"} else {"Issue #${number}: ${title0}"}
+        ev.url=url.clone()
+        ev.state=state0
+        ev.labels=github_names(item.clone(),"labels","name")
+        ev.assignees=github_names(item.clone(),"assignees","login")
+        ev.owns_labels=github_has(item.clone(),"labels")
+        ev.owns_assignees=github_has(item.clone(),"assignees")
+        ev.head_sha=if str_from(cfield(item.clone(),"head") ?? std.json.Value.Null,"sha")!="" {.Some(str_from(cfield(item.clone(),"head") ?? std.json.Value.Null,"sha"))} else {.None}
+        if action=="opened" {
+            ev.create_root=true
+        } else if action=="edited" {
+            let changes=cfield(v.clone(),"changes") ?? std.json.Value.Null
+            if !github_has(changes.clone(),"title") && !github_has(changes,"body") {return .Some(github_base(name,action))}
+            ev.retitled=true
+        } else if action=="reopened" {
+            ev.create_root=true
+            ev.reply=.Some("reopened by ${login}")
+        } else if action=="closed" {
+            if pull {
+                let merged=bool_from(item.clone(),"merged",false) || str_from(item.clone(),"merged_at")!=""
+                ev.reply=.Some("${if merged {"merged"} else {"closed"}} by ${login}")
+            } else {ev.reply=.Some("closed by ${login}")}
+        } else if action=="ready_for_review" {
+            ev.create_root=true
+        } else if action=="synchronize" {
+            let sha=str_from(cfield(item.clone(),"head") ?? std.json.Value.Null,"sha")
+            if sha!="" {ev.head_sha=.Some(sha)}
+        } else if action=="labeled" || action=="unlabeled" || action=="assigned" || action=="unassigned" || action=="converted_to_draft" {
+            ev.create_root=false
+        } else {return .Some(github_base(name,action))}
+        return .Some(ev)
+    }
+    if name=="pull_request_review" {
+        let pr=cfield(v.clone(),"pull_request") ?? return .Some(github_base(name,action))
+        let number=str_or_num(pr.clone(),"number")
+        if number=="" {return .Some(github_base(name,action))}
+        let review=cfield(v.clone(),"review") ?? std.json.Value.Null
+        let rstate=str_from(review.clone(),"state")
+        let rbody=str_from(review,"body")
+        ev.kind="review"
+        ev.pull=true
+        ev.number=number.clone()
+        ev.title="PR #${number}: ${str_from(pr.clone(),"title")}"
+        ev.url=str_from(pr.clone(),"html_url")
+        ev.state=github_item_state(pr.clone(),true)
+        ev.review_state=rstate.clone()
+        ev.body=github_board_text(rbody.clone())
+        if action=="dismissed" {
+            ev.create_root=true
+            ev.reply=.Some("review dismissed by ${author.name}")
+        } else if action=="submitted" {
+            ev.create_root=true
+            let lower=std.text.lower(rstate.clone())
+            let verdict=if lower=="approved" {"approved"} else if lower=="changes_requested" {"changes requested"} else {""}
+            let mut_text=if verdict!="" {"${verdict} by ${login}"} else {"reviewed by ${login}"}
+            if rbody!="" {mut_text.push("\n\n");mut_text.push(rbody)}
+            ev.reply=.Some(mut_text)
+        } else {return .Some(github_base(name,action))}
+        return .Some(ev)
+    }
+    if name=="issue_comment" || name=="pull_request_review_comment" {
+        let review=name=="pull_request_review_comment"
+        let comment=cfield(v.clone(),"comment") ?? return .Some(github_base(name,action))
+        let subject=if review {cfield(v.clone(),"pull_request") ?? std.json.Value.Null} else {cfield(v.clone(),"issue") ?? std.json.Value.Null}
+        let number=str_or_num(subject.clone(),"number")
+        let cid=str_or_num(comment.clone(),"id")
+        if number=="" || cid=="" {return .Some(github_base(name,action))}
+        let pull=review || cfield(subject.clone(),"pull_request").is_some()
+        let commenter=github_author(cfield(comment.clone(),"user") ?? std.json.Value.Null)
+        let text=github_board_text(str_from(comment.clone(),"body"))
+        ev.kind="comment"
+        ev.pull=pull
+        ev.number=number.clone()
+        ev.comment_id=cid.clone()
+        ev.author=.Some(commenter)
+        ev.title=if pull {"PR #${number}: ${str_from(subject.clone(),"title")}"} else {"Issue #${number}: ${str_from(subject.clone(),"title")}"}
+        ev.subject_title=str_from(subject.clone(),"title")
+        ev.subject_url=str_from(subject.clone(),"html_url")
+        ev.url=ev.title.clone()
+        ev.state=github_item_state(subject.clone(),pull)
+        if review {
+            let path=str_from(comment.clone(),"path")
+            if path!="" {ev.path=.Some(if int_from(comment.clone(),"line",0i64)>0i64 {"${path}:${int_from(comment.clone(),"line",0i64)}"} else {path})}
+            let line=int_from(comment.clone(),"line",0i64)
+            if line>0i64 {ev.line=.Some(line)}
+            let parent=str_or_num(comment.clone(),"in_reply_to_id")
+            ev.in_reply_to=.Some(if parent!="" {parent} else {cid.clone()})
+        }
+        if action=="created" {
+            ev.body=text
+        } else if action=="edited" {
+            ev.body=text
+        } else if action=="deleted" {
+            ev.body=""
+        } else {return .Some(github_base(name,action))}
+        return .Some(ev)
+    }
+    .Some(ev)
+}

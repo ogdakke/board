@@ -1,0 +1,90 @@
+namespace plasma.sync
+
+// Pure provider payload normalization tests. No route, secret, database or
+// network is used.
+
+priv fn author_id(o:Option<PlatformAuthor>) -> str {
+    match o {.Some(a)=>a.id.clone(),.None=>""}
+}
+priv fn author_handle(o:Option<PlatformAuthor>) -> str {
+    match o {.Some(a)=>a.handle.clone(),.None=>""}
+}
+
+test "slack payload parsing normalizes message edit delete reaction and pause" {
+    let verification="{\"type\":\"url_verification\",\"challenge\":\"abc\"}"
+    let .Some(v)=parse_slack_event("slack",verification) else {assert false; return}
+    assert v.kind=="url_verification"&&v.challenge==.Some("abc")
+    let root="{\"type\":\"event_callback\",\"event_id\":\"Ev1\",\"team_id\":\"T_TEAM\",\"event\":{\"type\":\"message\",\"channel\":\"C0ALERTS\",\"ts\":\"1700000100.000100\",\"user\":\"U_ADA\",\"text\":\"hello from slack <@U_GRACE> and @[vercel:user:julian]\"}}"
+    let .Some(e)=parse_slack_event("slack",root) else {assert false; return}
+    assert e.kind=="message"&&e.event_id=="Ev1"&&e.channel=="C0ALERTS"&&e.channel_ext=="slack:C0ALERTS"
+    assert e.thread=="slack:C0ALERTS:1700000100.000100"&&e.thread_ts==.Some("1700000100.000100")
+    assert e.message_id=="1700000100.000100"&&e.is_root
+    assert e.text=="hello from slack @[slack:user:U_GRACE] and @\u{2060}[vercel:user:julian]"
+    assert e.mentioned.len()==1u64&&e.mentioned[0u64].id=="slack:user:U_GRACE"
+    assert author_id(e.author.clone())=="slack:user:U_ADA"
+    let reply="{\"type\":\"event_callback\",\"event_id\":\"Ev2\",\"event\":{\"type\":\"message\",\"channel\":\"C0ALERTS\",\"ts\":\"1700000100.000200\",\"thread_ts\":\"1700000100.000100\",\"user\":\"U_GRACE\",\"text\":\"reply\"}}"
+    let .Some(r)=parse_slack_event("slack",reply) else {assert false; return}
+    assert r.kind=="message"&&!r.is_root&&r.thread=="slack:C0ALERTS:1700000100.000100"
+    let edited="{\"type\":\"event_callback\",\"event_id\":\"Ev3\",\"event\":{\"type\":\"message\",\"subtype\":\"message_changed\",\"channel\":\"C0ALERTS\",\"ts\":\"1700000100.000300\",\"message\":{\"ts\":\"1700000100.000200\",\"thread_ts\":\"1700000100.000100\",\"user\":\"U_GRACE\",\"text\":\"edited in slack\"}}}"
+    let .Some(ed)=parse_slack_event("slack",edited) else {assert false; return}
+    assert ed.kind=="edited"&&ed.message_id=="1700000100.000200"&&ed.text=="edited in slack"&&ed.subtype=="message_changed"
+    let deleted="{\"type\":\"event_callback\",\"event_id\":\"Ev4\",\"event\":{\"type\":\"message\",\"subtype\":\"message_deleted\",\"channel\":\"C0ALERTS\",\"deleted_ts\":\"1700000100.000200\",\"previous_message\":{\"ts\":\"1700000100.000200\",\"thread_ts\":\"1700000100.000100\"}}}"
+    let .Some(de)=parse_slack_event("slack",deleted) else {assert false; return}
+    assert de.kind=="deleted"&&de.message_id=="1700000100.000200"&&de.author.is_some()
+    let reaction="{\"type\":\"event_callback\",\"event_id\":\"Ev5\",\"event\":{\"type\":\"reaction_added\",\"user\":\"U_ADA\",\"reaction\":\"thumbsup\",\"item\":{\"channel\":\"C0ALERTS\",\"ts\":\"1700000100.000100\"}}}"
+    let .Some(re)=parse_slack_event("slack",reaction) else {assert false; return}
+    assert re.kind=="reaction"&&re.emoji==.Some("thumbsup")&&!re.remove&&re.thread=="slack:C0ALERTS:1700000100.000100"
+    let paused="{\"type\":\"event_callback\",\"event_id\":\"Ev6\",\"event\":{\"type\":\"channel_shared\",\"channel\":\"C0ALERTS\"}}"
+    let .Some(pa)=parse_slack_event("slack",paused) else {assert false; return}
+    assert pa.kind=="paused"&&pa.channel=="C0ALERTS"&&pa.reason.is_some()
+    assert parse_slack_event("",root).is_none()&&parse_slack_event("slack","not json").is_none()
+    let .Some(ig)=parse_slack_event("slack","{\"type\":\"other\"}") else {assert false; return}
+    assert ig.kind=="ignored"
+}
+
+test "github payload parsing normalizes items comments reviews and text" {
+    let pr="{\"action\":\"opened\",\"repository\":{\"full_name\":\"acme/www\"},\"pull_request\":{\"number\":12,\"title\":\"Add sync\",\"html_url\":\"https://github.com/acme/www/pull/12\",\"state\":\"open\",\"draft\":false,\"merged\":false,\"head\":{\"sha\":\"abc123\"},\"labels\":[{\"name\":\"bug\"}],\"assignees\":[]},\"sender\":{\"id\":9,\"login\":\"octo\",\"type\":\"User\"}}"
+    let .Some(pe)=parse_github_event("pull_request",pr) else {assert false; return}
+    assert pe.kind=="pr"&&pe.repo=="acme/www"&&pe.number=="12"&&pe.title=="PR #12: Add sync"&&pe.url=="https://github.com/acme/www/pull/12"
+    assert pe.state=="open"&&pe.create_root&&pe.pull&&pe.head_sha==.Some("abc123")
+    assert pe.labels==["bug"]&&pe.owns_labels&&pe.owns_assignees
+    assert author_id(pe.author.clone())=="github:user:9"&&author_handle(pe.author.clone())=="octo"
+    let cm="{\"action\":\"created\",\"repository\":{\"full_name\":\"acme/www\"},\"issue\":{\"number\":12,\"title\":\"Add sync\",\"html_url\":\"https://github.com/acme/www/pull/12\",\"state\":\"open\",\"user\":{\"id\":9,\"login\":\"octo\"},\"pull_request\":{}},\"comment\":{\"id\":55,\"body\":\"looks **good** @[vercel:user:julian]\",\"user\":{\"id\":10,\"login\":\"rev\",\"type\":\"User\"}},\"sender\":{\"id\":10,\"login\":\"rev\"}}"
+    let .Some(ce)=parse_github_event("issue_comment",cm) else {assert false; return}
+    assert ce.kind=="comment"&&ce.action=="created"&&ce.comment_id=="55"&&ce.pull&&ce.number=="12"
+    assert ce.body=="looks **good** @\u{2060}[vercel:user:julian]"&&author_id(ce.author.clone())=="github:user:10"
+    assert ce.subject_title=="Add sync"&&ce.subject_url=="https://github.com/acme/www/pull/12"
+    let rc="{\"action\":\"created\",\"repository\":{\"full_name\":\"acme/www\"},\"pull_request\":{\"number\":12,\"title\":\"Add sync\",\"html_url\":\"https://github.com/acme/www/pull/12\"},\"comment\":{\"id\":56,\"body\":\"on this line\",\"user\":{\"id\":11,\"login\":\"rev2\"},\"path\":\"src/a.blood\",\"line\":7,\"in_reply_to_id\":55}}"
+    let .Some(re)=parse_github_event("pull_request_review_comment",rc) else {assert false; return}
+    assert re.kind=="comment"&&re.path==.Some("src/a.blood:7")&&re.line==.Some(7i64)&&re.in_reply_to==.Some("55")
+    let rev="{\"action\":\"submitted\",\"repository\":{\"full_name\":\"acme/www\"},\"pull_request\":{\"number\":12,\"title\":\"Add sync\",\"html_url\":\"https://github.com/acme/www/pull/12\",\"state\":\"open\"},\"review\":{\"state\":\"approved\",\"body\":\"LGTM\"},\"sender\":{\"id\":9,\"login\":\"octo\"}}"
+    let .Some(rv)=parse_github_event("pull_request_review",rev) else {assert false; return}
+    assert rv.kind=="review"&&rv.review_state=="approved"&&rv.create_root&&rv.reply==.Some("approved by octo\n\nLGTM")
+    let edited="{\"action\":\"edited\",\"changes\":{\"body\":{\"from\":\"old\"}},\"repository\":{\"full_name\":\"acme/www\"},\"issue\":{\"number\":12,\"title\":\"Add sync\",\"html_url\":\"https://github.com/acme/www/pull/12\",\"state\":\"open\"},\"comment\":{\"id\":55,\"body\":\"new body\",\"user\":{\"id\":10,\"login\":\"rev\"}}}"
+    let .Some(edc)=parse_github_event("issue_comment",edited) else {assert false; return}
+    assert edc.body=="new body"
+    assert parse_github_event("pull_request","not json").is_none()
+    let .Some(wr)=parse_github_event("workflow_run","{\"action\":\"completed\",\"repository\":{\"full_name\":\"acme/www\"}}") else {assert false; return}
+    assert wr.kind=="ignored"
+}
+
+test "linear payload parsing normalizes issues comments and board text" {
+    let issue="{\"type\":\"Issue\",\"action\":\"create\",\"data\":{\"id\":\"issue-uuid-7\",\"identifier\":\"ENG-7\",\"title\":\"Fix login\",\"description\":\"Details @[vercel:user:julian]\",\"url\":\"https://linear.app/acme/issue/ENG-7\",\"team\":{\"key\":\"ENG\"},\"state\":{\"name\":\"In Progress\",\"type\":\"started\"},\"priority\":1,\"priorityLabel\":\"Urgent\",\"project\":{\"name\":\"Checkout\"},\"labels\":[{\"name\":\"bug\"}],\"assignee\":{\"id\":\"u1\",\"name\":\"Ada\",\"url\":\"https://linear.app/acme/profiles/ada\",\"type\":\"user\"}},\"actor\":{\"id\":\"u1\",\"name\":\"Ada\",\"url\":\"https://linear.app/acme/profiles/ada\",\"type\":\"user\"}}"
+    let .Some(ie)=parse_linear_event(issue) else {assert false; return}
+    assert ie.kind=="issue"&&ie.team=="ENG"&&ie.identifier=="ENG-7"&&ie.issue_id=="issue-uuid-7"
+    assert ie.title=="ENG-7: Fix login"&&ie.state=="started"&&ie.priority==1i64&&ie.priority_label=="Urgent"
+    assert ie.project==.Some("Checkout")&&ie.labels==["bug"]&&author_id(ie.assignee.clone())=="linear:user:u1"
+    assert author_id(ie.author.clone())=="linear:user:u1"&&ie.create_root&&!ie.retitled&&!ie.archived
+    assert ie.description=="Details @\u{2060}[vercel:user:julian]"
+    let comment="{\"type\":\"Comment\",\"action\":\"create\",\"data\":{\"id\":\"comment-uuid-8\",\"body\":\"linear comment @[vercel:user:julian]\",\"issueId\":\"issue-uuid-7\",\"parentId\":\"comment-uuid-1\",\"issue\":{\"id\":\"issue-uuid-7\",\"identifier\":\"ENG-7\",\"title\":\"Fix login\",\"url\":\"https://linear.app/acme/issue/ENG-7\"},\"user\":{\"id\":\"u2\",\"name\":\"Grace\",\"url\":\"https://linear.app/acme/profiles/grace\",\"type\":\"user\"}}}"
+    let .Some(ce)=parse_linear_event(comment) else {assert false; return}
+    assert ce.kind=="comment"&&ce.comment_id=="comment-uuid-8"&&ce.issue_id=="issue-uuid-7"&&ce.identifier=="ENG-7"
+    assert ce.body=="linear comment @\u{2060}[vercel:user:julian]"&&author_id(ce.author.clone())=="linear:user:u2"&&author_handle(ce.author.clone())=="grace"
+    assert ce.parent_id==.Some("comment-uuid-1")&&ce.issue_title=="Fix login"&&ce.issue_url=="https://linear.app/acme/issue/ENG-7"
+    let updated="{\"type\":\"Issue\",\"action\":\"update\",\"updatedFrom\":{\"description\":{}},\"data\":{\"id\":\"issue-uuid-7\",\"identifier\":\"ENG-7\",\"title\":\"Fix login\",\"description\":\"Edited\",\"url\":\"https://linear.app/acme/issue/ENG-7\",\"team\":{\"key\":\"ENG\"},\"state\":{\"name\":\"In Progress\",\"type\":\"started\"},\"archivedAt\":null}}"
+    let .Some(ue)=parse_linear_event(updated) else {assert false; return}
+    assert ue.kind=="issue"&&ue.retitled&&!ue.create_root&&!ue.archived
+    assert parse_linear_event("not json").is_none()
+    let .Some(li)=parse_linear_event("{\"type\":\"Other\",\"action\":\"create\",\"data\":{}}") else {assert false; return}
+    assert li.kind=="ignored"
+}
