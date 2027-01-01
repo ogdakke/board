@@ -1,0 +1,53 @@
+# Plasma engineering principles
+
+Keep product/security evidence exact-revision, fail-closed and independently
+verifiable. Never weaken a gate, skip a control, fake evidence, print secrets
+or change production state without explicit authorization.
+
+- **Fast path (`ci.yml`, workflow `Plasma checks`)** is the routine exact
+  candidate build, targeted-risk tests, readiness smoke and artifact path.
+  On `main` it always uploads `plasma-oci-products-<runId>-<attempt>` for the
+  exact commit; non-main worker dispatches get the exact native artifact and
+  targeted tests. Main concurrency lets the running check finish and keeps
+  only the newest waiting run; PR/branch work may cancel superseded runs.
+- **Outer path (`outer.yml`, `Plasma outer checks`)** runs hourly on newest
+  main (`17 * * * *`, off `:00` because schedules may delay/drop) and on
+  deliberate dispatch. It keeps the full native/differential/provider/product/
+  comparator matrix and the fail-closed formal gate (visibly red while F12/
+  F13/F14/replay are absent). `recovered-native.yml` runs hourly at `43 * * * *`;
+  `native-comparator-fixture.yml` is dispatch-only. Separate concurrency groups
+  isolate fast main, hourly outer and high-risk on-demand work.
+- **Impact selection is cumulative and conservative.** `ci_plan.py` diffs the
+  candidate from the newest successful main fast run that is an ancestor.
+  Missing API/history falls back to all risks. Docs-only commits are skipped
+  at the trigger by an explicit markdown allowlist; every triggered run builds
+  and uploads an image. Any non-docs path matching no suite turns on all risks.
+- **Suite selection is data, not workflow code.** `.github/ci/suites.json`
+  maps paths to behavior commands (SQLite and, where affected, PostgreSQL).
+  Lanes add suites there. Unmapped `src/**` is a test failure. PostgreSQL
+  suites run in a parallel job for auth, migration/db, tasks, messages, events
+  and data-safety changes. Blood unit tests run in a job parallel to the build.
+- **Schema gate.** Print the target SQLite/PostgreSQL schema version (baseline
+  10). Any different target fails unless `deploy/schema-approval.json` names
+  the exact `targetSchemaVersion`, `approvedBy` and `reason`.
+- **Provenance and caches.** Rebuild exact candidate binaries/browser bytes.
+  Dependency caches are content/addressed only (Blood archive/packages keyed by
+  lockfiles, pinned Playwright/Chromium, npm/pip lock/requirement hashes);
+  cache hits never replace same-run artifact ID/digest/candidate/attempt
+  checks. Partial failed-job reruns are a provenance failure, not a flake:
+  use a coherent full rerun. Deploy only a verified exact revision, rollback
+  ready, never an unreviewed migration; Sol is sole production writer.
+- **Failures and flakes.** Fix confirmed flakes at root; quarantine only with
+  owner, expiry and visible status. Fast failure issues are published only for
+  main; outer workflows publish assigned `[ci-triage]` issues. On unsafe
+  release symptoms stop deploys and coordinate rollback with Sol.
+- **Measure.** Record wall time, cache hit/miss, failures and outcome
+  percentiles with the same definitions before/after; never hide failures
+  behind success-only percentiles. Local heavy builds/tests use bounded
+  adaptive host slots (shared limit 3; a fourth only with measurements and at
+  least 8 GiB free), separate build state per job, no duplicate builds, and
+  one Git integration/deploy writer at a time. Until the shared slot tool is
+  available use `/home/dw/plasma-build/locks/swarm-heavy.lock`; record peak
+  RSS and memory/IO PSI before, during and after.
+
+Detailed workflow/job mapping and rollout notes: `docs/ci/jobs.md`.
