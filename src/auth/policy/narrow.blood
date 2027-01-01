@@ -206,7 +206,7 @@ pub fn owned(ctx:AuthContext,actor:str) -> bool {if ctx.principal is .Some(p) {o
 // a profile's are itself and the profiles under it.
 priv fn owns(p:Principal,actor:Option<str>) -> bool {
     let .Some(a)=actor else {return false}
-    let caller_profile:Option<str>=if p.acts_as is .Some(id) {plasma.auth.accounts.profile_path(id)} else {.None}
+    let caller_profile:Option<str>=if p.acts_as is .Some(id) {plasma.auth.profile.path_of(id)} else {.None}
     plasma.auth.profile.owns(p.actor_id.clone(),caller_profile,a)
 }
 // Whether the caller has the permission in the channel, or for `x/` anywhere
