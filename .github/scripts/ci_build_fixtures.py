@@ -13,10 +13,37 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
 PLACEHOLDER = re.compile(r"\{[a-z0-9_]+\}")
+
+
+def host_toolchain_id() -> str:
+    """Content identity of the pinned Blood + Clang toolchain on this host."""
+    paths = {}
+    for name in ("blood", "clang"):
+        resolved = shutil.which(name)
+        if not resolved:
+            raise RuntimeError(f"missing required fixture toolchain tool {name!r} on PATH")
+        paths[name] = resolved
+    payload = {}
+    for name, executable in paths.items():
+        result = subprocess.run(
+            [executable, "--version"], capture_output=True, text=True, timeout=15,
+        )
+        if result.returncode != 0:
+            first = (result.stderr or result.stdout or "").strip().splitlines()
+            raise RuntimeError(
+                f"{name} --version failed for fixture toolchain: "
+                + (first[0][:200] if first else f"exit {result.returncode}")
+            )
+        payload[name] = result.stdout.strip()
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return f"host:{digest}"
 
 
 def substitute(value, mapping):
@@ -56,7 +83,13 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def build_fixture(root: pathlib.Path, table: dict, plan: dict, fixture_id: str,
-                  out: pathlib.Path) -> dict:
+                  out: pathlib.Path, toolchain_id: str | None = None) -> dict:
+    if toolchain_id is None:
+        toolchain_id = host_toolchain_id()
+    if not isinstance(toolchain_id, str) or not toolchain_id.strip() or any(
+        ch in toolchain_id for ch in "\r\n\0"
+    ):
+        raise RuntimeError("fixture toolchain id must be a non-empty single-line string")
     active = plan.get("fixtures") or []
     if fixture_id not in active:
         raise RuntimeError(
@@ -112,6 +145,7 @@ def build_fixture(root: pathlib.Path, table: dict, plan: dict, fixture_id: str,
         "candidate": plan.get("candidate"),
         "fixture": fixture_id,
         "suite": spec.get("suite"),
+        "toolchainId": toolchain_id,
         "files": files,
         "fixtures": {fixture_id: entry},
     }
@@ -127,13 +161,25 @@ def main(argv=None) -> int:
     parser.add_argument("--table", type=pathlib.Path, default=pathlib.Path(".github/ci/suites.json"))
     parser.add_argument("--fixture", required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--toolchain-id")
+    parser.add_argument("--print-toolchain-id", action="store_true")
     args = parser.parse_args(argv)
+    if args.print_toolchain_id:
+        try:
+            print(host_toolchain_id())
+        except Exception as exc:
+            print(f"fixture toolchain id failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
     root = args.root.resolve()
     table_path = args.table if args.table.is_absolute() else root / args.table
     table = json.loads(table_path.read_text())
     plan = json.loads(args.plan.read_text())
     try:
-        build_fixture(root, table, plan, args.fixture, args.out.resolve())
+        build_fixture(
+            root, table, plan, args.fixture, args.out.resolve(),
+            toolchain_id=args.toolchain_id,
+        )
     except Exception as exc:
         print(f"fixture build failed: {exc}", file=sys.stderr)
         return 1

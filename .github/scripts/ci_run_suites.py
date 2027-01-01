@@ -108,6 +108,7 @@ def main(argv=None) -> int:
     parser.add_argument("--libpq-so", default="/bin/false")
     parser.add_argument("--binary-sha256", default="")
     parser.add_argument("--fixtures-root", type=pathlib.Path, action="append")
+    parser.add_argument("--expected-toolchain-id")
     parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--shard", help="run only suites assigned to this risk shard")
     parser.add_argument("--evidence-out", type=pathlib.Path, help="write per-shard suite evidence JSON")
@@ -149,6 +150,17 @@ def main(argv=None) -> int:
         manifest = json.loads(manifest_path.read_text())
         if manifest.get("schemaVersion") != 1:
             print(f"unsupported fixture manifest schema: {manifest_path}", file=sys.stderr)
+            return 1
+        manifest_toolchain = manifest.get("toolchainId")
+        if not isinstance(manifest_toolchain, str) or not manifest_toolchain.strip():
+            print(f"fixture manifest missing toolchain id: {manifest_path}", file=sys.stderr)
+            return 1
+        if args.expected_toolchain_id is not None and manifest_toolchain != args.expected_toolchain_id:
+            print(
+                f"fixture toolchain mismatch: manifest={manifest_toolchain} "
+                f"expected={args.expected_toolchain_id} manifest_path={manifest_path}",
+                file=sys.stderr,
+            )
             return 1
         if args.revision and manifest.get("candidate") != args.revision:
             print(

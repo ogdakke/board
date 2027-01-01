@@ -178,7 +178,8 @@ class CiPlanTests(unittest.TestCase):
                          ["intake", "queue"])
         auth_selected, _ = ci_plan.select_suites(["src/auth/accounts/accounts.blood"], table)
         self.assertNotIn("core-domain", auth_selected)
-        self.assertEqual(ci_plan.active_fixtures(ROOT, auth_selected, table), [])
+        self.assertEqual(sorted(f["id"] for f in ci_plan.active_fixtures(ROOT, auth_selected, table)),
+                         ["keyring_http", "keyring_mcp"])
         core = next(s for s in table["suites"] if s["id"] == "core-domain")
         for backend in ("sqlite", "postgres"):
             commands = core[backend]
@@ -191,6 +192,21 @@ class CiPlanTests(unittest.TestCase):
         fixture_defs = {f["id"]: f for f in table["fixtures"]}
         self.assertEqual(fixture_defs["queue"]["env"]["LANE_BUILD_ONLY"], "1")
         self.assertEqual(fixture_defs["intake"]["env"]["INTAKE_SKIP_TESTS"], "1")
+        for kind in ("http", "mcp"):
+            fixture = fixture_defs[f"keyring_{kind}"]
+            self.assertEqual(fixture["suite"], "auth-keyring")
+            self.assertEqual(fixture["env"]["KEYRING_BUILD_ONLY"], "1")
+            self.assertEqual(fixture["outputs"]["binary"].split("/")[-1],
+                             "a5" if kind == "http" else "m2-native")
+        auth = next(s for s in table["suites"] if s["id"] == "auth-keyring")
+        for backend in ("sqlite", "postgres"):
+            for kind in ("http", "mcp"):
+                row = next(c for c in auth[backend]
+                           if isinstance(c, dict)
+                           and c["argv"][:3] == ["sh", "tests/keyring/run_profiles.sh", kind])
+                self.assertIn("{fixture_keyring_%s_bin}" % kind, row["env"]["KEYRING_BIN"])
+                self.assertIn("{fixture_keyring_%s_sha256}" % kind, row["env"]["KEYRING_BIN_SHA256"])
+                self.assertNotIn("requires", row)
 
     def test_risk_shards_cover_all_suites_and_backends(self):
         table = ci_plan.load_suites(ROOT)

@@ -19,6 +19,8 @@ def as_bool(value) -> bool:
 FIXTURE_JOBS = {
     "queue": "fixture-queue",
     "intake": "fixture-intake",
+    "keyring_http": "fixture-keyring_http",
+    "keyring_mcp": "fixture-keyring_mcp",
 }
 RISK_JOB_PREFIX = "fast-risk-"
 
@@ -143,7 +145,7 @@ def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
             result = needs.get(name, {}).get("result")
             if result != "success":
                 errors.append(f"reuse expected {name}=success, got {result}")
-        for name in ("native-unit-tests", "fixture-queue", "fixture-intake"):
+        for name in ("native-unit-tests", *FIXTURE_JOBS.values()):
             result = needs.get(name, {}).get("result")
             if result != "skipped":
                 errors.append(f"reuse expected {name}=skipped, got {result}")
@@ -157,7 +159,7 @@ def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
     if not run_build:
         if docs_only:
             expected = "skipped"
-            for name in ("fixture-queue", "fixture-intake", "native-root-build",
+            for name in (*FIXTURE_JOBS.values(), "native-root-build",
                          "native-unit-tests", "fresh-browser-build", "fresh-oci-build",
                          "fast-smoke"):
                 result = needs.get(name, {}).get("result")

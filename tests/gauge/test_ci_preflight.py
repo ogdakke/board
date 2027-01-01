@@ -178,12 +178,48 @@ class CompileToolchainTests(unittest.TestCase):
         self.tmp_obj.cleanup()
 
     def test_compile_requirements_exist_only_for_selected_compile_suite(self):
-        table = json.loads((ROOT / ".github/ci/suites.json").read_text(encoding="utf-8"))
-        by_id = {row["id"]: row for row in table["suites"]}
-        self.assertEqual(preflight.required_compile_tools(["auth-keyring"], by_id, ROOT),
+        by_id = {
+            "compiles": {
+                "id": "compiles",
+                "sqlite": [{"argv": ["sh", "x.sh"], "requires": ["clang", "libcurl"]}],
+                "postgres": [],
+            },
+            "plain": {"id": "plain", "sqlite": [{"argv": ["true"]}], "postgres": []},
+        }
+        self.assertEqual(preflight.required_compile_tools(["compiles"], by_id, ROOT),
                          ["clang", "libcurl"])
-        self.assertEqual(preflight.required_compile_tools(["build-provenance"], by_id, ROOT), [])
-        self.assertEqual(preflight.required_compile_tools(["core-domain"], by_id, ROOT), [])
+        self.assertEqual(preflight.required_compile_tools(["plain"], by_id, ROOT), [])
+        table = json.loads((ROOT / ".github/ci/suites.json").read_text(encoding="utf-8"))
+        real_by_id = {row["id"]: row for row in table["suites"]}
+        # Keyring fixtures are prebuilt in the pinned image; no host compiler.
+        self.assertEqual(preflight.required_compile_tools(["auth-keyring"], real_by_id, ROOT), [])
+
+    def test_fixture_reusable_requires_exact_commit_and_toolchain(self):
+        fixture = self.tmp / "fixture"
+        (fixture / "q").mkdir(parents=True)
+        binary = fixture / "q" / "bin"
+        helper = fixture / "q" / "helper.py"
+        binary.write_text("bin")
+        helper.write_text("helper")
+        import hashlib
+        manifest = {
+            "schemaVersion": 1,
+            "candidate": "a" * 40,
+            "toolchainId": "docker-image:sha256:image",
+            "fixtures": {"q": {
+                "binary": "q/bin",
+                "helper": "q/helper.py",
+                "binarySha256": hashlib.sha256(b"bin").hexdigest(),
+                "helperSha256": hashlib.sha256(b"helper").hexdigest(),
+            }},
+        }
+        (fixture / "manifest.json").write_text(json.dumps(manifest))
+        self.assertTrue(preflight.fixture_reusable(
+            fixture, "a" * 40, "docker-image:sha256:image"))
+        self.assertFalse(preflight.fixture_reusable(
+            fixture, "b" * 40, "docker-image:sha256:image"))
+        self.assertFalse(preflight.fixture_reusable(
+            fixture, "a" * 40, "docker-image:sha256:other"))
 
     def test_missing_clang_and_libcurl_headers_are_clear(self):
         errors, _ = preflight.check_compile_toolchain(self.tmp, ["clang", "libcurl"])

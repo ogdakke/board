@@ -238,7 +238,7 @@ def toolchain_version() -> str:
     raise RuntimeError("toolchain/blood.lock has no version")
 
 
-def fixture_reusable(path: pathlib.Path, commit: str) -> bool:
+def fixture_reusable(path: pathlib.Path, commit: str, toolchain_id: str) -> bool:
     manifest_path = path / "manifest.json"
     if not manifest_path.is_file():
         return False
@@ -246,7 +246,9 @@ def fixture_reusable(path: pathlib.Path, commit: str) -> bool:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception:
         return False
-    if manifest.get("schemaVersion") != 1 or manifest.get("candidate") != commit:
+    if (manifest.get("schemaVersion") != 1
+            or manifest.get("candidate") != commit
+            or manifest.get("toolchainId") != toolchain_id):
         return False
     fixtures = manifest.get("fixtures")
     if not isinstance(fixtures, dict) or not fixtures:
@@ -1952,10 +1954,16 @@ def main(argv=None) -> int:
 
     fixtures = list(plan.get("fixtures") or [])
     fixtures_root = build_dir / "preflight" / "fixtures" / commit
+    fixture_toolchain_id = f"docker-image:{tool_info['toolchainImageId']}"
     for fixture_id in fixtures:
         target = fixtures_root / fixture_id
-        if fixture_reusable(target, commit):
-            runner.reused(f"fixture-{fixture_id}", "existing exact-commit fixture", path=str(target))
+        if fixture_reusable(target, commit, fixture_toolchain_id):
+            runner.reused(
+                f"fixture-{fixture_id}",
+                "existing exact-commit/toolchain fixture",
+                path=str(target),
+                toolchainId=fixture_toolchain_id,
+            )
             continue
         if target.exists():
             shutil.rmtree(target)
@@ -1968,6 +1976,7 @@ def main(argv=None) -> int:
                 "--plan", f"/out/preflight/runs/{run_id}/ci-plan.json",
                 "--table", "/src/.github/ci/suites.json",
                 "--fixture", fixture_id,
+                "--toolchain-id", fixture_toolchain_id,
                 "--out", f"/out/preflight/fixtures/{commit}/{fixture_id}",
             ],
             extra_env={
@@ -1976,7 +1985,7 @@ def main(argv=None) -> int:
                 "LD_LIBRARY_PATH": "/src/vendor/libpq/lib",
             },
         )
-        if rc != 0 or not fixture_reusable(target, commit):
+        if rc != 0 or not fixture_reusable(target, commit, fixture_toolchain_id):
             print(f"ci-preflight: fixture {fixture_id} build failed", file=sys.stderr)
             return finish(False)
 
@@ -2058,6 +2067,7 @@ def main(argv=None) -> int:
             "--libpq-so", str(vendor_so),
             "--binary-sha256", binary_sha,
             "--revision", commit,
+            "--expected-toolchain-id", fixture_toolchain_id,
         ]
         for fixture_id in fixtures:
             argv.extend(["--fixtures-root", str(fixtures_root / fixture_id)])

@@ -130,14 +130,14 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
-          "requires": [
-            "clang",
-            "libcurl"
-          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "KEYRING_BIN": "{fixture_keyring_http_bin}",
+            "KEYRING_BIN_SHA256": "{fixture_keyring_http_sha256}",
+            "KEYRING_HELPER": "{fixture_keyring_http_helper}",
+            "KEYRING_PROVIDER": "{fixture_keyring_http_provider}"
           }
         },
         {
@@ -148,14 +148,14 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
-          "requires": [
-            "clang",
-            "libcurl"
-          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "KEYRING_BIN": "{fixture_keyring_mcp_bin}",
+            "KEYRING_BIN_SHA256": "{fixture_keyring_mcp_sha256}",
+            "KEYRING_HELPER": "{fixture_keyring_mcp_helper}",
+            "KEYRING_PROVIDER": "{fixture_keyring_mcp_provider}"
           }
         },
         {
@@ -209,15 +209,15 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
-          "requires": [
-            "clang",
-            "libcurl"
-          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
             "D2_LIBPQ_SO": "{libpq_so}",
-            "D2_PG_NATIVE": "{pg_native}"
+            "D2_PG_NATIVE": "{pg_native}",
+            "KEYRING_BIN": "{fixture_keyring_http_bin}",
+            "KEYRING_BIN_SHA256": "{fixture_keyring_http_sha256}",
+            "KEYRING_HELPER": "{fixture_keyring_http_helper}",
+            "KEYRING_PROVIDER": "{fixture_keyring_http_provider}"
           }
         },
         {
@@ -228,15 +228,15 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
-          "requires": [
-            "clang",
-            "libcurl"
-          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
             "D2_LIBPQ_SO": "{libpq_so}",
-            "D2_PG_NATIVE": "{pg_native}"
+            "D2_PG_NATIVE": "{pg_native}",
+            "KEYRING_BIN": "{fixture_keyring_mcp_bin}",
+            "KEYRING_BIN_SHA256": "{fixture_keyring_mcp_sha256}",
+            "KEYRING_HELPER": "{fixture_keyring_mcp_helper}",
+            "KEYRING_PROVIDER": "{fixture_keyring_mcp_provider}"
           }
         },
         {
@@ -1058,6 +1058,46 @@
         "binary": "intake/intake",
         "helper": "intake/helper_fixture.py",
         "provider": "intake/provider.py"
+      }
+    },
+    {
+      "id": "keyring_http",
+      "suite": "auth-keyring",
+      "if_file": "tests/keyring/run_profiles.sh",
+      "argv": [
+        "sh",
+        "tests/keyring/run_profiles.sh",
+        "http"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "KEYRING_BUILD_ONLY": "1",
+        "KEYRING_OUT": "{fixture_out}/keyring_http"
+      },
+      "outputs": {
+        "binary": "keyring_http/a5",
+        "helper": "keyring_http/helper_fixture.py",
+        "provider": "keyring_http/provider.py"
+      }
+    },
+    {
+      "id": "keyring_mcp",
+      "suite": "auth-keyring",
+      "if_file": "tests/keyring/run_profiles.sh",
+      "argv": [
+        "sh",
+        "tests/keyring/run_profiles.sh",
+        "mcp"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "KEYRING_BUILD_ONLY": "1",
+        "KEYRING_OUT": "{fixture_out}/keyring_mcp"
+      },
+      "outputs": {
+        "binary": "keyring_mcp/m2-native",
+        "helper": "keyring_mcp/helper_fixture.py",
+        "provider": "keyring_mcp/provider.py"
       }
     }
   ]

@@ -467,8 +467,9 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
         _require(metric_other.get(job_name) == "success",
                  f"candidate metrics job {job_name} is not success")
     for fixture_id in main_plan.get("fixtures") or []:
-        _require(isinstance(fixture_id, str) and fixture_id in ("queue", "intake"),
-                 f"invalid planned fixture {fixture_id!r}")
+        _require(isinstance(fixture_id, str) and fixture_id in (
+            "queue", "intake", "keyring_http", "keyring_mcp",
+        ), f"invalid planned fixture {fixture_id!r}")
         job_name = f"fixture-{fixture_id}"
         _require(metric_other.get(job_name) == "success",
                  f"candidate metrics job {job_name} is not success")
@@ -480,6 +481,10 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
                  f"fixture {fixture_id} manifest candidate mismatch")
         _require(manifest.get("fixture") == fixture_id,
                  f"fixture {fixture_id} manifest fixture mismatch")
+        if fixture_id in ("keyring_http", "keyring_mcp") or "toolchainId" in manifest:
+            _require(isinstance(manifest.get("toolchainId"), str)
+                     and bool(manifest["toolchainId"].strip()),
+                     f"fixture {fixture_id} manifest toolchain id mismatch")
 
     table_suites = {
         row.get("id"): row for row in table.get("suites", [])

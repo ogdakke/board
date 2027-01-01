@@ -60,12 +60,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("inputs.main_ref", self.text("risk-shard.yml"))
         self.assertIn("fixture-queue:", ci)
         self.assertIn("fixture-intake:", ci)
-        self.assertIn("plasma-fixture-queue-${{ github.run_id }}-${{ github.run_attempt }}", ci)
-        self.assertIn("plasma-fixture-intake-${{ github.run_id }}-${{ github.run_attempt }}", ci)
+        self.assertIn("fixture-keyring_http:", ci)
+        self.assertIn("fixture-keyring_mcp:", ci)
+        for fid in ("queue", "intake", "keyring_http", "keyring_mcp"):
+            self.assertIn(f"plasma-fixture-{fid}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", ci)
+            self.assertIn(f"plasma-fixture-manifest-{fid}-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", ci)
         self.assertIn("ci_build_fixtures.py", ci)
+        self.assertIn("--print-toolchain-id", ci)
         risk = self.text("risk-shard.yml")
-        self.assertEqual(risk.count("--fixtures-root"), 2)
-        self.assertIn("needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]", ci)
+        self.assertEqual(risk.count("--fixtures-root"), 4)
+        self.assertIn("--expected-toolchain-id", risk)
+        self.assertIn(
+            "needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake, "
+            "fixture-keyring_http, fixture-keyring_mcp]", ci,
+        )
 
     def test_no_heavy_outer_matrix_remains_on_fast_push(self):
         ci = self.text("ci.yml")
@@ -301,6 +309,8 @@ class FastResultAndRunnerTests(unittest.TestCase):
             "fast-smoke": {"result": "success"},
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
+            "fixture-keyring_http": {"result": "skipped"},
+            "fixture-keyring_mcp": {"result": "skipped"},
         }
         for prefix in ("live-web", "core-domain"):
             for backend in ("sqlite", "postgres"):
@@ -353,6 +363,23 @@ class FastResultAndRunnerTests(unittest.TestCase):
         needs["fixture-intake"] = {"result": "success"}
         self.assertTrue(any("no fixture build job for mystery" in e for e in
                             mod.validate(needs, True, False, True, True, True, ["queue", "intake", "mystery"], jobs)))
+        auth_keyring_jobs = ["live-web:sqlite", "live-web:postgres"]
+        auth_needs = self.base_needs()
+        auth_needs["fast-risk-live-web-sqlite"] = {"result": "success"}
+        auth_needs["fast-risk-live-web-postgres"] = {"result": "success"}
+        errors = mod.validate(
+            auth_needs, True, False, True, True, True,
+            ["keyring_http", "keyring_mcp"], auth_keyring_jobs,
+        )
+        self.assertTrue(any("fixture-keyring_http required by plan" in e for e in errors), errors)
+        self.assertTrue(any("fixture-keyring_mcp required by plan" in e for e in errors), errors)
+        auth_needs["fixture-keyring_http"] = {"result": "success"}
+        auth_needs["fixture-keyring_mcp"] = {"result": "success"}
+        self.assertEqual(
+            mod.validate(auth_needs, True, False, True, True, True,
+                         ["keyring_http", "keyring_mcp"], auth_keyring_jobs),
+            [],
+        )
 
     def test_runner_resolves_fixture_manifest_and_rejects_missing_placeholder(self):
         mod = self.load("ci_run_suites")
@@ -369,6 +396,7 @@ class FastResultAndRunnerTests(unittest.TestCase):
             manifest = {
                 "schemaVersion": 1,
                 "candidate": "a" * 40,
+                "toolchainId": "host:test",
                 "fixtures": {"queue": {
                     "binary": "queue/queue",
                     "helper": "queue/helper_fixture.py",
@@ -405,6 +433,7 @@ class FastResultAndRunnerTests(unittest.TestCase):
                 "--backend", "sqlite", "--root", str(root),
                 "--binary", str(script), "--venv", str(venv), "--scratch", str(root),
                 "--fixtures-root", str(fixture_dir), "--revision", "a" * 40,
+                "--expected-toolchain-id", "host:test",
             ]
             res = subprocess.run(base, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -417,6 +446,17 @@ class FastResultAndRunnerTests(unittest.TestCase):
             res = subprocess.run(bad, text=True, capture_output=True)
             self.assertEqual(res.returncode, 1)
             self.assertIn("missing fixture manifest", res.stderr)
+            wrong = list(base)
+            wrong[wrong.index("host:test")] = "host:other"
+            res = subprocess.run(wrong, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("fixture toolchain mismatch", res.stderr)
+            missing_toolchain = dict(manifest)
+            missing_toolchain.pop("toolchainId")
+            (fixture_dir / "manifest.json").write_text(json.dumps(missing_toolchain))
+            res = subprocess.run(base, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("missing toolchain id", res.stderr)
 
     def test_runner_lists_if_file_skips_in_step_summary(self):
         mod = self.load("ci_run_suites")
@@ -477,12 +517,87 @@ class FastResultAndRunnerTests(unittest.TestCase):
             }]}
             plan = {"candidate": "a" * 40, "selectedSuites": ["demo-suite"], "fixtures": ["demo"]}
             out = root / "out"
-            manifest = mod.build_fixture(root, table, plan, "demo", out)
+            manifest = mod.build_fixture(
+                root, table, plan, "demo", out, toolchain_id="docker-image:test",
+            )
             entry = manifest["fixtures"]["demo"]
             self.assertEqual(entry["binary"], "demo/binary")
             self.assertEqual(entry["helper"], "demo/helper.py")
             self.assertEqual(entry["binarySha256"], hashlib.sha256(b"binary").hexdigest())
+            self.assertEqual(manifest["toolchainId"], "docker-image:test")
             self.assertEqual(json.loads((out / "manifest.json").read_text()), manifest)
+
+    def test_run_profiles_refuses_missing_or_mismatched_prebuilt_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fake_python = root / "python"
+            fake_python.write_text("#!/bin/sh\nexit 0\n")
+            fake_python.chmod(0o755)
+            libpq = root / "libpq.so"
+            libpq.write_text("lib")
+            fixture_dir = root / "fixture"
+            fixture_dir.mkdir()
+            binary = fixture_dir / "a5"
+            binary.write_text("binary")
+            binary.chmod(0o755)
+            helper = fixture_dir / "helper_fixture.py"
+            helper.write_text("helper")
+            (fixture_dir / "provider.py").write_text("provider")
+            env = dict(
+                os.environ,
+                A2_PYTHON=str(fake_python),
+                D2_LIBPQ_SO=str(libpq),
+                D2_LIBPQ_INCLUDE=str(root),
+            )
+            script = str(ROOT / "tests/keyring/run_profiles.sh")
+            res = subprocess.run(
+                ["sh", script, "http", "sqlite"], env=env, text=True, capture_output=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("KEYRING_BIN is required", res.stderr)
+            env.update({
+                "KEYRING_BIN": str(binary),
+                "KEYRING_BIN_SHA256": "0" * 64,
+                "KEYRING_HELPER": str(helper),
+                "KEYRING_PROVIDER": str(fixture_dir / "provider.py"),
+            })
+            res = subprocess.run(
+                ["sh", script, "http", "sqlite"], env=env, text=True, capture_output=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("refusing keyring http fixture binary", res.stderr)
+            self.assertIn("does not match expected", res.stderr)
+            env["KEYRING_BIN_SHA256"] = hashlib.sha256(b"binary").hexdigest()
+            env["KEYRING_PROVIDER"] = str(root / "missing-provider.py")
+            res = subprocess.run(
+                ["sh", script, "http", "sqlite"], env=env, text=True, capture_output=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("fixture provider is missing", res.stderr)
+
+    def test_host_toolchain_id_is_deterministic_and_required_by_manifest(self):
+        mod = self.load("ci_build_fixtures")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name in ("blood", "clang"):
+                exe = bin_dir / name
+                exe.write_text(f"#!/bin/sh\necho '{name} version test'\n")
+                exe.chmod(0o755)
+            old_path = os.environ.get("PATH")
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + (old_path or "")
+            try:
+                first = mod.host_toolchain_id()
+                second = mod.host_toolchain_id()
+                self.assertTrue(first.startswith("host:"))
+                self.assertEqual(first, second)
+            finally:
+                if old_path is None:
+                    os.environ.pop("PATH", None)
+                else:
+                    os.environ["PATH"] = old_path
+            self.assertTrue(first.startswith("host:"))
 
     def test_fast_workflow_uses_result_script_and_pip_cache_precedes_install(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()

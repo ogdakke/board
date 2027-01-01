@@ -205,7 +205,8 @@ jobs:
           merge-multiple: true
       - name: Build Queue fixture once for both backend lanes
         run: |
-          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture queue --out "$RUNNER_TEMP/fixture-queue"
+          TOOLCHAIN_ID=$(python3 .github/scripts/ci_build_fixtures.py --print-toolchain-id)
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture queue --toolchain-id "$TOOLCHAIN_ID" --out "$RUNNER_TEMP/fixture-queue"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -271,7 +272,8 @@ jobs:
           merge-multiple: true
       - name: Build Intake fixture once for both backend lanes
         run: |
-          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture intake --out "$RUNNER_TEMP/fixture-intake"
+          TOOLCHAIN_ID=$(python3 .github/scripts/ci_build_fixtures.py --print-toolchain-id)
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture intake --toolchain-id "$TOOLCHAIN_ID" --out "$RUNNER_TEMP/fixture-intake"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -285,6 +287,140 @@ jobs:
         with:
           name: plasma-fixture-manifest-intake-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fixture-intake/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  fixture-keyring_http:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',keyring_http,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "4"
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Build Keyring HTTP fixture once for both backend lanes
+        run: |
+          TOOLCHAIN_ID=$(python3 .github/scripts/ci_build_fixtures.py --print-toolchain-id)
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture keyring_http --toolchain-id "$TOOLCHAIN_ID" --out "$RUNNER_TEMP/fixture-keyring_http"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: plasma-fixture-keyring_http-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-keyring_http
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-manifest
+        with:
+          name: plasma-fixture-manifest-keyring_http-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-keyring_http/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  fixture-keyring_mcp:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',keyring_mcp,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "4"
+      PYTHONDONTWRITEBYTECODE: "1"
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Build Keyring MCP fixture once for both backend lanes
+        run: |
+          TOOLCHAIN_ID=$(python3 .github/scripts/ci_build_fixtures.py --print-toolchain-id)
+          python3 .github/scripts/ci_build_fixtures.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --fixture keyring_mcp --toolchain-id "$TOOLCHAIN_ID" --out "$RUNNER_TEMP/fixture-keyring_mcp"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: plasma-fixture-keyring_mcp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-keyring_mcp
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-manifest
+        with:
+          name: plasma-fixture-manifest-keyring_mcp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-keyring_mcp/manifest.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -576,14 +712,16 @@ jobs:
           path: ~/.cache/pip
           key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
   fast-risk-live-web-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake, fixture-keyring_http, fixture-keyring_mcp]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
       needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',live-web:sqlite,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped') &&
+      (needs.fixture-keyring_http.result == 'success' || needs.fixture-keyring_http.result == 'skipped') &&
+      (needs.fixture-keyring_mcp.result == 'success' || needs.fixture-keyring_mcp.result == 'skipped')
     permissions:
       contents: read
       actions: read
@@ -597,19 +735,23 @@ jobs:
       binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
       fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
       fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixture_keyring_http_artifact_id: ${{ needs.fixture-keyring_http.outputs.artifact-id }}
+      fixture_keyring_mcp_artifact_id: ${{ needs.fixture-keyring_mcp.outputs.artifact-id }}
       fixtures: ${{ needs.plan.outputs.fixtures }}
       browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
       main_ref: ${{ github.ref == 'refs/heads/main' }}
       browser_enabled: ${{ contains(format(',{0},', needs.plan.outputs.selected_suites), ',live-web,') }}
   fast-risk-live-web-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake, fixture-keyring_http, fixture-keyring_mcp]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
       needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',live-web:postgres,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped') &&
+      (needs.fixture-keyring_http.result == 'success' || needs.fixture-keyring_http.result == 'skipped') &&
+      (needs.fixture-keyring_mcp.result == 'success' || needs.fixture-keyring_mcp.result == 'skipped')
     permissions:
       contents: read
       actions: read
@@ -623,19 +765,23 @@ jobs:
       binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
       fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
       fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixture_keyring_http_artifact_id: ${{ needs.fixture-keyring_http.outputs.artifact-id }}
+      fixture_keyring_mcp_artifact_id: ${{ needs.fixture-keyring_mcp.outputs.artifact-id }}
       fixtures: ${{ needs.plan.outputs.fixtures }}
       browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
       main_ref: ${{ github.ref == 'refs/heads/main' }}
       browser_enabled: ${{ contains(format(',{0},', needs.plan.outputs.selected_suites), ',live-web,') }}
   fast-risk-core-domain-sqlite:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake, fixture-keyring_http, fixture-keyring_mcp]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
       needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:sqlite,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped') &&
+      (needs.fixture-keyring_http.result == 'success' || needs.fixture-keyring_http.result == 'skipped') &&
+      (needs.fixture-keyring_mcp.result == 'success' || needs.fixture-keyring_mcp.result == 'skipped')
     permissions:
       contents: read
       actions: read
@@ -649,19 +795,23 @@ jobs:
       binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
       fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
       fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixture_keyring_http_artifact_id: ${{ needs.fixture-keyring_http.outputs.artifact-id }}
+      fixture_keyring_mcp_artifact_id: ${{ needs.fixture-keyring_mcp.outputs.artifact-id }}
       fixtures: ${{ needs.plan.outputs.fixtures }}
       browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
       main_ref: ${{ github.ref == 'refs/heads/main' }}
       browser_enabled: false
   fast-risk-core-domain-postgres:
-    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake, fixture-keyring_http, fixture-keyring_mcp]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
       needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:postgres,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
-      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped')
+      (needs.fixture-intake.result == 'success' || needs.fixture-intake.result == 'skipped') &&
+      (needs.fixture-keyring_http.result == 'success' || needs.fixture-keyring_http.result == 'skipped') &&
+      (needs.fixture-keyring_mcp.result == 'success' || needs.fixture-keyring_mcp.result == 'skipped')
     permissions:
       contents: read
       actions: read
@@ -675,12 +825,14 @@ jobs:
       binary_sha256: ${{ needs.native-root-build.outputs.binary-sha256 }}
       fixture_queue_artifact_id: ${{ needs.fixture-queue.outputs.artifact-id }}
       fixture_intake_artifact_id: ${{ needs.fixture-intake.outputs.artifact-id }}
+      fixture_keyring_http_artifact_id: ${{ needs.fixture-keyring_http.outputs.artifact-id }}
+      fixture_keyring_mcp_artifact_id: ${{ needs.fixture-keyring_mcp.outputs.artifact-id }}
       fixtures: ${{ needs.plan.outputs.fixtures }}
       browser_artifact_id: ${{ needs.fresh-browser-build.outputs.artifact-id }}
       main_ref: ${{ github.ref == 'refs/heads/main' }}
       browser_enabled: false
   fast-result:
-    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk-live-web-sqlite, fast-risk-live-web-postgres, fast-risk-core-domain-sqlite, fast-risk-core-domain-postgres, fixture-queue, fixture-intake]
+    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk-live-web-sqlite, fast-risk-live-web-postgres, fast-risk-core-domain-sqlite, fast-risk-core-domain-postgres, fixture-queue, fixture-intake, fixture-keyring_http, fixture-keyring_mcp]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -562,6 +562,8 @@ class ReuseResultValidationTests(unittest.TestCase):
             "fast-smoke": {"result": "success"},
             "fixture-queue": {"result": "skipped"},
             "fixture-intake": {"result": "skipped"},
+            "fixture-keyring_http": {"result": "skipped"},
+            "fixture-keyring_mcp": {"result": "skipped"},
             "fast-risk-live-web-sqlite": {"result": "skipped"},
             "fast-risk-live-web-postgres": {"result": "skipped"},
             "fast-risk-core-domain-sqlite": {"result": "skipped"},
@@ -639,10 +641,12 @@ class ReuseResultValidationTests(unittest.TestCase):
         self.assertIn("REUSE_DECISION_FILE", ci)
         self.assertIn("plasma-fixture-manifest-queue", ci)
         self.assertIn("plasma-fixture-manifest-intake", ci)
+        self.assertIn("plasma-fixture-manifest-keyring_http", ci)
+        self.assertIn("plasma-fixture-manifest-keyring_mcp", ci)
         self.assertIn("--evidence-out", risk)
         self.assertIn("Upload behavior-suite evidence", risk)
         self.assertIn("plasma-suite-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.shard }}-${{ inputs.backend }}", risk)
-        self.assertEqual(ci.count("needs.plan.outputs.reuse != 'true'"), 7)
+        self.assertEqual(ci.count("needs.plan.outputs.reuse != 'true'"), 9)
         self.assertIn("continue-on-error: true", ci)
         plan_job = ci.split("  plan:", 1)[1].split("  fixture-queue:", 1)[0]
         self.assertIn("actions: read", plan_job)
@@ -953,6 +957,7 @@ class FailureSummaryTests(unittest.TestCase):
                 "native-unit-tests": {"result": "success"}, "fresh-browser-build": {"result": "success"},
                 "fresh-oci-build": {"result": "success"}, "fast-smoke": {"result": "success"},
                 "fixture-queue": {"result": "skipped"}, "fixture-intake": {"result": "skipped"},
+                "fixture-keyring_http": {"result": "skipped"}, "fixture-keyring_mcp": {"result": "skipped"},
                 "fast-risk-live-web-sqlite": {"result": "skipped"},
                 "fast-risk-live-web-postgres": {"result": "skipped"},
                 "fast-risk-core-domain-sqlite": {"result": "skipped"},
