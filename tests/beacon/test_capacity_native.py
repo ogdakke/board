@@ -184,8 +184,8 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                             assert st == 200, ("write message", st, raw[:120])
                         else:
                             st, raw, _ = bench.request(port, base + "/attachments", "POST", payload, up_headers, 30)
-                            assert st == 200, ("upload", st, raw[:120])
-                            attachment = json.loads(raw)
+                            assert st == 201, ("upload", st, raw[:120])
+                            attachment = json.loads(raw)["attachment"]
                             url = base + "/attachments/" + attachment["id"]
                             st, raw, _ = bench.request(port, url, "GET", None, owner.headers(), 30)
                             assert st == 200 and raw == payload, ("download", st, len(raw))
