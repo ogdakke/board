@@ -5,14 +5,15 @@ namespace plasma.api.plasma
 // that doesn't parse is refused, never read as if it weren't there.
 // Profile grammar and RFC 8941 header parsing live in one pure module
 // shared by workspace HTTP and MCP.
-priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
+priv fn as_claimed(req:http.Request,ws:str,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     let who=match header(req,"x-board-profile") {
         .Invalid=>fail Error.InvalidProfile,
         .Missing=>p,
         .Value{value}=>if std.text.trim(value)=="" {p} else {
             let said=plasma.auth.profile.parse_header(value) ?? fail Error.InvalidProfile
-            // A read names a profile without making one.
-            try {plasma.auth.accounts.act_as(p,ws,said.name,said.avatar,writes)?} catch {plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
+            // Name the profile now; a write installs it inside its authorized
+            // transaction (see accounts.auth_locks/write_authorized).
+            try {plasma.auth.accounts.act_as(p,ws,said.name,said.avatar,false)?} catch {plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
         },
     }
     // The name this one replaced. Ignored, it would leave the caller wider

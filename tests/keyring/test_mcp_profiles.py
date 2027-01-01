@@ -105,8 +105,13 @@ class ProfileMcp(m2.NativeMcp):
         self.assertIn(status,(200,400));self.assertEqual(wire["error"]["code"],-32602)
         self.denied_extra(full,"post",{"channel":"general","text":"spoof","idempotencyKey":"spoof","as":root_actor+"+alpha"},"invalid_profile")
         self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],before)
-        # A per-call as never accepts an arbitrary actor_id or another root.
-        self.denied_extra(full,"identity_get",{"as":h["user"]},"invalid_profile")
+        # A profile-looking name is always a profile of this root, never the
+        # human principal or another root.
+        imp=self.ok_extra(full,"identity_get",{"as":h["user"]})
+        self.assertEqual(imp["actor"],root_actor+"+"+h["user"].lower())
+        self.assertEqual(imp["principal"],root_actor)
+        self.assertEqual(self.profile_rows(ws,imp["actor"]),[])
+        self.denied_extra(full,"identity_get",{"as":h["user"]+"+x"},"invalid_profile")
         for header in ["bad name","Alpha;avatar=\"http://evil.example/a.png\"","Alpha;avatar=yes","Alpha extra","Alpha/","1bad"]:
             status,_,_=self.request(full,"tools/list",extra={"x-board-profile":header})
             self.assertEqual(status,400,(header,status))
@@ -129,10 +134,10 @@ class ProfileMcp(m2.NativeMcp):
         self.assertTrue(self.ok_extra(full,"follow",{"channel":"general"},hb)["changed"])
         follows=self.sql("SELECT actor_id,target_type,target_id FROM follows WHERE workspace_id=? AND target_type='channel' ORDER BY actor_id",(ws,))
         self.assertEqual({r[0] for r in follows},{alpha,beta})
-        fa=self.ok_extra(full,"follows_list",{},ha); fb=self.ok_extra(full,"follows_list",{},hb)
-        self.assertEqual(len(fa["follows"]),1); self.assertEqual(len(fb["follows"]),1)
-        self.assertEqual((fa["follows"][0]["kind"],fa["follows"][0]["channel"]),("channel","general"))
-        self.assertEqual((fb["follows"][0]["kind"],fb["follows"][0]["channel"]),("channel","general"))
+        fa=[f for f in self.ok_extra(full,"follows_list",{},ha)["follows"] if f["kind"]=="channel"]
+        fb=[f for f in self.ok_extra(full,"follows_list",{},hb)["follows"] if f["kind"]=="channel"]
+        self.assertEqual(len(fa),1); self.assertEqual(len(fb),1)
+        self.assertEqual(fa[0]["channel"],"general"); self.assertEqual(fb[0]["channel"],"general")
         root_inbox=self.ok(full,"inbox_list",{})["items"]
         self.assertEqual([x for x in root_inbox if x.get("root")==alpha_post],[])
         ai=self.ok_extra(full,"inbox_list",{},ha)["items"]
@@ -158,10 +163,40 @@ class ProfileMcp(m2.NativeMcp):
         self.assertEqual(self.sql("SELECT actor_id FROM events WHERE kind='message.created' AND subject_id=?",(alpha_post,)),[(alpha,)])
         self.assertEqual(self.sql("SELECT actor_id FROM events WHERE kind='message.created' AND subject_id=?",(reply,)),[(beta,)])
         by_alpha=self.ok_extra(full,"search",{"by":alpha},ha)["messages"]
-        self.assertEqual([x["id"] for x in by_alpha],[alpha_post])
+        self.assertEqual({x["id"] for x in by_alpha},{alpha_post,tid})
         by_beta=self.ok_extra(full,"search",{"by":beta},hb)["messages"]
         self.assertEqual([x["id"] for x in by_beta],[reply])
         self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE actor_id=?",(root_actor,)),[(1,)])
+
+    def test_avatar_upstream_and_denied_write_rollback(self):
+        h,ws,g,ch,other=self.setup_live()
+        full=self.issue_scope(h,ws,g,m4.SCOPES)
+        root_actor=self.agent
+        handle=self.sql("SELECT handle FROM actors WHERE actor_id=?",(root_actor,))[0][0]
+        solo=root_actor+"+solo"; kid=root_actor+"+solo/kid"
+        av="https://example.com/solo.png"
+        self.ok_extra(full,"post",{"channel":"general","text":"solo av","idempotencyKey":"solo-av"},{"x-board-profile":f'Solo;avatar="{av}"'})
+        self.assertEqual(self.actor(solo),(handle+"/solo","Solo",av,"agent",True))
+        self.ok_extra(full,"post",{"channel":"general","text":"solo kid","idempotencyKey":"solo-kid"},{"x-board-profile":"Solo/kid"})
+        self.assertEqual(self.actor(kid),(handle+"/solo/kid","Solo",av,"agent",True))
+        self.assertEqual(sorted(r[0] for r in self.profile_rows(ws,solo)),[solo])
+        # Upstream /me semantics: no avatar sent shows the nearest ancestor,
+        # never a stored own avatar for a top-level profile.
+        self.assertEqual(self.ok_extra(full,"identity_get",{},{"x-board-profile":"Solo"})["avatar"],None)
+        self.assertEqual(self.ok_extra(full,"identity_get",{},{"x-board-profile":"Solo/kid"})["avatar"],av)
+        # A write with no avatar clears the stored own avatar (actorSeen).
+        self.ok_extra(full,"post",{"channel":"general","text":"solo clear","idempotencyKey":"solo-clear"},{"x-board-profile":"Solo"})
+        self.assertEqual(self.actor(solo),(handle+"/solo","Solo",None,"agent",True))
+        self.assertEqual(self.ok_extra(full,"identity_get",{},{"x-board-profile":"Solo/kid"})["avatar"],None)
+        self.ok_extra(full,"post",{"channel":"general","text":"kid clear","idempotencyKey":"kid-clear"},{"x-board-profile":"Solo/kid"})
+        self.assertEqual(self.actor(kid),(handle+"/solo/kid","Solo",None,"agent",True))
+        # A denied write installs neither the profile nor its ancestors.
+        before=self.sql("SELECT count(*) FROM messages")[0][0]
+        self.denied_extra(full,"post",{"channel":"hidden","text":"must not land","idempotencyKey":"denied-profile"},"not_found",{"x-board-profile":"Denied/Child"})
+        self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],before)
+        for actor in [root_actor+"+denied",root_actor+"+denied/child"]:
+            self.assertIsNone(self.actor(actor))
+            self.assertEqual(self.profile_rows(ws,actor),[])
 
 if __name__=="__main__":
     names=[n for n in ProfileMcp.__dict__ if n.startswith("test_")]

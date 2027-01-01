@@ -19,7 +19,7 @@ class ProfileHttp(a5.HttpOAuth):
     def browser_get(self,path,extra=""):
         return self.request(path,method="GET",origin=ORIGIN,extra=extra)
     def raw_http(self,method,target,headers="",body=""):
-        return self.call("http",method=method,target=target,headers=headers,body=body,cursor_key=CURSOR)
+        return self.call("http",method=method,target=target,headers=headers,body=body)
     def bearer(self,token,method,target,body=None,extra=""):
         headers=f"Authorization: Bearer {token}\r\n"
         payload=""
@@ -82,7 +82,7 @@ class ProfileHttp(a5.HttpOAuth):
         r=self.browser_get(base+"/channels",'x-board-profile: Reviewer;avatar="http://localhost:3000/a.png"\r\n')
         self.assertEqual(r["status"],200,r["body"][:120])
         # Invalid profile/scope headers fail before dispatch with stable codes.
-        for bad in ['bad name','Reviewer;avatar="http://evil.example/a.png"','Reviewer;avatar=yes','Reviewer extra','1bad','Reviewer/A']:
+        for bad in ['bad name','Reviewer;avatar="http://evil.example/a.png"','Reviewer;avatar=yes','Reviewer extra','1bad','Reviewer/','_bad']:
             r=self.browser_get(base+"/channels",f"x-board-profile: {bad}\r\n")
             self.assertEqual(r["status"],400,(bad,r["status"],r["body"][:120]))
             self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_profile",bad)
@@ -129,6 +129,29 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(r["status"],403)
         # Cookie-only requests remain unchanged.
         self.assertEqual(self.browser_get(base+"/channels")["status"],200)
+
+    def test_denied_and_invalid_writes_leave_no_profile(self):
+        root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]
+        base="/workspaces/"+self.ws
+        # Failing channel authorization happens inside the write transaction.
+        r=self.browser_post(base+"/messages",{"channel":"../bad","text":"no"},'x-board-profile: Denied/Child\r\n')
+        self.assertEqual(r["status"],400,r["body"][:120])
+        self.assertEqual(self.profile_rows(),[])
+        for actor in [root_actor+"+denied",root_actor+"+denied/child"]:
+            self.assertIsNone(self.actor(actor))
+        # A read-only PAT denial also rolls the profile and ancestors back.
+        made=self.json_response(self.post_json("/api/tokens/issue",{"workspaceId":self.ws,"name":"profile-ro","access":"read","days":1}),201)
+        r=self.bearer(made["token"],"POST",base+"/messages",{"channel":"general","text":"no"},'x-board-profile: Denied2/Run\r\n')
+        self.assertEqual(r["status"],403,r["body"][:120])
+        self.assertEqual(self.profile_rows(),[])
+        for actor in [root_actor+"+denied2",root_actor+"+denied2/run"]:
+            self.assertIsNone(self.actor(actor))
+        # Missing CSRF never reaches profile handling or writes.
+        r=self.request(base+"/messages",method="POST",body=json.dumps({"channel":"general","text":"no"}),origin=ORIGIN,ctype="application/json",extra="x-board-profile: Denied3\r\n")
+        self.assertIn(r["status"],(400,403))
+        self.assertEqual(self.profile_rows(),[])
+        self.assertIsNone(self.actor(root_actor+"+denied3"))
+        self.assertEqual(self.sql("SELECT count(*) FROM messages")[0][0],0)
 
 if __name__=="__main__":
     names=[n for n in ProfileHttp.__dict__ if n.startswith("test_")]

@@ -163,6 +163,7 @@ pub struct AuthLocks {
     pub credential_ids:Vec<str>,
     pub actor_ids:Vec<str>,
     pub user_ids:Vec<str>,
+    pub profiles:Vec<ProfileInstall> = [],
 }
 priv enum WriteMode {Legacy,Authorized {locks:AuthLocks,identity_barrier:bool},Enrollment,Maintenance}
 priv fn lock_auth(id:u64,locks:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
@@ -215,7 +216,17 @@ priv fn lock_workspace(id:u64,ws:str) needs {sql.Db} fails {sql.Error,Error} {
 @inline
 priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
     let pg=repository_dialect()?==.Postgres
-    if pg && mode is .Legacy {fail sql.Error.Usage}
+    let installs:Vec<ProfileInstall>=[]
+    let authorized:Option<(AuthLocks,bool)>=.None
+    let enrollment=false
+    let maintenance=false
+    match mode {
+        .Legacy=>{},
+        .Authorized{locks,identity_barrier}=>{installs=locks.profiles.clone();authorized=.Some((locks.clone(),identity_barrier))},
+        .Enrollment=>{enrollment=true},
+        .Maintenance=>{maintenance=true},
+    }
+    if pg && authorized is .None && !enrollment && !maintenance {fail sql.Error.Usage}
     let id=sql.Db.begin(.Immediate)?
     let closed=false
     defer {if !closed {let _=(try sql.Db.rollback(id)).ok()}}
@@ -223,14 +234,18 @@ priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fail
     let global_writable=!pg
     let global_identity_stable=!pg
     if pg {
-        match mode {
-            .Authorized {locks,identity_barrier}=>{
-                if identity_barrier {lock_global_identity_read(id)?;global_identity_stable=true}
-                lock_auth(id,locks)?
-            },
-            .Enrollment=>{lock_global_clock(id)?;global_writable=true;global_identity_stable=true},
-            .Maintenance=>{lock_global_identity_read(id)?;global_identity_stable=true},
-            .Legacy=>fail sql.Error.Usage,
+        if authorized is .Some(pair) {
+            let (locks,identity_barrier)=pair
+            if installs.len()>0u64 {
+                lock_global_clock(id)?;global_writable=true;global_identity_stable=true
+            } else if identity_barrier {
+                lock_global_identity_read(id)?;global_identity_stable=true
+            }
+            lock_auth(id,locks)?
+        } else if enrollment {
+            lock_global_clock(id)?;global_writable=true;global_identity_stable=true
+        } else if maintenance {
+            lock_global_identity_read(id)?;global_identity_stable=true
         }
         lock_workspace(id,ws)?
     }
@@ -238,6 +253,9 @@ priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fail
     if statement(id,sql"UPDATE stream_heads SET last_wall_ms=$now WHERE workspace_id=$ws")?!=1 {fail sql.Error.Transaction}
     let scope=Scope {workspace_id:ws.clone(),transaction_id:id,now_ms:now,writable:true,global_writable,global_identity_stable}
     defer {let Scope {workspace_id:_,transaction_id:_,now_ms:_,writable:_,global_writable:_,global_identity_stable:_}=move scope}
+    for item in installs {
+        let _=install_profile(scope,item.principal_id.clone(),item.name.clone(),item.avatar.clone())?
+    }
     let result=body(scope)?
     if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true

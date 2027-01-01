@@ -472,13 +472,12 @@ priv fn identity(v:plasma.auth.agents.VerifiedAccess,rid:str,c:Catalog)->std.jso
                 plasma.auth.accounts.Error.InvalidInput=>fail plasma.auth.agents.Error.InvalidInput,
                 _=>fail Error.Unavailable,
             }
-            let stored=plasma.db.sqlite.auth_actor(s,selected.actor_id.clone())?
-            let shown_avatar:Option<str>=if stored is .Some(a) {a.avatar.clone()} else {.None}
+            let inherited:Option<str>=if selected.avatar is .None {plasma.db.sqlite.profile_avatar_above(s,c.workspace.clone(),root.actor_id.clone(),selected.path.clone())?} else {.None}
             actor=selected.actor_id
             mut_profile=.Some(selected.path)
             handle=selected.handle
             name=selected.name
-            avatar=if selected.avatar is .Some(_) {selected.avatar} else {shown_avatar}
+            avatar=if selected.avatar is .Some(_) {selected.avatar} else {inherited}
         }
         let b=std.json.object()
         b.push("actor",jstr(actor));b.push("principal",jstr(principal))

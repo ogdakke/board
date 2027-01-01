@@ -199,6 +199,162 @@ pub fn workspace_profile(scope:Scope,ws:str,actor_id:str) -> Option<ProfileRow> 
     one<ProfileRow>(scope,sql"SELECT actor_id,principal_id FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$actor_id")?
 }
 
+// The profile attribution installed by an authorized transaction. stored
+// reports that the exact row and workspace relation are already present.
+pub struct InstalledProfile {
+    pub actor_id:str,
+    pub handle:str,
+    pub path:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub stored:bool,
+}
+// A profile to introduce inside a domain write transaction. AuthLocks
+// carries these so the writer acquires the global lock before auth rows.
+pub struct ProfileInstall {
+    pub principal_id:str,
+    pub name:str,
+    pub avatar:Option<str>,
+}
+priv fn profile_avatar_above_global(g:GlobalScope,ws:str,principal_id:str,path:str)->Option<str> needs {sql.Db} fails {sql.Error} {
+    let parts=std.text.split(path,"/")
+    let nearest:Option<str>=.None
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        if seen==parts.len() {break}
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id.clone(),prefix.clone())
+        if !profile_met(g,ws,id.clone())? {continue}
+        if global_actor(g,id)? is .Some(a) {
+            if a.avatar is .Some(av) {nearest=.Some(av.clone())}
+        }
+    }
+    nearest
+}
+// Same avatar rule from a workspace read scope, used by identity reads.
+pub fn profile_avatar_above(scope:Scope,ws:str,principal_id:str,path:str)->Option<str> needs {sql.Db} fails {sql.Error} {
+    let parts=std.text.split(path,"/")
+    let nearest:Option<str>=.None
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        if seen==parts.len() {break}
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id.clone(),prefix.clone())
+        let .Some(rel)=workspace_profile(scope,ws,id.clone())? else {continue}
+        if rel.principal_id!=principal_id {continue}
+        if auth_actor(scope,id)? is .Some(a) {
+            if a.avatar is .Some(av) {nearest=.Some(av.clone())}
+        }
+    }
+    nearest
+}
+priv fn profile_matches_global(g:GlobalScope,ws:str,principal_id:str,p:InstalledProfile)->bool needs {sql.Db} fails {sql.Error} {
+    if !profile_met(g,ws,p.actor_id.clone())? {return false}
+    let .Some(a)=global_actor(g,p.actor_id.clone())? else {return false}
+    if !a.active || a.kind!="agent" || a.user_id is .Some(_) || a.handle!=p.handle || a.display_name!=p.name || a.avatar!=p.avatar {return false}
+    // Every ancestor the profile path names must also be met before skipping.
+    let parts=std.text.split(p.path,"/")
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        if seen==parts.len() {break}
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id.clone(),prefix.clone())
+        if !profile_met(g,ws,id)? {return false}
+    }
+    true
+}
+// Read identity for a profile claim without writing anything. Avatar is the
+// claimed one, else the nearest ancestor's, never an older stored own avatar.
+pub fn read_profile_global(g:GlobalScope,ws:str,principal_id:str,name:str,avatar:Option<str>)->InstalledProfile needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(me)=global_actor(g,principal_id.clone())? else {fail Error.InvalidInput}
+    if !me.active || (me.kind!="human"&&me.kind!="agent"&&me.kind!="service") {fail Error.InvalidInput}
+    let path=plasma.auth.profile.canonical(name) ?? fail Error.InvalidInput
+    if !plasma.auth.profile.fits(principal_id.clone(),path.clone()) {fail Error.InvalidInput}
+    let shown=plasma.auth.profile.shown(name) ?? fail Error.InvalidInput
+    if avatar is .Some(url) {if !plasma.auth.profile.valid_avatar(url) {fail Error.InvalidInput}}
+    let actual=if avatar is .Some(_) {avatar.clone()} else {profile_avatar_above_global(g,ws,principal_id.clone(),path.clone())?}
+    let chosen=InstalledProfile{actor_id:plasma.auth.profile.actor_id(principal_id.clone(),path.clone()),handle:plasma.auth.profile.handle(me.handle.clone(),path.clone()),path,name:shown,avatar:actual,stored:false}
+    chosen.stored=profile_matches_global(g,ws,principal_id,chosen.clone())?
+    chosen
+}
+// Shared installer: introduce the full profile and every missing ancestor in
+// the caller's already-held GlobalScope writer, preserving existing ancestor
+// rows and following upstream actorSeen avatar semantics on every write.
+pub fn install_profile_global(g:GlobalScope,ws:str,principal_id:str,name:str,avatar:Option<str>)->InstalledProfile needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(me)=global_actor(g,principal_id.clone())? else {fail Error.InvalidInput}
+    if !me.active || (me.kind!="human"&&me.kind!="agent"&&me.kind!="service") {fail Error.InvalidInput}
+    let path=plasma.auth.profile.canonical(name) ?? fail Error.InvalidInput
+    if !plasma.auth.profile.fits(principal_id.clone(),path.clone()) {fail Error.InvalidInput}
+    let shown=plasma.auth.profile.shown(name) ?? fail Error.InvalidInput
+    if avatar is .Some(url) {if !plasma.auth.profile.valid_avatar(url) {fail Error.InvalidInput}}
+    let actual=if avatar is .Some(_) {avatar.clone()} else {profile_avatar_above_global(g,ws,principal_id.clone(),path.clone())?}
+    let parts=std.text.split(path,"/")
+    let prefix=""
+    let seen=0u64
+    let achieved=InstalledProfile{actor_id:plasma.auth.profile.actor_id(principal_id.clone(),path.clone()),handle:plasma.auth.profile.handle(me.handle.clone(),path.clone()),path:path.clone(),name:shown.clone(),avatar:actual.clone(),stored:true}
+    for part in parts {
+        seen+=1u64
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id.clone(),prefix.clone())
+        let handle=plasma.auth.profile.handle(me.handle.clone(),prefix.clone())
+        if seen==parts.len() {
+            let row=Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:handle.clone(),display_name:shown.clone(),avatar:actual.clone(),active:true}
+            put_profile(g,row.clone())?
+            meet_profile(g,ws,row,principal_id.clone())?
+        } else {
+            let row=Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle,display_name:shown.clone(),avatar:.None,active:true}
+            meet_profile(g,ws,row,principal_id.clone())?
+        }
+    }
+    achieved
+}
+priv fn profile_matches_scope(scope:Scope,ws:str,principal_id:str,p:InstalledProfile)->bool needs {sql.Db} fails {sql.Error} {
+    let .Some(rel)=workspace_profile(scope,ws,p.actor_id.clone())? else {return false}
+    if rel.principal_id!=principal_id {return false}
+    let .Some(a)=auth_actor(scope,p.actor_id.clone())? else {return false}
+    if !a.active || a.kind!="agent" || a.user_id is .Some(_) || a.handle!=p.handle || a.display_name!=p.name || a.avatar!=p.avatar {return false}
+    let parts=std.text.split(p.path,"/")
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        if seen==parts.len() {break}
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id.clone(),prefix.clone())
+        let .Some(rel)=workspace_profile(scope,ws,id)? else {return false}
+        if rel.principal_id!=principal_id {return false}
+    }
+    true
+}
+// Whether a profile claim still needs global identity rows written in this
+// transaction. A matching stored row and met ancestry needs nothing.
+pub fn profile_needs_install(scope:Scope,ws:str,principal_id:str,name:str,avatar:Option<str>)->bool needs {sql.Db} fails {sql.Error,Error} {
+    let .Some(me)=auth_actor(scope,principal_id.clone())? else {fail Error.InvalidInput}
+    if !me.active || (me.kind!="human"&&me.kind!="agent"&&me.kind!="service") {fail Error.InvalidInput}
+    let path=plasma.auth.profile.canonical(name) ?? fail Error.InvalidInput
+    if !plasma.auth.profile.fits(principal_id.clone(),path.clone()) {fail Error.InvalidInput}
+    let shown=plasma.auth.profile.shown(name) ?? fail Error.InvalidInput
+    if avatar is .Some(url) {if !plasma.auth.profile.valid_avatar(url) {fail Error.InvalidInput}}
+    let actual=if avatar is .Some(_) {avatar.clone()} else {profile_avatar_above(scope,ws,principal_id.clone(),path.clone())?}
+    let expected=InstalledProfile{actor_id:plasma.auth.profile.actor_id(principal_id.clone(),path.clone()),handle:plasma.auth.profile.handle(me.handle.clone(),path.clone()),path,name:shown,avatar:actual,stored:true}
+    !profile_matches_scope(scope,ws,principal_id,expected)?
+}
+// Shared entry point for use inside an authorized workspace write Scope
+// (requires the global writer lock selected by AuthLocks.profiles).
+pub fn install_profile(scope:Scope,principal_id:str,name:str,avatar:Option<str>)->InstalledProfile needs {sql.Db} fails {sql.Error,Error} {
+    if !can_write_global(scope) {fail Error.Corrupt}
+    let ws=workspace(scope)
+    global_from_workspace(scope,|g:GlobalScope| -> InstalledProfile {
+        install_profile_global(g,ws.clone(),principal_id.clone(),name.clone(),avatar.clone())?
+    })?
+}
+
 // Insert only: uniqueness on verified canonical issuer+subject means no
 // email-based linking or silent reassignment. Explicit policy is A2's job.
 pub fn link_identity(scope:GlobalScope,i:Identity) needs { sql.Db } fails { sql.Error,Error } {

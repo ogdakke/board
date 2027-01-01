@@ -72,6 +72,14 @@ pub fn fits(principal_id:str,path:str)->bool {
 }
 pub fn actor_id(principal_id:str,path:str)->str {"${principal_id}+${path}"}
 pub fn handle(principal_handle:str,path:str)->str {"${principal_handle}/${path}"}
+// Rebuild the raw claimed name from canonical path and first-part spelling.
+pub fn claim(path:str,shown:str)->str {
+    if (try std.text.find(path,"/")).ok() is .Some(at) {
+        let bs:[u8]=path
+        let tail=(try std.text.from_utf8_slice(bs[at..bs.len])).ok() ?? return shown.clone()
+        "${shown}${tail}"
+    } else {shown.clone()}
+}
 // Splits an internally constructed actor ID at the first '+'. This is safe
 // only for IDs made by this board from ASCII random principal IDs and valid
 // profile names; request input is never decoded through this helper.
@@ -206,4 +214,6 @@ test "profile ancestry and ownership use whole parts" {
     assert parse_header("fixer;avatar=\"javascript:alert(1)\"") is .None
     assert parse_header("fixer extra") is .None
     assert parse_header("") is .None
+    assert claim("claude/812","Claude")=="Claude/812"
+    assert claim("claude","CLAUDE")=="CLAUDE"
 }

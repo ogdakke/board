@@ -397,8 +397,16 @@ pub fn auth_locks(v:VerifiedAccess) -> plasma.db.sqlite.AuthLocks {
 // rows in the same transaction, so they need the global+workspace lock order.
 // Unprofiled writes retain the existing authorized write path unchanged.
 pub fn write_delegated<T>(v:VerifiedAccess,ws:str,has_tokens:bool,body:|plasma.db.sqlite.Scope|->T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,E} {
-    if v.profile_name is .Some(_) {
-        return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
+    if v.profile_name is .Some(name) {
+        // Reuse the ordinary authorized writer when the profile rows already
+        // match, avoiding a global writer lock on repeated profile writes.
+        let stored=try {plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> bool {
+            let got=try {plasma.db.sqlite.read_profile_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {_=>return false}
+            got.stored
+        })?} catch {_=>false}
+        if !stored {
+            return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
+        }
     }
     plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?
 }
@@ -408,15 +416,20 @@ pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plas
         // A profile is attribution only, but its actor row is required for
         // messages/events/inbox/claims FKs. Materialize it in this already
         // authorized write transaction after locks; a denied/failed write
-        // rolls the insert back with the domain change.
-        if !plasma.db.sqlite.can_write_global(scope) {fail Error.AuthUnavailable}
+        // rolls the insert back with the domain change. Existing matching
+        // rows need no write and no global lock.
         let ws=plasma.db.sqlite.workspace(scope)
-        try {plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
-            let _=plasma.auth.accounts.install_in_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?
-            ()
-        })?} catch {
-            plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidInput,
-            _=>fail Error.AuthUnavailable,
+        let needs=try {plasma.db.sqlite.profile_needs_install(scope,ws,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
+            plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
+            _=>?,
+        }
+        if needs {
+            if !plasma.db.sqlite.can_write_global(scope) {fail Error.AuthUnavailable}
+            try {let _=plasma.db.sqlite.install_profile(scope,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
+                plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
+                plasma.db.sqlite.Error.Corrupt=>fail Error.AuthUnavailable,
+                _=>?,
+            }
         }
     }
     ctx
