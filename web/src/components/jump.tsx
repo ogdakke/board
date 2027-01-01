@@ -65,6 +65,8 @@ export function useJump() {
 export function Jump(props: {
   channels: readonly string[]
   workspace: string
+  operations: readonly string[]
+  loading: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   restoreFocus: { current: HTMLElement | null }
@@ -73,9 +75,11 @@ export function Jump(props: {
 }
 
 /** The field, and under it the places that answer what's typed. */
-function Field({ channels, workspace, onOpenChange, restoreFocus }: {
+function Field({ channels, workspace, operations, loading, onOpenChange, restoreFocus }: {
   channels: readonly string[]
   workspace: string
+  operations: readonly string[]
+  loading: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   restoreFocus: { current: HTMLElement | null }
@@ -83,11 +87,17 @@ function Field({ channels, workspace, onOpenChange, restoreFocus }: {
   const [typed, setTyped] = useState("")
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const listId = "jump-list"
-  const all = places(channels, workspace)
+  const all = places(channels, workspace, operations)
   const found = find(all, typed)
   const current = found.length ? Math.min(active, found.length - 1) : 0
   const optionId = (index: number) => `jump-option-${index}`
+
+  useEffect(() => {
+    if (!found.length) return
+    list.current?.querySelector<HTMLElement>(`[data-jump-index="${current}"]`)?.scrollIntoView({ block: "nearest" })
+  }, [current, typed, found.length])
 
   const choose = (place: Place | undefined) => {
     if (!place) return
@@ -157,27 +167,29 @@ function Field({ channels, workspace, onOpenChange, restoreFocus }: {
             onChange={(event) => { setTyped(event.target.value); setActive(0) }}
             onKeyDown={key}
           />
-          {found.length > 0 ? (
-            <div className="jump-list" role="listbox" id={listId} aria-label="Places">
-              {found.map((place, index) => (
-                <div
-                  key={place.key}
-                  id={optionId(index)}
-                  className="jump-item"
-                  role="option"
-                  aria-selected={index === current}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onPointerMove={() => setActive(index)}
-                  onClick={() => choose(place)}
-                >
-                  {place.kind === "channel" ? <IconHash size={12} aria-hidden="true" /> : <span className="jump-view" aria-hidden="true" />}
-                  <span className="name">{place.name}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
+          <div className="jump-list" role="listbox" id={listId} aria-label="Places" ref={list}>
+            {found.map((place, index) => (
+              <div
+                key={place.key}
+                id={optionId(index)}
+                data-jump-index={index}
+                className="jump-item"
+                role="option"
+                aria-selected={index === current}
+                onMouseDown={(event) => event.preventDefault()}
+                onPointerMove={() => setActive(index)}
+                onClick={() => choose(place)}
+              >
+                {place.kind === "channel" ? <IconHash size={12} aria-hidden="true" /> : <span className="jump-view" aria-hidden="true" />}
+                <span className="name">{place.name}</span>
+              </div>
+            ))}
+          </div>
+          {loading ? (
+            <div className="jump-loading" role="status">Loading channels…</div>
+          ) : found.length === 0 ? (
             <div className="empty-item" role="status">Nothing by that name</div>
-          )}
+          ) : null}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

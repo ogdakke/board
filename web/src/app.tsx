@@ -71,9 +71,28 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const navRoute=actualChannel?{...route,path:actualChannel}:route
   const drawer=useRef<HTMLDialogElement>(null),drawerTrigger=useRef<HTMLButtonElement>(null),drawerRouteClose=useRef(false)
   const jump=useJump()
+  const [jumpLoading,setJumpLoading]=useState(false)
   const channels=chan.view.kind==="value"?[...new Set([...chan.view.data.channels,...extra].map(c=>c.path))]:[]
   const more=chan.view.kind==="value"?(next===undefined?chan.view.data.next:next):undefined
   useEffect(()=>{setExtra([]);setNext(undefined)},[chan.view.kind])
+  useEffect(()=>{
+    if(!jump.open||!more){setJumpLoading(false);return}
+    let cancelled=false
+    const c=new AbortController()
+    setJumpLoading(true)
+    api.channels(c.signal,more).then(r=>{
+      if(cancelled)return
+      setExtra(v=>[...v,...r.channels])
+      setNext(r.next)
+      if(r.next===null)setJumpLoading(false)
+    }).catch(e=>{
+      if(cancelled)return
+      setJumpLoading(false)
+      if(e instanceof ApiError&&e.kind==="signedOut")onSessionEnd()
+      else if(e instanceof ApiError&&e.code==="invalid_cursor"){setExtra([]);setNext(undefined);chan.reload()}
+    })
+    return ()=>{cancelled=true;c.abort()}
+  },[jump.open,more])
   const ctx:Context={api,actorId:session.actor.id,dark:theme.dark,onSessionEnd}
   function openChannelCreator(trigger:HTMLElement){
     if(!api.canWrite("createChannel"))return
@@ -108,7 +127,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
     <div className="main-shell"><header className="app-header"><div className="header-desktop"><Button variant="ghost" aria-label={collapsed?"Expand sidebar":"Collapse sidebar"} aria-expanded={!collapsed} onClick={()=>setCollapsed(v=>!v)}><IconSidebarLeft aria-hidden="true"/></Button><Separator decorative orientation="vertical" className="header-separator"/><RouteLink to={{page:"workspaces"}} className="header-crumb">{workspace.name}</RouteLink><span className="breadcrumb-divider">/</span><span className="header-page">{route.page==="task"?"Task":route.page==="thread"?(actualChannel?"# "+actualChannel+" / Thread":"Thread"):route.page==="channel"&&route.path?"# "+route.path:route.page[0].toUpperCase()+route.page.slice(1)}</span></div>
     <div className="header-mobile"><Button ref={drawerTrigger} className="drawer-trigger" variant="ghost" aria-label="Open workspace menu" aria-haspopup="dialog" onClick={()=>drawer.current?.showModal()}><IconSidebarLeft aria-hidden="true"/></Button><Brand/><WorkspaceSelect session={session} current={workspace}/></div><div className="header-end"><span className="status-dot" aria-hidden="true"/><span>Signed in</span></div></header>
     <main id="main-content" tabIndex={-1} className={"main-content view-"+route.page+(route.page==="channel"&&!route.path?" channel-overview-page":"")} key={routeKey}>{!!signout.error&&<ErrorNote error={signout.error}/>}<div className={"content-inner "+(route.page==="channel"&&!route.path?"channel-overview":"")}>{page}</div>{route.page==="settings"&&<div className="mobile-settings"><Mode {...theme}/>{session.signOutUrl&&session.csrf&&<Button variant="outline" onClick={logout}>Sign out</Button>}</div>}</main></div>
-    <MobileNav workspace={workspace} route={route}/><Jump channels={channels} workspace={workspace.id} open={jump.open} onOpenChange={jump.setOpen} restoreFocus={jump.restoreFocus}/>{api.canWrite("createChannel")&&<ChannelCreator ctx={ctx} open={creatingChannel} onOpenChange={setCreatingChannel} onCreated={chan.reload} returnFocus={channelCreatorTrigger}/>}
+    <MobileNav workspace={workspace} route={route}/><Jump channels={channels} workspace={workspace.id} operations={workspace.operations} loading={jumpLoading} open={jump.open} onOpenChange={jump.setOpen} restoreFocus={jump.restoreFocus}/>{api.canWrite("createChannel")&&<ChannelCreator ctx={ctx} open={creatingChannel} onOpenChange={setCreatingChannel} onCreated={chan.reload} returnFocus={channelCreatorTrigger}/>}
   </div>
 }
 function AccountShell({session,theme,onSessionEnd}:{session:SignedIn;theme:ThemeControl;onSessionEnd:()=>void}){

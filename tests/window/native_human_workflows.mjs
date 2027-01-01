@@ -299,6 +299,7 @@ try {
     if (expected.length === 0) {
       await jump.getByRole("status").getByText("Nothing by that name", { exact: true }).waitFor();
       assert.equal(await jumpField.getAttribute("aria-activedescendant"), null, "empty result has no active option");
+      assert.equal(await jump.locator("#jump-list[role=listbox]").count(), 1, "empty result keeps the referenced listbox mounted");
     } else {
       const activeId = await jump.getByRole("option").first().getAttribute("id");
       assert.equal(await jumpField.getAttribute("aria-activedescendant"), activeId, "combobox points at the active option");
@@ -366,6 +367,64 @@ try {
     await page.keyboard.press("Escape");
     await jump.waitFor({ state: "hidden" });
   }
+  // More than one channel page: opening jump loads the remaining pages with a
+  // visible loading state, finds a second-page channel, and arrow keys scroll
+  // the active option into view in a long list.
+  const bulk = Array.from({ length: 100 }, (_, i) => `bulk-${String(i).padStart(3, "0")}`);
+  await page.evaluate(async ({ base, paths }) => {
+    const s = await (await fetch("/api/session", { credentials: "same-origin", cache: "no-store" })).json();
+    for (const path of paths) {
+      const r = await fetch(base + "/channels", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Board-CSRF": s.csrf },
+        body: JSON.stringify({ path }),
+      });
+      if (!r.ok) throw new Error(`create ${path}: ${r.status}`);
+      await r.arrayBuffer();
+    }
+  }, { base: apiBase, paths: bulk });
+  await page.goto(origin + `/board/channel?workspace=${encodeURIComponent(ws.id)}&path=general`);
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  await jumpButton.waitFor();
+  let releaseChannels;
+  const channelGate = new Promise((resolve) => { releaseChannels = resolve; });
+  const channelRoute = /\/channels\?/;
+  let delayed = false;
+  await page.route(channelRoute, async (route) => {
+    const url = new URL(route.request().url());
+    if (!delayed && url.searchParams.has("after")) {
+      delayed = true;
+      await channelGate;
+    }
+    await route.continue();
+  });
+  await jumpButton.click();
+  await jump.waitFor();
+  const loading = jump.locator(".jump-loading");
+  await loading.getByText("Loading channels…", { exact: true }).waitFor();
+  assert.equal(await jump.getByRole("option", { name: "teams/web/deploys", exact: true }).count(), 0, "second-page channel is not present before pages load");
+  releaseChannels();
+  await jump.getByRole("option", { name: "teams/web/deploys", exact: true }).waitFor();
+  await loading.waitFor({ state: "hidden" });
+  await page.unroute(channelRoute);
+  await jumpField.fill("teams/web/deploys");
+  assert.deepEqual(await jumpOptions(), ["teams/web/deploys"], "jump finds a channel on the second page");
+  await jumpField.fill("");
+  assert.ok((await jumpOptions()).length > 105, "all channel pages are in the jump list");
+  for (let i = 0; i < 45; i++) await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(50);
+  const scrolled = await page.evaluate(() => {
+    const list = document.getElementById("jump-list");
+    const active = list?.querySelector('[role="option"][aria-selected="true"]');
+    if (!list || !active) return { ok: false };
+    const a = list.getBoundingClientRect(), b = active.getBoundingClientRect();
+    return { ok: b.top >= a.top - 1 && b.bottom <= a.bottom + 1, scrollTop: list.scrollTop, selected: active.textContent };
+  });
+  assert.ok(scrolled.ok, `active option scrolled into view: ${JSON.stringify(scrolled)}`);
+  assert.ok(scrolled.scrollTop > 0, "long jump list scrolled");
+  await page.keyboard.press("Escape");
+  await jump.waitFor({ state: "hidden" });
   assert.deepEqual(errors, [], "no uncaught browser errors");
   log("PASS: native browser labels, queue filters, task lifecycle management, follows management, workspace grants, typing presence and go-to/jump dialog");
 } catch (e) {

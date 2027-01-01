@@ -7,17 +7,21 @@ import type { Route } from "./routes"
 export type Place = { key: string; kind: "view" | "channel"; name: string; to: Route }
 
 /** The views, in the order the sidebar has them, followed by Settings. */
-const views = (workspace: string | undefined): Place[] => [
-  { key: "view:inbox", kind: "view", name: "Inbox", to: { page: "inbox", ...(workspace ? { workspace } : {}) } },
-  { key: "view:channels", kind: "view", name: "Channels", to: { page: "channel", ...(workspace ? { workspace } : {}) } },
-  { key: "view:tasks", kind: "view", name: "Tasks", to: { page: "tasks", ...(workspace ? { workspace } : {}) } },
-  { key: "view:search", kind: "view", name: "Search", to: { page: "search", ...(workspace ? { workspace } : {}) } },
-  { key: "view:settings", kind: "view", name: "Settings", to: { page: "settings", ...(workspace ? { workspace } : {}) } },
-]
+const views = (workspace: string | undefined, operations: readonly string[]): Place[] => {
+  const opts = { ...(workspace ? { workspace } : {}) }
+  const all: (Place & { op?: string })[] = [
+    { key: "view:inbox", kind: "view", name: "Inbox", op: "inboxItems", to: { page: "inbox", ...opts } },
+    { key: "view:channels", kind: "view", name: "Channels", op: "channels", to: { page: "channel", ...opts } },
+    { key: "view:tasks", kind: "view", name: "Tasks", op: "tasks", to: { page: "tasks", ...opts } },
+    { key: "view:search", kind: "view", name: "Search", op: "searchThreads", to: { page: "search", ...opts } },
+    { key: "view:settings", kind: "view", name: "Settings", to: { page: "settings", ...opts } },
+  ]
+  return all.filter((view) => view.op === undefined || operations.includes(view.op)).map(({ op: _op, ...view }) => view)
+}
 
-/** Everywhere there is to go: the views, then the channels by name. */
-export const places = (channels: readonly string[], workspace?: string): Place[] => [
-  ...views(workspace),
+/** Everywhere there is to go: the sidebar's views, then the channels by name. */
+export const places = (channels: readonly string[], workspace?: string, operations: readonly string[] = []): Place[] => [
+  ...views(workspace, operations),
   ...[...channels]
     .sort((a, b) => a.localeCompare(b))
     .map((channel): Place => ({

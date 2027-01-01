@@ -4,8 +4,14 @@ import assert from "node:assert/strict";
 import { places, find } from "../../web/src/lib/places.ts";
 
 const CHANNELS = ["teams/web/deploys", "general", "ops/deploys", "deploys", "teams/web/bugs", "redeploys", "incidents"];
-const all = places(CHANNELS, "w1");
+const OPS = ["inboxItems", "channels", "tasks", "searchThreads"];
+const all = places(CHANNELS, "w1", OPS);
 const found = (typed) => find(all, typed).map((place) => place.kind === "channel" ? `#${place.name}` : place.name);
+
+// A view is offered only when the workspace advertises its operation, as in the sidebar.
+assert.deepEqual(places(CHANNELS, "w1", []).map((place) => place.name), ["Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
+assert.deepEqual(places(CHANNELS, "w1", ["channels"]).map((place) => place.name), ["Channels", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
+assert.deepEqual(places(CHANNELS, "w1", ["tasks", "searchThreads"]).map((place) => place.name), ["Tasks", "Search", "Settings", "deploys", "general", "incidents", "ops/deploys", "redeploys", "teams/web/bugs", "teams/web/deploys"]);
 
 // lists the views, then every channel by name, with nothing typed
 assert.deepEqual(found(""), ["Inbox", "Channels", "Tasks", "Search", "Settings", "#deploys", "#general", "#incidents", "#ops/deploys", "#redeploys", "#teams/web/bugs", "#teams/web/deploys"]);
