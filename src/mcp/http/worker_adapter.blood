@@ -55,7 +55,7 @@ priv layer NativeWorkerBackend(c:WorkerConfig):Backend needs {sql.Db,std.sys.Pro
         let .Some(s)=plasma.api.mcp_auth.invocation_proof(c.auth,principal,method,rid) else {return .Failure{reason:.Internal}}
         if std.sys.Clock.now()>=deadline_ns {return .Failure{reason:.Internal}}
         let proof=match principal.profile {
-            .Some(name)=>match plasma.auth.agents.with_profile_name(s.proof,name) {
+            .Some(name)=>match plasma.auth.agents.with_profile(s.proof,name,principal.profile_avatar) {
                 .Some(selected)=>selected,
                 .None=>return .Failure{reason:.InvalidParams},
             },

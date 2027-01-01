@@ -139,7 +139,7 @@ priv fn moved(c:plasma.api.mcp_auth.Config,master:str,access:plasma.attachments.
     let .Some(t)=plasma.attachments.open_ticket(master,raw,if put {.Upload} else {.Download}) else {return error(401u16,"unauthorized")}
     if !plasma.attachments.transfer_live(t)? {return error(401u16,"transfer_expired")}
     let rid=plasma.auth.trust.new_token()?
-    let access_proof=match plasma.api.mcp_auth.transfer_proof(c,t.credential,t.workspace,if put {"attachment:write"} else {"board:read"},rid,t.profile_name) {
+    let access_proof=match plasma.api.mcp_auth.transfer_proof(c,t.credential,t.workspace,if put {"attachment:write"} else {"board:read"},rid,t.profile_name,t.profile_avatar) {
         .Valid{proof}=>proof,.Invalid=>return error(401u16,"unauthorized"),.Unavailable=>return error(503u16,"unavailable"),
     }
     let who:plasma.attachments.Caller=.Agent(access_proof)

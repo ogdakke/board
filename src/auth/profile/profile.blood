@@ -112,6 +112,64 @@ pub fn is_or_under(above_actor:str,candidate_actor:str)->bool {
 }
 // Avatar URL decoration only; never fetched by this layer. HTTPS anywhere,
 // HTTP only on localhost/127.0.0.1.
+
+// RFC 8941 Item in x-board-profile: a bare token/string profile name and
+// optional avatar string parameter. Shared by workspace HTTP and MCP.
+pub struct Header {pub name:str,pub avatar:Option<str>}
+priv fn token_byte(b:u8)->bool {
+    letter(b)||digit(b)||b==33u8||(b>=35u8&&b<=39u8)||b==42u8||b==43u8||b==45u8||b==46u8||b==47u8||b==58u8||b==94u8||b==95u8||b==96u8||b==124u8||b==126u8
+}
+priv struct Item {quoted:bool,text:str,next:u64}
+priv fn bare_item(bs:[u8],from:u64)->Option<Item> {
+    let i=from
+    let out=std.bytes.Bytes.with_capacity(64u64)
+    if i<bs.len && bs[i]==34u8 {
+        i+=1u64
+        while i<bs.len {
+            let b=bs[i]
+            i+=1u64
+            if b==34u8 {return .Some(Item{quoted:true,text:(try out.into_str()).ok() ?? return .None,next:i})}
+            if b<32u8 || b>126u8 {return .None}
+            if b==92u8 {
+                if i>=bs.len || (bs[i]!=34u8 && bs[i]!=92u8) {return .None}
+                out.push_bytes(bs[i..i+1u64]);i+=1u64
+            } else {out.push_bytes(bs[i-1u64..i])}
+        }
+        return .None
+    }
+    while i<bs.len && token_byte(bs[i]) {i+=1u64}
+    if i==from {return .None}
+    .Some(Item{quoted:false,text:(try std.text.from_utf8_slice(bs[from..i])).ok() ?? return .None,next:i})
+}
+pub fn parse_header(value:str)->Option<Header> {
+    let bs:[u8]=value
+    let i=0u64
+    while i<bs.len && bs[i]==32u8 {i+=1u64}
+    let name=bare_item(bs,i) ?? return .None
+    if !valid_name(name.text) {return .None}
+    i=name.next
+    let avatar:Option<str>=.None
+    while i<bs.len && bs[i]==59u8 {
+        i+=1u64
+        while i<bs.len && bs[i]==32u8 {i+=1u64}
+        let begin=i
+        while i<bs.len && ((bs[i]>=97u8 && bs[i]<=122u8) || bs[i]==42u8 || (i>begin && (digit(bs[i]) || bs[i]==95u8 || bs[i]==45u8 || bs[i]==46u8))) {i+=1u64}
+        if i==begin {return .None}
+        let key=(try std.text.from_utf8_slice(bs[begin..i])).ok() ?? return .None
+        if i<bs.len && bs[i]==61u8 {
+            let v=bare_item(bs,i+1u64) ?? return .None
+            i=v.next
+            if key=="avatar" {
+                if !v.quoted || !valid_avatar(v.text) {return .None}
+                avatar=.Some(v.text.clone())
+            }
+        } else if key=="avatar" {return .None}
+    }
+    while i<bs.len && bs[i]==32u8 {i+=1u64}
+    if i<bs.len {return .None}
+    .Some(Header{name:name.text,avatar})
+}
+
 pub fn valid_avatar(s:str)->bool {
     if s.len<8u64||s.len>2048u64 {return false}
     let b:[u8]=s
@@ -140,4 +198,12 @@ test "profile ancestry and ownership use whole parts" {
     assert !owns("other",.None,"root+claude")
     assert is_or_under("root+claude","root+claude/812")
     assert !is_or_under("root+claude","root+claude2")
+    assert parse_header("fixer;avatar=\"https://example.com/fixer.png\"") is .Some(Header{name:"fixer",avatar:.Some("https://example.com/fixer.png")})
+    assert parse_header("fixer; avatar=\"http://localhost:3000/a.png\"") is .Some(Header{name:"fixer",avatar:.Some("http://localhost:3000/a.png")})
+    assert parse_header("Claude/812") is .Some(Header{name:"Claude/812",avatar:.None})
+    assert parse_header("fixer;other=1;avatar=\"https://example.com/a.png\"") is .Some(Header{name:"fixer",avatar:.Some("https://example.com/a.png")})
+    assert parse_header("fixer;avatar=yes") is .None
+    assert parse_header("fixer;avatar=\"javascript:alert(1)\"") is .None
+    assert parse_header("fixer extra") is .None
+    assert parse_header("") is .None
 }

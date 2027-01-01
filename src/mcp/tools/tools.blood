@@ -466,8 +466,9 @@ priv fn identity(v:plasma.auth.agents.VerifiedAccess,rid:str,c:Catalog)->std.jso
         let name=root.display_name.clone()
         let avatar=root.avatar.clone()
         let profile_name=plasma.auth.agents.profile_name(v)
+        let claimed_avatar=plasma.auth.agents.profile_avatar(v)
         if profile_name is .Some(claimed) {
-            let selected=try {plasma.auth.accounts.selected_profile(root.actor_id.clone(),root.handle.clone(),claimed.clone(),.None)?} catch {
+            let selected=try {plasma.auth.accounts.selected_profile(root.actor_id.clone(),root.handle.clone(),claimed.clone(),claimed_avatar)?} catch {
                 plasma.auth.accounts.Error.InvalidInput=>fail plasma.auth.agents.Error.InvalidInput,
                 _=>fail Error.Unavailable,
             }
@@ -762,7 +763,7 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
             let as_user=if lookup(args,"asUser") is .Some(x) {x.as_bool()??false} else {false}
             if as_name.is_some() && as_user {return tool_error("invalid_request")}
             let selected=if as_name is .Some(claimed) {
-                match plasma.auth.agents.with_profile_name(v.clone(),claimed) {
+                match plasma.auth.agents.with_profile(v.clone(),claimed,.None) {
                     .Some(x)=>x,
                     .None=>return tool_error("invalid_profile"),
                 }

@@ -68,9 +68,10 @@ pub fn Config.protected_metadata(c: Config) -> str { c.metadata_url.clone() }
 pub struct Verified {
     pub credential_ref: str,
     pub access: plasma.mcp.protocol.AccessView,
-    // Connection-wide bare profile name from x-board-profile, or None.
-    // It is attribution under the verified grant actor, never authority.
+    // Connection-wide profile from x-board-profile, or None. It is
+    // attribution under the verified grant actor, never authority.
     pub profile: Option<str> = .None,
+    pub profile_avatar: Option<str> = .None,
 }
 pub enum Auth {
     Valid { principal: Verified },
@@ -586,14 +587,18 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         _ => return .Reply(auth_error(c,origin,auth)),
     }
     if !usable(principal) { return .Reply(plain_status(503u16,origin)) }
-    // Connection-wide profile header is a bare profile name, no avatar.
-    // Duplicate or malformed headers fail the request before any invocation.
+    // Connection-wide profile header shares the workspace HTTP RFC 8941
+    // parser (name plus optional avatar). Duplicate or malformed headers fail
+    // before any invocation.
     match headers(req,"x-board-profile") {
         .Missing=>{},
         .Invalid=>return .Reply(plain_status(400u16,origin)),
         .Value{value}=>{
-            if !plasma.auth.profile.valid_name(value) {return .Reply(plain_status(400u16,origin))}
-            principal.profile=.Some(value.clone())
+            if std.text.trim(value)!="" {
+                let said=plasma.auth.profile.parse_header(value) ?? return .Reply(plain_status(400u16,origin))
+                principal.profile=.Some(said.name)
+                principal.profile_avatar=said.avatar
+            }
         },
     }
     let raw = std.text.from_utf8_slice(req.body_bytes()) ?? return .Reply(parse_failure(c,origin))
@@ -632,6 +637,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
         _ => return .Reply(auth_error(c,origin,fresh)),
     }
     verified.profile=principal.profile.clone()
+    verified.profile_avatar=principal.profile_avatar.clone()
     if !same_principal(principal,verified) { return .Reply(challenge(c,origin,401u16,"invalid_token")) }
     if std.sys.Clock.now() >= deadline { return .Reply(plain_status(408u16,origin)) }
     if legacy && parsed is .Ignore { return .Reply(plain_status(202u16,origin)) }
@@ -658,6 +664,7 @@ priv fn handle_post(c: Config, s: TransportState, meta: http.RequestMeta, req: h
                 },
             }
             final_principal.profile=verified.profile.clone()
+            final_principal.profile_avatar=verified.profile_avatar.clone()
             if !same_principal(verified,final_principal) {
                 if invoked is .Stream { producer_ref } { Backend.close(producer_ref) }
                 return .Reply(challenge(c,origin,401u16,"invalid_token"))
@@ -725,6 +732,7 @@ priv fn fresh_stream(c: Config, stream: Active, deadline: u64) -> Option<Verifie
     if auth is .Valid { principal } {
         let current=principal.clone()
         current.profile=stream.principal.profile.clone()
+        current.profile_avatar=stream.principal.profile_avatar.clone()
         if same_principal(stream.principal,current) && permitted(current,stream.request.method) {
             return .Some(current)
         }

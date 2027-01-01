@@ -3,75 +3,14 @@ namespace plasma.api.plasma
 // What a request says about its caller beyond the credential: the profile it
 // writes as (`x-board-profile`) and the most it may do (`x-board-can`). One
 // that doesn't parse is refused, never read as if it weren't there.
-priv struct Claimed {name:str,avatar:Option<str>}
-
-priv fn letter(b:u8) -> bool {(b>=65u8 && b<=90u8) || (b>=97u8 && b<=122u8)}
-priv fn number(b:u8) -> bool {b>=48u8 && b<=57u8}
-// Profile grammar lives in one pure module shared by HTTP and MCP.
-priv fn profile_name(s:str) -> bool {plasma.auth.profile.valid_name(s)}
-priv fn token_byte(b:u8) -> bool {
-    letter(b) || number(b) || b==33u8 || (b>=35u8 && b<=39u8) || b==42u8 || b==43u8 || b==45u8 || b==46u8 || b==47u8 || b==58u8 || b==94u8 || b==95u8 || b==96u8 || b==124u8 || b==126u8
-}
-priv struct Item {quoted:bool,text:str,next:u64}
-// A string in quotes, or a run of token bytes.
-priv fn bare_item(bs:[u8],from:u64) -> Option<Item> {
-    let i=from
-    let out=std.bytes.Bytes.with_capacity(64u64)
-    if i<bs.len && bs[i]==34u8 {
-        i+=1u64
-        while i<bs.len {
-            let b=bs[i]
-            i+=1u64
-            if b==34u8 {return .Some(Item{quoted:true,text:(try out.into_str()).ok() ?? return .None,next:i})}
-            if b<32u8 || b>126u8 {return .None}
-            if b==92u8 {
-                if i>=bs.len || (bs[i]!=34u8 && bs[i]!=92u8) {return .None}
-                out.push_bytes(bs[i..i+1u64]);i+=1u64
-            } else {out.push_bytes(bs[i-1u64..i])}
-        }
-        return .None
-    }
-    while i<bs.len && token_byte(bs[i]) {i+=1u64}
-    if i==from {return .None}
-    .Some(Item{quoted:false,text:(try std.text.from_utf8_slice(bs[from..i])).ok() ?? return .None,next:i})
-}
-// An RFC 8941 item: `fixer;avatar="https://example.com/fixer.png"`.
-priv fn parse_profile(value:str) -> Option<Claimed> {
-    let bs:[u8]=value
-    let i=0u64
-    while i<bs.len && bs[i]==32u8 {i+=1u64}
-    let name=bare_item(bs,i) ?? return .None
-    if !profile_name(name.text) {return .None}
-    i=name.next
-    let avatar:Option<str>=.None
-    while i<bs.len && bs[i]==59u8 {
-        i+=1u64
-        while i<bs.len && bs[i]==32u8 {i+=1u64}
-        let begin=i
-        while i<bs.len && ((bs[i]>=97u8 && bs[i]<=122u8) || bs[i]==42u8 || (i>begin && (number(bs[i]) || bs[i]==95u8 || bs[i]==45u8 || bs[i]==46u8))) {i+=1u64}
-        if i==begin {return .None}
-        let key=(try std.text.from_utf8_slice(bs[begin..i])).ok() ?? return .None
-        if i<bs.len && bs[i]==61u8 {
-            // Another parameter's value may be of any kind; none of ours is.
-            let v=bare_item(bs,i+1u64) ?? return .None
-            i=v.next
-            if key=="avatar" {
-                if !v.quoted || !avatar_url(v.text) {return .None}
-                avatar=.Some(v.text.clone())
-            }
-        } else if key=="avatar" {return .None}
-    }
-    while i<bs.len && bs[i]==32u8 {i+=1u64}
-    if i<bs.len {return .None}
-    .Some(Claimed{name:name.text,avatar})
-}
-priv fn avatar_url(s:str) -> bool {plasma.auth.profile.valid_avatar(s)}
+// Profile grammar and RFC 8941 header parsing live in one pure module
+// shared by workspace HTTP and MCP.
 priv fn as_claimed(req:http.Request,ws:str,writes:bool,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     let who=match header(req,"x-board-profile") {
         .Invalid=>fail Error.InvalidProfile,
         .Missing=>p,
-        .Value{value}=>if value=="" {p} else {
-            let said=parse_profile(value) ?? fail Error.InvalidProfile
+        .Value{value}=>if std.text.trim(value)=="" {p} else {
+            let said=plasma.auth.profile.parse_header(value) ?? fail Error.InvalidProfile
             // A read names a profile without making one.
             try {plasma.auth.accounts.act_as(p,ws,said.name,said.avatar,writes)?} catch {plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidProfile,_=>?}
         },

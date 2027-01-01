@@ -36,6 +36,8 @@ pub struct VerifiedAccess {
     // Bare profile name selected by the authenticated MCP transport or a
     // tools/call argument. Never an actor ID, handle or principal.
     priv profile_name:Option<str>,
+    // Optional avatar from x-board-profile's structured-field parameter.
+    priv profile_avatar:Option<str>,
 }
 
 @derive(std.Json)
@@ -338,7 +340,7 @@ priv fn check_context(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> 
     for s in scopes {if !has(g.scopes,s) {fail Error.InvalidCredential}}
     let user:Option<plasma.auth.policy.User>=match r.owner {.Some(m)=>.Some(plasma.auth.policy.User{id:m.user_id.clone(),active:true}),.None=>.None}
     let selected:Option<str>=if v.profile_name is .Some(name) {
-        let p=try {plasma.auth.accounts.selected_profile(c.actor_id.clone(),r.actor.handle.clone(),name.clone(),.None)?} catch {
+        let p=try {plasma.auth.accounts.selected_profile(c.actor_id.clone(),r.actor.handle.clone(),name.clone(),v.profile_avatar.clone())?} catch {
             plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidInput,
             _=>fail Error.AuthUnavailable,
         }
@@ -356,7 +358,7 @@ priv fn verify_digest(scope:plasma.db.sqlite.Scope,digest:str,audience:str,trans
     let .Some(c)=plasma.db.sqlite.scoped_delegated_credential(scope,digest)? else {fail Error.InvalidCredential}
     let .Some(gid)=c.grant_id else {fail Error.InvalidCredential}
     let (g,r)=live_grant(scope,gid)?
-    let v=VerifiedAccess{workspace_id:plasma.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone(),profile_name:.None}
+    let v=VerifiedAccess{workspace_id:plasma.db.sqlite.workspace(scope),credential_id:c.credential_id.clone(),actor_id:c.actor_id.clone(),grant_id:gid.clone(),audience:audience.clone(),transport,digest:digest.clone(),owner_user_id:g.owner_user_id.clone(),owner_human_actor_id:r.human_actor.clone(),profile_name:.None,profile_avatar:.None}
     let _=check_context(scope,v,rid)?
     v
 }
@@ -410,7 +412,7 @@ pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plas
         if !plasma.db.sqlite.can_write_global(scope) {fail Error.AuthUnavailable}
         let ws=plasma.db.sqlite.workspace(scope)
         try {plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
-            let _=plasma.auth.accounts.install_in_global(g,ws.clone(),v.actor_id.clone(),name.clone(),.None)?
+            let _=plasma.auth.accounts.install_in_global(g,ws.clone(),v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?
             ()
         })?} catch {
             plasma.auth.accounts.Error.InvalidInput=>fail Error.InvalidInput,
@@ -419,22 +421,27 @@ pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plas
     }
     ctx
 }
-// Trusted adapter attaches a validated bare profile name selected by the
-// transport or per-call argument. Rejects invalid grammar and ID-budget
-// overflow without accepting caller-supplied actor IDs.
-pub fn with_profile_name(v:VerifiedAccess,name:str) -> Option<VerifiedAccess> {
+// Trusted adapter attaches a validated profile name and optional avatar from
+// the transport or per-call argument. Rejects invalid grammar, invalid avatar
+// URL and ID-budget overflow without accepting caller-supplied actor IDs.
+pub fn with_profile(v:VerifiedAccess,name:str,avatar:Option<str>) -> Option<VerifiedAccess> {
     let path=plasma.auth.profile.canonical(name) ?? return .None
     if !plasma.auth.profile.fits(v.actor_id,path) {return .None}
+    if avatar is .Some(a) {if !plasma.auth.profile.valid_avatar(a) {return .None}}
     let out=v.clone()
     out.profile_name=.Some(name.clone())
+    out.profile_avatar=avatar.clone()
     .Some(out)
 }
+pub fn with_profile_name(v:VerifiedAccess,name:str) -> Option<VerifiedAccess> {with_profile(v,name,.None)}
 pub fn without_profile(v:VerifiedAccess) -> VerifiedAccess {
     let out=v.clone()
     out.profile_name=.None
+    out.profile_avatar=.None
     out
 }
 pub fn profile_name(v:VerifiedAccess) -> Option<str> {v.profile_name.clone()}
+pub fn profile_avatar(v:VerifiedAccess) -> Option<str> {v.profile_avatar.clone()}
 // The actor this request writes as (profile actor if selected, root otherwise).
 pub fn acting_actor(v:VerifiedAccess) -> str {
     if v.profile_name is .Some(name) {
