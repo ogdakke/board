@@ -69,6 +69,11 @@ priv fn origin(c:plasma.api.admin.Config,req:http.Request) fails {plasma.attachm
 priv fn error(status:u16,code:str)->http.Response {
     http.Response{status,content_type:"application/json",headers:PRIVATE,body:http.Body.Text("{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")}
 }
+// Keyring caller narrowing headers are refused until profiles/delegation are
+// wired for these routes, matching /events rather than silently widening.
+priv fn refused_caller_headers(req:http.Request)->bool {
+    !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing)
+}
 priv fn number(s:str)->u64 fails {plasma.attachments.Error} {
     let bytes:[u8]=s
     if bytes.len==0u64 || bytes.len>20u64 {fail plasma.attachments.Error.InvalidRequest}
@@ -178,6 +183,7 @@ priv fn sha_b64_hex(raw:str)->str fails {plasma.attachments.Error} {
 }
 priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
+    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {return error(403u16,"forbidden")}
     if req.route_id==DIRECT_START {
         if req.method()!=http.Method.Post || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
         let p=plasma.api.admin.authenticate(c,req,true)?
@@ -256,6 +262,7 @@ priv fn send(who:plasma.attachments.Caller,rid:str,ws:str,id:str,access:plasma.a
     http.Response{status,content_type:result.attachment.media_type.clone(),headers,body:http.Body.Bytes(std.bytes.Bytes.into_vec(move result.data))}
 }
 priv fn direct_put_http(master:str,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.auth.trust.Error} {
+    if refused_caller_headers(req) {return error(403u16,"forbidden")}
     if req.method()!=http.Method.Put || req.query().len()>0u64 || !(header(req,"content-encoding") is .Missing) || !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
     let ws=param(req,0u64)?
     let id=param(req,1u64)?
@@ -270,6 +277,9 @@ priv fn direct_put_http(master:str,access:plasma.attachments.BlobAccess,req:http
 }
 // Runs before the body is read, so an unsigned request never buffers a file.
 pub fn head(master:Option<str>,upload_key:Option<str>,req:http.Request)->Option<http.Response> needs {plasma.auth.trust.Native,std.sys.Clock} {
+    if (req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH || req.route_id==DIRECT_PUT) && refused_caller_headers(req) {
+        return .Some(error(403u16,"forbidden"))
+    }
     if req.route_id==FIRST || req.route_id==DIRECT_START || req.route_id==DIRECT_FINISH {
         return if header(req,"cookie") is .Missing {.Some(error(401u16,"unauthorized"))} else {.None}
     }
@@ -281,18 +291,24 @@ pub fn head(master:Option<str>,upload_key:Option<str>,req:http.Request)->Option<
         }
         let .Some(t)=plasma.attachments.open_direct_ticket(key,raw) else {return .Some(error(403u16,"forbidden"))}
         let now=std.sys.Clock.now()/1_000_000u64
-        if t.expires_ms<=0i64 || now>=t.expires_ms.to_u64() {return .Some(error(403u16,"forbidden"))}
+        if !plasma.attachments.direct_ticket_live(t,now) {return .Some(error(403u16,"forbidden"))}
         match header(req,"content-type") {
             .Value{value}=>{if value!=t.media {return .Some(error(400u16,"invalid_request"))}},
             _=>return .Some(error(400u16,"invalid_request")),
         }
-        match header(req,"content-length") {
-            .Value{value}=>{
-                let n=(try std.num.parse_u64(value)).ok() ?? 0u64
-                if n>t.size {return .Some(error(413u16,"too_large"))}
-            },
-            _=>(),
+        // Board's signed URL binds exact bytes; a short or long body must not
+        // reserve the key and strand a later correct retry.
+        let length=match header(req,"content-length") {
+            .Value{value}=>value,
+            .Invalid=>return .Some(error(400u16,"invalid_request")),
+            .Missing=>return .Some(error(411u16,"length_required")),
         }
+        let n=match (try std.num.parse_u64(length)).ok() {
+            .Some(n)=>n,
+            .None=>return .Some(error(400u16,"size_mismatch")),
+        }
+        if n>t.size {return .Some(error(413u16,"too_large"))}
+        if n<t.size {return .Some(error(400u16,"size_mismatch"))}
         if !(header(req,"range") is .Missing) || req.query().len()>0u64 || !(header(req,"content-encoding") is .Missing) {return .Some(error(400u16,"invalid_request"))}
         return .None
     }

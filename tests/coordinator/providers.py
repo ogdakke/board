@@ -53,15 +53,17 @@ def db_query(root,env,pg,statement,params=()):
         db.commit(); return rows
 
 def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
-    """Board direct-upload flow and negative cases on the actual listener."""
-    member=None
+    """Board direct-upload flow, hidden-channel surfaces and denial cases on the actual listener."""
+    HIDDEN="plasma-direct-uploads-v1"
+    LEGACY="plasma-direct-uploads"
     def call(actor,path,method="POST",payload=None,headers=None):
         h=actor.headers(method!="GET")
         if headers:h.update(headers)
         body=json.dumps(payload).encode() if payload is not None else None
-        try:return bench.request(port,path,method,body,h,30)
-        except Exception:
-            raise
+        return bench.request(port,path,method,body,h,30)
+    def error_code(raw):
+        try:return json.loads(raw).get("error",{}).get("code")
+        except Exception:return None
     def json_call(actor,path,method="POST",payload=None):
         st,raw,_=call(actor,path,method,payload)
         assert st in (200,201),(path,st,raw[:300])
@@ -75,73 +77,234 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         assert "content-type" in ticket["headers"] and "x-board-upload" in ticket["headers"],ticket
         assert ticket["url"].startswith(browser.origin+"/workspaces/"+ws+"/attachments/uploads/"),ticket
         return ticket
-    def put(ticket,data):
+    def put(ticket,data,headers_extra=None,use_headers=None):
         parsed=urlsplit(ticket["url"])
         assert parsed.netloc==browser.origin.split("//",1)[1],ticket
-        st,raw,_=bench.request(port,parsed.path,"PUT",data,dict(ticket["headers"]),30)
+        headers=dict(use_headers if use_headers is not None else ticket["headers"])
+        if headers_extra:headers.update(headers_extra)
+        st,raw,_=bench.request(port,parsed.path,"PUT",data,headers,30)
         return st,raw
-    def finish(actor,upload_id,payload=None):
-        return call(actor,base+"/attachments/uploads/"+upload_id,"POST",payload if payload is not None else {})
+    def finish(actor,upload_id,payload=None,headers=None):
+        return call(actor,base+"/attachments/uploads/"+upload_id,"POST",payload if payload is not None else {},headers)
+
+    # A pre-existing user channel with the legacy quarantine-looking name must
+    # remain an ordinary visible workspace channel; the quarantine uses a
+    # distinct reserved path and fixed identity.
+    legacy_channel=owner.json_call(base+"/channels","POST",{"path":LEGACY})
+    assert legacy_channel["channel"]["path"]==LEGACY and legacy_channel["channel"]["visibility"]=="workspace",legacy_channel
+    st,raw,_=call(owner,base+"/channels","POST",{"path":HIDDEN})
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
 
     # Enrollment of a separate member is needed only for wrong-owner checks.
     invitation=owner.json_call("/api/invitations/issue","POST",{"workspaceId":ws,"role":"member","email":"member@example.invalid"})
-    member=bench.Browser(port); member.csrf=member.json_call("/api/session")["csrf"]
+    member=bench.Browser(port);member.csrf=member.json_call("/api/session")["csrf"]
     invite=member.json_call("/auth/google/start","POST",{"enrollment":"invite","workspaceId":ws,"token":invitation["token"]})
     state=parse_qs(urlsplit(invite["authorizationUrl"]).query)["state"][0]
     st,_,_=member.call("/auth/google/callback?"+urlencode({"state":state,"code":"member"}))
     assert st==303
-    info=member.json_call("/api/session"); assert info["state"]=="signedIn"; member.csrf=info["csrf"]
+    info=member.json_call("/api/session");assert info["state"]=="signedIn";member.csrf=info["csrf"]
     assert info["actor"]["id"]!=owner.json_call("/api/session")["actor"]["id"]
+
+    # Pre-Keyring caller headers are refused with 403 on all three routes.
+    preflight={"name":"header.bin","type":"application/octet-stream","size":4}
+    for header_name,header_value in (("X-Board-Can","*=read"),("X-Board-Profile","helper")):
+        st,raw,_=call(owner,base+"/attachments/uploads","POST",preflight,{header_name:header_value})
+        assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
 
     data=b"direct upload bytes"
     digest=base64.b64encode(hashlib.sha256(data).digest()).decode()
     ticket=start(owner,{"name":"screens/run.bin","type":"Application/Octet-Stream; charset=binary","size":len(data),"sha256":digest})
     assert ticket["headers"]["content-type"]=="application/octet-stream",ticket
-    # Before bytes: finish is 409 not_uploaded and metadata is hidden.
+
+    hidden_rows=db_query(root,env,pg,"SELECT channel_id,visibility FROM channels WHERE workspace_id=? AND path=?",(ws,HIDDEN))
+    assert len(hidden_rows)==1 and hidden_rows[0][1]=="restricted",hidden_rows
+    hidden_id=hidden_rows[0][0]
+    assert db_query(root,env,pg,"SELECT count(*) FROM channel_access WHERE workspace_id=? AND channel_id=?",(ws,hidden_id))[0][0]==0
+    pending=db_query(root,env,pg,"SELECT channel_id,status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,ticket["id"]))
+    assert pending==[(hidden_id,"pending")],pending
+
+    # A plain restricted channel with no access row is the ordinary hidden
+    # case. Reserved, hidden and missing paths must answer the same to a
+    # caller without read access on read paths (channel_read_auth uses syntax
+    # validation, not the creation-name reservation).
+    restricted_path="fixture-restricted-channel"
+    db_query(root,env,pg,"INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES (?,?,?,?,?)",
+             (ws,"fixture-restricted-channel",restricted_path,1,"restricted"))
+    assert db_query(root,env,pg,"SELECT count(*) FROM channel_access WHERE workspace_id=? AND channel_id=?",(ws,"fixture-restricted-channel"))[0][0]==0
+    missing_path="fixture-missing-channel"
+    narrowed={"X-Board-Can":"integration=read"}
+    message_answers=[]
+    actor_answers=[]
+    for path in (HIDDEN,restricted_path,missing_path):
+        st,raw,_=call(member,base+"/messages?channel="+path,"GET",headers=narrowed)
+        assert st==200,("hidden-read",path,st,raw[:300])
+        body=json.loads(raw)
+        assert body["messages"]==[] and body["older"] is None,("hidden-read",path,body)
+        message_answers.append((st,body["messages"],body["older"]))
+        st,raw,_=call(member,base+"/actors?channel="+path,"GET",headers=narrowed)
+        assert st==404 and error_code(raw)=="channel_not_found",("hidden-actors",path,st,raw[:300])
+        actor_answers.append(raw)
+    assert message_answers[0]==message_answers[1]==message_answers[2],message_answers
+    assert actor_answers[0]==actor_answers[1]==actor_answers[2],actor_answers
+
+    for header_name,header_value in (("X-Board-Can","*=read"),("X-Board-Profile","helper")):
+        hdr={header_name:header_value}
+        st,raw,_=finish(owner,ticket["id"],headers=hdr)
+        assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
+        st,raw=put(ticket,data,headers_extra=hdr)
+        assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
+
+    # Hidden restricted channel is absent from every browser-facing surface.
+    def assert_hidden(actor,label):
+        listed=actor.json_call(base+"/channels?limit=500")
+        paths=[c["path"] for c in listed["channels"]]
+        assert HIDDEN not in paths,(label,paths)
+        assert LEGACY in paths,(label,paths)
+        st,raw,_=call(actor,base+"/messages?channel="+HIDDEN,"GET")
+        assert st in (200,404),(label,st,raw[:300])
+        if st==200:assert json.loads(raw)["messages"]==[],(label,raw[:300])
+        st,raw,_=call(actor,base+"/messages","POST",{"channel":HIDDEN,"text":"must not land"})
+        assert st in (400,403,404) and error_code(raw) in {"channel_not_found","invalid_request","forbidden"},(label,st,raw)
+        st,raw,_=call(actor,base+"/threads?limit=500","GET")
+        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/events?last=100&all=true","GET")
+        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/actors?channel=integration","GET")
+        assert st==200 and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/actors?channel="+HIDDEN,"GET")
+        assert st in (400,404) and b'"handle"' not in raw,(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/grants","GET")
+        assert (st in (200,403)) and HIDDEN.encode() not in raw,(label,st,raw[:300])
+        st,raw,_=call(actor,base+"/grants/explain?channel="+HIDDEN,"GET")
+        assert st in (400,403,404) or (st==200 and HIDDEN.encode() not in raw),(label,st,raw[:300])
+    assert_hidden(owner,"owner")
+    assert_hidden(member,"member")
+    assert HIDDEN not in json.dumps(owner.json_call("/api/grants/manage/"+ws))
+    assert HIDDEN not in json.dumps(owner.json_call("/api/session"))
+    legacy_posted=owner.json_call(base+"/messages","POST",{"channel":LEGACY,"text":"legacy channel remains ordinary","id":"provider-legacy-user-channel"})
+    assert legacy_posted["message"]["channel"]==LEGACY,legacy_posted
+
+    # Before bytes: finish is 409 not_uploaded and nothing is readable.
     st,raw,_=finish(owner,ticket["id"])
-    assert st==409 and json.loads(raw)["error"]["code"]=="not_uploaded",(st,raw)
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
     st,_,_=bench.request(port,base+"/attachments/"+ticket["id"],"GET",None,browser.headers(),30)
     assert st==404,st
-    st,raw=put(ticket,data); assert st==200,(st,raw[:200])
+
+    # Short PUT is refused before storage and leaves the ticket retryable.
+    sized=start(owner,{"name":"short.bin","type":"application/octet-stream","size":5})
+    st,raw=put(sized,b"tiny")
+    assert st==400 and error_code(raw)=="size_mismatch",(st,raw)
+    st,raw,_=finish(owner,sized["id"])
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
+    assert put(sized,b"12345")[0]==200
+    st,raw,_=finish(owner,sized["id"])
+    assert st==201 and json.loads(raw)["attachment"]["size"]==5,(st,raw[:300])
+
+    # Overlong PUT is refused before storage and leaves the ticket retryable.
+    longer=start(owner,{"name":"long.bin","type":"application/octet-stream","size":4})
+    st,raw=put(longer,b"12345")
+    assert st==413 and error_code(raw)=="too_large",(st,raw)
+    st,raw,_=finish(owner,longer["id"])
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
+    assert put(longer,b"1234")[0]==200
+    st,raw,_=finish(owner,longer["id"])
+    assert st==201 and json.loads(raw)["attachment"]["size"]==4,(st,raw[:300])
+
+    # A ticket for one upload cannot write another upload's path.
+    one=start(owner,{"name":"one.bin","type":"application/octet-stream","size":len(data)})
+    two=start(owner,{"name":"two.bin","type":"application/octet-stream","size":len(data)})
+    st,raw=put(two,data,use_headers=one["headers"])
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    st,raw,_=finish(owner,two["id"])
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
+    assert put(two,data)[0]==200
+    st,raw,_=finish(owner,two["id"])
+    assert st==201,(st,raw[:300])
+
+    # Finish the main upload: only its owner may see or finish it, and only
+    # its owner may link it; a second finish answers the same attachment.
+    st,raw=put(ticket,data)
+    assert st==200,(st,raw[:200])
+    # Pending bytes are not a readable attachment even for the owner.
+    st,raw,_=bench.request(port,base+"/attachments/"+ticket["id"],"GET",None,browser.headers(),30)
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw[:100])
+    st,raw,_=member.call(base+"/attachments/"+ticket["id"])
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    st,raw,_=finish(member,ticket["id"])
+    assert st==404 and error_code(raw)=="upload_not_found",(st,raw)
+    st,raw,_=call(member,base+"/messages","POST",{"channel":"integration","text":"foreign link","attachments":[ticket["id"]]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
     first=finish(owner,ticket["id"])
     assert first[0]==201,(first[0],first[1][:300])
     made=json.loads(first[1])["attachment"]
     assert made=={"id":ticket["id"],"name":"run.bin","type":"application/octet-stream","size":len(data)},made
-    # Double completion is idempotent and answers the same attachment.
     second=finish(owner,ticket["id"])
     assert second[0]==201 and json.loads(second[1])==json.loads(first[1]),(second[0],second[1][:300])
+    # Still staged: owner reads it, other members cannot.
     st,got,_=bench.request(port,base+"/attachments/"+ticket["id"],"GET",None,browser.headers(),30)
     assert st==200 and got==data,(st,got[:100])
-    listed=browser.json_call(base+"/channels?limit=500")
-    assert all(c["path"]!="plasma-direct-uploads" for c in listed["channels"]), listed
+    st,raw,_=member.call(base+"/attachments/"+ticket["id"])
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    st,raw,_=call(member,base+"/messages","POST",{"channel":"integration","text":"foreign link after finish","attachments":[ticket["id"]]})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
     linked=browser.json_call(base+"/messages","POST",{"channel":"integration","text":"direct upload post","id":"provider-direct-upload","attachments":[ticket["id"]]})["message"]
     assert linked["attachments"]==[made],linked
+    st,raw,_=member.call(base+"/attachments/"+ticket["id"])
+    assert st==200 and raw==data,(st,raw[:100])
     assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,ticket["id"]))[0][0]=="attached"
+    assert_hidden(owner,"owner-post-link")
+    assert_hidden(member,"member-post-link")
 
-    # Wrong owner cannot finish or discover the upload; owner can still finish.
-    owned=start(owner,{"name":"owned.bin","type":"application/octet-stream","size":4})
-    assert put(owned,b"safe")[0]==200
-    st,raw,_=finish(member,owned["id"])
-    assert st==404 and json.loads(raw)["error"]["code"]=="upload_not_found",(st,raw)
-    assert finish(owner,owned["id"])[0]==201
+    # A read-only Board grant cannot start a direct upload (Board requires
+    # post or sync anywhere), and creates neither metadata nor objects.
+    before=db_query(root,env,pg,"SELECT count(*) FROM attachments WHERE workspace_id=?",(ws,))[0][0]
+    st,raw,_=call(owner,base+"/grants/default/update","POST",{"can":{"*":["read"]}})
+    assert st==200,(st,raw[:300])
+    st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"blocked.bin","type":"application/octet-stream","size":4})
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    after=db_query(root,env,pg,"SELECT count(*) FROM attachments WHERE workspace_id=?",(ws,))[0][0]
+    assert after==before,(before,after)
+    st,raw,_=call(owner,base+"/grants/default/update","POST",{"can":{"*":"all"}})
+    assert st==200,(st,raw[:300])
+
+    # MCP channel list uses the same restricted ACL and never returns it.
+    redirect="http://127.0.0.1:38080/callback"
+    client=bench.dcr_register(owner,"Direct upload hidden check",redirect,["board:read"])
+    _,verifier,code=bench.dcr_enroll(owner,client,redirect,["board:read"],channels="x:1")
+    fields={"grant_type":"authorization_code","client_id":client,"redirect_uri":redirect,
+            "resource":owner.origin+"/mcp","code":code,"code_verifier":verifier}
+    st,raw,_=bench.request(port,"/oauth/token","POST",urlencode(fields).encode(),
+                           {"Content-Type":"application/x-www-form-urlencoded"},30)
+    assert st==200,(st,raw[:300])
+    token=json.loads(raw)["access_token"]
+    mcp_body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+        "name":"board_channels_list","arguments":{"limit":50}}}
+    mcp_headers={"Authorization":"Bearer "+token,"Content-Type":"application/json",
+                 "Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28",
+                 "Mcp-Method":"tools/call","Mcp-Name":"board_channels_list"}
+    st,raw,_=bench.request(port,"/mcp","POST",json.dumps(mcp_body).encode(),mcp_headers,30)
+    assert st==200,(st,raw[:300])
+    result=json.loads(raw).get("result",{})
+    assert not result.get("isError"),result
+    mcp_channels=result.get("structuredContent",{}).get("channels")
+    assert isinstance(mcp_channels,list) and any(c["path"]=="integration" for c in mcp_channels),result
+    assert all(c["path"]!=HIDDEN for c in mcp_channels),mcp_channels
+    assert HIDDEN not in json.dumps(owner.json_call("/api/grants/manage/"+ws))
 
     # Size mismatch and checksum mismatch are rejected and stay quarantined.
-    sized=start(owner,{"name":"short.bin","type":"application/octet-stream","size":5})
-    assert put(sized,b"tiny")[0]==200
-    st,raw,_=finish(owner,sized["id"])
-    assert st==400 and json.loads(raw)["error"]["code"]=="size_mismatch",(st,raw)
     expected_digest=base64.b64encode(hashlib.sha256(b"good").digest()).decode()
     hashed=start(owner,{"name":"hash.bin","type":"application/octet-stream","size":4,"sha256":expected_digest})
     assert put(hashed,b"evil")[0]==200
     st,raw,_=finish(owner,hashed["id"])
-    assert st==400 and json.loads(raw)["error"]["code"]=="checksum_mismatch",(st,raw)
+    assert st==400 and error_code(raw)=="checksum_mismatch",(st,raw)
 
     # Expired pending upload cannot finish.
     expired=start(owner,{"name":"expired.bin","type":"application/octet-stream","size":4})
     assert put(expired,b"late")[0]==200
     db_query(root,env,pg,"UPDATE attachments SET expires_ms=? WHERE workspace_id=? AND attachment_id=?",(1,ws,expired["id"]))
     st,raw,_=finish(owner,expired["id"])
-    assert st==404 and json.loads(raw)["error"]["code"]=="upload_not_found",(st,raw)
+    assert st==404 and error_code(raw)=="upload_not_found",(st,raw)
 
     # Abandoned upload cleanup: a later start expires the old pending row and
     # removes its stored object, marking the metadata deleted.
@@ -162,7 +325,7 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     db_query(root,env,pg,"UPDATE attachments SET expires_ms=? WHERE workspace_id=? AND attachment_id=?",(1,ws,abandoned["id"]))
     replacement=start(owner,{"name":"replacement.bin","type":"application/octet-stream","size":2})
     no_bytes=finish(owner,replacement["id"])
-    assert no_bytes[0]==409 and json.loads(no_bytes[1])["error"]["code"]=="not_uploaded",no_bytes
+    assert no_bytes[0]==409 and error_code(no_bytes[1])=="not_uploaded",no_bytes
     state=db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,abandoned["id"]))[0][0]
     assert state=="deleted",state
     if env["BOARD_STORAGE_DRIVER"]=="local":
@@ -178,12 +341,12 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
 
     # Limits: rejected before creating metadata.
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"too.bin","type":"application/octet-stream","size":100*1024*1024+1})
-    assert st==400 and json.loads(raw)["error"]["code"]=="invalid_request",(st,raw)
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"zero.bin","type":"application/octet-stream","size":0})
-    assert st==400 and json.loads(raw)["error"]["code"]=="invalid_request",(st,raw)
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream","size":1,"sha256":"not-base64"})
-    assert st==400 and json.loads(raw)["error"]["code"]=="invalid_request",(st,raw)
-    return {"linked":made}
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
+    return {"linked":made,"member":member,"hidden_path":HIDDEN,"legacy_path":LEGACY}
 
 def main():
     parser=argparse.ArgumentParser()
@@ -196,7 +359,9 @@ def main():
     parser.add_argument("--scratch",required=True,type=pathlib.Path)
     parser.add_argument("--only",choices=["sqlite-local","sqlite-s3","pg-local","pg-s3"])
     parser.add_argument("--mode",choices=["single","shared"],help="explicit test mode; default preserves historical fixture modes")
+    parser.add_argument("--previous-binary",type=pathlib.Path,help="older-compatible binary started on the same DB after the upload check")
     a=parser.parse_args();a.binary=a.binary.resolve();a.scratch=a.scratch.resolve()
+    if a.previous_binary is not None:a.previous_binary=a.previous_binary.resolve()
     if a.mode=="shared" and a.only!="pg-s3":parser.error("shared mode requires --only pg-s3")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=a.scratch,prefix="provider-pack-") as raw:
@@ -275,6 +440,19 @@ def main():
                         assert browser.json_call(base+"/messages/"+second_id)["message"]["task"]["state"]=="ready"
                     assert proc.returncode==0
                     env["BOARD_MIGRATIONS"]="check"
+                    if a.previous_binary is not None:
+                        with bench.process([a.previous_binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
+                            for actor,label in ((browser,"owner"),(direct["member"],"member")):
+                                actor.csrf=actor.json_call("/api/session")["csrf"]
+                                listed=actor.json_call(base+"/channels?limit=500")
+                                paths=[c["path"] for c in listed["channels"]]
+                                assert direct["hidden_path"] not in paths,(label,paths)
+                                assert direct["legacy_path"] in paths,(label,paths)
+                                st,raw,_=bench.request(port,base+"/messages","POST",
+                                    json.dumps({"channel":direct["hidden_path"],"text":"old binary must not post"}).encode(),
+                                    actor.headers(True),30)
+                                assert st==404 and json.loads(raw)["error"]["code"]=="channel_not_found",(label,st,raw[:300])
+                        assert proc.returncode==0
                     with bench.process([a.binary,"serve"],root,env,port,60,grace=25) as (proc,*_):
                         thread=browser.json_call(base+"/messages/"+root_id)
                         assert thread["message"]["text"]=="actual persisted thread" and thread["replies"][0]["text"]=="actual reply"

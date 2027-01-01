@@ -74,28 +74,25 @@ pub fn direct_start(p:Caller,rid:str,ws:str,name:Option<str>,media:Option<str>,s
     let media=normalize_media(media ?? "")
     if expected_sha256 is .Some(hash) {if !plasma.storage.local.valid_sha256(hash) {fail Error.InvalidRequest}}
     let id=new_attachment_id()?
-    let channel_seed=new_attachment_id()?
     let object_key=key(access,deadline,cancelled)?
     let (expires,orphaned)=plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->(i64,Vec<plasma.db.sqlite.Attachment>) {
         let ctx=context(scope,p,rid)?
-        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
-        let .Some(member)=ctx.membership else {fail Error.Forbidden}
-        if !member.active || member.role=="viewer" {fail Error.Forbidden}
+        // Board a2.ts uploadStart requires `post` or `sync` somewhere; the
+        // permit also binds the acting actor as owner for later finish/link.
+        let owner=plasma.workspaces.consume(ctx,"attachment.upload_anywhere",plasma.workspaces.workspace_target(scope)?)?
         let now=plasma.db.sqlite.clock_ms(scope)
-        if now>9223372036854275807i64 {fail Error.Unavailable}
-        let channel=plasma.db.sqlite.ensure_direct_channel(scope,channel_seed.clone())?
+        if now>9223372036854775807i64-DIRECT_UPLOAD_TTL_MS {fail Error.Unavailable}
+        let channel=plasma.db.sqlite.ensure_direct_channel(scope)?
         let expired=plasma.db.sqlite.expired_direct_uploads(scope,channel.channel_id.clone(),now)?
-        for i in 0u64..expired.len() {
-            let row=expired[i]
-            let _=plasma.db.sqlite.orphan_direct_upload(scope,row.attachment_id.clone(),channel.channel_id.clone())?
+        for row in expired.view_of() {
+            let _=plasma.db.sqlite.orphan_direct_upload(scope,row.attachment_id,channel.channel_id)?
         }
         let exp=now+DIRECT_UPLOAD_TTL_MS
-        plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor_id(p).clone(),channel_id:channel.channel_id.clone(),object_key:object_key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(size.to_i64()),expected_checksum:expected_sha256.clone(),expires_ms:exp})?
+        plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:owner.actor_id.clone(),channel_id:channel.channel_id.clone(),object_key:object_key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(size.to_i64()),expected_checksum:expected_sha256.clone(),expires_ms:exp})?
         (exp,expired)
     })?
-    for i in 0u64..orphaned.len() {
-        let row=orphaned[i]
-        finish_orphan_cleanup(p,ws,access,deadline,cancelled,row.attachment_id.clone(),row.object_key.clone())
+    for row in orphaned.view_of() {
+        finish_orphan_cleanup(p,ws,access,deadline,cancelled,row.attachment_id,row.object_key)
     }
     let token=seal_direct(master,DirectTicket{upload_id:id.clone(),workspace:ws.clone(),key:object_key.clone(),media:media.clone(),size,expires_ms:expires})?
     DirectUploadTicket{id:id.clone(),url:"${origin}/workspaces/${ws}/attachments/uploads/${id}/data",content_type:media,token,expires_ms:expires}
@@ -104,7 +101,7 @@ pub fn direct_start(p:Caller,rid:str,ws:str,name:Option<str>,media:Option<str>,s
 priv fn put_direct(access:BlobAccess,key:str,size:u64,data:[u8],deadline:u64,cancelled:()->bool from{cancelled})->Info needs {std.sys.Process,std.sys.Clock,plasma.storage.local.Native} fails {Error} {
     match access {
         .Local(s)=>{
-            let req=plasma.storage.local.PutRequest{key:key.clone(),size:.None,expected_sha256:.None,limit:size}
+            let req=plasma.storage.local.PutRequest{key:key.clone(),size:.Some(size),expected_sha256:.None,limit:size}
             let pos=0u64
             let got=try {plasma.storage.local.put_new(s,req,deadline,{want=>
                 if pos==data.len {.Ok(.Eof)} else {
@@ -119,7 +116,7 @@ priv fn put_direct(access:BlobAccess,key:str,size:u64,data:[u8],deadline:u64,can
             Info{key:got.key.clone(),size:got.size,sha256:got.sha256.clone()}
         },
         .Remote(s)=>{
-            let req=plasma.storage.s3.PutRequest{key:key.clone(),size:.None,expected_sha256:.None,limit:size}
+            let req=plasma.storage.s3.PutRequest{key:key.clone(),size:.Some(size),expected_sha256:.None,limit:size}
             let pos=0u64
             let got=try {plasma.storage.s3.put_new(s,req,deadline,{want=>
                 if pos==data.len {.Ok(.Eof)} else {
@@ -140,10 +137,13 @@ pub fn direct_put(access:BlobAccess,master:str,token:str,ws:str,id:str,content_t
     let .Some(t)=open_direct_ticket(master,token) else {fail Error.Forbidden}
     if t.workspace!=ws || t.upload_id!=id {fail Error.Forbidden}
     let now=std.sys.Clock.now()/1_000_000u64
-    if t.expires_ms<=0i64 || now>=t.expires_ms.to_u64() {fail Error.Forbidden}
+    if !direct_ticket_live(t,now) {fail Error.Forbidden}
     let .Some(ct)=content_type else {fail Error.InvalidRequest}
     if ct!=t.media {fail Error.InvalidRequest}
+    // Exact body length: a short body must not claim the object key and block
+    // a retry with the real bytes.
     if data.len>t.size {fail Error.TooLarge}
+    if data.len<t.size {fail Error.SizeMismatch}
     let _=put_direct(access,t.key,t.size,data,deadline,cancelled)?
     ()
 }
@@ -183,7 +183,7 @@ pub fn direct_finish(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u
         if d.channel_id!=ch.channel_id {fail Error.UploadNotFound}
         if d.object_key!=row.object_key {fail Error.Corrupt}
         let now=plasma.db.sqlite.clock_ms(scope)
-        if now>9223372036854175807i64 {fail Error.Unavailable}
+        if now>9223372036854775807i64-DIRECT_LINK_MS {fail Error.Unavailable}
         if !plasma.db.sqlite.finalize_upload(scope,id,actor_id(p),stored.key,stored.size.to_i64(),stored.sha256.clone())? {fail Error.UnknownCommit}
         let _=plasma.db.sqlite.extend_direct_upload(scope,id,actor_id(p),now+DIRECT_LINK_MS)?
         view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?

@@ -3,16 +3,27 @@ namespace plasma.db.sqlite
 // Direct uploads reuse the existing attachments quarantine lifecycle. Their
 // pending/staged rows live in a workspace-local hidden channel so the schema
 // stays migration-free; finish moves pending to staged, and post linking
-// rebinds the row to the posted channel.
-pub const DIRECT_CHANNEL_PATH:str="plasma-direct-uploads"
+// rebinds the row to the posted channel. The channel is restricted with no
+// channel_access rows, so every existing ACL path (and older binaries) hides
+// it. A fixed server-owned id and a reserved path keep a user channel from
+// being adopted as quarantine; an occupied path fails closed.
+pub const DIRECT_CHANNEL_ID:str="plasma-direct-uploads-v1"
+pub const DIRECT_CHANNEL_PATH:str="plasma-direct-uploads-v1"
 
 pub fn direct_channel(scope:Scope)->Option<Channel> needs {sql.Db} fails {sql.Error} {
-    channel_path(scope,DIRECT_CHANNEL_PATH)?
+    let .Some(ch)=channel(scope,DIRECT_CHANNEL_ID)? else {return .None}
+    if ch.path!=DIRECT_CHANNEL_PATH || ch.visibility!="restricted" {return .None}
+    .Some(ch)
 }
-pub fn ensure_direct_channel(scope:Scope,id:str)->Channel needs {sql.Db} fails {sql.Error,Error} {
-    if direct_channel(scope)? is .Some(ch) {return ch}
-    insert_channel(scope,id,DIRECT_CHANNEL_PATH,"workspace")?
-    channel(scope,id)? ?? fail Error.Conflict
+pub fn ensure_direct_channel(scope:Scope)->Channel needs {sql.Db} fails {sql.Error,Error} {
+    let existing=channel(scope,DIRECT_CHANNEL_ID)?
+    if existing is .Some(ch) {
+        if ch.path!=DIRECT_CHANNEL_PATH || ch.visibility!="restricted" {fail Error.Conflict}
+        return ch
+    }
+    if channel_path(scope,DIRECT_CHANNEL_PATH)? is .Some(_) {fail Error.Conflict}
+    insert_channel(scope,DIRECT_CHANNEL_ID,DIRECT_CHANNEL_PATH,"restricted")?
+    channel(scope,DIRECT_CHANNEL_ID)? ?? fail Error.Conflict
 }
 pub fn expired_direct_uploads(scope:Scope,channel_id:str,now:i64)->Vec<Attachment> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
