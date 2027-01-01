@@ -78,6 +78,20 @@ test "caller narrowing typing requires read and post" {
     assert narrowed(empty_context(.Some(ne)),channel_target("general"),"typing.write") is .Some(.NotFound)
 }
 
+test "narrowed channel create requires read and post, not manage" {
+    let .Some(rw)=parse_can("general=read,post",|_:str|->bool {true}) else { assert false }
+    let ctx=empty_context(.Some(rw))
+    let t=workspace_target()
+    t.path=.Some("general")
+    assert narrowed(ctx,t,"channel.create") is .None
+    let .Some(ro)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ro)),t,"channel.create") is .Some(.Forbidden)
+    let .Some(po)=parse_can("general=post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(po)),t,"channel.create") is .Some(.Forbidden)
+    let .Some(ne)=parse_can("other=read,post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ne)),t,"channel.create") is .Some(.Forbidden)
+}
+
 test "upload start anywhere follows Board post or sync rule" {
     let read_only=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_READ,level:3i64}]}
     assert !board_anywhere(read_only,CAN_POST)

@@ -84,6 +84,20 @@ def suite(owner, base, port, connection):
     assert status == 200 and json.loads(raw)["created"] is False and auto["channel"] == "auto-made"
     error(chans, 400, "invalid_request", "POST", {"path": "Not A Channel"})
 
+    # Board writes.ts:894-897: an ordinary member with read+post may create a
+    # channel and a first post still creates one; rename remains manage-only.
+    member_made = member.json_call(chans, "POST", {"path": "member-created"})
+    assert member_made["created"] is True and member_made["channel"]["path"] == "member-created"
+    member_auto = member.json_call(posts, "POST", {"channel": "member-auto", "text": "member auto creates"})
+    assert member_auto["message"]["channel"] == "member-auto"
+    # Write-only narrowing is still refused alike for present and absent path.
+    write_only = bench.request(port, chans, "POST", json.dumps({"path": "member-created"}).encode(), {**member.headers(True), "x-board-can": "feedback/=post"}, 30)[:2]
+    write_only_missing = bench.request(port, chans, "POST", json.dumps({"path": "feedback/missing"}).encode(), {**member.headers(True), "x-board-can": "feedback/=post"}, 30)[:2]
+    assert write_only[0] == write_only_missing[0] == 403 and write_only[1] == write_only_missing[1]
+    error(chans + "/rename", 403, "forbidden", "POST", {"from": "member-created", "to": "member-renamed"}, browser=member)
+    narrow_created = bench.request(port, chans, "POST", json.dumps({"path": "member-narrow"}).encode(), {**member.headers(True), "x-board-can": "member-narrow=read,post"}, 30)[:2]
+    assert narrow_created[0] == 201 and json.loads(narrow_created[1])["created"] is True and json.loads(narrow_created[1])["channel"]["path"] == "member-narrow", narrow_created
+
     # Posts, replies, noSync, mentions response, idempotency including label order.
     first_events = events()
     status, raw, _ = owner.call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"z": "last", "a": "first"}})

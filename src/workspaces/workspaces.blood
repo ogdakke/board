@@ -230,7 +230,8 @@ pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
         let made=workspace_target(scope)?
         made.path=.Some(path.clone())
         let _=consume(ctx,"channel.create",made)?
-        if (plasma.auth.policy.board_can_at(ctx.board_access,ws,path)&plasma.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        let access=plasma.auth.policy.board_can_at(ctx.board_access,ws,path)
+        if (access & (plasma.auth.policy.CAN_READ | plasma.auth.policy.CAN_POST))!=(plasma.auth.policy.CAN_READ | plasma.auth.policy.CAN_POST) {fail Error.Forbidden}
         if plasma.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
         plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
         let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }

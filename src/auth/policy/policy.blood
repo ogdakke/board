@@ -398,8 +398,11 @@ fn rule(op: str) -> Option<Rule> {
         "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
         "schema.create" => .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:true }),
         "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
-        "workspace.update" | "grant.list" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
+        "workspace.update" | "grant.list" | "channel.update" | "channel.delete" | "message.moderate" =>
             .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
+        // Board writes.ts:894-897: channel create requires read+post, not manage;
+        // ordinary members and delegated callers with post may create channels.
+        "channel.create" => .Some(Rule { scope:"message:write",min_role:2u8,delegates:true }),
         "membership.list" | "invite.create" | "invite.revoke" | "membership.remove" | "channel.access.update" | "membership.change_role" =>
             .Some(Rule { scope:"membership:manage",min_role:3u8,delegates:false }),
         "workspace.transfer_owner" | "workspace.delete" => .Some(Rule { scope:"workspace:owner",min_role:4u8,delegates:false }),
