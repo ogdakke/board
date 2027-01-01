@@ -29,6 +29,19 @@ class Controls(unittest.TestCase):
         with self.assertRaises(g.GateError):p.observed_success("pg-s3",0,("pg-s3 "+p.MARKER+"\n")*2)
     def test_unknown_case(self):
         with self.assertRaises(g.GateError):p.observed_success("q3",0,"q3 "+p.MARKER+"\n")
+    def test_invalid_provider_matrix_is_nonempty_and_redacted_log_is_exact(self):
+        valid, cases = p.invalid_provider_cases()
+        self.assertIn("BOARD_GOOGLE_CLIENT_ID", valid)
+        names = [c[0] for c in cases]
+        self.assertEqual(len(names), 6)
+        self.assertIn("postgres-invalid-scheme", names)
+        self.assertIn("storage-invalid-provider-no-fallback".replace("-provider-no-fallback", "-driver"), names)
+        log = p.invalid_provider_expected_log(names)
+        self.assertTrue(log.startswith(p.INVALID_PROVIDER_HEADER + "\n"))
+        self.assertIn("no-fallback files-created=0 redacted=true", log)
+        for secret in p.INVALID_PROVIDER_SECRETS:
+            self.assertNotIn(secret, log)
+
     def test_oci_signed_helper_patch_matches_current_fixture(self):
         # Source-only check, no provider, native service or Docker execution.
         source=(ROOT/'tests/a2/helper_fixture.py').read_text()

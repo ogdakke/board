@@ -170,6 +170,20 @@ and `invalid-provider-no-fallback`. They need actual same-release-artifact
 scenarios (and for `live-google`, separately authorized test credentials);
 they must not be replaced by provider single-mode results or synthetic mocks.
 
+### First real producer started: `invalid-provider-no-fallback`
+
+In its own candidate (`swarm/candidate-qa-invalid-provider`),
+`fresh-product` now runs `invalid-provider-no-fallback` against the exact
+verified `native-release` binary and maintained libpq: six disposable
+`check-config`/`migrate` cases with missing PostgreSQL URL, invalid PostgreSQL
+scheme plus SQLite fallback path, invalid storage driver plus local blob
+fallback path, S3 missing credentials, and the corresponding migration-only
+cases. Every case must exit 78, create no fallback SQLite/local/data state,
+leak no fixture secret, and produce a hash-pinned sanitized log in the
+`fresh-product` manifest. This is one real QA case (bringing the emitted
+subset to 6 of 21 on main); the gate remains red until the remaining 15 real
+QA cases and the four missing producer slots exist.
+
 ## Where a real producer could be wired
 
 - No fake `fresh-f12`/`fresh-f13`/`fresh-f14`/`fresh-replay` jobs are added

@@ -3,6 +3,7 @@
 No raw provider transcripts, private DB data or credentials are emitted.
 """
 import argparse
+import base64
 import ctypes
 import os
 from pathlib import Path
@@ -23,13 +24,59 @@ OCI_LOG=("ACTUAL OCI LOAD, NONROOT PROVIDERS, EXACT NATIVE/LIBPQ/STATIC BYTES PA
          "ACTUAL_CLEAN_CONTAINER_SIGNED_LOGIN_STATIC_THREAD_TASK_AND_UNAUTHORIZED_DENIAL_PASS\n"
          "ACTUAL_CLEAN_CONTAINER_AFTER_RESTART_PERSISTED_SIGNED_SESSION_THREAD_REPLY_TASK_PASS\n"
          "ISOLATED OCI CLEAN-INSTALL RESOURCES CLEANED\n")
+INVALID_PROVIDER_CASE="invalid-provider-no-fallback"
+INVALID_PROVIDER_COMMAND="verified native-release binary check-config/migrate invalid-provider matrix (no fallback)"
+INVALID_PROVIDER_HEADER="ACTUAL NATIVE INVALID PROVIDER CONFIG NO-FALLBACK PASS"
+INVALID_PROVIDER_SECRETS=("fake-secret-for-test-only","fake-secret-s3","fake-db-secret")
 MARKER="actual startup/login/channel/post/reply/task/attachment bytes/range/restart and MCP public metadata + unauthenticated denial PASS; actual bearer tool calls separate M2 fixture"
 
 def qa_policy(checkout):
     full=g.read_json(checkout/"verification/fresh/policy.json")
-    ids=list(LANES.values())
+    ids=list(LANES.values())+[INVALID_PROVIDER_CASE]
     if os.environ.get("GITHUB_REF")=="refs/heads/main":ids.append(OCI_CASE)
     return {"requiredQa":{ident:full["requiredQa"][ident] for ident in ids}}
+
+
+def invalid_provider_cases():
+    valid_base={
+        "BOARD_GOOGLE_CLIENT_ID":"fixture.apps.googleusercontent.com",
+        "BOARD_GOOGLE_CLIENT_SECRET":"fake-secret-for-test-only",
+        "BOARD_AUTH_SESSION_KEY":base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),
+        "BOARD_AUTH_CURSOR_KEY":base64.urlsafe_b64encode(bytes(range(32,64))).decode().rstrip("="),
+    }
+    return valid_base,[
+        ("postgres-missing-url",["check-config"],{"BOARD_DB_DRIVER":"postgres"},[]),
+        ("postgres-invalid-scheme",["check-config"],{"BOARD_DB_DRIVER":"postgres","BOARD_DB_URL":"mysql://u:fake-db-secret@example.invalid/db","BOARD_SQLITE_PATH":"fallback.sqlite"},["fake-db-secret"]),
+        ("storage-invalid-driver",["check-config"],{"BOARD_STORAGE_DRIVER":"filesystem","BOARD_LOCAL_BLOB_PATH":"fallback-blobs"},[]),
+        ("storage-s3-missing-credentials",["check-config"],{"BOARD_STORAGE_DRIVER":"s3","BOARD_S3_ENDPOINT":"http://127.0.0.1:9000","BOARD_S3_REGION":"test","BOARD_S3_BUCKET":"fixture-bucket"},[]),
+        ("migrate-postgres-invalid-scheme",["migrate"],{"BOARD_DB_DRIVER":"postgres","BOARD_DB_URL":"mysql://u:fake-db-secret@example.invalid/db","BOARD_SQLITE_PATH":"fallback.sqlite"},["fake-db-secret"]),
+        ("migrate-storage-invalid-driver",["migrate"],{"BOARD_STORAGE_DRIVER":"filesystem","BOARD_LOCAL_BLOB_PATH":"fallback-blobs"},[]),
+    ]
+
+
+def invalid_provider_expected_log(case_names):
+    lines=[INVALID_PROVIDER_HEADER]
+    for name in case_names:
+        lines.append(f"{name}: exit=78 no-fallback files-created=0 redacted=true")
+    return "\n".join(lines)+"\n"
+
+
+def run_invalid_provider_cases(binary,env,out):
+    valid_base,cases=invalid_provider_cases()
+    for name,args,overrides,forbidden in cases:
+        with tempfile.TemporaryDirectory(prefix=name+"-",dir=out.parent) as raw:
+            case_dir=Path(raw)
+            case_env={**env,**valid_base,**overrides}
+            case_env["HOME"]=str(case_dir);case_env["TMPDIR"]=str(case_dir)
+            p=subprocess.run([str(binary),*args],cwd=case_dir,env=case_env,capture_output=True,text=True,timeout=30)
+            g.require(p.returncode==78,f"invalid provider case {name} did not fail closed with config error")
+            combined=p.stdout+p.stderr
+            for secret in (*INVALID_PROVIDER_SECRETS,*forbidden):
+                g.require(secret not in combined,f"invalid provider case {name} leaked a fixture secret")
+            for filename in ("fallback.sqlite","fallback-blobs","data"):
+                g.require(not (case_dir/filename).exists(),f"invalid provider case {name} created fallback state")
+            g.require(not any(case_dir.iterdir()),f"invalid provider case {name} mutated disposable state")
+    return invalid_provider_expected_log([name for name,_,_,_ in cases])
 
 def observed_success(lane,returncode,stdout):
     """Preserve exactly the real success marker; never upload raw stdio."""
@@ -89,6 +136,13 @@ def run(checkout,root,out,trust,google,s3,pg,weed,scratch):
                 command=f"tests/coordinator/providers.py --only {lane} --mode single (verified release artifact)",
                 log=log.name,logSha256=g.digest(log)))
             print(ident,"actual single-mode native case passed",flush=True)
+    invalid_text=run_invalid_provider_cases(release[1],env,out)
+    invalid_log=out/(INVALID_PROVIDER_CASE+".txt")
+    invalid_log.write_text(invalid_text)
+    rows.append(dict(id=INVALID_PROVIDER_CASE,status="pass",passed=1,failed=0,skipped=0,
+        artifactRefs=[{"artifact":"native-release","sha256":release[0]["sha256"]}],
+        command=INVALID_PROVIDER_COMMAND,log=invalid_log.name,logSha256=g.digest(invalid_log)))
+    print(INVALID_PROVIDER_CASE,"actual native invalid-provider no-fallback passed",flush=True)
     if OCI_CASE in qa_policy(checkout)["requiredQa"]:
         # Native OCI source already independently binds config/layers to
         # exact release/runtime/browser bytes. Actual clean install executes
@@ -138,6 +192,14 @@ def verify_product(checkout,root,out,trust):
                   "OCI clean-install artifact/count/command mismatch")
         g.require(ms["product"].file(row["log"],row["logSha256"]).read_text()==OCI_LOG,
                   "sanitized actual OCI clean-install result differs")
+    if INVALID_PROVIDER_CASE in expected_cases:
+        row=cases[INVALID_PROVIDER_CASE]
+        g.require(row["passed"]==1 and row["artifactRefs"]==[{"artifact":"native-release","sha256":release}] and
+                  row["command"]==INVALID_PROVIDER_COMMAND,
+                  "invalid-provider no-fallback artifact/count/command mismatch")
+        expected_log=invalid_provider_expected_log([name for name,_,_,_ in invalid_provider_cases()[1]])
+        g.require(ms["product"].file(row["log"],row["logSha256"]).read_text()==expected_log,
+                  "sanitized actual invalid-provider no-fallback result differs")
     verdict={"candidate":trust["candidate"],"runId":trust["runId"],"runAttempt":trust["runAttempt"],
              "providerQA":result,"cases":sorted(cases),"fullReleaseGate":"not-evaluated"}
     n.check_source(checkout,trust)
