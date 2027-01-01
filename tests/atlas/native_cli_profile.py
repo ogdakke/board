@@ -21,40 +21,54 @@ VERSION = "2026-07-28"
 BEARER = "test_" + "a" * 38
 
 
-def schema(keys, required):
+FIELD_TYPES = {
+    "channel": "string", "label": "string", "limit": "integer", "cursor": "string",
+    "id": "string", "prefix": "string", "name": "string", "version": "integer",
+    "description": "string", "schema": "object", "text": "string",
+    "idempotencyKey": "string", "attachments": "array", "labels": "object",
+    "parent": "string", "after": "string", "mediaType": "string", "size": "integer",
+    "sha256": "string",
+}
+OUTPUT_TYPES = {
+    "workspace": "object", "channels": "array", "nextCursor": ["string", "null"],
+    "messages": "array", "root": "object", "replies": "array", "schemas": "array",
+    "schema": "object", "message_id": "string", "replayed": "boolean",
+}
+
+
+def schema(keys, required, types):
     return {
         "type": "object",
         "additionalProperties": False,
-        "properties": {key: {} for key in keys},
+        "properties": {key: {"type": types[key]} for key in keys},
         "required": list(required),
     }
 
 
-def tool(name, fields, required, output, read_only, selector=False):
-    props = list(fields) + (["as", "asUser"] if selector else [])
+def tool(name, fields, required, output, read_only):
+    input_types = {**FIELD_TYPES, "as": "string", "asUser": "boolean"}
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(props, required),
-        "outputSchema": schema(output, output),
+        "inputSchema": schema(list(fields) + ["as", "asUser"], required, input_types),
+        "outputSchema": schema(output, output, OUTPUT_TYPES),
     }
 
 
-def tools(selector=False):
+def tools():
     return [
-        tool("board_workspace_get", [], [], ["workspace"], True, selector),
-        tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True, selector),
-        tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True, selector),
-        tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True, selector),
-        tool("board_schemas_list", [], [], ["schemas"], True, selector),
-        tool("board_schema_get", ["id"], ["id"], ["schema"], True, selector),
-        tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False, selector),
-        tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False, selector),
+        tool("board_workspace_get", [], [], ["workspace"], True),
+        tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True),
+        tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True),
+        tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True),
+        tool("board_schemas_list", [], [], ["schemas"], True),
+        tool("board_schema_get", ["id"], ["id"], ["schema"], True),
+        tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False),
+        tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False),
     ]
 
 
-TOOLS = tools(False)
-TOOLS_SELECTOR = tools(True)
+TOOLS = tools()
 IDENTITY_TOOL = {
     "name": "board_identity_get",
     "description": "Show the actor this call writes as.",
@@ -66,7 +80,11 @@ IDENTITY_TOOL = {
     },
     "outputSchema": {
         "type": "object", "additionalProperties": False,
-        "properties": dict.fromkeys(("actor", "principal", "profile", "handle", "name", "avatar"), {}),
+        "properties": {
+            "actor": {"type": "string"}, "principal": {"type": "string"},
+            "profile": {"type": ["string", "null"]}, "handle": {"type": "string"},
+            "name": {"type": "string"}, "avatar": {"type": ["string", "null"]},
+        },
         "required": ["actor", "principal", "profile", "handle", "name", "avatar"],
     },
 }
@@ -127,7 +145,7 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "server/discover":
             result.update(cacheScope="private", ttlMs=0, supportedVersions=[VERSION], capabilities={"tools": {}})
         elif method == "tools/list":
-            listed = list(TOOLS_SELECTOR if self.server.selector_fields else TOOLS)
+            listed = list(TOOLS)
             if self.server.identity_tool:
                 listed.append(IDENTITY_TOOL)
             result.update(cacheScope="private", ttlMs=0, tools=listed)
@@ -177,7 +195,6 @@ class CliProfileTest(unittest.TestCase):
         self.server.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.server.requests = []
         self.server.error_mode = ""
-        self.server.selector_fields = False
         self.server.identity_tool = True
         self.server.identity_profile = None
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -188,30 +205,6 @@ class CliProfileTest(unittest.TestCase):
         self.credential = self.root / "credential"
         self.credential.write_text(f"plasma-access-v1\n{self.server.origin}\n{BEARER}\n")
         self.credential.chmod(0o600)
-        # The profile-selector tool schema adds as/asUser to every board tool
-        # in newer builds. Probe once so this fake fixture works against both
-        # pre-selector and selector-aware native clients.
-        probe = subprocess.run(
-            [str(self.binary), "client", "status", "--credential-file", str(self.credential),
-             "--server", self.server.origin, "--local-development", "--json"],
-            cwd=self.root,
-            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root),
-                 "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
-            capture_output=True, text=True, timeout=20,
-        )
-        if probe.returncode == 75:
-            self.server.selector_fields = True
-            probe = subprocess.run(
-                [str(self.binary), "client", "status", "--credential-file", str(self.credential),
-                 "--server", self.server.origin, "--local-development", "--json"],
-                cwd=self.root,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.root),
-                     "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
-                capture_output=True, text=True, timeout=20,
-            )
-        if probe.returncode != 0:
-            raise AssertionError(f"CLI fixture probe failed: {probe.stdout[:200]} {probe.stderr[:200]}")
-        self.server.requests.clear()
 
     def cli(self, *args, code=0, error=None, env=None, credential=None):
         before = self.credential.read_bytes() if self.credential.exists() else None
