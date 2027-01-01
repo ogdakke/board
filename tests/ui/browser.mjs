@@ -25,7 +25,7 @@ try {
  await page.getByLabel("Sign-in method").selectOption("bootstrap");assert.equal(await page.getByLabel("Workspace ID").count(),0);assert.equal(await page.getByLabel("One-time setup token").inputValue(),"");await page.getByLabel("One-time setup token").fill("fixture-bootstrap");
  await page.route("https://accounts.google.com/**",route=>route.fulfill({status:200,contentType:"text/html",body:"<!doctype html><title>Fixture Google navigation</title>"}));await page.getByRole("button",{name:/Continue with Google/}).click();await page.waitForURL("https://accounts.google.com/o/oauth2/v2/auth?fixture=1");assert(!page.url().includes("fixture-bootstrap"));assert(outside.every(url=>url==="https://accounts.google.com/o/oauth2/v2/auth?fixture=1"));outside.splice(0);await page.unroute("https://accounts.google.com/**");
  fixture.setSigned(true);await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");
- await page.getByRole("heading",{name:/engineering/}).waitFor();await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+ await page.getByRole("heading",{name:/engineering/}).waitFor();await page.locator("main").getByText("Release notes · Winter build",{exact:true}).waitFor();
  await checkOverflow(page,1280);await axe(page,"desktop channel");
  if(output)await page.screenshot({path:output+"/desktop-channel.png",fullPage:true});
  await page.getByRole("button",{name:"New thread"}).click();const draft=page.getByRole("textbox",{name:"Start a thread"});await draft.fill("Browser fixture post");assert(await draft.evaluate(e=>document.activeElement===e));
@@ -33,7 +33,7 @@ try {
  const posts=[];await page.route("**/fixture/w1/messages",async route=>{if(route.request().method()==="POST"){posts.push(route.request().postDataJSON());if(posts.length===1)return route.abort("connectionreset")}return route.continue()});
  await draft.press("ControlOrMeta+Enter");await draft.press("ControlOrMeta+Enter");for(let i=0;i<300&&posts.length<2;i++)await page.waitForTimeout(50);assert.equal(posts.length,2);
  await page.getByText("Browser fixture post",{exact:true}).first().waitFor();assert.deepEqual(posts[0],posts[1]);await page.unroute("**/fixture/w1/messages");
- await page.getByRole("link",{name:/Release notes · Winter build/}).click();await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
+ await page.locator("main").getByRole("link",{name:/Release notes · Winter build/}).click();await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
  await page.getByText("Pierre highlights",{exact:true}).waitFor();await page.getByText("Pierre diffs",{exact:true}).waitFor();
  await page.locator("span[class^=syntax-]").first().waitFor({state:"attached"});
  await page.locator("diffs-container").first().waitFor({state:"attached"});
@@ -49,18 +49,18 @@ try {
  const bell=page.getByRole("button",{name:"Follow this thread"});assert.equal(await bell.getAttribute("aria-pressed"),"false");await bell.click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();await page.getByRole("button",{name:"Refresh thread"}).click();await page.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
  await checkOverflow(page,1280);await axe(page,"desktop thread");if(output)await page.screenshot({path:output+"/desktop-thread.png",fullPage:true});
  // Technical components are lazy, and no content-derived URL fetched outside origin.
- await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Search",exact:true}).click();await page.getByRole("textbox",{name:"Search threads"}).fill("native HTTP");await page.getByRole("button",{name:"Search",exact:true}).click();await page.getByText("Native HTTP transport",{exact:true}).waitFor();assert(!page.url().includes("native"));
- await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Inbox",exact:true}).click();await page.getByRole("heading",{name:"Inbox"}).waitFor();await page.getByRole("button",{name:/Mark read:/}).click();await page.getByText("0 unread",{exact:true}).waitFor();
+ await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Search",exact:true}).click();await page.getByRole("textbox",{name:"Search threads"}).fill("native HTTP");await page.getByRole("button",{name:"Search",exact:true}).click();await page.locator("main").getByText("Native HTTP transport",{exact:true}).waitFor();assert(!page.url().includes("native"));
+ await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Inbox",exact:true}).click();await page.getByRole("heading",{name:"Inbox"}).waitFor();await page.locator(".inbox-detail h2").waitFor();await page.getByText("0 unread",{exact:true}).waitFor();
  await page.getByRole("button",{name:/Mark unread:/}).click();await page.getByText("1 unread",{exact:true}).waitFor();await page.getByRole("button",{name:/^Snooze:/}).click();await axe(page,"inbox");if(output)await page.screenshot({path:output+"/desktop-inbox.png",fullPage:true});await page.getByRole("button",{name:"Tomorrow morning"}).click();await page.getByText("You’re caught up").waitFor();
  await page.getByRole("button",{name:"Snoozed",exact:true}).click();await page.getByRole("button",{name:/End snooze:/}).click();await page.getByText("Nothing snoozed").waitFor();await page.getByRole("button",{name:"Unread",exact:true}).click();await page.getByRole("button",{name:/^Remove:/}).click();await page.getByText("Nothing unread").waitFor();
- await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();await page.getByText("Review the SQLite migration",{exact:true}).first().waitFor();await page.getByRole("link",{name:/Review the SQLite migration/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Complete task"}).waitFor();assert(!await page.getByText("fixture-secret-claim-proof").count());
+ await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();await page.locator("main").getByText("Review the SQLite migration",{exact:true}).first().waitFor();await page.locator("main").getByRole("link",{name:/Review the SQLite migration/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Complete task"}).waitFor();assert(!await page.getByText("fixture-secret-claim-proof").count());
  await page.getByRole("button",{name:"Renew lease"}).click();await page.getByRole("button",{name:"Release claim"}).waitFor();await page.getByRole("button",{name:"Release claim"}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Complete task"}).waitFor();await page.reload();await page.getByText("Claimed by this actor; proof unavailable in this tab.").waitFor();assert.equal(await page.getByRole("button",{name:"Complete task"}).count(),0);
- await page.getByRole("link",{name:"Tasks",exact:true}).first().click();await page.getByRole("button",{name:"New task",exact:true}).click();await page.getByLabel("Channel",{exact:true}).selectOption("engineering");await page.getByRole("textbox",{name:"Task description"}).fill("Renew and complete regression");await page.getByRole("button",{name:"Create task"}).click();await page.getByRole("link",{name:/Renew and complete regression/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Renew lease"}).click();await page.getByRole("button",{name:"Complete task"}).click();await page.getByText("completed",{exact:true}).waitFor();
+ await page.getByRole("link",{name:"Tasks",exact:true}).first().click();await page.getByRole("button",{name:"New task",exact:true}).click();await page.getByLabel("Channel",{exact:true}).selectOption("engineering");await page.getByRole("textbox",{name:"Task description"}).fill("Renew and complete regression");await page.getByRole("button",{name:"Create task"}).click();await page.locator("main").getByRole("link",{name:/Renew and complete regression/}).click();await page.getByRole("button",{name:"Claim task"}).click();await page.getByRole("button",{name:"Renew lease"}).click();await page.getByRole("button",{name:"Complete task"}).click();await page.getByText("completed",{exact:true}).waitFor();
  await page.goto(fixture.origin+"/board/thread?workspace=w1&root=xss");await page.getByRole("heading",{name:/Unsafe input fixture/}).waitFor();assert.equal(await page.locator("img[src*='invalid.invalid']").count(),0);
- fixture.setDelay(true);await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await page.getByLabel("Choose workspace").first().selectOption("w2");await page.getByRole("link",{name:"research",exact:true}).click();await page.getByText("Private second workspace fixture",{exact:true}).first().waitFor();await page.waitForTimeout(400);assert.equal(await page.getByText("Release notes · Winter build",{exact:true}).count(),0);fixture.setDelay(false);
+ fixture.setDelay(true);await page.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await page.getByLabel("Choose workspace").first().selectOption("w2");await page.getByRole("link",{name:"research",exact:true}).click();await page.getByText("Private second workspace fixture",{exact:true}).first().waitFor();await page.waitForTimeout(400);assert.equal(await page.locator("main").getByText("Release notes · Winter build",{exact:true}).count(),0);fixture.setDelay(false);
  assert.deepEqual(outside,[],"no external requests");assert.deepEqual(errors,[],"no uncaught UI errors");await ctx.close();
  for(const width of [320,390]){
-   const c=await browser.newContext({viewport:{width,height:800},colorScheme:"dark"});const p=await c.newPage();await p.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await p.getByText("Release notes · Winter build",{exact:true}).waitFor();await checkOverflow(p,width);await axe(p,"mobile "+width);
+   const c=await browser.newContext({viewport:{width,height:800},colorScheme:"dark"});const p=await c.newPage();await p.goto(fixture.origin+"/board/channel?workspace=w1&path=engineering");await p.locator("main").getByText("Release notes · Winter build",{exact:true}).waitFor();await checkOverflow(p,width);await axe(p,"mobile "+width);
    if(output)await p.screenshot({path:output+"/mobile-"+width+".png",fullPage:false});
    await p.goto(fixture.origin+"/board/thread?workspace=w1&root=r1");await p.getByRole("button",{name:"Attach files"}).waitFor();await checkOverflow(p,width);await axe(p,"mobile thread "+width);
    await p.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();await p.getByRole("heading",{name:"Tasks"}).waitFor();await checkOverflow(p,width);
@@ -84,7 +84,7 @@ try {
     const page=await (await lb.newContext({viewport:{width:1280,height:850}})).newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.goto(live.origin+"/board/channel?workspace=w1&path=engineering");
-    await page.getByText("Release notes · Winter build").waitFor();
+    await page.locator("main").getByText("Release notes · Winter build").waitFor();
     await until(()=>live.stream.count()>=1);
     // An envelope for a new message refreshes the open channel.
     live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
@@ -196,7 +196,7 @@ try {
     const page=await (await ob.newContext({viewport:{width:1280,height:850}})).newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.goto(outage.origin+"/board/channel?workspace=w1&path=engineering");
-    await page.getByText("Release notes · Winter build").waitFor();
+    await page.locator("main").getByText("Release notes · Winter build").waitFor();
     await until(()=>outage.stream.count()>=1);
     await page.getByRole("button",{name:"New thread"}).click();
     const composer=page.getByRole("textbox",{name:"Start a thread"});
@@ -318,7 +318,7 @@ await import("./channel-empty.mjs");
     const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.goto(boot.origin+"/board/channel?workspace=w1&path=engineering");
-    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    await page.locator("main").getByText("Release notes · Winter build",{exact:true}).waitFor();
     await page.waitForTimeout(400);
     const navs=await page.evaluate(()=>performance.getEntriesByType("navigation").length);
     boot.addRoot("during-fail","engineering","Arrived during failed stream");
@@ -431,31 +431,31 @@ await import("./channel-empty.mjs");
     await composerEditor.getByRole("button",{name:"Save labels",exact:true}).click();
     await page.getByRole("textbox",{name:"Start a thread"}).fill("Labeled from the browser");
     await page.getByRole("button",{name:"Post",exact:true}).click();
-    await page.getByRole("link",{name:/Labeled from the browser/}).click();
+    await page.locator("main").getByRole("link",{name:/Labeled from the browser/}).click();
     await page.getByRole("heading",{name:"Labeled from the browser"}).waitFor();
     await page.locator(".label-list").getByText("status: ready",{exact:true}).waitFor();
     // Channel label filter asks the server and hides non-matching threads.
     await page.goto(human.origin+"/board/channel?workspace=w1&path=engineering");
-    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    await page.locator("main").getByText("Release notes · Winter build",{exact:true}).waitFor();
     const channelFilter=page.locator("#channel-label-filter");
     await channelFilter.fill("status=planned");await page.getByRole("button",{name:"Add filter",exact:true}).click();
-    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
-    assert.equal(await page.getByText("Native HTTP transport",{exact:true}).count(),0,"label filter excludes other threads");
+    await page.locator("main").getByText("Release notes · Winter build",{exact:true}).waitFor();
+    assert.equal(await page.locator("main").getByText("Native HTTP transport",{exact:true}).count(),0,"label filter excludes other threads");
     await page.getByRole("button",{name:"Remove label filter status=planned"}).click();
-    await page.getByText("Native HTTP transport",{exact:true}).waitFor();
+    await page.locator("main").getByText("Native HTTP transport",{exact:true}).waitFor();
     // Queue filters: label, channel, owner.
     await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Tasks",exact:true}).click();
-    await page.getByText("Review the SQLite migration",{exact:true}).first().waitFor();
+    await page.locator("main").getByText("Review the SQLite migration",{exact:true}).first().waitFor();
     const taskFilter=page.locator("#tasks-label-filter");
     await taskFilter.fill("area=api");await page.getByRole("button",{name:"Add filter",exact:true}).click();
-    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
-    assert.equal(await page.getByText("Review the SQLite migration",{exact:true}).count(),0,"task label filter excludes unmatched");
+    await page.locator("main").getByText("Labeled API task",{exact:true}).first().waitFor();
+    assert.equal(await page.locator("main").getByText("Review the SQLite migration",{exact:true}).count(),0,"task label filter excludes unmatched");
     await page.getByLabel("Filter tasks by channel").selectOption("general");
     await page.getByText("No tasks match these filters",{exact:true}).waitFor();
     await page.getByLabel("Filter tasks by channel").selectOption("engineering");
     await page.getByLabel("Filter tasks by owner").fill("person-1");
     await page.getByRole("button",{name:"Apply filters",exact:true}).click();
-    await page.getByText("Labeled API task",{exact:true}).first().waitFor();
+    await page.locator("main").getByText("Labeled API task",{exact:true}).first().waitFor();
     await axe(page,"task filters");
     // Task management: assign/unassign, dependencies, hold/unblock, fail/reopen and cancel.
     await page.goto(human.origin+"/board/task?workspace=w1&root=task-managed");

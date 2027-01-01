@@ -23,7 +23,7 @@ const longReplies=Array.from({length:130},(_,i)=>msg("long-"+(i+1),"engineering"
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
 const operations=["channels","threads","searchThreads","message","tasks","inboxItems","addInboxItem","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
-let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
+let inbox={unread:2,snoozed:null,removed:false},inbox2={unread:1,snoozed:null,removed:false},secondInbox=false,uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
 // Test-only workspace event stream. Tests drive frames through fixture.stream.
@@ -122,12 +122,13 @@ export async function makeFixture(){
           const action=resource.slice(10),target=body.thread??body.channel
           if(action==="follow"){following.add(target);return reply(res,{follow:body})}
           if(action==="unfollow")return reply(res,{unfollowed:following.delete(target)})
-          if(body.id!=="r1"||inbox.removed)return failure(res,404,"not_in_inbox")
-          if(action==="read")inbox.unread=body.unread?2:0
-          else if(action==="snooze"){if(body.until!==null&&!(Date.parse(body.until)>Date.now()))return failure(res,400,"invalid_request");inbox.snoozed=body.until}
-          else if(action==="remove"){inbox.removed=true;return reply(res,{removed:true})}
+          const state=body.id==="r1"?inbox:body.id==="r2"&&secondInbox?inbox2:null
+          if(!state||state.removed)return failure(res,404,"not_in_inbox")
+          if(action==="read")state.unread=body.unread?(body.id==="r2"?1:2):0
+          else if(action==="snooze"){if(body.until!==null&&!(Date.parse(body.until)>Date.now()))return failure(res,400,"invalid_request");state.snoozed=body.until}
+          else if(action==="remove"){state.removed=true;return reply(res,{removed:true})}
           else return failure(res,501,"unsupported_feature")
-          return reply(res,{item:{thread:"r1"}})
+          return reply(res,{item:{thread:body.id}})
         }
         if(resource==="/tasks"){
           const created=msg(body.id,body.channel,body.text,{task:{state:"ready",epoch:0,owner:actor.id,for:null,needs:[],claim:null}});data.push(created);return reply(res,{message:created})
@@ -212,8 +213,17 @@ export async function makeFixture(){
       if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const labelExprs=u.searchParams.getAll("label");const matchesLabel=(x)=>labelExprs.every(expr=>{const [k,rest]=expr.split("=");const labels=x.labels??{};if(rest===undefined)return Object.prototype.hasOwnProperty.call(labels,k);return rest.split("|").includes(labels[k])});const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase()))&&matchesLabel(x));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
       if(resource==="/tasks"){const s=u.searchParams.get("state");const labelExprs=u.searchParams.getAll("label"),ch=u.searchParams.get("channel"),owner=u.searchParams.get("owner"),forWho=u.searchParams.get("for");const matchesLabel=(x)=>labelExprs.every(expr=>{const [k,rest]=expr.split("=");const labels=x.labels??{};if(rest===undefined)return Object.prototype.hasOwnProperty.call(labels,k);return rest.split("|").includes(labels[k])});return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)&&(!ch||r.channel===ch)&&(!owner||r.task.owner===owner)&&(!forWho||r.task.for===forWho)&&matchesLabel(r)).map(summary),cursor:"cursor"})}
       if(resource==="/me/inbox/follows"){const target=u.searchParams.get("thread")??u.searchParams.get("channel");if(u.searchParams.get("limit")||u.searchParams.get("before")){if(target)return failure(res,400,"invalid_request");const list=[...following].map(t=>data.some(m=>m.id===t)?{kind:"thread",thread:t,by:"asked",at:stamp}:{kind:t.endsWith("/")?"subtree":"channel",channel:t,by:"asked",at:stamp});return reply(res,{follows:u.searchParams.get("before")?[]:list,older:null})}const isThread=data.some(m=>m.id===target);return reply(res,{follows:following.has(target)?[{kind:isThread?"thread":"channel",...(isThread?{thread:target}:{channel:target}),by:"asked",at:stamp}]:[],older:null})}      if(resource==="/me/inbox"){
-        const shown=!inbox.removed&&(u.searchParams.get("snoozed")==="true"?!!inbox.snoozed:!inbox.snoozed&&(u.searchParams.get("unread")!=="true"||inbox.unread>0))
-        return reply(res,{items:shown?[{thread:"r1",message:null,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),unread:inbox.unread,unreadTask:null,reasons:["mention","thread"],snoozed:inbox.snoozed,at:stamp}]:[],unread:!inbox.removed&&!inbox.snoozed&&inbox.unread?1:0,older:null})
+        const all=[{id:"r1",state:inbox,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),reasons:["mention","thread"]},...(secondInbox?[{id:"r2",state:inbox2,first:roots.find(r=>r.id==="r2"),last:roots.find(r=>r.id==="r2"),reasons:["mention"]}]:[])]
+        const state=u.searchParams.get("snoozed")==="true"?"snoozed":u.searchParams.get("unread")==="true"?"unread":u.searchParams.get("read")==="true"?"read":"all"
+        const items=all.filter(({state:row})=>{
+          if(row.removed)return false
+          if(state==="snoozed")return !!row.snoozed
+          if(state==="unread")return !row.snoozed&&row.unread>0
+          if(state==="read")return !row.snoozed&&row.unread===0
+          return !row.snoozed
+        }).map(({id,state:row,first,last,reasons})=>({thread:id,message:null,first,last,unread:row.unread,unreadTask:null,reasons,snoozed:row.snoozed,at:stamp}))
+        const unread=all.filter(({state:row})=>!row.removed&&!row.snoozed&&row.unread>0).length
+        return reply(res,{items,unread,older:null})
       }
       if(resource.startsWith("/messages/")){const id=decodeURIComponent(resource.slice(10));const r=data.find(x=>x.id===id);if(!r)return failure(res,404,"message_not_found");if(id==="long-thread"){return reply(res,u.searchParams.get("before")?{message:r,replies:longReplies.slice(0,30),cursor:"cursor",older:null}:{message:r,replies:longReplies.slice(30),cursor:"cursor",older:"older-page"})}return reply(res,{message:r,replies:replies[id]??[],cursor:"cursor"})}
       if(resource.startsWith("/attachments/")){res.writeHead(200,{"Content-Type":"text/plain","Content-Disposition":"attachment; filename=fixture.txt","Cache-Control":"no-store"});return res.end("synthetic")}
@@ -227,4 +237,4 @@ export async function makeFixture(){
   });
   server.on("connection",socket=>{sockets.add(socket);socket.on("close",()=>sockets.delete(socket))});
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},setTypingFailure:v=>{typingFailure=v},connections:()=>sockets.size,setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}}
+  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},setTypingFailure:v=>{typingFailure=v},connections:()=>sockets.size,setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false};inbox2={unread:0,snoozed:null,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v,setSecondInboxItem:v=>{secondInbox=v;if(v){inbox2={unread:1,snoozed:null,removed:false};inbox={unread:2,snoozed:null,removed:false}}},inboxState:()=>({r1:{...inbox},r2:secondInbox?{...inbox2}:null})}}

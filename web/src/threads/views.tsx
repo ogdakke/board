@@ -12,7 +12,7 @@ import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
 import { readDraft,writeDraft } from "../lib/drafts"
-import { navigate } from "../lib/routes"
+import { navigate,useRoute } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
 import { LabelEditor,LabelFilterBar } from "../components/labels"
@@ -34,7 +34,7 @@ const rootRoute=(workspace:string,id:string,task=false)=>({page:task?"task" as c
 // Plain preview only. Never render user HTML or turn source into external links.
 const previewText=(text:string)=>text.replace(/```([^\n]*)\n[\s\S]*?```/g,(_match,lang)=>lang.trim()==="diff"||lang.trim()==="patch"?"[Diff]":`[Code${lang.trim()?" · "+lang.trim().slice(0,20):""}]`).replace(/!?(?:\[([^\]]{1,200})\])\([^)]{1,1000}\)/g,"$1").replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm,"").replace(/\*\*|__|~~|`/g,"").replace(/(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)/g,"").replace(/\s+/g," ").trim()
 const snippet=(text:string)=>previewText(text).slice(0,200)||"(No text)"
-function titleOf(m:Message){return m.deleted?"Message deleted":(previewText(m.text.split("\n")[0]).slice(0,120)||"Attachment")}
+export function titleOf(m:Message){return m.deleted?"Message deleted":(previewText(m.text.split("\n")[0]).slice(0,120)||"Attachment")}
 const actorOf=(m:Message)=>typeof m.by==="string"?m.by:(m.by&&typeof m.by==="object"&&"actor" in m.by)?(m.by as {actor:string}).actor:undefined
 const lastOwn=(messages:Message[],actor:string)=>[...messages].reverse().find(m=>actorOf(m)===actor&&!m.deleted&&m.author?.verified===true)
 export function MessageTitle({message,ctx}:{message:Message;ctx:Context}){const title=titleOf(message),labels=useMentionLabels(title,ctx.api,message.channel);return <>{renderMentionText(title,labels)}</>}
@@ -347,16 +347,27 @@ export function snoozeChoices(now=new Date()):[string,Date][]{
   const morning=(days:number)=>{const d=new Date(now);d.setDate(d.getDate()+days);d.setHours(9,0,0,0);return d}
   return [["In 3 hours",new Date(now.getTime()+3*60*60*1000)],["Tomorrow morning",morning(1)],["Next Monday",morning((8-now.getDay())%7||7)]]
 }
+type InboxItem=Inbox["items"][number]
+const inboxItemId=(item:InboxItem)=>item.message??item.thread
+const inboxItemUnread=(item:InboxItem)=>item.unread>0||!!item.unreadTask
+function InboxThreadPane({ctx,id}:{ctx:Context;id:string}){
+  const {view,reload,refresh}=useView("inbox-thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
+  const channel=view.kind==="value"?view.data.message.channel:undefined
+  useLiveListener(b=>{if(touches(b,channel))refresh()})
+  return <ViewState view={view} retry={reload}>{data=><><header className="inbox-detail-header"><div><h2><MessageTitle message={data.message} ctx={ctx}/></h2><p className="muted">#{data.message.channel}</p></div><div className="button-row"><FollowButton ctx={ctx} what={{thread:data.message.id}} label="this thread"/><Button variant="ghost" onClick={refresh} aria-label="Refresh thread"><IconArrowsClockwise aria-hidden="true"/></Button></div></header><ThreadConversation ctx={ctx} data={data} reload={refresh}/></>}</ViewState>
+}
 export function InboxView({ctx}:{ctx:Context}){
-  const [state,setState]=useState<InboxState>("all"),[label,setLabel]=useState("")
-  const {view,reload,refresh:quiet,accept}=useView("inbox:"+state+":"+label,s=>ctx.api.inbox(s,state,undefined,label||undefined),ctx.onSessionEnd)
+  const route=useRoute()
+  const show:InboxState=route.show==="unread"||route.show==="read"||route.show==="snoozed"?route.show:"all"
+  const [label,setLabel]=useState("")
+  const {view,reload,refresh:quiet,accept}=useView("inbox:"+show+":"+label,s=>ctx.api.inbox(s,show,undefined,label||undefined),ctx.onSessionEnd)
   useLiveListener(b=>{if(b.inbox||b.reset)quiet()})
   const action=useAction(ctx.onSessionEnd)
   useReconcile(action.error,quiet)
   const busy=action.busy
   function refresh(){quiet()}
   const [extra,setExtra]=useState<Inbox["items"]>([]),[cursor,setCursor]=useState<string|null|undefined>(),[snoozing,setSnoozing]=useState<string>()
-  useEffect(()=>{setExtra([]);setCursor(undefined);setSnoozing(undefined)},[view.kind,state,label])
+  useEffect(()=>{setExtra([]);setCursor(undefined);setSnoozing(undefined)},[view.kind,show,label])
   // A snooze ends with no event, so read the inbox again just after the first one in view ends.
   const wakeAt=Math.min(...(view.kind==="value"?view.data.items.concat(extra):[]).map(i=>i.snoozed?Date.parse(i.snoozed):NaN).filter(t=>t>Date.now()))
   useEffect(()=>{
@@ -364,22 +375,141 @@ export function InboxView({ctx}:{ctx:Context}){
     const t=window.setTimeout(()=>quiet(),Math.min(wakeAt-Date.now()+250,2147483647))
     return()=>clearTimeout(t)
   },[wakeAt])
-  function change(fn:(signal:AbortSignal)=>Promise<unknown>){if(!busy)action.run(fn,quiet)}
+  const rows=view.kind==="value"?[...view.data.items,...extra.filter(e=>!view.data.items.some(x=>inboxItemId(x)===inboxItemId(e)))]:[]
+  const selectedId=route.item
+  const found=selectedId&&selectedId!=="end"?rows.find(item=>inboxItemId(item)===selectedId):undefined
+  const shown=useRef<InboxItem|null>(null)
+  if(found)shown.current=found
+  if(!selectedId||selectedId==="end")shown.current=null
+  const current=found??(selectedId&&selectedId!=="end"&&shown.current&&inboxItemId(shown.current)===selectedId?shown.current:undefined)
+  const displayRows=current&&!rows.some(item=>inboxItemId(item)===inboxItemId(current))?[current,...rows]:rows
+  const kept=useRef<string|null>(null)
+  useEffect(()=>{if(kept.current!==selectedId)kept.current=null},[selectedId])
+  // On a desktop the inbox opens at the first unread item, or the list's first, like Board.
+  useEffect(()=>{
+    if(route.item!==undefined||view.kind!=="value"||route.page!=="inbox")return
+    if(typeof matchMedia==="function"&&!matchMedia("(min-width: 901px)").matches)return
+    const list=view.data.items
+    if(!list.length)return
+    const first=list.find(inboxItemUnread)??list[0]
+    navigate({...route,item:inboxItemId(first)},true)
+  },[route.item,route.page,view.kind,view.kind==="value"?view.data.items.length:0,show,label])
+  // Reading an open item marks just that item read; kept-unread items wait for the next open.
+  const openId=current?inboxItemId(current):null,openUnread=current?current.unread+(current.unreadTask?1:0):0
+  useEffect(()=>{
+    if(openId===null||openUnread===0||kept.current===openId||!ctx.api.canWrite("markInboxItem"))return
+    const c=new AbortController();let stopped=false
+    ctx.api.markInbox(c.signal,openId,false).then(()=>{if(!stopped)quiet()}).catch(e=>{if(!stopped&&e instanceof ApiError&&e.kind==="signedOut")ctx.onSessionEnd()})
+    return()=>{stopped=true;c.abort()}
+  },[openId,openUnread,quiet])
+  function goTo(id:string|null){navigate({...route,item:id??"end"})}
+  function nextUnread(signal:AbortSignal,exclude:string|undefined){
+    return ctx.api.inbox(signal,"unread",undefined,label||undefined).then(list=>{
+      const pick=list.items.find(item=>inboxItemId(item)!==exclude)
+      return pick?inboxItemId(pick):null
+    })
+  }
+  function moveNext(){
+    if(busy)return
+    const id=current?inboxItemId(current):undefined
+    action.run(s=>nextUnread(s,id),next=>goTo(next))
+  }
+  function keepUnread(){
+    const item=current
+    if(!item||busy)return
+    const id=inboxItemId(item)
+    kept.current=id
+    action.run(async signal=>{
+      if(ctx.api.canWrite("markInboxItem"))await ctx.api.markInbox(signal,id,true)
+      return nextUnread(signal,id)
+    },next=>{quiet();goTo(next)})
+  }
+  function removeItem(item:InboxItem){
+    if(busy)return
+    const id=inboxItemId(item),wasCurrent=id===openId
+    action.run(async signal=>{
+      await ctx.api.removeInbox(signal,id)
+      return wasCurrent?nextUnread(signal,id):undefined
+    },next=>{quiet();if(wasCurrent)goTo(next??null)})
+  }
+  function snoozeItem(item:InboxItem,until:string|null){
+    if(busy)return
+    const id=inboxItemId(item),wasCurrent=id===openId
+    action.run(async signal=>{
+      await ctx.api.snoozeInbox(signal,id,until)
+      return wasCurrent?nextUnread(signal,id):undefined
+    },next=>{quiet();if(wasCurrent)goTo(next??null)})
+  }
+  function markToggle(item:InboxItem){
+    if(busy)return
+    const id=inboxItemId(item),unread=inboxItemUnread(item)
+    if(!unread&&id===openId)kept.current=id
+    action.run(s=>ctx.api.markInbox(s,id,!unread),quiet)
+  }
+  function step(by:number){
+    const here=current?displayRows.findIndex(item=>inboxItemId(item)===openId):-1
+    const next=displayRows[here===-1?0:here+by]
+    if(next)navigate({...route,item:inboxItemId(next)})
+  }
+  const keys=useRef({keepUnread,moveNext,removeItem,step})
+  keys.current={keepUnread,moveNext,removeItem,step}
+  const acting=!!current
+  useEffect(()=>{
+    const onKey=(event:KeyboardEvent)=>{
+      if(event.metaKey||event.ctrlKey||event.altKey||event.shiftKey)return
+      const target=event.target as HTMLElement
+      if(target!==document.body&&target.closest('input,textarea,select,[contenteditable],[role="menu"],[role="dialog"],[role="listbox"]'))return
+      if(event.key==="ArrowDown")keys.current.step(1)
+      else if(event.key==="ArrowUp")keys.current.step(-1)
+      else if(!acting)return
+      else if(event.key==="ArrowRight")keys.current.moveNext()
+      else if(event.key==="ArrowLeft")keys.current.keepUnread()
+      else if(event.key==="Backspace"||event.key==="Delete"){if(current)keys.current.removeItem(current)}
+      else return
+      event.preventDefault()
+    }
+    document.addEventListener("keydown",onKey)
+    return()=>document.removeEventListener("keydown",onKey)
+  },[acting,current])
+  // Typing anywhere that is not a field lands in the open thread's composer.
+  useEffect(()=>{
+    const onKey=(event:KeyboardEvent)=>{
+      if(event.metaKey||event.ctrlKey||event.altKey||event.key.length!==1)return
+      const target=event.target as HTMLElement
+      if(target!==document.body&&target.closest('input,textarea,select,[contenteditable],[role="menu"],[role="dialog"],[role="listbox"]'))return
+      document.querySelector<HTMLElement>('.inbox-detail .board-editor [role="textbox"]')?.focus()
+    }
+    document.addEventListener("keydown",onKey)
+    return()=>document.removeEventListener("keydown",onKey)
+  },[])
+  function changeShow(next:InboxState){navigate({...route,show:next==="all"?undefined:next,item:undefined})}
   return <><header className="compact-view-header"><h1>Inbox</h1><Button variant="ghost" onClick={refresh} aria-label="Refresh inbox"><IconArrowsClockwise aria-hidden="true"/></Button></header>
-  <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,caption])=><Button key={value} size="sm" variant={state===value?"secondary":"ghost"} aria-pressed={state===value} onClick={()=>setState(value)}>{caption}</Button>)}</div>
+  <div className="inbox-filter" role="group" aria-label="Show">{inboxStates.map(([value,caption])=><Button key={value} size="sm" variant={show===value?"secondary":"ghost"} aria-pressed={show===value} onClick={()=>changeShow(value)}>{caption}</Button>)}</div>
   <LabelFilterBar labels={label?[label]:[]} onChange={next=>setLabel(next[0]??"")} single id="inbox-label-filter"/>
   <ViewState view={view} retry={refresh}>{d=>{
-    const rows=[...d.items,...extra],older=cursor===undefined?d.older:cursor
-    return <><div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>{rows.length?<ul className="thread-list inbox-list">{rows.map(item=>{
-      const id=item.message??item.thread,title=titleOf(item.first),unread=item.unread>0||!!item.unreadTask
-      return <li key={id}><div className="inbox-row"><RouteLink className="thread-row" to={rootRoute(ctx.api.workspace.id,item.thread,!!item.first.task)}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={unread?"default":"outline"}>{unread?"Unread":"Read"}</Badge>{isSubagent(item.last)&&<span>{<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{subagentName(item.last)}</span>}{item.snoozed&&<span>Snoozed until <Time value={item.snoozed}/></span>}<Time value={item.at}/></div><strong>{title}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>
-        <div className="inbox-actions">
-          {ctx.api.canWrite("markInboxItem")&&<Button variant="ghost" title={unread?"Mark read":"Mark unread"} aria-label={(unread?"Mark read: ":"Mark unread: ")+title} disabled={busy} onClick={()=>change(s=>ctx.api.markInbox(s,id,!unread))}>{unread?<IconCheck aria-hidden="true"/>:<IconEnvelope aria-hidden="true"/>}</Button>}
-          {ctx.api.canWrite("snoozeInboxItem")&&(item.snoozed?<Button variant="ghost" title="End snooze" aria-label={"End snooze: "+title} disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,null))}><IconInbox aria-hidden="true"/></Button>:<Button variant="ghost" title="Snooze" aria-label={"Snooze: "+title} aria-expanded={snoozing===id} disabled={busy} onClick={()=>setSnoozing(v=>v===id?undefined:id)}><IconCircleClock aria-hidden="true"/></Button>)}
-          {ctx.api.canWrite("removeInboxItem")&&<Button variant="ghost" title="Remove from inbox" aria-label={"Remove: "+title} disabled={busy} onClick={()=>change(s=>ctx.api.removeInbox(s,id))}><IconTrash aria-hidden="true"/></Button>}
-        </div></div>
-        {snoozing===id&&<div className="snooze-choices" role="group" aria-label={"Snooze "+title}>{snoozeChoices().map(([label,until])=><Button key={label} size="sm" variant="outline" disabled={busy} onClick={()=>change(s=>ctx.api.snoozeInbox(s,id,until.toISOString()))}>{label}</Button>)}</div>}
-      </li>})}</ul>:state==="all"?<Empty title="You’re caught up" description="New activity will appear here when it arrives." icon={<IconInbox size={24} aria-hidden="true"/>}/>:<Empty title={state==="unread"?"Nothing unread":"Nothing snoozed"} description="Choose All to see the rest of your inbox." icon={<IconInbox size={24} aria-hidden="true"/>}/>}
-    {older&&<Button variant="outline" disabled={action.busy} onClick={()=>action.run(s=>ctx.api.inbox(s,state,older,label||undefined),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>}</>
+    const older=cursor===undefined?d.older:cursor
+    return <div className={"inbox-shell"+(current?" has-item":"")}>
+      <div className="inbox-list-pane">
+        <div className="section-head"><h2>Activity</h2><Badge variant="outline">{d.unread} unread</Badge></div>
+        {displayRows.length?<ul className="thread-list inbox-list">{displayRows.map(item=>{
+          const id=inboxItemId(item),title=titleOf(item.first),unread=inboxItemUnread(item)
+          return <li key={id}><div className={"inbox-row"+(id===openId?" active":"")}><RouteLink className="thread-row" aria-current={id===openId?"true":undefined} to={{...route,item:id}}><ActorAvatar message={item.last}/><div className="thread-summary"><div className="row-meta"><Badge variant={unread?"default":"outline"}>{unread?"Unread":"Read"}</Badge>{isSubagent(item.last)&&<span>{<><span className="subagent-mark" aria-hidden="true"/><span className="sr-only">Subagent </span></>}{subagentName(item.last)}</span>}{item.snoozed&&<span>Snoozed until <Time value={item.snoozed}/></span>}<Time value={item.at}/></div><strong>{title}</strong><p>{snippet(item.last.text)}</p><span className="muted text-sm">{item.reasons.join(" · ")}</span></div></RouteLink>
+            <div className="inbox-actions">
+              {ctx.api.canWrite("markInboxItem")&&<Button variant="ghost" title={unread?"Mark read":"Mark unread"} aria-label={(unread?"Mark read: ":"Mark unread: ")+title} disabled={busy} onClick={()=>markToggle(item)}>{unread?<IconCheck aria-hidden="true"/>:<IconEnvelope aria-hidden="true"/>}</Button>}
+              {ctx.api.canWrite("snoozeInboxItem")&&(item.snoozed?<Button variant="ghost" title="End snooze" aria-label={"End snooze: "+title} disabled={busy} onClick={()=>snoozeItem(item,null)}><IconInbox aria-hidden="true"/></Button>:<Button variant="ghost" title="Snooze" aria-label={"Snooze: "+title} aria-expanded={snoozing===id} disabled={busy} onClick={()=>setSnoozing(v=>v===id?undefined:id)}><IconCircleClock aria-hidden="true"/></Button>)}
+              {ctx.api.canWrite("removeInboxItem")&&<Button variant="ghost" title="Remove from inbox" aria-label={"Remove: "+title} disabled={busy} onClick={()=>removeItem(item)}><IconTrash aria-hidden="true"/></Button>}
+            </div></div>
+            {snoozing===id&&<div className="snooze-choices" role="group" aria-label={"Snooze "+title}>{snoozeChoices().map(([caption,until])=><Button key={caption} size="sm" variant="outline" disabled={busy} onClick={()=>{setSnoozing(undefined);snoozeItem(item,until.toISOString())}}>{caption}</Button>)}</div>}
+          </li>})}</ul>:show==="all"?<Empty title="You’re caught up" description="New activity will appear here when it arrives." icon={<IconInbox size={24} aria-hidden="true"/>}/>:<Empty title={show==="unread"?"Nothing unread":show==="read"?"Nothing read":"Nothing snoozed"} description="Choose All to see the rest of your inbox." icon={<IconInbox size={24} aria-hidden="true"/>}/>}
+        {older&&<Button variant="outline" disabled={busy} onClick={()=>action.run(s=>ctx.api.inbox(s,show,older,label||undefined),r=>{setExtra(a=>[...a,...r.items]);setCursor(r.older??null)})}>Load older</Button>}{!!action.error&&<ErrorNote error={action.error}/>}
+      </div>
+      {(current||selectedId==="end")&&<div className="inbox-detail">
+        <div className="inbox-detail-actions" role="group" aria-label="Inbox item actions">
+          <Button className="inbox-back" variant="ghost" size="sm" onClick={()=>navigate({...route,item:undefined})}>List</Button>
+          {current&&<><Button variant="ghost" size="sm" disabled={busy} title="Keep it unread, and go on to the next unread (←)" onClick={keepUnread}>← Keep unread</Button><Button variant="ghost" size="sm" disabled={busy} title="Take it out of your inbox, and go on (Delete)" onClick={()=>removeItem(current)}>Remove</Button><Button variant="ghost" size="sm" disabled={busy} title="On to the next unread (→)" onClick={moveNext}>Next →</Button></>}
+        </div>
+        {current?<InboxThreadPane key={current.thread} ctx={ctx} id={current.thread}/>:<div className="inbox-end"><p>Nothing unread</p><Button variant="outline" size="sm" onClick={()=>{const first=rows.find(inboxItemUnread)??rows[0];if(first)navigate({...route,item:inboxItemId(first)})}}>Go again</Button></div>}
+      </div>}
+    </div>
   }}</ViewState></>
 }

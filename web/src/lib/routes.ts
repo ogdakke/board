@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react"
 export type Page = "sign-in" | "workspaces" | "activity" | "channel" | "thread" | "inbox" | "search" | "tasks" | "task" | "settings"
 const pages = new Set<Page>(["sign-in","workspaces","activity","channel","thread","inbox","search","tasks","task","settings"])
-export type Route = { page: Page; workspace?: string; path?: string; root?: string; reply?: string; state?: string; grantActor?: string }
+export type Route = { page: Page; workspace?: string; path?: string; root?: string; reply?: string; state?: string; item?: string; show?: string; grantActor?: string }
 function opaque(s: string | null): string | undefined { return s && s.length <= 512 && !/[\x00-\x1f\x7f]/.test(s) ? s : undefined }
 export function parseRoute(url = new URL(location.href)): Route {
   const page = url.pathname.replace(/^\/board\/?/,"").replace(/\/$/,"") as Page
   const p = url.searchParams
-  return { page: pages.has(page) ? page : "workspaces", workspace: opaque(p.get("workspace")), path: opaque(p.get("path")), root: opaque(p.get("root")), reply: opaque(p.get("reply")), state: opaque(p.get("state")) }
+  return { page: pages.has(page) ? page : "workspaces", workspace: opaque(p.get("workspace")), path: opaque(p.get("path")), root: opaque(p.get("root")), reply: opaque(p.get("reply")), state: opaque(p.get("state")), item: opaque(p.get("item")), show: opaque(p.get("show")) }
 }
 export function href(route: Route): string {
   const p = new URLSearchParams()
-  for (const k of ["workspace","path","root","reply","state"] as const) if (route[k]) p.set(k, route[k]!)
+  for (const k of ["workspace","path","root","reply","state","item","show"] as const) if (route[k]) p.set(k, route[k]!)
   return "/board/" + route.page + (p.size ? "?" + p.toString() : "")
 }
 export function navigate(route: Route, replace = false) {

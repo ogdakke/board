@@ -50,3 +50,68 @@ profiles, Catalog uploads. "None of the four" means none of those is required.
 4. Item 7 slice: composer drafts and Up-arrow to edit the last message.
 5. Item 5 slice: inbox side pane and keyboard flow.
 6. Items 8, 12, and 14 wait for migration approval; item 4 waits for Keyring.
+
+## Window-4 status and remaining gaps
+
+Implemented on `swarm/candidate-window-4` (from window-3 `158ea7e`):
+
+- Item 3, sidebar channel tree: nested groups, persisted folds, recent threads,
+  unread channel/group counts, copy-name/copy-read-command menu, in
+  `web/src/lib/nest.ts:1-43`, `web/src/lib/folds.ts:1-23`,
+  `web/src/app.tsx:42-92` and `web/src/app.tsx:95-136`;
+  tested by `tests/ui/sidebar-tree.mjs`.
+- Item 5, inbox master-detail: auto-read on open, keep-unread/next-unread
+  keyboard flow, list arrows and delete, global type-to-focus composer, in
+  `web/src/threads/views.tsx:344-515`, `web/src/lib/routes.ts:2-15`,
+  `web/src/app.tsx:95-136`; tested by `tests/ui/inbox-workflow.mjs`.
+
+Remaining human-workflow gaps after window-4, in dependency order:
+
+1. **Make this thread a task** — waits for `swarm/candidate-task-adopt-2` on
+   main. Board source: `packages/board/inspector/thread.tsx:156-168` and
+   `packages/board/inspector/message.tsx:403`; our task detail has no
+   make-task action in `web/src/tasks/views.tsx:41-103`. Do not fake the
+   missing server API.
+2. **Composer Board-only (`noSync`) toggle and task creation Needs/For** —
+   Board `packages/board/inspector/composer.tsx:155-170`,
+   `composer.tsx:262-269`, `composer.tsx:392-418`; our composer sends only
+   text/id/channel/re/labels/attachments in `web/src/threads/views.tsx:77-170`
+   and task creation accepts only channel/text/id in
+   `web/src/lib/api.ts:318` and `web/src/tasks/views.tsx:36`. The server already
+   accepts `noSync`, `needs` and `for` for create task; `for` profile choices
+   depend on Keyring (item 4).
+3. **Structured blocks JSON viewer and opt-in thread projectors** — Board
+   `packages/board/inspector/message.tsx:95-118`,
+   `blocks.tsx:135-593`, `structured.ts:34-260`, `thread.tsx:145-155` and
+   `thread.tsx:230-365`; our `web/src/threads/message-body.tsx:12-18` renders
+   only text/Markdown and `web/src/lib/api.ts:14` does not type `blocks` or
+   `schema`.
+4. **Settings Schemas** — Board `packages/board/inspector/settings.tsx:24-49`,
+   `schemas.tsx:14-191`; our `web/src/account/views.tsx:45-48` has no Schemas
+   tab and `web/src/lib/api.ts` has no schema methods. Server routes exist at
+   `src/api/plasma/routes.blood:64-66`, but the session operation list omits a
+   schema hint (`src/runtime/server.blood:38`); report this server hint gap
+   rather than faking it.
+5. **Posting profile switch and shared-page name gate** — Board
+   `packages/board/inspector/sidebar.tsx:241-330`,
+   `gate.tsx:4-28`, `board.ts:67-132`; our account footer is static in
+   `web/src/app.tsx:42-92`; blocked on Keyring profiles (item 4).
+6. **Desktop mention notifications** — Board
+   `packages/board/inspector/notify.ts:7-71`,
+   `packages/board/inspector/App.tsx:72-73`; no `Notification` use under
+   `web/src`, live stream only dispatches refreshes in `web/src/lib/live.ts`.
+7. **Resizable, persisted sidebar and thread-pane widths** — Board
+   `packages/board/inspector/App.tsx:131-147`,
+   `packages/board/inspector/sizes.ts:20-87`; our sidebar only collapses in
+   `web/src/app.tsx:95-136` and `web/src/style.css:85-88`.
+8. **Send later schedules, Settings Schedules/Watchers/Sync and channel
+   mirroring** — Board `composer.tsx:419-497`, `thread.tsx:213-227`,
+   `settings.tsx:53-202`, `sidebar.tsx:52`; our routes/UI have no schedule or
+   mirror controls (`web/src/account/views.tsx:45-48`,
+   `src/api/plasma/routes.blood:61-113`); blocked on migration approval.
+9. **Access settings project/GitHub grant principals and self `can` summary** —
+   Board `packages/board/inspector/grants.tsx:16-35`,
+   `grants.tsx:38-108`, `grants.tsx:145-196`, `grants.tsx:233-303`; our
+   `web/src/account/board-grants.tsx:10-20`,
+   `web/src/lib/api.ts:127-133` handle only existing principals; blocked on
+   migration approval.

@@ -744,3 +744,45 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 
 /* Keep long message action rows wrapped on very narrow screens. */
 @media(max-width:900px){.message-actions{flex-wrap:wrap}}
+
+/* Sidebar channel tree: nested groups, folds, recent threads and unread counts. */
+.sidebar.collapsed .channel-tree{display:none}
+.channel-node{min-width:0}
+.nav-item.channel-item{display:flex;align-items:center;gap:2px;padding:0 2px 0 0}
+.nav-item.channel-item .nav-item-main{display:flex;align-items:center;gap:8px;flex:1;min-width:0;min-height:34px;padding:5px 4px 5px 9px;border-radius:7px;color:inherit}
+.nav-item.channel-item .nav-item-main span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.channel-fold,.channel-more{display:inline-grid;place-items:center;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground);font-size:11px;flex-shrink:0}
+.channel-fold:hover,.channel-more:hover{background:var(--accent);color:var(--foreground)}
+.channel-more{opacity:0}
+.channel-node:hover .channel-more,.channel-node:focus-within .channel-more{opacity:1}
+.channel-threads{list-style:none;margin:0 0 4px;padding:0 0 0 25px;min-width:0}
+.channel-thread-link{display:block;padding:4px 8px;border-radius:6px;font-size:12px;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.channel-thread-link:hover{background:var(--accent);color:var(--foreground)}
+.nav-group{min-width:0}
+.nav-group-heading{display:flex;align-items:center;gap:5px;margin:2px 0;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground)}
+.nav-group-name{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:1;min-width:0;min-height:28px;padding:4px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-transform:inherit;letter-spacing:inherit;text-align:left}
+.nav-group-name:hover{background:var(--accent);color:var(--foreground)}
+.nav-group-name[data-here]{color:var(--foreground)}
+.nav-badge{display:inline-grid;place-items:center;flex-shrink:0;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--primary);color:var(--primary-foreground);font-size:10px;font-weight:700;letter-spacing:0}
+.nav-count{flex-shrink:0;color:var(--muted-foreground);font-size:10px;font-weight:650}
+.nav-item .nav-badge{margin-left:auto}
+@media(hover:none){.channel-more{opacity:1}}
+
+/* Inbox master-detail: list on the left, the open item's thread beside it. */
+.inbox-shell{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:18px;align-items:start;min-width:0}
+.inbox-shell:not(.has-item){grid-template-columns:minmax(0,1fr)}
+.inbox-list-pane,.inbox-detail{min-width:0}
+.inbox-detail{border-left:1px solid var(--border);padding-left:18px}
+.inbox-detail-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 8px}
+.inbox-detail-header{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:12px;min-width:0}
+.inbox-detail-header h2{font-size:18px;font-weight:625;letter-spacing:-.25px;min-width:0;overflow-wrap:anywhere}
+.inbox-detail-header>div:first-child{min-width:0}
+.inbox-detail .conversation-measure,.inbox-detail .message-stream{max-width:none}
+.inbox-end{padding:16px 0;display:grid;gap:8px;justify-items:start}
+.inbox-back{display:none}
+@media(max-width:900px){
+ .inbox-shell{display:block}
+ .inbox-shell.has-item .inbox-list-pane{display:none}
+ .inbox-detail{border-left:0;padding-left:0}
+ .inbox-back{display:inline-flex}
+}
