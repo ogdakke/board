@@ -52,6 +52,11 @@ class Stream:
             self.conn.close()
         except Exception:
             pass
+        try:
+            if self.sock is not None:
+                self.sock.close()
+        except Exception:
+            pass
 
     def frame(self, timeout=5):
         """Read one SSE block; returns {event,data,id,comment} or None at EOF."""
@@ -234,6 +239,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
 
                 # Reconnect from saved cursor: missed events replay in order, no duplicates, then live continues.
                 owner_stream.close()
+                member_stream.close()
                 miss1 = owner.json_call(base + "/messages", "POST",
                                         {"re": root_msg["id"], "text": "missed one", "id": "missed-1"})["message"]
                 miss2 = owner.json_call(base + "/messages", "POST",
@@ -255,7 +261,6 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
 
                 # Invalid cursor -> reset cursor_invalid with a fresh id, then close.
                 # It must not retire the healthy stream that is already open.
-                member_stream.close()
                 time.sleep(0.3)
                 bad = Stream(port, base + "/events/stream", owner_cookie,
                              {"Last-Event-ID": "not-a-cursor"})
@@ -300,6 +305,9 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 assert gap.frame(timeout=3) is None
                 gap.close()
                 owner_stream.close(); member_stream.close(); burst.close()
+                # Closed live pull streams occupy their slot until the configured
+                # stream idle cleanup (5s in this fixture).
+                time.sleep(5.5)
 
                 # Bounded connections: streams have their own 16 total / 8 per-user
                 # allowance, independent of the request-body connection budget.
@@ -308,21 +316,18 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 extra, extra_base = login_invite(port, ws, ws, inv2["token"], "same-member-email")
                 extra_cookie = "; ".join(k + "=" + v for k, v in extra.cookies.items())
                 def open_group(cookie, count):
-                    deadline = time.monotonic() + 10
-                    while time.monotonic() < deadline:
-                        tabs = []
-                        ok = True
-                        for _ in range(count):
-                            tab = Stream(port, base + "/events/stream", cookie)
-                            if tab.status != 200:
-                                tab.close(); ok = False; break
-                            tabs.append(tab)
-                        if ok:
-                            return tabs
-                        for tab in tabs:
+                    tabs = []
+                    statuses = []
+                    for _ in range(count):
+                        tab = Stream(port, base + "/events/stream", cookie)
+                        statuses.append(tab.status)
+                        if tab.status != 200:
                             tab.close()
-                        time.sleep(0.1)
-                    raise AssertionError(f"could not open {count} capped streams")
+                            for opened in tabs:
+                                opened.close()
+                            raise AssertionError(f"could not open {count} streams: {statuses}")
+                        tabs.append(tab)
+                    return tabs
                 owner_tabs = open_group(owner_cookie, STREAM_PER_USER)
                 s1, s2 = owner_tabs[0], owner_tabs[1]
                 reject_check(port, base + "/events/stream",
