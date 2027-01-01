@@ -26,8 +26,17 @@ def load(name, path):
     return mod
 
 
-def raw_call(binary, db, pg, cookies, csrf, method, target, body=None):
-    headers = f"Origin: {ORIGIN}\r\n"
+def absorb(r, cookies):
+    for line in r["headers"].splitlines():
+        if line.startswith("Set-Cookie: "):
+            n, v = line[12:].split("; ")[0].split("=", 1)
+            if v: cookies[n] = v
+            else: cookies.pop(n, None)
+
+
+def raw_call(binary, db, pg, cookies, csrf, method, target, body=None, origin=ORIGIN):
+    headers = ""
+    if origin is not None: headers += f"Origin: {origin}\r\n"
     if cookies:
         headers += "Cookie: " + "; ".join(k + "=" + v for k, v in cookies.items()) + "\r\n"
     if body is not None:
@@ -55,28 +64,24 @@ def setup(binary, mod_cls, pg_cfg):
     inst.setUp()
     try:
         r = raw_call(binary, inst.db, getattr(inst, "pg", None), inst.cookies, inst.csrf, "POST", inst.route("/channels"), {"path": "dev"})
-        if r["status"] != 200: raise RuntimeError(r["body"][:200])
+        if r["status"] not in (200, 201): raise RuntimeError(r["body"][:200])
         owner = (dict(inst.cookies), inst.csrf)
         # Invite member with the fixture's own login flow.
         inv = json.loads(raw_call(binary, inst.db, getattr(inst, "pg", None), owner[0], owner[1], "POST", "/api/invitations/issue", {"workspaceId": inst.ws, "email": "member@example.invalid", "role": "member"})["body"])["token"]
-        r = raw_call(binary, inst.db, getattr(inst, "pg", None), {}, None, "GET", "/api/session")
-        csrf = json.loads(r["body"])["csrf"]
         cookies = {}
-        for line in r["headers"].splitlines():
-            if line.startswith("Set-Cookie: "):
-                n, v = line[12:].split("; ")[0].split("=", 1)
-                if v: cookies[n] = v
-        login = json.loads(raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, csrf, "POST", "/auth/google/start", {"enrollment": "invite", "token": inv, "workspaceId": inst.ws})["body"])
+        r = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, None, "GET", "/api/session")
+        absorb(r, cookies)
+        csrf = json.loads(r["body"])["csrf"]
+        r = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, csrf, "POST", "/auth/google/start", {"enrollment": "invite", "token": inv, "workspaceId": inst.ws})
+        absorb(r, cookies)
+        login = json.loads(r["body"])
         from urllib.parse import urlsplit, parse_qs
         state = parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
-        r = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, csrf, "GET", "/auth/google/callback?" + urlencode({"state": state, "code": "member"}))
-        for line in r["headers"].splitlines():
-            if line.startswith("Set-Cookie: "):
-                n, v = line[12:].split("; ")[0].split("=", 1)
-                if v: cookies[n] = v
-                else: cookies.pop(n, None)
-        sess = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, None, "GET", "/api/session")["body"]
-        session = json.loads(sess); csrf = session["csrf"]; base = session["workspaces"][0]["apiBase"]
+        r = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, csrf, "GET", "/auth/google/callback?" + urlencode({"state": state, "code": "member"}), origin=None)
+        absorb(r, cookies)
+        r = raw_call(binary, inst.db, getattr(inst, "pg", None), cookies, None, "GET", "/api/session")
+        absorb(r, cookies)
+        session = json.loads(r["body"]); csrf = session["csrf"]; base = session["workspaces"][0]["apiBase"]
         member = (dict(cookies), csrf)
         # Member follows dev so concurrent posts are delivered as well.
         r = raw_call(binary, inst.db, getattr(inst, "pg", None), member[0], member[1], "POST", base + "/me/inbox/follow", {"channel": "dev"})
@@ -87,9 +92,6 @@ def setup(binary, mod_cls, pg_cfg):
 
 
 def measure_locked(binary, inst, member, base, pg_cfg):
-    # Hold a write lock for 500ms and time one inbox request that starts while
-    # it is held. Eager inbox_prepare must wait for the lock; read-first must not.
-    lock_ms = 500
     baseline = []
     for _ in range(3):
         t = time.perf_counter()
@@ -97,29 +99,46 @@ def measure_locked(binary, inst, member, base, pg_cfg):
         if r["status"] != 200: raise RuntimeError(r["body"][:200])
         baseline.append((time.perf_counter() - t) * 1000)
     base_med = sorted(baseline)[1]
-    if PG:
-        conn = inst.connect(admin=True)
-        conn.autocommit = False
-        cur = conn.cursor()
-        cur.execute("SELECT workspace_id FROM stream_heads WHERE workspace_id=%s FOR UPDATE", (inst.ws,))
-        cur.execute("SELECT singleton FROM auth_clock WHERE singleton=1 FOR UPDATE")
-    else:
-        conn = sqlite3.connect(inst.db, timeout=5, isolation_level=None)
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute("UPDATE stream_heads SET last_wall_ms=last_wall_ms WHERE workspace_id=?", (inst.ws,))
+    if not PG:
+        # The SQLite fixture's own startup configure() takes an Immediate write
+        # transaction before dispatch, so an external writer blocks configure
+        # for both binaries. Audit actual stream_heads writes from one inbox
+        # request instead: eager inbox_prepare updates it; read-first does not.
+        conn = sqlite3.connect(inst.db)
+        conn.executescript("""
+            CREATE TABLE bench_audit(n INTEGER NOT NULL);
+            INSERT INTO bench_audit VALUES(0);
+            CREATE TRIGGER bench_audit_trig AFTER UPDATE ON stream_heads BEGIN UPDATE bench_audit SET n=n+1; END;
+        """)
+        t = time.perf_counter()
+        r = raw_call(binary, inst.db, None, member[0], member[1], "GET", base + "/me/inbox?limit=20")
+        request_ms = (time.perf_counter() - t) * 1000
+        updates = conn.execute("SELECT n FROM bench_audit").fetchone()[0]
+        conn.executescript("DROP TRIGGER bench_audit_trig; DROP TABLE bench_audit;")
+        conn.close()
+        return {"baseline_median_ms": round(base_med, 1), "request_ms": round(request_ms, 1),
+                "write_tx_updates_stream_heads": updates, "status": r["status"],
+                "note": "SQLite fixture configure() already writes before dispatch; concurrent p95/max above are the lock-wait signal"}
+    # PostgreSQL has no per-request configure write. Hold the workspace row
+    # that eager inbox_prepare locks (stream_heads FOR UPDATE), for 500ms, and
+    # time an inbox request that starts while it is held. Do not hold
+    # auth_clock: browser authentication itself takes that global write lock
+    # on every cookie request before reaching the inbox route.
+    lock_ms = 500
+    conn = inst.connect()
+    conn.autocommit = False
+    cur = conn.cursor()
+    cur.execute("SELECT workspace_id FROM stream_heads WHERE workspace_id=%s FOR UPDATE", (inst.ws,))
     started = threading.Event(); result = {}
     def one():
         started.set()
         t = time.perf_counter()
-        r = raw_call(binary, inst.db, getattr(inst, "pg", None), member[0], member[1], "GET", base + "/me/inbox?limit=20")
+        r = raw_call(binary, inst.db, inst.pg, member[0], member[1], "GET", base + "/me/inbox?limit=20")
         result["ms"] = (time.perf_counter() - t) * 1000
         result["status"] = r["status"]
     th = threading.Thread(target=one); th.start(); started.wait()
     time.sleep(lock_ms / 1000.0)
-    if PG:
-        conn.commit(); conn.close()
-    else:
-        conn.execute("ROLLBACK"); conn.close()
+    conn.commit(); conn.close()
     th.join()
     return {"baseline_median_ms": round(base_med, 1), "request_ms": round(result["ms"], 1),
             "wait_over_baseline_ms": round(max(0.0, result["ms"] - base_med), 1),
@@ -150,7 +169,7 @@ def measure_concurrent(binary, inst, owner, member, base, seconds=4.0):
             t = time.perf_counter()
             try:
                 r = raw_call(binary, inst.db, getattr(inst, "pg", None), owner[0], owner[1], "POST", base + "/messages", {"channel": "dev", "text": f"bench {n}"})
-                ok = r["status"] == 200
+                ok = r["status"] in (200, 201)
             except Exception:
                 ok = False
             dt = (time.perf_counter() - t) * 1000
@@ -163,7 +182,7 @@ def measure_concurrent(binary, inst, owner, member, base, seconds=4.0):
     for th in threads: th.join()
     elapsed = time.perf_counter() - start
     return {"seconds": round(elapsed, 2), "inbox_reads": len(read_lat), "reads_per_s": round(len(read_lat) / elapsed, 2),
-            "inbox_read_p50_ms": percentile(read_lat, 0.5), "inbox_read_p95_ms": percentile(read_lat, 0.95), "inbox_read_max_ms": round(max(read_lat), 1) if read_lat else None,
+            "inbox_read_p50_ms": percentile(read_lat, 0.5), "inbox_read_p95_ms": percentile(read_lat, 0.95), "inbox_read_p99_ms": percentile(read_lat, 0.99), "inbox_read_max_ms": round(max(read_lat), 1) if read_lat else None,
             "read_errors": read_errors, "posts": len(write_lat), "posts_per_s": round(len(write_lat) / elapsed, 2),
             "post_p95_ms": percentile(write_lat, 0.95), "post_errors": write_errors}
 

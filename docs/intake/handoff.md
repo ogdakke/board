@@ -104,3 +104,23 @@ Added probes/evidence:
 - `tests/intake/prepare_cost.py` measures inbox throughput with concurrent
   posting and request latency against a held write lock; results are recorded
   below.
+
+Cost evidence (artifact built on merged `eb1074a`; before is the eager-write
+candidate-2 artifact at `2468fd3`):
+
+- SQLite concurrent posting (1 poster, 3 inbox readers, 4.1s each):
+  before 20.21 reads/s, p50 135.2ms, p95 295.2ms, p99 342.8ms, max 347.6ms,
+  12.42 posts/s; after 25.14 reads/s, p50 121.7ms, p95 171.5ms, p99 185.6ms,
+  max 200.1ms, 13.05 posts/s; no errors either side. One inbox GET wrote
+  `stream_heads` (write transaction) before and wrote 0 after (SQLite
+  fixture's own configure() takes a common Immediate transaction before
+  dispatch, so the lock-wait signal is the concurrent p95/max tail plus this
+  write audit).
+- PostgreSQL concurrent posting: before 17.00 reads/s, p50 174.2ms, p95
+  232.1ms, p99 239.7ms, 8.38 posts/s; after 16.98 reads/s, p50 181.9ms, p95
+  230.5ms, p99 235.0ms, 7.89 posts/s; no errors either side. Holding the
+  workspace `stream_heads` row `FOR UPDATE` until the request completes (the
+  lock eager `inbox_prepare` takes): before 3596.9ms then 503 lock timeout;
+  after 101.4ms and 200. (Holding `auth_clock` blocks every cookie request in
+  both binaries because browser authentication takes that global lock before
+  the inbox route, so that is not an inbox_prepare measure.)

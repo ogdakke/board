@@ -166,13 +166,11 @@ pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,
         InboxPage{items,next:.None}
     })?
 }
-priv fn root_matches_labels(scope:plasma.db.sqlite.Scope,root:str,wants:Vec<plasma.db.sqlite.LabelMatch>) -> bool needs {sql.Db} fails {sql.Error,Error,plasma.db.sqlite.Error} {
-    if wants.len()==0u64 {return true}
-    let found=plasma.db.sqlite.labels(scope,root,500i64)?
+priv fn root_matches_labels(labels:Vec<plasma.db.sqlite.RootLabel>,root:str,wants:Vec<plasma.db.sqlite.LabelMatch>) -> bool {
     for want in wants {
         let ok=false
-        for l in found.view_of() {
-            if l.key!=want.key {continue}
+        for l in labels.view_of() {
+            if l.message_id!=root || l.key!=want.key {continue}
             if want.values.len()==0u64 {ok=true;break}
             for v in want.values.view_of() {if v==l.value {ok=true;break}}
             if ok {break}
@@ -297,9 +295,14 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
         // Board looks at up to 500 raw items and then tests each item's
         // thread-root labels, so a narrowed page can be short or empty while
-        // still returning an older cursor.
+        // still returning an older cursor. Reuse inbox_rows_filtered with no
+        // SQL label filter, then apply the root labels loaded in one query.
         let raw_limit=if wants.len()==0u64 {if limit==500i64 {501i64} else {limit+1i64}} else {501i64}
-        let rows=plasma.db.sqlite.inbox_rows_window(s,r.viewer,r.actor,unread,read,snoozed,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},raw_limit)?
+        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,[],plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},raw_limit)?
+        let page_roots:Vec<str>=[]
+        let pi=0u64
+        while pi<rows.len() && pi<500u64 {page_roots.push(rows[pi].root_id.clone());pi+=1u64}
+        let page_labels:Vec<plasma.db.sqlite.RootLabel>=if wants.len()==0u64 {[]} else {plasma.db.sqlite.root_labels(s,page_roots)?}
         let items:Vec<InboxEntry>=[]
         let next:Option<ThreadCursor>=.None
         let reached:Option<ThreadCursor>=.None
@@ -310,7 +313,7 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
             if items.len()>=limit.to_u64() || looked>=500u64 {stopped=true;break}
             looked+=1u64
             reached=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
-            if !root_matches_labels(s,row.root_id.clone(),wants.clone())? {continue}
+            if !root_matches_labels(page_labels,row.root_id,wants) {continue}
             let item=notification(s,r,row,"inbox.read_self")?
             let first=visible_message(s,r,row.root_id)?
             let last=if row.reply_id is .Some(id) {visible_message(s,r,id)?} else {

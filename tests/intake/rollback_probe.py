@@ -4,7 +4,7 @@ posts, lists and marks against the same database on SQLite or PostgreSQL.
 Usage: python tests/intake/rollback_probe.py NEW_BIN OLD_BIN HELPER PYTHON [--pg]
 (OLD_BIN is an Intake fixture built from origin/main 92712d8.)
 """
-import importlib.util, os, sys, unittest
+import importlib.util, json, os, sys, unittest
 from pathlib import Path
 
 if "--pg" in sys.argv:
@@ -26,24 +26,30 @@ def load(name, path):
     return mod
 
 
+def ok_post(case, target, body):
+    r = case.raw(target, body)
+    case.assertIn(r["status"], (200, 201), r["body"][:300])
+    return json.loads(r["body"])
+
+
 def probe(case):
     channels = case.route("/channels"); posts = case.route("/messages"); inbox = case.route("/me/inbox")
-    case.req(channels, {"path": "secret"}); case.req(channels, {"path": "dev"})
+    ok_post(case, channels, {"path": "secret"}); ok_post(case, channels, {"path": "dev"})
     member = case.member(); mid = member[2]; owner = case.owner
     ch = case.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (case.ws, "secret"))[0][0]
     case.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (case.ws, ch))
     case.sql("INSERT INTO channel_access VALUES(?,?,?)", (case.ws, ch, owner[2]))
     case.sql("INSERT INTO channel_access VALUES(?,?,?)", (case.ws, ch, mid))
     case.switch(owner)
-    visible = case.req(posts, {"channel": "dev", "text": f"@[{mid}] visible"})["message"]["id"]
-    root = case.req(posts, {"channel": "secret", "text": "root"})["message"]["id"]
+    visible = ok_post(case, posts, {"channel": "dev", "text": f"@[{mid}] visible"})["message"]["id"]
+    root = ok_post(case, posts, {"channel": "secret", "text": "root"})["message"]["id"]
     case.switch(member)
     case.req(inbox + "/follow", {"thread": root})
     # Keep a visible item around for the old binary to list and mark too.
     case.req(inbox + "/read", {"id": visible})
     case.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?", (case.ws, ch, mid))
     case.switch(owner)
-    hidden = case.req(posts, {"re": root, "text": f"hidden @[{mid}]"})["message"]["id"]
+    hidden = ok_post(case, posts, {"re": root, "text": f"hidden @[{mid}]"})["message"]["id"]
     rows = case.sql("SELECT reasons_json,snoozed_until_ms FROM inbox WHERE workspace_id=? AND actor_id=? AND root_id=? AND reasons_json='[]'", (case.ws, mid, root))
     case.assertEqual(len(rows), 1, rows)
     case.assertEqual(rows[0][0], "[]")
@@ -58,10 +64,10 @@ def probe(case):
     marked = case.req(inbox + "/read", {"id": visible})["item"]
     case.assertEqual(marked["unread"], 0)
     case.switch(owner)
-    denied = case.req(posts, {"re": root, "text": "old hidden while denied"})["message"]["id"]
+    denied = ok_post(case, posts, {"re": root, "text": "old hidden while denied"})["message"]["id"]
     case.assertIsNotNone(denied)
     case.sql("INSERT INTO channel_access VALUES(?,?,?)", (case.ws, ch, mid))
-    after = case.req(posts, {"re": root, "text": "old after restore"})["message"]["id"]
+    after = ok_post(case, posts, {"re": root, "text": "old after restore"})["message"]["id"]
     case.switch(member)
     page = case.req(inbox)
     item = next(i for i in page["items"] if i["thread"] == root)

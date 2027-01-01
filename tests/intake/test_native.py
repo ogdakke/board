@@ -341,7 +341,7 @@ class Intake(unittest.TestCase):
         # within that window, and still hands back older cursor positions.
         import secrets
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "dev"})
+        self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         template = self.req(posts, {"channel": "dev", "text": f"@[{mid}] seed"})
@@ -377,16 +377,16 @@ class Intake(unittest.TestCase):
         self.assertIsNone(rest["older"])
 
     def test_board_inbox_snooze_beyond_two_years(self):
-        # inbox.test.ts:1280: upstream snooze has no two-year maximum; times
-        # already past are still invalid.
+        # inbox.test.ts:1280: upstream snooze has no upper maximum; 1100 days
+        # exceeds the old 730-day (two-year) cap, while past times stay invalid.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "dev"})
+        self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] snooze me"})["message"]["id"]
         self.switch(member)
         self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
-        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
         self.assertEqual(sn["snoozed"], until)
         self.assertEqual(self.req(inbox)["items"], [])
@@ -399,7 +399,7 @@ class Intake(unittest.TestCase):
         # A parked hidden reply must not break another writer's later post, and
         # both the hidden reply and the restored post arrive with the item.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "secret"})
+        self.channel("secret")
         member = self.member(); mid = member[2]; owner = self.owner
         ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
@@ -426,7 +426,7 @@ class Intake(unittest.TestCase):
         # Task news on the same root after access returns must not fail on a
         # parked row and must preserve the parked arrival and task badge.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); tasks = self.route("/tasks")
-        self.req(channels, {"path": "secret"})
+        self.channel("secret")
         member = self.member(); mid = member[2]; owner = self.owner
         ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
@@ -449,7 +449,7 @@ class Intake(unittest.TestCase):
         # Manual add of the same root after access returns must not decode-fail
         # on a parked row; it preserves the pending arrival and adds its reason.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "secret"})
+        self.channel("secret")
         member = self.member(); mid = member[2]; owner = self.owner
         ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
@@ -473,7 +473,7 @@ class Intake(unittest.TestCase):
         # A hidden reply to a thread that already has a delivered item is
         # counted when access returns before the reader looks (inbox.test.ts:204).
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
-        self.req(channels, {"path": "secret"})
+        self.channel("secret")
         member = self.member(); mid = member[2]; owner = self.owner
         ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
@@ -503,7 +503,7 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:31,41,59,68,79,107,136,441,475,486,529
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
         for path in ["dev", "www", "www/prod", "www-next", "ops"]:
-            self.req(channels, {"path": path})
+            self.channel(path)
         member = self.member(); mid = member[2]; owner = self.owner
         # A mention adds its thread, with the thread and arriving message.
         self.switch(owner)
@@ -571,7 +571,7 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:107,136
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
         for path in ["www", "www/production", "dev"]:
-            self.req(channels, {"path": path})
+            self.channel(path)
         member = self.member(); self.switch(member)
         self.req(inbox + "/follow", {"channel": "www/"})
         self.switch(self.owner)
@@ -604,7 +604,7 @@ class Intake(unittest.TestCase):
         # the read-time grant cases, plus no delivery for posts while out.
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
         for path in ["secret", "secret2"]:
-            self.req(channels, {"path": path})
+            self.channel(path)
         member = self.member(); mid = member[2]; owner = self.owner
         ch = self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?", (self.ws, "secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (self.ws, ch))
@@ -669,7 +669,7 @@ class Intake(unittest.TestCase):
     def test_board_inbox_snooze_read_unread_and_events(self):
         # inbox.test.ts:1074,1096,1108,1124,1187,1209,1255,1280,1318,1336,1461,1478
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); events = inbox + "/events"
-        self.req(channels, {"path": "dev"})
+        self.channel("dev")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] one"})["message"]["id"]
@@ -697,7 +697,7 @@ class Intake(unittest.TestCase):
         self.switch(member)
         self.assertEqual(self.board_glance(member)[0][2:4], (["thread"], 1))
         # Snooze hides out of list and count; arrival wakes; far future accepted; past refused.
-        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
         self.assertEqual(sn["snoozed"], until)
         self.assertEqual(self.req(inbox)["items"], [])
@@ -770,7 +770,7 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:1124,1388,1421,1453,1658,1667,1679,1691
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox")
         for path in ["dev", "ops", "www", "ada/notes"]:
-            self.req(channels, {"path": path})
+            self.channel(path)
         member = self.member(); mid = member[2]; self.switch(member)
         for bad in ["*", "Dev"]:
             self.error(inbox + "/follow", 400, "invalid_request", {"channel": bad})
@@ -833,7 +833,7 @@ class Intake(unittest.TestCase):
         # inbox.test.ts:590,604,622,648,656,681,697,727,762,783,795 (recipient
         # actor is the invited member instead of a profile, and assignment uses /tasks).
         channels = self.route("/channels"); posts = self.route("/messages"); inbox = self.route("/me/inbox"); tasks = self.route("/tasks")
-        self.req(channels, {"path": "work"})
+        self.channel("work")
         member = self.member(); mid = member[2]; owner = self.owner
         self.switch(owner)
         made = self.req(tasks, {"channel": "work", "text": "fix CVE-123", "for": mid})
