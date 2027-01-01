@@ -1,14 +1,66 @@
 namespace plasma.sync
 
-// Pure Linear webhook signature verification and payload field parsing.
-// No network, database, route or runtime wiring lives in this file.
+// Pure Linear webhook signature verification, replay window and payload field
+// parsing. No network, database, route or runtime wiring lives in this file.
 
-// Linear sends the lowercase hex HMAC-SHA256 of the raw body in
-// Linear-Signature; there is no timestamp in the signature scheme.
-pub fn linear_signature_check(cfg:LinearConfig,sig_raw:Option<str>,body:str) -> bool needs {Native} {
+priv fn parse_i64(s:str) -> Option<i64> {
+    let t=std.text.trim(s.clone())
+    if t.len==0u64 || t.len>20u64 {return .None}
+    let bs:[u8]=t
+    let i=0u64
+    let neg=false
+    if bs[0u64]==45u8 {neg=true;i=1u64}
+    if i>=bs.len {return .None}
+    let n=0i64
+    while i<bs.len {
+        let d=bs[i].to_u32()
+        if d<48u32 || d>57u32 {return .None}
+        if n > 922337203685477580i64 {return .None}
+        n=n*10i64+(d-48u32).to_i64()
+        i+=1u64
+    }
+    .Some(if neg {-n} else {n})
+}
+
+// Linear's webhook has an HMAC signature over the raw body and no signed
+// timestamp. Freshness comes from the linear-timestamp header when present,
+// else the body's webhookTimestamp (Unix milliseconds). Pinned @linear/sdk
+// 76.0.0 LinearWebhookClient.verify (dist/webhooks-Bbhy0Mv8.mjs:181-190)
+// rejects |now - timestamp| > 60,000 ms; we mirror that 60-second window and
+// require the timestamp because Linear declares webhookTimestamp mandatory.
+pub fn linear_webhook_timestamp(header_raw:Option<str>,body:str) -> Option<i64> {
+    match header_raw {
+        .Some(h)=>parse_i64(h),
+        .None=>{
+            let parsed=(try std.json.Value.parse(body.clone())).ok()
+            let .Some(v)=parsed else {return .None}
+            match cfield(v,"webhookTimestamp") {.Some(x)=>x.as_i64(),.None=>.None}
+        },
+    }
+}
+
+pub fn linear_timestamp_fresh(timestamp_ms:Option<i64>,now_ms:i64) -> bool {
+    let .Some(ts)=timestamp_ms else {return false}
+    let diff=if now_ms>=ts {now_ms-ts} else {ts-now_ms}
+    diff<=60000i64
+}
+
+// Linear sends lowercase hex HMAC-SHA256 of the raw body in Linear-Signature;
+// accepting uppercase hex as well is deliberate (hex digits are
+// case-insensitive and all providers share the same constant-time verifier).
+pub fn linear_signature_check(cfg:LinearConfig,sig_raw:Option<str>,timestamp_raw:Option<str>,body:str,now_ms:i64) -> bool needs {Native} {
     let .Some(sig)=sig_raw else {return false}
     if sig.len!=64u64 {return false}
-    hmac_ok(cfg.webhook_secret,body,sig)
+    if !hmac_ok(cfg.webhook_secret,body.clone(),sig) {return false}
+    linear_timestamp_fresh(linear_webhook_timestamp(timestamp_raw,body),now_ms)
+}
+
+// Pinned Board passes a raw Linear comment body through unchanged
+// (sync/linear.ts:170-175; issue description at :138-143), so a literal
+// `@[actor]` would become an exact board mention (contract/mentions.ts:16,37-63).
+pub fn linear_board_text(raw:str) -> str {
+    let trimmed=std.text.trim(raw.clone()).clone()
+    neutralize_mentions(trimmed)
 }
 
 pub fn linear_find_team(cfg:LinearConfig,team:str) -> Option<ChannelPair> {

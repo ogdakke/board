@@ -49,8 +49,82 @@ pub fn slack_form_raw(raw:str) -> Vec<(str,str)> {
     out
 }
 
-// Slack -> board text: mentions become exact @[key:user:U..] tokens, links
-// become markdown links, and Slack HTML entities are decoded.
+// Slack escapes text with &lt;, &gt; and &amp;. Pinned @chat-adapter/slack
+// 4.41.1 unescapeSlackText decodes exactly those three in that order, with
+// &amp; last, and does not decode &quot; (chunk-7U2UMXZ4.js:17-19, called by
+// slackMrkdwnToMarkdown at :64-67). Decode once in the same order so
+// "&amp;lt;" stays "&lt;" and "&amp;amp;" stays "&amp;".
+pub fn decode_slack_entities(text:str) -> str {
+    let bs:[u8]=text
+    let out=std.bytes.Bytes.with_capacity(bs.len)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==38u8 {
+            if i+3u64<bs.len && bs[i+1u64]==108u8 && bs[i+2u64]==116u8 && bs[i+3u64]==59u8 {
+                out.push_bytes([60u8]);i+=4u64;continue
+            }
+            if i+3u64<bs.len && bs[i+1u64]==103u8 && bs[i+2u64]==116u8 && bs[i+3u64]==59u8 {
+                out.push_bytes([62u8]);i+=4u64;continue
+            }
+            if i+4u64<bs.len && bs[i+1u64]==97u8 && bs[i+2u64]==109u8 && bs[i+3u64]==112u8 && bs[i+4u64]==59u8 {
+                out.push_bytes([38u8]);i+=5u64;continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    (try out.into_str()).ok()??text.clone()
+}
+
+priv fn valid_slack_user_id(s:str) -> bool {
+    if s.len==0u64 || s.len>64u64 {return false}
+    let bs:[u8]=s
+    for b in bs {
+        let n=b.to_u32()
+        if !((n>=65u32&&n<=90u32)||(n>=48u32&&n<=57u32)||n==95u32) {return false}
+    }
+    true
+}
+
+priv fn escape_markdown_label(text:str) -> str {
+    let bs:[u8]=text
+    let out=std.bytes.Bytes.with_capacity(bs.len+8u64)
+    for b in bs {
+        if b==92u8 || b==91u8 || b==93u8 {out.push_bytes([92u8])}
+        out.push_bytes([b])
+    }
+    (try out.into_str()).ok()??text.clone()
+}
+
+// Percent-encode characters that could end or confuse a markdown link
+// destination or start a board mention inside a URL. Other URL bytes
+// (including existing percent escapes) are preserved.
+priv fn encode_markdown_url(url:str) -> str {
+    let bs:[u8]=url
+    let hex="0123456789ABCDEF"
+    let out=std.bytes.Bytes.with_capacity(bs.len+16u64)
+    for b in bs {
+        let bad=b<=32u8 || b==40u8 || b==41u8 || b==91u8 || b==93u8 || b==92u8 || b==60u8 || b==62u8 || b==34u8
+        if bad {
+            let n=b.to_u32()
+            out.push_bytes([37u8,std.text.byte(hex,(n/16u32).to_u64()),std.text.byte(hex,(n%16u32).to_u64())])
+        } else {out.push_bytes([b])}
+    }
+    (try out.into_str()).ok()??url.clone()
+}
+
+priv fn flush_plain(mut out:std.bytes.Bytes, mut plain:std.bytes.Bytes) {
+    if plain.len()>0u64 {
+        let raw=(try std.text.from_utf8_slice(plain.view_of())).ok()??""
+        out.push_str(neutralize_mentions(decode_slack_entities(raw)))
+        plain.clear()
+    }
+}
+
+// Slack -> board text: trusted Slack user mentions become exact @[slack:user:U..]
+// tokens; raw @[ typed by a Slack user is neutralised; links become markdown
+// links with escaped labels and encoded destinations. Slack HTML entities are
+// decoded once, matching the pinned Chat SDK adapter.
 pub struct SlackText {
     pub text:str,
     pub mentioned:Vec<PlatformAuthor>,
@@ -59,6 +133,7 @@ pub struct SlackText {
 pub fn slack_to_board(key:str, raw:str) -> SlackText {
     let bs:[u8]=raw
     let out=std.bytes.Bytes.with_capacity(bs.len+32u64)
+    let plain=std.bytes.Bytes.with_capacity(bs.len)
     let mentions:Vec<PlatformAuthor>=[]
     let i=0u64
     while i<bs.len {
@@ -73,36 +148,60 @@ pub fn slack_to_board(key:str, raw:str) -> SlackText {
                     let rest=(try std.text.strip_prefix(inner,"@")).ok()??inner.clone()
                     let bar=(try std.text.find(rest,"|")).ok()
                     let user=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[0u64..at])).ok()??rest.clone()} else {rest.clone()}
-                    if user!="" {
+                    if valid_slack_user_id(user.clone()) {
+                        flush_plain(mut out,mut plain)
                         out.push_str("@[${key}:user:${user}]")
                         let seen=false
                         for m in mentions {if m.id=="${key}:user:${user}" {seen=true;break}}
                         if !seen {mentions.push(PlatformAuthor{id:"${key}:user:${user}",handle:user.clone(),name:user.clone(),avatar:.None,is_bot:false,person:.None})}
+                        i=j+1u64
+                        continue
                     }
+                    plain.push_bytes(bs[i..i+1u64])
+                    i+=1u64
+                    continue
                 } else if std.text.starts_with(inner,"#") {
+                    flush_plain(mut out,mut plain)
                     let rest=(try std.text.strip_prefix(inner,"#")).ok()??inner.clone()
                     let bar=(try std.text.find(rest,"|")).ok()
                     let label=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[at+1u64..])).ok()??rest.clone()} else {rest.clone()}
-                    out.push_str("#${label}")
+                    out.push_str("#")
+                    out.push_str(neutralize_mentions(decode_slack_entities(label)))
+                    i=j+1u64
+                    continue
                 } else if std.text.starts_with(inner,"!") {
+                    flush_plain(mut out,mut plain)
                     let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here"
-                    out.push_str("@${rest}")
+                    out.push_str("@")
+                    out.push_str(neutralize_mentions(decode_slack_entities(rest.clone())))
+                    i=j+1u64
+                    continue
                 } else if std.text.contains(inner,"|") {
+                    flush_plain(mut out,mut plain)
                     let at=(try std.text.find(inner,"|")).ok()??0u64
-                    let url=(try std.text.from_utf8_slice(inner[0u64..at])).ok()??inner.clone()
-                    let label=(try std.text.from_utf8_slice(inner[at+1u64..])).ok()??url.clone()
+                    let url_raw=(try std.text.from_utf8_slice(inner[0u64..at])).ok()??inner.clone()
+                    let label_raw=(try std.text.from_utf8_slice(inner[at+1u64..])).ok()??url_raw.clone()
+                    let url=encode_markdown_url(decode_slack_entities(url_raw))
+                    let label=escape_markdown_label(neutralize_mentions(decode_slack_entities(label_raw)))
                     out.push_str("[${label}](${url})")
+                    i=j+1u64
+                    continue
+                } else if std.text.starts_with(inner,"http://") || std.text.starts_with(inner,"https://") {
+                    flush_plain(mut out,mut plain)
+                    out.push_str(encode_markdown_url(decode_slack_entities(inner.clone())))
+                    i=j+1u64
+                    continue
                 } else {
-                    out.push_str(inner)
+                    plain.push_str(inner)
+                    i=j+1u64
+                    continue
                 }
-                i=j+1u64
-                continue
             }
         }
-        out.push_bytes(bs[i..i+1u64])
+        plain.push_bytes(bs[i..i+1u64])
         i+=1u64
     }
-    let decoded=(try out.into_str()).ok()??raw.clone()
-    let text=decoded.replace("&amp;","&").replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"")
+    flush_plain(mut out,mut plain)
+    let text=(try out.into_str()).ok()??raw.clone()
     SlackText{text:text,mentioned:mentions}
 }

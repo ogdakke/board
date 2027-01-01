@@ -3,16 +3,6 @@ namespace plasma.sync
 // Schema-free sync value types and request/JSON helpers. Nothing here reads
 // the database, routes a request, or performs a provider network call.
 
-@derive(Copy,Eq,Show)
-pub enum Error {
-    InvalidRequest, Forbidden, Narrowed, NotFound, AlreadySynced, NotSynced,
-    BadOrigin, NotTarget, DuplicateId, BadAuthor, BadPerson, BadInbox,
-    MessageDeleted, RevisionConflict, LabelConflict, NotSyncedHere,
-    NoManagedSync, Unsupported, Corrupt, TooMany, StaleLease, NoItem,
-    EmojiInvalid, InvalidAfter, NewerMessage, ThreadNotFound, ChannelNotFound,
-    ChannelShared, SyncLimit, ProviderUnavailable,
-}
-
 pub struct ChannelPair { pub external:str, pub board:str }
 
 pub struct SlackConfig {
@@ -53,16 +43,6 @@ pub struct LinearConfig {
     pub outbound:bool,
 }
 
-pub struct WorkspaceConfig {
-    pub slack:Option<SlackConfig>,
-    pub github:Option<GitHubConfig>,
-    pub linear:Option<LinearConfig>,
-}
-
-pub fn empty_workspace() -> WorkspaceConfig {
-    WorkspaceConfig{slack:.None,github:.None,linear:.None}
-}
-
 pub struct PlatformAuthor {
     pub id:str,
     pub handle:str,
@@ -70,55 +50,6 @@ pub struct PlatformAuthor {
     pub avatar:Option<str>,
     pub is_bot:bool,
     pub person:Option<str>,
-}
-
-pub struct LinkFileInput {
-    pub name:str,
-    pub url:Option<str>,
-    pub attachment_id:Option<str>,
-}
-
-pub struct LinkSnapshotInput {
-    pub author:str,
-    pub text:str,
-    pub created_at:Option<str>,
-    pub files:Vec<LinkFileInput>,
-}
-
-pub struct LinkInput {
-    pub url:str,
-    pub message:Option<str>,
-    pub snapshot:Option<LinkSnapshotInput>,
-    pub unavailable:Option<str>,
-}
-
-pub struct OriginInput {
-    pub channel:Option<str>,
-    pub thread:str,
-    pub subthread:Option<str>,
-    pub message:Option<str>,
-    pub context:Option<str>,
-}
-
-pub struct ExternalMessage { pub thread:str, pub message:str }
-
-pub struct EntryInput { pub key:str, pub platform:str }
-
-pub fn valid_key_text(s:str) -> bool {
-    let n=plasma.sync.model.units(s)
-    n>=1u64 && n<=64u64
-}
-
-pub fn has_plus(s:str) -> bool {
-    let bs:[u8]=s
-    for b in bs {if b.to_u32()==43u32 {return true}}
-    false
-}
-
-pub fn authenticates_id(id:str) -> bool {
-    std.text.starts_with(id,"vercel:") || std.text.starts_with(id,"oidc:") ||
-    std.text.starts_with(id,"local:") || std.text.starts_with(id,"board:") ||
-    std.text.starts_with(id,"github:repo:")
 }
 
 pub fn valid_https_url(s:str) -> bool {
@@ -160,6 +91,15 @@ pub fn bool_from(v:std.json.Value,k:str,fallback:bool) -> bool {
 
 pub fn int_from(v:std.json.Value,k:str,fallback:i64) -> i64 {
     match cfield(v,k) {.Some(x)=>x.as_i64()??fallback,.None=>fallback}
+}
+
+// Exact `@[actor]` is a board mention (contract/mentions.ts:16). Provider text
+// is untrusted: a literal `@[` in a Slack/GitHub/Linear message must not become
+// a live board mention. A word joiner (U+2060) between `@` and `[` reads the
+// same and breaks the markup, the same defusing convention as Board's
+// withoutBroadcasts for Slack broadcasts (sync/slack.ts:310).
+pub fn neutralize_mentions(text:str) -> str {
+    text.replace("@[","@\u{2060}[")
 }
 
 priv fn hexval(b:u8) -> i32 {

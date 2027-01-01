@@ -2,14 +2,26 @@ namespace plasma.sync
 
 // Pure GitHub webhook signature verification and payload field parsing.
 // No network, database, route or runtime wiring lives in this file.
-
-// GitHub signs the raw body with HMAC-SHA256 and sends "sha256=<64 hex>".
+//
+// GitHub webhooks carry no timestamp, so a signature cannot expire by time.
+// The route slice must deduplicate by X-GitHub-Delivery before intake, as the
+// pinned Board does for lifecycle events (sync/github.ts:298-313).
 pub fn github_signature_check(cfg:GitHubConfig,sig_raw:Option<str>,body:str) -> bool needs {Native} {
     let .Some(sig)=sig_raw else {return false}
     if !std.text.starts_with(sig,"sha256=") {return false}
     let hex=(try std.text.strip_prefix(sig,"sha256=")).ok() ?? return false
     if hex.len!=64u64 {return false}
     hmac_ok(cfg.webhook_secret,body,hex)
+}
+
+// Pinned Board passes a raw GitHub comment body through unchanged
+// (sync/github.ts:241-246), so a literal `@[actor]` in a comment would be read
+// as an exact board mention (contract/mentions.ts:16,37-63; server/a2.ts:1072-1075
+// rewrites only tokens carrying its own sync key). Neutralise literal `@[` in
+// untrusted provider text while preserving real markdown.
+pub fn github_board_text(raw:str) -> str {
+    let trimmed=std.text.trim(raw.clone()).clone()
+    neutralize_mentions(trimmed)
 }
 
 pub fn github_find_repo(cfg:GitHubConfig,repo:str) -> Option<GitHubRepoConfig> {

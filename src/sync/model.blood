@@ -42,12 +42,12 @@ pub fn units(s:str)->u64 {
 priv fn bounded(s:str,min:u64,max:u64)->bool {let n=units(s);n>=min&&n<=max}
 priv fn owns(key:str,value:str)->bool {value.starts_with("${key}:")}
 priv fn location(key:str,value:str)->bool {bounded(value,3u64,300u64)&&owns(key,value)}
-priv fn valid_key(key:str)->bool {bounded(key,1u64,64u64)}
+pub fn valid_key(key:str)->bool {bounded(key,1u64,64u64)}
 priv fn key_of(target:str)->Option<str> {let p=target.split(":");if p.len()<2u64 {.None} else {.Some(p[0u64].clone())}}
 priv fn authenticates(id:str)->bool {
     id.starts_with("vercel:")||id.starts_with("oidc:")||id.starts_with("local:")||id.starts_with("board:")||id.starts_with("github:repo:")
 }
-priv fn has_plus(s:str)->bool {for c in std.text.chars(s) {if c==43u32 {return true}};false}
+pub fn has_plus(s:str)->bool {for c in std.text.chars(s) {if c==43u32 {return true}};false}
 // Caller is a real signed principal; authority is checked by the repository,
 // never inferred from an external actor, person, target, or raw event.
 pub fn records_access(any_sync:bool,narrowed:bool) fails {Error} {

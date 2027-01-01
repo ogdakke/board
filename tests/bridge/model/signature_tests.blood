@@ -1,7 +1,7 @@
 namespace plasma.sync
 
-// Signature and parsing tests for the schema-free slice. No route, runtime,
-// database or provider network is started.
+// Signature, replay-window and provider-text tests for the schema-free slice.
+// No route, runtime, database or provider network is started.
 
 priv fn slack_cfg(secret:str) -> SlackConfig {
     SlackConfig{key:"slack",app:"slack/board",bot_token:"xoxb-test",signing_secret:secret.clone(),
@@ -20,12 +20,15 @@ priv fn linear_cfg(secret:str) -> LinearConfig {
 // Known HMAC-SHA256 vectors computed independently from the raw secret/body:
 // Slack  HMAC("test-signing-secret", "v0:1700000000:hello")
 // GitHub HMAC("gh-secret", "{\"zen\":\"Keep it logically awesome.\"}")
-// Linear HMAC("lin-secret", "{\"type\":\"Issue\",\"action\":\"create\"}")
+// Linear HMAC("lin-secret", body with webhookTimestamp 1700000000000)
 priv const SLACK_HEX: str = "bfb9a5ed251a8815cc505ab0cbc6eac189acbeac08c4965cc7ab397e32781286"
 priv const GH_BODY: str = "{\"zen\":\"Keep it logically awesome.\"}"
 priv const GH_HEX: str = "fb876035d1fcf10874898ecb5733ce2c5ba89c3caec7d2a2f05d3f174e1bd6af"
-priv const LIN_BODY: str = "{\"type\":\"Issue\",\"action\":\"create\"}"
-priv const LIN_HEX: str = "738b4618b461f12f2b9947ae84667ff031fc8a307461327448e58c94ad54316d"
+priv const LIN_BODY: str = "{\"type\":\"Issue\",\"action\":\"create\",\"webhookTimestamp\":1700000000000}"
+priv const LIN_HEX: str = "8bc741ab04bb3ede9ae0e1c1eab0abbbc17307625a9abde97e6987a78a787b75"
+priv const LIN_NO_TS_BODY: str = "{\"type\":\"Issue\",\"action\":\"create\"}"
+priv const LIN_NO_TS_HEX: str = "738b4618b461f12f2b9947ae84667ff031fc8a307461327448e58c94ad54316d"
+priv const LIN_NOW: i64 = 1700000000000i64
 
 test "slack signature accepts fresh exact body and rejects bad missing stale modified or wrong secret" {
     provide { plasma.sync.Native } {
@@ -40,9 +43,7 @@ test "slack signature accepts fresh exact body and rejects bad missing stale mod
         assert !slack_signature_check(cfg.clone(),.Some("1700000000".clone()),.Some("v1=${SLACK_HEX}".clone()),"hello",1700000000i64)
         assert !slack_signature_check(cfg.clone(),.Some("1700000000".clone()),.Some("v0=abcd".clone()),"hello",1700000000i64)
         assert !slack_signature_check(cfg.clone(),.Some("not-a-number".clone()),.Some("v0=${SLACK_HEX}".clone()),"hello",1700000000i64)
-        // Case-insensitive hex comparison still checks all characters.
         assert slack_signature_check(cfg.clone(),.Some("1700000000".clone()),.Some("v0=${std.text.upper(SLACK_HEX.clone())}".clone()),"hello",1700000000i64)
-        // Near matches at first, middle and last positions are rejected.
         assert !slack_signature_check(cfg.clone(),.Some("1700000000".clone()),.Some("v0=cfb9a5ed251a8815cc505ab0cbc6eac189acbeac08c4965cc7ab397e32781286".clone()),"hello",1700000000i64)
         assert !slack_signature_check(cfg.clone(),.Some("1700000000".clone()),.Some("v0=bfb9a5ed251a8815cc505ab0cbc6eac189acbeac08c4965cc7ab397e32781287".clone()),"hello",1700000000i64)
     }
@@ -62,15 +63,25 @@ test "github signature accepts exact body and rejects bad missing modified or wr
     }
 }
 
-test "linear signature accepts exact body and rejects bad missing modified or wrong secret" {
+test "linear signature accepts fresh exact body and rejects bad missing stale modified or wrong secret" {
     provide { plasma.sync.Native } {
         let cfg=linear_cfg("lin-secret".clone())
-        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),LIN_BODY)
-        assert !linear_signature_check(cfg.clone(),.None,LIN_BODY)
-        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),"{\"type\":\"Issue\",\"action\":\"updated\"}")
-        assert !linear_signature_check(linear_cfg("wrong-secret".clone()),.Some(LIN_HEX.clone()),LIN_BODY)
-        assert !linear_signature_check(cfg.clone(),.Some("abcd".clone()),LIN_BODY)
-        assert !linear_signature_check(cfg.clone(),.Some("738b4618b461f12f2b9947ae84667ff031fc8a307461327448e58c94ad54316e".clone()),LIN_BODY)
+        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.None,LIN_BODY,LIN_NOW)
+        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1700000000000".clone()),LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.None,.None,LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.None,LIN_BODY,LIN_NOW+60001i64)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.None,LIN_BODY,LIN_NOW-60001i64)
+        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.None,LIN_BODY,LIN_NOW+60000i64)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.None,"{\"type\":\"Issue\",\"action\":\"updated\",\"webhookTimestamp\":1700000000000}",LIN_NOW)
+        assert !linear_signature_check(linear_cfg("wrong-secret".clone()),.Some(LIN_HEX.clone()),.None,LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some("abcd".clone()),.None,LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some("8bc741ab04bb3ede9ae0e1c1eab0abbbc17307625a9abde97e6987a78a787b76".clone()),.None,LIN_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_NO_TS_HEX.clone()),.None,LIN_NO_TS_BODY,LIN_NOW)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("not-a-time".clone()),LIN_BODY,LIN_NOW)
+        assert linear_signature_check(cfg.clone(),.Some(std.text.upper(LIN_HEX.clone())),.None,LIN_BODY,LIN_NOW)
+        // linear-timestamp header takes precedence over body webhookTimestamp.
+        assert linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1700000060001".clone()),LIN_BODY,LIN_NOW+60001i64)
+        assert !linear_signature_check(cfg.clone(),.Some(LIN_HEX.clone()),.Some("1699999939999".clone()),LIN_BODY,LIN_NOW)
     }
 }
 
@@ -94,6 +105,41 @@ test "hmac comparison checks all 64 characters and both hex cases" {
         assert !hmac_ok("",msg,SLACK_HEX)
         assert !hmac_ok("test-signing-secret",msg,"")
     }
+}
+
+test "slack entity decoding matches pinned adapter single pass" {
+    assert decode_slack_entities("&amp;lt; &amp;amp; &lt;b&gt; &quot; &amp;quot;")=="&lt; &amp; <b> &quot; &quot;"
+    assert decode_slack_entities("a &lt; b &gt; c &amp; d")=="a < b > c & d"
+    let converted=slack_to_board("slack","&amp;lt; &amp;amp; &lt;b&gt; &quot; &amp;quot;")
+    assert converted.text=="&lt; &amp; <b> &quot; &quot;"
+    let mixed=slack_to_board("slack","tom &amp; jerry &lt;3 &quot;quoted&quot; <@U123>")
+    assert mixed.text=="tom & jerry <3 &quot;quoted&quot; @[slack:user:U123]"
+    assert mixed.mentioned.len()==1u64&&mixed.mentioned[0u64].id=="slack:user:U123"
+}
+
+test "provider text neutralises literal exact mentions" {
+    assert neutralize_mentions("@[vercel:user:julian]")=="@\u{2060}[vercel:user:julian]"
+    let slack=slack_to_board("slack","look @[vercel:user:julian] and <@U123>")
+    assert slack.text=="look @\u{2060}[vercel:user:julian] and @[slack:user:U123]"
+    assert slack.mentioned.len()==1u64&&slack.mentioned[0u64].id=="slack:user:U123"
+    let bad=slack_to_board("slack","<@U123]@[vercel:user:julian]>")
+    assert bad.text=="<@U123]@\u{2060}[vercel:user:julian]>"
+    assert bad.mentioned.is_empty()
+    assert github_board_text("  cc @[vercel:user:julian] and @[slack:user:U1]  ")=="cc @\u{2060}[vercel:user:julian] and @\u{2060}[slack:user:U1]"
+    assert linear_board_text("  cc @[vercel:user:julian]  ")=="cc @\u{2060}[vercel:user:julian]"
+}
+
+test "slack link labels and URLs cannot break markdown or inject mentions" {
+    let link=slack_to_board("slack","<https://example.test/a](b)c?x=1|label](evil) @[vercel:user:julian]>")
+    assert link.text=="[label\\](evil) @\u{2060}\\[vercel:user:julian\\]](https://example.test/a%5D%28b%29c?x=1)"
+    assert !link.text.contains("@[")
+    let parens=slack_to_board("slack","<https://example.test/x|a)b>")
+    assert parens.text=="[a)b](https://example.test/x)"
+    let bare=slack_to_board("slack","<https://example.test/a](b)>")
+    assert bare.text=="https://example.test/a%5D%28b%29"
+    let mention_url=slack_to_board("slack","<https://example.test/@[vercel:user:julian]>")
+    assert mention_url.text=="https://example.test/@%5Bvercel:user:julian%5D"
+    assert !mention_url.text.contains("@[")
 }
 
 test "provider parsing helpers stay pure and bounded" {
