@@ -3,7 +3,9 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PYTHON=$(command -v "${A2_PYTHON:-python3}")
-"$PYTHON" -I -c 'import joserfc, cryptography, requests'
+if test "${INTAKE_SKIP_TESTS:-0}" != "1"; then
+    "$PYTHON" -I -c 'import joserfc, cryptography, requests'
+fi
 INCLUDE=${D2_LIBPQ_INCLUDE:-/usr/include/postgresql}
 LIB=${D2_LIBPQ_SO:-$(ldconfig -p 2>/dev/null | awk '/libpq\.so\.5 \(/ {print $NF; exit}')}
 test -f "$LIB"
@@ -28,6 +30,9 @@ if test -n "${INTAKE_OUT:-}"; then
     mkdir -p "$INTAKE_OUT"
     cp "$TMP/intake" "$INTAKE_OUT/intake"
     sha256sum "$INTAKE_OUT/intake" 2>/dev/null || true
+fi
+if test "${INTAKE_SKIP_TESTS:-0}" = "1"; then
+    exit 0
 fi
 export LD_LIBRARY_PATH="$TMP/vendor/libpq/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 "$PYTHON" "$ROOT/tests/intake/test_native.py" "$TMP/intake" "$TMP/fixture/helper_fixture.py" "$PYTHON"
