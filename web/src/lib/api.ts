@@ -265,7 +265,10 @@ export class BoardApi {
     let r:unknown;try{r=await this.call("posted","/posts/"+idPath(key),signal)}catch(e){if(e instanceof ApiError&&e.kind==="missing")return null;throw e}
     if(!obj(r))return bad();return message(r.message)
   }
-  post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[];labels?:Record<string,string>;noSync?:boolean}){return this.call("post","/messages",signal,body)}
+  async post(signal:AbortSignal,body:{text:string;channel?:string;re?:string;after?:string;id:string;attachments?:string[];labels?:Record<string,string>;noSync?:boolean}):Promise<Message>{
+    const r=await this.call("post","/messages",signal,body)
+    try{if(!obj(r)||!obj(r.message))throw 0;return message(r.message)}catch{throw new ApiError("unknownCommit")}
+  }
   async writeLabels(signal:AbortSignal,id:string,set:Record<string,string>,unset:string[],expect?:Record<string,string|null>){const body:Record<string,unknown>={set,unset};if(expect&&Object.keys(expect).length)body.if=expect;const r=await this.call("label","/messages/"+idPath(id)+"/labels",signal,body);if(!obj(r)||r.ok!==true)throw new ApiError("unknownCommit")}
   edit(signal:AbortSignal,id:string,text:string,revision:number){return this.call("edit","/messages/"+idPath(id)+"/edit",signal,{text,revision})}
   delete(signal:AbortSignal,id:string,revision:number){return this.call("delete","/messages/"+idPath(id)+"/delete",signal,{revision})}
@@ -315,7 +318,11 @@ export class BoardApi {
   unblockTask(signal:AbortSignal,id:string){return this.taskChange(signal,"unblockTask",id,"unblock",{})}
   blockTask(signal:AbortSignal,id:string,reason:string,proof?:ClaimProof){return this.taskChange(signal,"blockTask",id,"block",proof?{epoch:proof.epoch,token:proof.token,reason}:{reason})}
   failTask(signal:AbortSignal,id:string,proof:ClaimProof,reason:string){return this.taskChange(signal,"failTask",id,"fail",{epoch:proof.epoch,token:proof.token,reason})}
-  createTask(signal:AbortSignal,channel:string,text:string,id:string,needs:string[]=[],options:{noSync?:boolean}={}){return this.call("createTask","/tasks",signal,{channel,text,id,...(needs.length?{needs}:{}),...(options.noSync?{noSync:true}:{})})}
+  async createTask(signal:AbortSignal,channel:string,text:string,id:string,needs:string[]=[],options:{attachments?:string[];labels?:Record<string,string>;noSync?:boolean}={}):Promise<Message>{
+    const labels=options.labels??{}
+    const r=await this.call("createTask","/tasks",signal,{channel,text,id,...(needs.length?{needs}:{}),...(options.attachments?.length?{attachments:options.attachments}:{}),...(Object.keys(labels).length?{labels}:{}),...(options.noSync?{noSync:true}:{})})
+    try{if(!obj(r))throw 0;const raw=obj(r.message)?r.message:obj(r.task)?r.task:null;const m=message(raw);if(!m.task)throw 0;return m}catch{throw new ApiError("unknownCommit")}
+  }
   attachmentPath(id:string){if(!this.can("attachment"))throw new ApiError("unsupported");return localPath(this.workspace.apiBase+"/attachments/"+idPath(id))}
   /** The bytes of a picture, typed by what the upload said, since downloads are always untyped. */
   async picture(signal:AbortSignal,file:Attachment):Promise<Blob>{const r=await fetch(this.attachmentPath(file.id),{credentials:"same-origin",redirect:"error",signal});if(!r.ok)throw await refused(r,"unavailable");return new Blob([await r.arrayBuffer()],{type:file.type})}

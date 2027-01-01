@@ -24,10 +24,12 @@ export type PendingPost = {
   createdAt: string
   sending: boolean
   error: string | null
+  /** Server message id once the write succeeded, while the view refetches to swap the row. */
+  landedId?: string
 }
 
 export type PendingInput = Omit<PendingPost, "createdAt" | "sending" | "error">
-type Options = { api: BoardApi; onSent?: () => void; onDone?: () => void; onSessionEnd?: () => void }
+type Options = { api: BoardApi; onSent?: () => void | Promise<void>; onDone?: () => void; onSessionEnd?: () => void }
 type Job = Options & { controller?: AbortController }
 
 let posts: PendingPost[] = []
@@ -83,37 +85,49 @@ function attempt(id: string) {
         attachments = ids
         update(id, { attachments })
       }
-      if (post.task) {
-        await job.api.createTask(controller.signal, post.channel, post.text, post.id, post.task.needs, { noSync: post.noSync })
-      } else if (post.root) {
-        await job.api.post(controller.signal, {
-          id: post.id,
-          text: post.text,
-          re: post.parent ?? post.root,
-          ...(attachments?.length ? { attachments } : {}),
-          ...(Object.keys(post.labels).length ? { labels: post.labels } : {}),
-          ...(post.noSync ? { noSync: true } : {}),
-        })
-      } else {
-        await job.api.post(controller.signal, {
-          id: post.id,
-          channel: post.channel,
-          text: post.text,
-          ...(attachments?.length ? { attachments } : {}),
-          ...(Object.keys(post.labels).length ? { labels: post.labels } : {}),
-          ...(post.noSync ? { noSync: true } : {}),
-        })
+      const content = {
+        ...(attachments?.length ? { attachments } : {}),
+        ...(Object.keys(post.labels).length ? { labels: post.labels } : {}),
+        ...(post.noSync ? { noSync: true } : {}),
       }
+      const sent = post.task
+        ? await job.api.createTask(controller.signal, post.channel, post.text, post.id, post.task.needs, content)
+        : await job.api.post(controller.signal, post.root
+          ? { id: post.id, text: post.text, re: post.parent ?? post.root, ...content }
+          : { id: post.id, channel: post.channel, text: post.text, ...content })
       if (controller.signal.aborted) return
-      posts = posts.filter((entry) => entry.id !== id)
-      jobs.delete(id)
-      emit()
-      job.onSent?.()
-      job.onDone?.()
+      const live = jobs.get(id)
+      if (!live) return
+      // The write landed. Keep the row until the view shows this message id or
+      // its refetch has committed; the pending row is then replaced in one step,
+      // never shown together with the real message.
+      update(id, { sending: false, error: null, landedId: sent.id })
+      if (jobs.get(id) !== live) return
+      const done = live.onDone
+      live.onDone = undefined
+      done?.()
+      let waiting: void | Promise<void> = undefined
+      try { waiting = live.onSent?.() } catch {}
+      const settle = () => {
+        if (jobs.get(id) !== live) return
+        jobs.delete(id)
+        posts = posts.filter((entry) => entry.id !== id)
+        emit()
+      }
+      if (waiting && typeof (waiting as Promise<void>).then === "function") Promise.resolve(waiting).then(settle, settle)
+      else window.setTimeout(settle, 0)
     } catch (error) {
       if (controller.signal.aborted) return
-      if (error instanceof ApiError && error.kind === "signedOut") job.onSessionEnd?.()
-      update(id, { sending: false, error: sendProblem(error, Boolean(post.task)) })
+      if (error instanceof ApiError && error.kind === "signedOut") { job.onSessionEnd?.(); return }
+      const failure = sendProblem(error, Boolean(post.task))
+      if (error instanceof ApiError && error.code === "attachment_not_found") {
+        // Expired uploaded ids cannot be reused. Keep the File objects so Retry
+        // uploads them again under the same message creation key.
+        update(id, { sending: false, error: failure, attachments: undefined })
+      } else {
+        // An uncertain commit may already hold these ids: keep them for Retry.
+        update(id, { sending: false, error: failure })
+      }
     } finally {
       if (job.controller === controller) job.controller = undefined
     }
@@ -136,8 +150,16 @@ export function retryPending(id: string, options: Options) {
   const previous = jobs.get(id)
   previous?.controller?.abort()
   jobs.set(id, { ...options, onDone: options.onDone ?? previous?.onDone })
-  update(id, { error: null, sending: true })
+  update(id, { error: null, sending: true, landedId: undefined })
   attempt(id)
+}
+
+/** A view that now shows this landed message removes the pending row at once. */
+export function confirmPending(id: string) {
+  if (!jobs.has(id)) return
+  jobs.delete(id)
+  posts = posts.filter((entry) => entry.id !== id)
+  emit()
 }
 
 /** Discard removes the pending row and stops any request still in flight. */

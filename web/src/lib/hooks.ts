@@ -17,8 +17,14 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
   const [stored,setStored]=useState<Stored<T>>({generation,epoch:0,view:{kind:"loading"}})
   const controller=useRef<AbortController|null>(null)
   const loaded=useRef<string|null>(null)
+  const waiterList=useRef<Array<()=>void>>([])
+  const settle=()=>{const pending=waiterList.current;waiterList.current=[];for(const done of pending)done()}
   const loader=useRef(load);loader.current=load
   const end=useRef(onSessionEnd);end.current=onSessionEnd
+  // Resolve refresh callers after the refreshed value has committed, so a
+  // pending row can swap only when the view actually holds the landed message.
+  useEffect(()=>{if(stored.view.kind!=="loading")settle()},[stored])
+  useEffect(()=>()=>{settle()},[])
   useEffect(()=>{
     const full=loaded.current!==generation
     loaded.current=generation
@@ -33,6 +39,7 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
       if(error instanceof ApiError&&error.kind==="signedOut")end.current?.()
       // A quiet refresh that fails keeps the data already on screen.
       setStored(s=>!full&&s.generation===generation&&s.view.kind==="value"?s:{generation,epoch:s.epoch,view:{kind:"error",error}})
+      settle()
     })
     return()=>c.abort()
   },[generation,quiet])
@@ -41,8 +48,8 @@ export function useView<T>(key:string,load:(signal:AbortSignal)=>Promise<T>,onSe
     view:current.view,
     epoch:current.epoch,
     reload:()=>setRevision(v=>v+1),
-    refresh:()=>setQuiet(v=>v+1),
-    accept:(data:T)=>{controller.current?.abort();setStored(s=>({generation,epoch:s.epoch,view:{kind:"value",data}}))},
+    refresh:()=>{const done=new Promise<void>(resolve=>{waiterList.current.push(resolve)});setQuiet(v=>v+1);return done},
+    accept:(data:T)=>{controller.current?.abort();setStored(s=>({generation,epoch:s.epoch,view:{kind:"value",data}}));settle()},
   }
 }
 /** After an action whose result is unknown or superseded, read the current state now.

@@ -134,7 +134,7 @@ export async function makeFixture(){
         if(resource==="/tasks"){
           const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen,task:seen});
           const needs=Array.isArray(body.needs)?body.needs.filter(x=>typeof x==="string"&&x.trim()):[]
-          const created=msg(body.id,body.channel,body.text,{...(body.noSync?{noSync:true}:{}),task:{state:needs.length?"waiting":"ready",epoch:0,owner:actor.id,for:null,needs,claim:null}});data.push(created);return reply(res,{message:created,task:created})
+          const created=msg(body.id,body.channel,body.text,{attachments,labels:body.labels??{},...(body.noSync?{noSync:true}:{}),task:{state:needs.length?"waiting":"ready",epoch:0,owner:actor.id,for:null,needs,claim:null}});data.push(created);return reply(res,{message:created,task:created})
         }
         const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release|fail|block|assign|needs|cancel|reopen|unblock)$/)
         if(taskMatch){const root=data.find(r=>r.id===taskMatch[1]);if(!root?.task)return failure(res,404,"not_found");const action=taskMatch[2];
