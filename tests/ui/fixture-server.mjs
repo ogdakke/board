@@ -25,7 +25,6 @@ const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[
 const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
 let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
-const recorded=[];
 // Test-only workspace event stream. Tests drive frames through fixture.stream.
 const streams=[],streamIds=[];let streamRefusal=0;
 function liveStream(req,res){
@@ -39,6 +38,7 @@ const MIME={".html":"text/html; charset=utf-8",".js":"application/javascript",".
 function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"application/json","Cache-Control":"no-store"});res.end(JSON.stringify(data))}
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
+  const recorded=[];
   let staleChannelCursor=false,staleChannelRejected=false;
   let typing=[],typingPosts=[],typingFailure=null;
   const sockets=new Set();
