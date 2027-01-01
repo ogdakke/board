@@ -145,17 +145,33 @@ def project_payload(kind, p):
     return None
 
 
-def project_events(doc):
+def project_actor(a):
+    if not isinstance(a, dict):
+        return None
+    via = a.get("via")
+    return {"id": isinstance(a.get("id"), str) and len(a.get("id")) > 0,
+            "name_type": type(a.get("name")).__name__, "name_nonempty": bool(a.get("name")),
+            "via": None if via is None else {"name_type": type(via.get("name")).__name__,
+                                              "env_is_null": via.get("environment") is None}}
+
+
+CLI_EVENT_TYPES = ("message.", "task.", "reaction.", "labels.changed")
+
+
+def project_events(doc, excluded=None):
     out = []
     for ev in doc.get("events", []):
-        m = ev.get("message")
+        kind = ev.get("type", "")
+        if not kind.startswith(CLI_EVENT_TYPES):
+            if excluded is not None:
+                excluded.append(kind)
+            continue
         out.append({
-            "type": ev.get("type"),
+            "type": kind,
             "cursor": isinstance(ev.get("cursor"), str) and len(ev["cursor"]) > 0,
-            "message": project_message(m),
-            "payload": project_payload(ev.get("type", ""), ev.get("payload", {})),
-            "actor_present": isinstance(ev.get("actor"), dict),
-            "actor_keys": sorted(ev["actor"].keys()) if isinstance(ev.get("actor"), dict) else None,
+            "message": project_message(ev.get("message")),
+            "payload": project_payload(kind, ev.get("payload", {})),
+            "actor": project_actor(ev.get("actor")),
         })
     return out
 
@@ -200,13 +216,15 @@ def snapshot_events(api, ids):
     after_doc = api("GET", "/events?" + urlencode({"after": cursor, "all": "true"}))[1]
     channel_doc = api("GET", "/events?" + urlencode({"channel": "events", "last": 20, "all": "true"}))[1]
     thread_doc = api("GET", f"/messages/{ids['root']}")[1]
-    return {
-        "last": project_events(last_doc),
-        "after": project_events(after_doc),
-        "channel_events": project_events(channel_doc),
+    excluded = []
+    snap = {
+        "last": project_events(last_doc, excluded),
+        "after": project_events(after_doc, excluded),
+        "channel_events": project_events(channel_doc, excluded),
         "thread_message": project_message(thread_doc.get("message")),
         "thread_replies": [project_message(x) for x in thread_doc.get("replies", [])],
     }
+    return snap, sorted(set(excluded))
 
 
 @contextlib.contextmanager
@@ -253,14 +271,16 @@ def main():
         def ref_api(method, path, body=None):
             return req(ref.port, ref.base_path + path, method, body, hdr)
         ref_ids = action_sequence(ref_api)
-        ref_snap = snapshot_events(ref_api, ref_ids)
+        ref_snap, ref_excluded = snapshot_events(ref_api, ref_ids)
         with plasma_team(a.plasma_binary.resolve(), a.venv.resolve(), a.revision, a.scratch, a.backend, a.pg_native) as (port, plasma_api):
             pl_ids = action_sequence(plasma_api)
-            pl_snap = snapshot_events(plasma_api, pl_ids)
+            pl_snap, pl_excluded = snapshot_events(plasma_api, pl_ids)
         diffs = []
         for key in ("last", "after", "channel_events", "thread_message", "thread_replies"):
             if ref_snap[key] != pl_snap[key]:
                 diffs.append({"section": key, "board": ref_snap[key], "plasma": pl_snap[key]})
+        report["board_hidden_event_types"] = ref_excluded
+        report["plasma_hidden_event_types"] = pl_excluded
         report["sections"] = {k: len(v) if isinstance(v, list) else (1 if v else 0) for k, v in ref_snap.items()}
         report["differences"] = diffs
         report["same"] = not diffs
