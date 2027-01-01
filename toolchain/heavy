@@ -895,6 +895,7 @@ def main(argv: list[str]) -> int:
         child_started = True
         state["child"] = None
         started_epoch = time.time()
+        started_mono = time.monotonic()
         try:
             proc = subprocess.Popen(command, preexec_fn=make_preexec(), close_fds=True)
         except OSError as exc:
@@ -947,7 +948,7 @@ def main(argv: list[str]) -> int:
                 exit_code = 128 + (-rc)
             else:
                 exit_code = rc
-            run_s = time.monotonic() - started_epoch
+            run_s = time.monotonic() - started_mono
             with state_lock():
                 fresh_running = live_running()
                 jobs_at_end = len(fresh_running) + occupied_external(fresh_running)

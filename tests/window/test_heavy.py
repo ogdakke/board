@@ -96,6 +96,7 @@ try:
     required = {"lane", "commit", "wait_s", "run_s", "peak_mem_mib", "exit_code", "concurrent_jobs_at_start", "concurrent_jobs_at_finish", "slot"}
     check("log line has required fields", all(required <= set(line) for line in log_lines), log_lines[0] if log_lines else {})
     check("log records at most three running", all(line["concurrent_jobs_at_start"] <= 3 for line in log_lines), log_lines)
+    check("wait and run seconds are non-negative", all(line["wait_s"] >= 0 and line["run_s"] >= 0 for line in log_lines), log_lines)
 
     # 2. Priority jumps normal waiters; FIFO among equals.
     events = ROOT / "priority.events"
