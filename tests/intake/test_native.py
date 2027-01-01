@@ -59,6 +59,11 @@ class Intake(unittest.TestCase):
         me=self.req("/api/session");self.csrf=me["csrf"]
         return (self.cookies.copy(),self.csrf,me["actor"]["id"])
 
+    def seed_follow(self,actor,kind,target,how="asked",ts=1700000000000):
+        self.sql("INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES(?,?,?,?,?,false,?)",(self.ws,actor,kind,target,ts,how))
+    def follow_rows(self,actor):
+        return self.sql("SELECT target_type,target_id,how FROM follows WHERE workspace_id=? AND actor_id=? AND target_type IN ('channel','subtree') ORDER BY target_type,target_id",(self.ws,actor))
+
     def test_follow_provenance_post_mention_and_paths(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner=self.owner
@@ -120,6 +125,124 @@ class Intake(unittest.TestCase):
         follow_paths=[f.get("channel") for f in self.req(inbox+"/follows")["follows"]]
         self.assertIn("tree/",follow_paths)
         self.assertNotIn("www/site",follow_paths)
+
+    def test_legacy_channel_id_follows_convert_and_unfollow(self):
+        # Existing rows keyed by channel_id stay usable: status/list/delivery
+        # read both forms; touching a row converts/removes only that row.
+        channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.owner
+        for path in ["legacy","tree","tree/child"]:self.req(channels,{"path":path})
+        member=self.member();mid=member[2];self.switch(member)
+        legacy_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacy"))[0][0]
+        tree_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"tree"))[0][0]
+        self.seed_follow(mid,"channel",legacy_id)
+        self.seed_follow(mid,"subtree",tree_id)
+        # Status checks both legacy and path forms.
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=legacy")["follows"]],[("legacy","asked")])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=tree%2F")["follows"]],[("tree/","asked")])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows")["follows"]],[("legacy","asked"),("tree/","asked")])
+        # Delivery works from both legacy forms.
+        self.switch(owner)
+        legacy_root=self.req(posts,{"channel":"legacy","text":"legacy channel"})["message"]["id"]
+        tree_root=self.req(posts,{"channel":"tree/child","text":"legacy subtree"})["message"]["id"]
+        self.switch(member)
+        by_root={i["thread"]:i for i in self.req(inbox)["items"]}
+        self.assertEqual((by_root[legacy_root]["reasons"],by_root[legacy_root]["unread"]),(["channel"],1))
+        self.assertEqual((by_root[tree_root]["reasons"],by_root[tree_root]["unread"]),(["channel"],1))
+        # Re-follow replaces the legacy row with the path row, preserving its
+        # follow time/how and creating no duplicate. (HTTP omits `changed`;
+        # the DB transition is idempotent and the follow result stays upstream.)
+        before=self.req(inbox+"/follows?channel=legacy")["follows"][0]
+        followed=self.req(inbox+"/follow",{"channel":"legacy"})["follow"]
+        self.assertEqual((followed["channel"],followed["by"],followed["at"]),(before["channel"],before["by"],before["at"]))
+        self.assertEqual(self.follow_rows(mid),[("channel","legacy","asked"),("subtree",tree_id,"asked")])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows")["follows"]],[("legacy","asked"),("tree/","asked")])
+        # Conversion is idempotent.
+        self.req(inbox+"/follow",{"channel":"legacy"})
+        self.assertEqual(self.follow_rows(mid),[("channel","legacy","asked"),("subtree",tree_id,"asked")])
+        # Subtree follow converts the same way.
+        sub=self.req(inbox+"/follow",{"channel":"tree/"})["follow"]
+        self.assertEqual((sub["channel"],sub["by"]),("tree/","asked"))
+        self.assertEqual(self.follow_rows(mid),[("channel","legacy","asked"),("subtree","tree","asked")])
+        # If both forms somehow coexist, list/status report one followed name;
+        # unfollow removes both forms in one transaction and stops delivery.
+        self.seed_follow(mid,"channel",legacy_id)
+        self.seed_follow(mid,"subtree",tree_id)
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows")["follows"]],[("legacy","asked"),("tree/","asked")])
+        self.assertEqual(len(self.req(inbox+"/follows?channel=legacy")["follows"]),1)
+        self.assertEqual(len(self.req(inbox+"/follows?channel=tree%2F")["follows"]),1)
+        self.assertEqual(self.req(inbox+"/unfollow",{"channel":"legacy"}),{"unfollowed":True})
+        self.assertEqual(self.req(inbox+"/unfollow",{"channel":"legacy"}),{"unfollowed":False})
+        self.assertEqual(set(self.follow_rows(mid)),{("subtree",tree_id,"asked"),("subtree","tree","asked")})
+        self.assertEqual(self.req(inbox+"/follows?channel=legacy")["follows"],[])
+        self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["tree/"])
+        self.switch(owner);after_unfollow=self.req(posts,{"channel":"legacy","text":"after legacy unfollow"})["message"]["id"]
+        self.switch(member)
+        self.assertNotIn(after_unfollow,{i["thread"] for i in self.req(inbox)["items"]})
+        self.assertEqual(self.req(inbox+"/unfollow",{"channel":"tree/"}),{"unfollowed":True})
+        self.assertEqual(self.follow_rows(mid),[])
+        self.assertEqual(self.req(inbox+"/follows?channel=tree%2F")["follows"],[])
+        self.assertEqual(self.req(inbox+"/follows")["follows"],[])
+        self.switch(owner);after_tree=self.req(posts,{"channel":"tree/child","text":"after subtree unfollow"})["message"]["id"]
+        self.switch(member)
+        self.assertNotIn(after_tree,{i["thread"] for i in self.req(inbox)["items"]})
+        # Following after unfollow creates one canonical path row again.
+        self.req(inbox+"/follow",{"channel":"legacy"})
+        self.assertEqual(self.follow_rows(mid),[("channel","legacy","asked")])
+
+    def test_rename_with_legacy_and_path_follow_rows(self):
+        # Pinned Board follows are keyed by path name: inbox.ts:56-60,852-857,
+        # 874-878 and inbox.test.ts:1691-1702 (rename leaves the follow on the
+        # name, not the channel identity). A legacy channel_id row follows its
+        # channel identity until the actor touches it; the path row follows
+        # the old name. Lists dedupe one row per followed name and never drop
+        # the untouched path row.
+        channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.owner
+        for path in ["legacy","legacysub"]:self.req(channels,{"path":path})
+        member=self.member();mid=member[2];self.switch(member)
+        legacy_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacy"))[0][0]
+        sub_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacysub"))[0][0]
+        self.req(inbox+"/follow",{"channel":"legacy"})
+        self.req(inbox+"/follow",{"channel":"legacysub/"})
+        self.seed_follow(mid,"channel",legacy_id)
+        self.seed_follow(mid,"subtree",sub_id)
+        # Same followed names before rename: one row each, one delivery.
+        self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["legacy","legacysub/"])
+        self.switch(owner)
+        pre=self.req(posts,{"channel":"legacy","text":"before rename"})["message"]["id"]
+        self.switch(member)
+        item=next(i for i in self.req(inbox)["items"] if i["thread"]==pre)
+        self.assertEqual((item["reasons"],item["unread"]),(["channel"],1))
+        # Rename both roots. The legacy row follows its channel_id to the new
+        # path; the path row stays on the old name with no channel there.
+        self.switch(owner)
+        self.req(channels+"/rename",{"from":"legacy","to":"moved"})
+        self.req(channels+"/rename",{"from":"legacysub","to":"movedroot"})
+        self.switch(member)
+        self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["moved","movedroot/"])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=moved")["follows"]],[("moved","asked")])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=movedroot%2F")["follows"]],[("movedroot/","asked")])
+        self.switch(owner)
+        moved_post=self.req(posts,{"channel":"moved","text":"moved channel"})["message"]["id"]
+        moved_root_post=self.req(posts,{"channel":"movedroot","text":"moved subtree root"})["message"]["id"]
+        self.switch(member)
+        roots={i["thread"] for i in self.req(inbox)["items"]}
+        self.assertIn(moved_post,roots);self.assertIn(moved_root_post,roots)
+        # New channels at the old paths activate the preserved path rows; the
+        # legacy rows continue to cover the moved channels. Each name appears
+        # once and each writes to its own path/channel.
+        self.switch(owner)
+        self.req(channels,{"path":"legacy"})
+        self.req(channels,{"path":"legacysub"})
+        old_post=self.req(posts,{"channel":"legacy","text":"new channel old name"})["message"]["id"]
+        old_sub=self.req(posts,{"channel":"legacysub","text":"new subtree old name"})["message"]["id"]
+        self.switch(member)
+        self.assertEqual([f.get("channel") for f in self.req(inbox+"/follows")["follows"]],["legacy","legacysub/","moved","movedroot/"])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=legacy")["follows"]],[("legacy","asked")])
+        self.assertEqual([(f["channel"],f["by"]) for f in self.req(inbox+"/follows?channel=legacysub%2F")["follows"]],[("legacysub/","asked")])
+        roots={i["thread"] for i in self.req(inbox)["items"]}
+        self.assertIn(old_post,roots);self.assertIn(old_sub,roots)
 
     def test_follows_page_channels_first_then_threads(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")

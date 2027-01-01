@@ -178,6 +178,58 @@ pub fn follow(scope:Scope,actor:str,target_type:str,target_id:str) -> Option<Fol
     one<Follow>(scope,sql"SELECT target_type,target_id,followed_ms,excluded,how FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$target_id")?
 }
 
+// Channel/subtree follow in the path-keyed form, replacing a legacy
+// channel_id-keyed row in the same transaction when the actor touches it.
+// A live legacy follow is already followed: converting it must not report a
+// change. Inserting a new follow reports true.
+pub fn set_channel_follow(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> bool needs { sql.Db } fails { sql.Error,Error } {
+    if target_type!="channel" && target_type!="subtree" {fail Error.InvalidInput}
+    if channel_path(scope,path)? is .None {fail sql.Error.NotFound}
+    let ws=scope.workspace_id
+    let current=follow(scope,actor,target_type,path)?
+    let old:Option<Follow>=if legacy!="" && legacy!=path {follow(scope,actor,target_type,legacy)?} else {.None}
+    if current is .Some(_) {
+        // Keep the canonical path row and remove any duplicate legacy row.
+        if legacy!="" && legacy!=path {
+            let _=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?
+        }
+        return set_follow(scope,actor,target_type,path,false,"asked")?
+    }
+    if old is .Some(legacy_row) {
+        let _=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?
+        let _=execute(scope,sql"INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES($ws,$actor,$target_type,$path,${legacy_row.followed_ms},${db_bool(false)},${legacy_row.how})")?
+        return legacy_row.excluded
+    }
+    set_follow(scope,actor,target_type,path,false,"asked")?
+}
+
+// Remove both the canonical path row and a legacy channel_id-keyed row in the
+// same transaction. True when either row existed.
+pub fn remove_channel_follow(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    let removed=execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$path")?
+    let also=if legacy!="" && legacy!=path {execute(scope,sql"DELETE FROM follows WHERE workspace_id=$ws AND actor_id=$actor AND target_type=$target_type AND target_id=$legacy")?} else {0i64}
+    removed+also>0i64
+}
+
+// The follow a status check should show: prefer a live canonical path row,
+// fall back to a live legacy channel_id row.
+pub fn follow_status(scope:Scope,actor:str,target_type:str,path:str,legacy:str) -> Option<Follow> needs { sql.Db } fails { sql.Error } {
+    let canonical=follow(scope,actor,target_type,path)?
+    if canonical is .Some(row) {
+        if !row.excluded {return .Some(row)}
+        if legacy!="" && legacy!=path {
+            let old=follow(scope,actor,target_type,legacy)?
+            if old is .Some(legacy_row) {
+                if !legacy_row.excluded {return .Some(legacy_row)}
+            }
+        }
+        return .Some(row)
+    }
+    if legacy!="" && legacy!=path {return follow(scope,actor,target_type,legacy)?}
+    .None
+}
+
 // Channel and subtree follows are by path (the name they follow), not by
 // mutable channel_id. A thread follow names its thread_id. A new own post
 // always overwrites an existing thread follow (how='posted', order/time move);
@@ -214,7 +266,7 @@ pub fn followers(scope:Scope,channel_id:str,path:str,thread_id:str,after:str,lim
 pub struct FollowRow {pub key:str,pub kind:str,pub path:str,pub root_id:str,pub followed_ms:i64,pub how:str}
 pub fn follow_channels(scope:Scope,who:Viewer,actor:str) -> Vec<FollowRow> needs {sql.Db} fails {sql.Error,Error} {
     let ws=scope.workspace_id
-    select<FollowRow>(scope,sql"SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,'' AS root_id,f.followed_ms,f.how FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND (c.path=f.target_id OR c.channel_id=f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND f.target_type IN ('channel','subtree') AND c.channel_id IN (${viewer_channels(scope,who)?}) ORDER BY CASE WHEN f.target_type='subtree' THEN c.path||'/' ELSE c.path END,f.target_type")?
+    select<FollowRow>(scope,sql"SELECT f.target_type||':'||f.target_id AS key,f.target_type AS kind,c.path,'' AS root_id,f.followed_ms,f.how FROM follows f JOIN channels c ON c.workspace_id=f.workspace_id AND (c.path=f.target_id OR c.channel_id=f.target_id) WHERE f.workspace_id=$ws AND f.actor_id=$actor AND f.excluded=${db_bool(false)} AND f.target_type IN ('channel','subtree') AND c.channel_id IN (${viewer_channels(scope,who)?}) ORDER BY CASE WHEN f.target_type='subtree' THEN c.path||'/' ELSE c.path END,CASE WHEN f.target_id=c.path THEN 0 ELSE 1 END,f.target_type,f.target_id")?
 }
 
 // An actor's followed threads, last followed first. A thread they left is not

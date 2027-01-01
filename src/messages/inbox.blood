@@ -338,7 +338,7 @@ pub fn inbox_remove(who:plasma.events.delivery.Access,rid:str,ws:str,id:str)->bo
     })?
 }
 
-priv struct Followed {kind:str,key:str,channel:str,thread:Option<str>}
+priv struct Followed {kind:str,key:str,legacy:str,channel:str,thread:Option<str>}
 // Naming a channel or thread takes read access there now.
 priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Followed needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     match what {
@@ -347,7 +347,7 @@ priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follo
             follow_read(s,r,own_target(s,r,m)?)?
             let root=root_of(s,m)?
             if root.deleted {fail Error.MessageDeleted}
-            Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
+            Followed{kind:"thread",key:m.thread_id.clone(),legacy:"",channel:"",thread:.Some(root.message_id.clone())}
         },
         .Channel(given)=>{
             let path=(std.text.strip_suffix(given,"/") ?? given).clone()
@@ -357,8 +357,10 @@ priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follo
             let t=if p.kind==plasma.auth.policy.PrincipalKind.Human {plasma.workspaces.channel_target(s,r.ctx,ch)?} else {plasma.auth.agents.channel_target(s,r.ctx,ch.channel_id)?}
             let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?
             // Follows name paths, not mutable channel IDs: a rename moves the
-            // channel, not what its old path follows.
-            Followed{kind:if path==given {"channel"} else {"subtree"},key:path,channel:given.clone(),thread:.None}
+            // channel, not what its old path follows. Existing rows keyed by
+            // channel_id are accepted and converted only when this actor
+            // changes them.
+            Followed{kind:if path==given {"channel"} else {"subtree"},key:path,legacy:ch.channel_id.clone(),channel:given.clone(),thread:.None}
         },
     }
 }
@@ -370,7 +372,13 @@ pub fn set_following(who:plasma.events.delivery.Access,rid:str,ws:str,what:Follo
     plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> bool {
         let r=own_writer(s,who,rid)?
         let f=follow_key(s,r,what)?
-        if on || f.kind=="thread" {plasma.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on,"asked")?} else {plasma.db.sqlite.remove_follow(s,r.actor,f.kind,f.key)?}
+        if f.kind=="thread" {
+            plasma.db.sqlite.set_follow(s,r.actor,f.kind,f.key,!on,"asked")?
+        } else if on {
+            plasma.db.sqlite.set_channel_follow(s,r.actor,f.kind,f.key,f.legacy)?
+        } else {
+            plasma.db.sqlite.remove_channel_follow(s,r.actor,f.kind,f.key,f.legacy)?
+        }
     })?
 }
 // The reader's own follow of exactly this channel or thread, if there is one.
@@ -381,7 +389,7 @@ pub fn following(who:plasma.events.delivery.Access,rid:str,ws:str,what:FollowTar
         own_inbox(s,r,"inbox.read_self")?
         let f=follow_key(s,r,what)?
         let follows:Vec<FollowView>=[]
-        if plasma.db.sqlite.follow(s,r.actor,f.kind,f.key)? is .Some(row) {
+        if plasma.db.sqlite.follow_status(s,r.actor,f.kind,f.key,f.legacy)? is .Some(row) {
             if !row.excluded {follows.push(FollowView{kind:f.kind.clone(),channel:f.channel.clone(),thread:f.thread.clone(),followed_ms:row.followed_ms,by:row.how.clone()})}
         }
         FollowPage{follows,next:.None}
@@ -397,8 +405,14 @@ pub fn list_following(who:plasma.events.delivery.Access,rid:str,ws:str,before:Op
         // Channels are named on the first page only and do not consume the
         // thread page limit, matching Board's follows contract.
         if before is .None {
+            let names:Vec<str>=[]
             for row in plasma.db.sqlite.follow_channels(s,r.viewer,r.actor)? {
-                follows.push(FollowView{kind:row.kind.clone(),channel:if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()},thread:.None,followed_ms:row.followed_ms,by:row.how.clone()})
+                let shown=if row.kind=="subtree" {"${row.path}/"} else {row.path.clone()}
+                let seen=false
+                for name in names {if name==shown {seen=true}}
+                if seen {continue}
+                names.push(shown.clone())
+                follows.push(FollowView{kind:row.kind.clone(),channel:shown,thread:.None,followed_ms:row.followed_ms,by:row.how.clone()})
             }
         }
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
