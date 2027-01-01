@@ -46,17 +46,25 @@ names and media types:
   Legacy staged/pending rows keep their old IDs, names and media types
   through retry/reconcile (including old leading-`-` IDs and legacy invisible
   names/uppercase media readable by `view_of`); new IDs use 22 chars.
-- The upload, uploadStart and uploadFinish routes parse `x-board-profile` and
-  `x-board-can` through the same profile grammar, account profile naming and
-  `narrow.blood` policy checks as messages. Malformed values and the retired
-  `x-board-scope` name are refused (`invalid_profile`/`invalid_scope`), never
-  ignored. Start requires `post` or `sync` somewhere, linking a staged upload
-  requires `post` in the destination channel, and finish rechecks the live
-  upload authority before changing state. Uploads store the acting profile as
-  `owner_actor_id`. Board owns uploads by principal (`a2.ts:865,870,873-874`,
-  `blob.ts:77,183`), so profiles of one person share finish/link/read while a
-  different principal is refused. The signed direct-PUT `/data` URL still
-  refuses caller-narrowing headers because it carries only its sealed ticket.
+- The upload, uploadStart, uploadFinish and attachment GET/HEAD routes parse
+  `x-board-profile` and `x-board-can` through the same profile grammar,
+  account profile naming and `narrow.blood` policy checks as messages.
+  Malformed values and the retired `x-board-scope` name are refused
+  (`invalid_profile`/`invalid_scope`), never ignored, including on Range and
+  HEAD requests. Start requires `post` or `sync` somewhere, linking a staged
+  upload requires `post` in the destination channel, and finish follows
+  Board's read-plus-ownership check (`a2.ts:872-875`), so a read-only
+  narrowing or changed grant still finishes its own ticket. Uploads store the
+  acting profile as `owner_actor_id`. Board owns uploads by principal
+  (`a2.ts:865,870,873-874`, `blob.ts:77,183`), so profiles of one person share
+  finish/link/read while a different principal, including another OAuth app
+  actor of the same human, is refused. Attached GET/HEAD follows channel read
+  and restricted-channel visibility under the caller's narrowing; the uploader
+  principal may still read its own staged file. The signed direct-PUT `/data`
+  URL still refuses caller-narrowing headers because it carries only its
+  sealed ticket. The sealed `/mcp/files` GET revalidates its ticket credential,
+  profile, live grant scope `board:read`, grant `can` and channel visibility;
+  MCP file reads likewise use the live grant `can` and authorized channel.
 
 Existing `tests/s3/test_native.py` expectations were updated for stored type,
 safe inline disposition, normalized names and empty-file refusal.

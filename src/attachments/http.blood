@@ -256,13 +256,14 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
         return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
     }
     let post=req.route_id==FIRST
-    if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && req.method()!=http.Method.Get) {fail plasma.attachments.Error.InvalidRequest}
+    let read=req.method()==http.Method.Get || req.method()==http.Method.Head
+    if (!post && req.route_id!=LAST) || (post && req.method()!=http.Method.Post) || (!post && !read) {fail plasma.attachments.Error.InvalidRequest}
     let base=plasma.api.admin.authenticate(c,req,post)?
     let ws=param(req,0u64)?
+    let p=claims(req,ws,base)?
     let rid=plasma.auth.trust.new_token()?
     if post {
         if !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
-        let p=claims(req,ws,base)?
         let raw=optional(req,"x-board-channel")? ?? fail plasma.attachments.Error.InvalidRequest
         let path=decode(raw,512u64)?
         let name=if optional(req,"x-board-filename")? is .Some(s) {decode_filename(s,4096u64)?} else {"file"}
@@ -274,7 +275,7 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
         return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
     }
     if req.body_bytes().len>0u64 || !(header(req,"x-board-channel") is .Missing) || !(header(req,"x-board-filename") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
-    send(.Human(base),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
+    send(.Human(p),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
 }
 priv fn send(who:plasma.attachments.Caller,rid:str,ws:str,id:str,access:plasma.attachments.BlobAccess,req:http.Request,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     let range=parse_range(optional(req,"range")?)
