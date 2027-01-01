@@ -1,0 +1,939 @@
+namespace plasma.sync
+
+// Pure port of Board's Slack inbound normalization to ExternalEvent JSON
+// (pinned Board 4909290067f3c647939959e795be4f6fce93d401 and
+// @chat-adapter/slack 4.41.1 / chat 4.41.1). No network calls, user/bot lookup,
+// route, secret, database or runtime wiring is used.
+//
+// Rule citations:
+// - Webhook event/type dispatch and message/change/delete filtering:
+//   @chat-adapter/slack dist/index.js:2238-2252, 2958-3065, 3067-3160, 3161-3196.
+// - Thread id slack:<channel>:<thread_ts||ts>, key remap and identity grouping:
+//   dist/index.js:5479-5486, 5721-5724; Board chat-provider.ts:140-148,175-201;
+//   Board slack.ts:1171-1174.
+// - ExternalEvent message/edited/deleted/reaction shape and omitted fields:
+//   chat-provider.ts:175-201 and contract/external.ts:100-165.
+// - Author fallback without users.info/bots.info: dist/index.js:3839-3902,
+//   5539-5574, 3956-3994; Board slack.ts:780-807,1160-1174; chat-provider.ts:85-96,165-173.
+// - Text: Slack mrkdwn conversion dist/chunk-7U2UMXZ4.js:17-19,64-160;
+//   dist/index.js:3666-3725; Board slack.ts:791-819,844-848,934-954,1171.
+//   Approved slice-a slack_to_board handles mentions/links/entities; this file
+//   adds Board channel-token fallback (#label (ID)) and huddle fallback.
+// - Message files: dist/index.js:3956-3994 createAttachment + chat-provider.ts:85-96,175-201
+//   externalFile, max 20: type/name/mimeType/size/url(url_private)/fetchMetadata.
+//   Linked-message snapshot files: Board slack.ts:428-449 filesOf/linkFiles keep
+//   up to 20 files with name and permalink, plus source fetch metadata.
+// - Links/snapshots/forwards: Board slack.ts:455-510 (permalink, snapshotOf,
+//   slackLinks dedupe/cap10, forwardText) and transport links slack.ts:956-963.
+// - Huddles: Board slack.ts:513-554,934-954.
+// - Reactions: dist/index.js:3197-3252 + chat EmojiResolver.fromSlack
+//   (chat dist/index.js:3274-3448); chat-provider.ts:181-190 emoji normalization.
+
+priv fn se_prop(v:Option<std.json.Value>,key:str)->Option<std.json.Value> {
+    match v {
+        .Some(x)=>if x.is_object() {cfield(x.clone(),key)} else {.None},
+        .None=>.None,
+    }
+}
+
+priv fn se_truthy(v:Option<std.json.Value>)->bool {js_truthy_opt(v)}
+
+priv fn se_or_fallback(v:Option<std.json.Value>,fallback:std.json.Value)->std.json.Value {
+    if js_truthy_opt(v.clone()) {or_value(v,fallback)} else {fallback}
+}
+
+priv fn se_num_f64(v:Option<std.json.Value>)->Option<f64> {
+    match v {
+        .Some(.Number{value:n})=>match (try std.num.parse_f64(n.text)).ok() {
+            .Some(f)=>if std.f64.is_nan(f) {.None} else {.Some(f)},
+            .None=>.None,
+        },
+        .Some(.Str{value:s})=>match (try std.num.parse_f64(js_trim(s.clone()))).ok() {
+            .Some(f)=>if std.f64.is_nan(f) {.None} else {.Some(f)},
+            .None=>.None,
+        },
+        .Some(.Bool{value:b})=>.Some(if b {1.0} else {0.0}),
+        .Some(.Null)=>.Some(0.0),
+        _=>.None,
+    }
+}
+
+priv fn se_num_string(v:Option<std.json.Value>,fallback:str)->str {
+    match v {
+        .Some(.Str{value:s})=>s.clone(),
+        .Some(x)=>js_string_opt(.Some(x.clone())),
+        .None=>fallback.clone(),
+    }
+}
+
+priv fn se_int_nonneg(v:Option<std.json.Value>)->bool {
+    match v {
+        .Some(x)=>match se_num_f64(.Some(x.clone())) {
+            .Some(f)=>f>=0.0 && std.f64.trunc(f)==f,
+            .None=>false,
+        },
+        .None=>false,
+    }
+}
+
+priv fn se_str_slice(v:str,max:u64)->str {js_utf16_prefix(v,max)}
+
+priv fn se_file_type(mime:Option<std.json.Value>)->str {
+    match mime {
+        .Some(.Str{value:s})=>{
+            if std.text.starts_with(s.clone(),"image/") {return "image"}
+            if std.text.starts_with(s.clone(),"video/") {return "video"}
+            if std.text.starts_with(s.clone(),"audio/") {return "audio"}
+        },
+        _=>{},
+    }
+    "file"
+}
+
+// Chat SDK createAttachment (dist/index.js:3956-3994) + Board externalFile
+// mapping (chat-provider.ts:121-130), max 20 files for a message.
+priv fn se_external_files(files:Option<std.json.Value>,team_id:Option<std.json.Value>,team:Option<std.json.Value>)->Option<std.json.Value> {
+    let .Some(.List{items:_})=files else {return .None}
+    let list=as_list(files.clone())
+    if list.len()==0u64 {return .None}
+    let out:Vec<std.json.Value>=[]
+    let n=if list.len()>20u64 {20u64} else {list.len()}
+    let team_arg:Option<std.json.Value>=match team_id {.Some(x)=>if x.is_null() {team} else {.Some(x.clone())},.None=>team}
+    for i in 0u64..n {
+        let file=list.get(i)??jobj([])
+        let mime=se_prop(.Some(file.clone()),"mimetype")
+        let url_private=se_prop(.Some(file.clone()),"url_private")
+        let name=se_prop(.Some(file.clone()),"name")
+        let mut_fields:Vec<(str,std.json.Value)>=[
+            ("type".clone(),jstr(se_file_type(mime.clone()))),
+        ]
+        match name {
+            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("name".clone(),jstr(se_str_slice(s.clone(),1000u64))))},
+            .Some(x)=>if js_truthy_opt(.Some(x.clone())) {
+                // A non-string truthy name would throw on .slice in the adapter;
+                // keep a safe omitted field for pure malformed input.
+            },
+            .None=>{},
+        }
+        match mime {
+            .Some(.Str{value:s})=>if s!="" {mut_fields.push(("mimeType".clone(),jstr(se_str_slice(s.clone(),255u64))))},
+            _=>{},
+        }
+        let size=se_prop(.Some(file.clone()),"size")
+        if se_int_nonneg(size.clone()) {
+            match size {.Some(x)=>mut_fields.push(("size".clone(),x)),.None=>{}}
+        }
+        match url_private.clone() {
+            .Some(.Str{value:u})=>if u!="" && u.len<=4000u64 {mut_fields.push(("url".clone(),jstr(u)))},
+            _=>{},
+        }
+        let meta:Vec<(str,std.json.Value)>=[]
+        if js_truthy_opt(url_private.clone()) {
+            match url_private.clone() {.Some(u)=>meta.push(("url".clone(),u)),.None=>{}}
+        }
+        if js_truthy_opt(team_arg.clone()) {
+            match team_arg.clone() {.Some(t)=>meta.push(("teamId".clone(),t)),.None=>{}}
+        }
+        if meta.len()>0u64 {mut_fields.push(("fetchMetadata".clone(),jobj(meta)))}
+        out.push(jobj(mut_fields))
+    }
+    .Some(jarr(out))
+}
+
+// Board filesOf (slack.ts:428-429): up to 20 snapshot files, name + permalink.
+priv fn se_link_files(files:Option<std.json.Value>,team:Option<std.json.Value>)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    let list=as_list(files)
+    let n=if list.len()>20u64 {20u64} else {list.len()}
+    for i in 0u64..n {
+        let file=list.get(i)??jobj([])
+        let name0=se_or_fallback(se_prop(.Some(file.clone()),"name"),.Null)
+        let title0=se_or_fallback(se_prop(.Some(file.clone()),"title"),.Null)
+        let name_val=if js_truthy_opt(.Some(name0.clone())) {name0} else if js_truthy_opt(.Some(title0.clone())) {title0} else {jstr("file")}
+        let name=jstr(se_str_slice(js_string_opt(.Some(name_val)),1000u64))
+        let permalink=se_prop(.Some(file.clone()),"permalink")
+        let url=match permalink {
+            .Some(.Str{value:s})=>jstr(se_str_slice(s.clone(),4000u64)),
+            .Some(.Null)=>jnull(),
+            .None=>jnull(),
+            .Some(_)=>jnull(),
+        }
+        let fields:Vec<(str,std.json.Value)>=[("name".clone(),name.clone()),("url".clone(),url)]
+        let raw_url=se_prop(.Some(file.clone()),"url_private")
+        let has_private=match raw_url.clone() {.Some(.Str{value:s})=>s!="" && s.len<=4000u64,_=>false}
+        if has_private {
+            match raw_url {
+                .Some(.Str{value:url_private})=>{
+                    let kind=se_file_type(se_prop(.Some(file.clone()),"mimetype"))
+                    let source:Vec<(str,std.json.Value)>=[("type".clone(),jstr(kind)),("name".clone(),name),("url".clone(),jstr(url_private.clone()))]
+                    match se_prop(.Some(file.clone()),"mimetype") {
+                        .Some(.Str{value:s})=>if s!="" {source.push(("mimeType".clone(),jstr(se_str_slice(s.clone(),255u64))))},
+                        _=>{},
+                    }
+                    if se_int_nonneg(se_prop(.Some(file.clone()),"size")) {
+                        match se_prop(.Some(file.clone()),"size") {.Some(sz)=>source.push(("size".clone(),sz)),.None=>{}}
+                    }
+                    let meta:Vec<(str,std.json.Value)>=[("url".clone(),jstr(url_private))]
+                    if js_truthy_opt(team.clone()) {
+                        match team.clone() {.Some(t)=>meta.push(("teamId".clone(),t)),.None=>{}}
+                    }
+                    source.push(("fetchMetadata".clone(),jobj(meta)))
+                    fields.push(("source".clone(),jobj(source)))
+                },
+                _=>{},
+            }
+        }
+        out.push(jobj(fields))
+    }
+    out
+}
+
+priv fn se_ts_time(ts:Option<str>)->std.json.Value {
+    let .Some(raw)=ts else {return .Null}
+    let .Some(secs)=se_num_f64(.Some(jstr(raw.clone()))) else {return .Null}
+    let ms=(secs*1000.0).to_i64()
+    // JS Date.toISOString fixed millisecond UTC format.
+    let formatted=std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    // Blood RFC3339 may include 9 fractional digits; normalize to .mmmZ.
+    let bs:[u8]=formatted
+    let out=std.text.Builder.new()
+    let i=0u64
+    let dot=bs.len
+    while i<bs.len {
+        if i>=19u64 && i<19u64+9u64 {if bs[i]==46u8 && dot==bs.len {dot=i}}
+        i+=1u64
+    }
+    if dot<bs.len {
+        for j in 0u64..dot {out.push_byte(bs[j])}
+        out.push_byte(46u8)
+        let total=bs.len
+        let frac=if total>dot+1u64 && bs[total-1u64]==90u8 {total-1u64-dot-1u64} else {0u64}
+        for k in 0u64..3u64 {let idx=dot+1u64+k;if idx<dot+1u64+frac {out.push_byte(bs[idx])} else {out.push_byte(48u8)}}
+        out.push_byte(90u8)
+        return jstr(out.finish())
+    }
+    jstr(formatted)
+}
+
+priv fn se_attachment_bool(att:std.json.Value,key:str)->bool {
+    se_truthy(se_prop(.Some(att.clone()),key))
+}
+
+priv fn se_author_from_event(event:std.json.Value)->std.json.Value {
+    let user=se_prop(.Some(event.clone()),"user")
+    let username=se_prop(.Some(event.clone()),"username")
+    let bot_profile=se_prop(.Some(event.clone()),"bot_profile")
+    let bot_id=se_prop(.Some(event.clone()),"bot_id")
+    let bp_user=se_prop(bot_profile.clone(),"user_id")
+    let user_id_val=if js_truthy_opt(user.clone()) {or_value(user.clone(),jstr("unknown"))}
+        else if js_truthy_opt(bp_user.clone()) {or_value(bp_user.clone(),jstr("unknown"))}
+        else if js_truthy_opt(bot_id.clone()) {or_value(bot_id.clone(),jstr("unknown"))}
+        else {jstr("unknown")}
+    let id=jstr("slack:user:${js_string_opt(.Some(user_id_val))}")
+    let from_bot=!js_truthy_opt(user.clone()) && js_truthy_opt(bot_id.clone())
+    if from_bot {
+        let name0=se_or_fallback(username.clone(),se_or_fallback(se_prop(bot_profile.clone(),"name"),se_or_fallback(bot_id.clone(),jstr("unknown"))))
+        let icon0:Option<std.json.Value>=match se_prop(se_prop(.Some(event.clone()),"icons"),"image_72") {.Some(x)=>if !x.is_null(){.Some(x)} else {se_prop(se_prop(.Some(event.clone()),"icons"),"image_48")},.None=>se_prop(se_prop(.Some(event.clone()),"icons"),"image_48")}
+        let icon1:Option<std.json.Value>=match se_prop(se_prop(bot_profile.clone(),"icons"),"image_72") {.Some(x)=>if !x.is_null(){.Some(x)} else {se_prop(se_prop(bot_profile.clone(),"icons"),"image_48")},.None=>se_prop(se_prop(bot_profile,"icons"),"image_48")}
+        let icon=if js_truthy_opt(icon0.clone()) {icon0} else {icon1}
+        let avatar=if js_truthy_opt(icon.clone()) {or_value(icon,jnull())} else {jnull()}
+        return jobj([
+            ("avatar".clone(),avatar),("handle".clone(),name0.clone()),("id".clone(),id),
+            ("isBot".clone(),jbool(true)),("name".clone(),name0),
+        ])
+    }
+    let user_val:Option<std.json.Value>=if js_truthy_opt(username.clone()) {username.clone()}
+        else if js_truthy_opt(user.clone()) {user.clone()}
+        else {.Some(jstr("unknown"))}
+    let author_val=or_value(user_val,jstr("unknown"))
+    let is_bot=js_truthy_opt(bot_id)
+    jobj([
+        ("avatar".clone(),jnull()),("handle".clone(),author_val.clone()),("id".clone(),id),
+        ("isBot".clone(),jbool(is_bot)),("name".clone(),author_val),
+    ])
+}
+
+priv fn se_raw_text(event:std.json.Value)->str {
+    match se_prop(.Some(event.clone()),"text") {
+        .Some(.Str{value:s})=>s.clone(),
+        _=>"",
+    }
+}
+
+priv fn se_blocks_text(blocks:Option<std.json.Value>)->str {
+    let out=""
+    for block in as_list(blocks) {
+        let btype=match se_prop(.Some(block.clone()),"type") {.Some(.Str{value:t})=>t.clone(),_=>"".clone()}
+        if btype!="rich_text" {continue}
+        let sections=as_list(se_prop(.Some(block.clone()),"elements"))
+        for section in sections {
+            let parts=as_list(se_prop(.Some(section.clone()),"elements"))
+            for part in parts {
+                let is_text=match se_prop(.Some(part.clone()),"type") {.Some(.Str{value:pt})=>pt=="text",_=>false}
+                if is_text {
+                    match se_prop(.Some(part.clone()),"text") {
+                        .Some(.Str{value:t})=>out.push(t),
+                        _=>{},
+                    }
+                }
+            }
+            out.push("\n")
+        }
+    }
+    js_trim(out)
+}
+
+priv fn se_huddle_text(event:std.json.Value)->Option<str> {
+    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    if subtype!="huddle_thread" {return .None}
+    let .Some(room)=se_prop(.Some(event.clone()),"room") else {return .None}
+    if !room.is_object() {return .None}
+    let ended=match se_prop(.Some(room.clone()),"has_ended") {.Some(.Bool{value:true})=>true,_=>false}
+    if !ended {
+        let bt=se_blocks_text(se_prop(.Some(event.clone()),"blocks"))
+        return .Some(if bt=="" {"A huddle started".clone()} else {bt})
+    }
+    let start=se_num_f64(se_prop(.Some(room.clone()),"date_start"))
+    let end=se_num_f64(se_prop(.Some(room),"date_end"))
+    let .Some(e)=end else {return .Some("A huddle happened".clone())}
+    let .Some(s)=start else {return .Some("A huddle happened".clone())}
+    let minutes=((e-s)/60.0 + 0.5).to_i64()
+    if minutes<0i64 {return .Some("A huddle happened".clone())}
+    let mins=if minutes<1i64 {1i64} else {minutes}
+    if minutes<60i64 {return .Some("A huddle happened · ${mins} min".clone())}
+    let hours=minutes/60i64
+    let rem=minutes%60i64
+    if rem==0i64 {.Some("A huddle happened · ${hours} h".clone())} else {.Some("A huddle happened · ${hours} h ${rem} min".clone())}
+}
+
+priv fn se_opens_block(line:str)->bool {
+    let bs:[u8]=line
+    if bs.len==0u64 {return false}
+    if std.text.starts_with(line.clone(),"```")||std.text.starts_with(line.clone(),"~~~")||std.text.starts_with(line.clone(),"|") {return true}
+    if bs[0u64]==45u8||bs[0u64]==42u8||bs[0u64]==43u8 {
+        if bs.len>1u64 && bs[1u64]==32u8 {return true}
+    }
+    if bs[0u64]==35u8 {
+        let n=0u64
+        while n<bs.len && n<7u64 && bs[n]==35u8 {n+=1u64}
+        if n>=1u64 && n<=6u64 && (n==bs.len || bs[n]==32u8 || bs[n]==9u8 || bs[n]==10u8) {return true}
+    }
+    let digits=0u64
+    while digits<bs.len && digits<9u64 && bs[digits]>=48u8 && bs[digits]<=57u8 {digits+=1u64}
+    if digits>0u64 && digits+1u64<bs.len && (bs[digits]==46u8||bs[digits]==41u8) && (bs[digits+1u64]==32u8||bs[digits+1u64]==9u8||bs[digits+1u64]==10u8) {return true}
+    false
+}
+
+priv fn se_trim_end_lines(text:str)->str {
+    let parts=std.text.split(text,"\n")
+    let out=""
+    for i in 0u64..parts.len() {
+        if i>0u64 {out.push("\n")}
+        let p=parts.get(i)??""
+        let bs:[u8]=p
+        let e=bs.len
+        while e>0u64 && (bs[e-1u64]==32u8||bs[e-1u64]==9u8||bs[e-1u64]==13u8) {e-=1u64}
+        out.push(utf8_slice(p,0u64,e))
+    }
+    out
+}
+
+priv fn se_forward_text(links:Vec<std.json.Value>)->str {
+    let chunks:Vec<str>=[]
+    for link in links {
+        let snap=se_prop(.Some(link.clone()),"snapshot")
+        if !se_truthy(snap.clone()) {continue}
+        let .Some(snapshot)=snap else {continue}
+        let author=js_string_opt(se_prop(.Some(snapshot.clone()),"author"))
+        let text=match se_prop(.Some(snapshot),"text") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+        let trimmed=js_trim(text.clone())
+        let lines:Vec<str>=[]
+        if trimmed!="" {lines=std.text.split(trimmed,"\n")} else {lines.push("".clone())}
+        let first=lines.get(0u64)??""
+        let body=""
+        if se_opens_block(first.clone()) {
+            body="> **${author}**:\n> ${first}"
+        } else {
+            body="> **${author}**: ${first}"
+        }
+        for i in 1u64..lines.len() {
+            let line=lines.get(i)??""
+            body.push("\n> ${line}")
+        }
+        let link_url=js_string_opt(se_prop(.Some(link.clone()),"url"))
+        let joined=""
+        for line in std.text.split(body,"\n") {if joined!="" {joined.push("\n")};joined.push(se_trim_end_lines(line))}
+        chunks.push("${joined}\n\n${link_url}")
+    }
+    std.text.join(chunks,"\n\n")
+}
+
+priv fn se_thread_ts_query(query:str)->Option<str> {
+    let clean=query.replace("&amp;","&")
+    let bs:[u8]=clean
+    let needle="thread_ts="
+    let nb:[u8]=needle
+    let at=0u64
+    while at+nb.len<bs.len {
+        let same=true
+        for i in 0u64..nb.len {if bs[at+i]!=nb[i] {same=false;break}}
+        if same && at>0u64 && (bs[at-1u64]==63u8||bs[at-1u64]==38u8) {
+            let start=at+nb.len
+            let i=start
+            while i<bs.len && bs[i]>=48u8 && bs[i]<=57u8 {i+=1u64}
+            if i>start && i+1u64<bs.len && bs[i]==46u8 {
+                let dstart=i+1u64
+                let j=dstart
+                while j<bs.len && bs[j]>=48u8 && bs[j]<=57u8 {j+=1u64}
+                if j>dstart {return .Some(utf8_slice(clean,start,j))}
+            }
+        }
+        at+=1u64
+    }
+    .None
+}
+
+priv fn se_permalink_of(url:str)->Option<std.json.Value> {
+    // /https:\/\/[a-z0-9-]+(?:\.enterprise)?\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})((?:\?|&amp;|&)[^\s|>]*)?/
+    if !std.text.starts_with(url.clone(),"https://") {return .None}
+    let bs:[u8]=url
+    let host_start=8u64
+    let i=host_start
+    while i<bs.len {
+        let b=bs[i]
+        let ok=(b>=97u8&&b<=122u8)||(b>=48u8&&b<=57u8)||b==45u8
+        if !ok {break}
+        i+=1u64
+    }
+    if i==host_start {return .None}
+    let rest=utf8_slice(url,i,bs.len)
+    let suffix=".slack.com/archives/"
+    let ent=".enterprise.slack.com/archives/"
+    let pos=if std.text.starts_with(rest.clone(),ent.clone()) {i+ent.len}
+        else if std.text.starts_with(rest.clone(),suffix.clone()) {i+suffix.len}
+        else {return .None}
+    let p=pos
+    let cstart=p
+    let k=p
+    while k<bs.len && ((bs[k]>=65u8&&bs[k]<=90u8)||(bs[k]>=48u8&&bs[k]<=57u8)) {k+=1u64}
+    if k==cstart {return .None}
+    if k+2u64+16u64>bs.len {return .None}
+    if bs[k]!=47u8 || bs[k+1u64]!=112u8 {return .None}
+    let secstart=k+2u64
+    let d=secstart
+    while d<secstart+10u64 {if bs[d]<48u8||bs[d]>57u8 {return .None};d+=1u64}
+    let micstart=d
+    let m=micstart
+    while m<micstart+6u64 {if bs[m]<48u8||bs[m]>57u8 {return .None};m+=1u64}
+    let ts_end=m
+    let match_end=if m<bs.len {
+        let prefix_ok=bs[m]==63u8 || bs[m]==38u8
+        if !prefix_ok {ts_end} else {
+            let e=m
+            while e<bs.len {
+                let b=bs[e]
+                if b<=32u8 || b==124u8 || b==62u8 {break}
+                e+=1u64
+            }
+            e
+        }
+    } else {ts_end}
+    let url_clean=utf8_slice(url,0u64,match_end).replace("&amp;","&")
+    let channel=utf8_slice(url,cstart,k)
+    let seconds=utf8_slice(url,secstart,micstart)
+    let micros=utf8_slice(url,micstart,ts_end)
+    let ts="${seconds}.${micros}"
+    let query=utf8_slice(url,ts_end,match_end)
+    let thread=match se_thread_ts_query(query) {.Some(t)=>t,.None=>ts.clone()}
+    .Some(jobj([
+        ("channel".clone(),jstr(channel)),("thread".clone(),jstr(thread)),
+        ("ts".clone(),jstr(ts)),("url".clone(),jstr(url_clean)),
+    ]))
+}
+
+priv fn se_slack_md(text:str)->str {
+    js_trim(slack_to_board("slack",text.clone()).text)
+}
+
+priv fn se_snapshot_of(att:std.json.Value,ts:str,team:Option<std.json.Value>)->std.json.Value {
+    let author0=se_or_fallback(se_prop(.Some(att.clone()),"author_subname"),se_or_fallback(se_prop(.Some(att.clone()),"author_name"),se_or_fallback(se_prop(.Some(att.clone()),"author_id"),jstr("someone"))))
+    let author=jstr(se_str_slice(js_string_opt(.Some(author0)),256u64))
+    let raw_text=match se_prop(.Some(att.clone()),"text") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let text=jstr(se_str_slice(se_slack_md(raw_text),10000u64))
+    let att_ts:Option<str>=match se_prop(.Some(att.clone()),"ts") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+    let created=se_ts_time(match att_ts {.Some(s)=>.Some(s),.None=>.Some(ts.clone())})
+    let files=se_link_files(se_prop(.Some(att.clone()),"files"),team)
+    jobj([
+        ("author".clone(),author),("createdAt".clone(),created),("files".clone(),jarr(files)),("text".clone(),text),
+    ])
+}
+
+// Placeholder: link collection is implemented below as a returning function to keep
+// mutation explicit in Blood.
+priv fn se_links_add(links:Vec<std.json.Value>,key:str,found:std.json.Value,att:Option<std.json.Value>,team:Option<std.json.Value>)->Vec<std.json.Value> {
+    let url=js_string_opt(se_prop(.Some(found.clone()),"url"))
+    let channel=js_string_opt(se_prop(.Some(found.clone()),"channel"))
+    let ts=js_string_opt(se_prop(.Some(found.clone()),"ts"))
+    let thread_ts=js_string_opt(se_prop(.Some(found.clone()),"thread"))
+    let link_thread="${key}:${channel}:${thread_ts}"
+    for i in 0u64..links.len() {
+        let old=links.get(i)??jobj([])
+        let old_url=js_string_opt(se_prop(.Some(old.clone()),"url"))
+        let old_thread=js_string_opt(se_prop(.Some(old.clone()),"thread"))
+        let old_msg=js_string_opt(se_prop(.Some(old.clone()),"message"))
+        if old_url==url || (old_thread==link_thread && old_msg==ts) {
+            if !se_truthy(se_prop(.Some(old.clone()),"snapshot")) {
+                match att {
+                    .Some(a)=>{
+                        let snap=se_snapshot_of(a,ts.clone(),team)
+                        let fields:Vec<(str,std.json.Value)>=[
+                            ("url".clone(),se_prop(.Some(old.clone()),"url")??jnull()),
+                            ("thread".clone(),jstr(link_thread)),("message".clone(),jstr(ts)),
+                            ("snapshot".clone(),snap),
+                        ]
+                        let out:Vec<std.json.Value>=[]
+                        for j in 0u64..links.len() {if j==i {out.push(jobj(fields.clone()))} else {out.push(links.get(j)??jnull())}}
+                        return out
+                    },
+                    .None=>{},
+                }
+            }
+            return links.clone()
+        }
+    }
+    if url.len()>4000u64 || links.len()>=10u64 {return links.clone()}
+    let link=jobj([
+        ("url".clone(),jstr(url)),("thread".clone(),jstr(link_thread)),
+        ("message".clone(),jstr(ts)),
+        ("snapshot".clone(),match att {.Some(a)=>se_snapshot_of(a,ts,team),.None=>.Null}),
+    ])
+    let out:Vec<std.json.Value>=[]
+    for l in links {out.push(l.clone())}
+    out.push(link)
+    out
+}
+
+pub fn slack_links_pure(key:str,text:str,attachments:Vec<std.json.Value>,team:Option<std.json.Value>)->Vec<std.json.Value> {
+    let links:Vec<std.json.Value>=[]
+    // Find PERMALINK occurrences in text. Scan byte windows starting at https://.
+    let bs:[u8]=text
+    let mut_i=0u64
+    while mut_i+8u64<=bs.len {
+        if bs[mut_i]==104u8 && bs[mut_i+1u64]==116u8 && bs[mut_i+2u64]==116u8 && bs[mut_i+3u64]==112u8 && bs[mut_i+4u64]==115u8 && bs[mut_i+5u64]==58u8 && bs[mut_i+6u64]==47u8 && bs[mut_i+7u64]==47u8 {
+            let rest=utf8_slice(text,mut_i,bs.len)
+            let .Some(found)=se_permalink_of(rest.clone()) else {mut_i+=1u64;continue}
+            let url=js_string_opt(se_prop(.Some(found.clone()),"url"))
+            let channel=js_string_opt(se_prop(.Some(found.clone()),"channel"))
+            let ts=js_string_opt(se_prop(.Some(found.clone()),"ts"))
+            let matched_att:Option<std.json.Value>=.None
+            for ai in 0u64..attachments.len() {
+                let att=attachments.get(ai)??jobj([])
+                if !se_attachment_bool(att.clone(),"is_msg_unfurl") {continue}
+                let att_ch=js_string_opt(se_prop(.Some(att.clone()),"channel_id"))
+                let att_ts=js_string_opt(se_prop(.Some(att.clone()),"ts"))
+                let from_url0=se_or_fallback(se_prop(.Some(att.clone()),"from_url"),.Null)
+                let from_url=if js_truthy_opt(.Some(from_url0.clone())) {js_string_opt(.Some(from_url0)).replace("&amp;","&")} else {""}
+                if (att_ch==channel && att_ts==ts) || from_url==url {matched_att=.Some(att);break}
+            }
+            links=se_links_add(links,key,found,matched_att,team)
+            mut_i+=url.len
+            continue
+        }
+        mut_i+=1u64
+    }
+    for ai in 0u64..attachments.len() {
+        let att=attachments.get(ai)??jobj([])
+        if !se_attachment_bool(att.clone(),"is_share") {continue}
+        let from_url0=se_prop(.Some(att.clone()),"from_url")
+        let orig_url0=se_prop(.Some(att.clone()),"original_url")
+        let url_candidate=if js_truthy_opt(from_url0.clone()) {js_string_opt(from_url0)}
+            else if js_truthy_opt(orig_url0.clone()) {js_string_opt(orig_url0)}
+            else {""}
+        match se_permalink_of(url_candidate) {
+            .Some(found)=>links=se_links_add(links,key,found,.Some(att),team),
+            .None=>{},
+        }
+    }
+    links
+}
+
+priv fn se_attachments(event:std.json.Value)->Vec<std.json.Value> {
+    match se_prop(.Some(event.clone()),"attachments") {
+        .Some(.List{items:_})=>as_list(se_prop(.Some(event.clone()),"attachments")),
+        _=>[],
+    }
+}
+
+priv fn se_shared(event:std.json.Value)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    for att in se_attachments(event) {if se_attachment_bool(att.clone(),"is_share") {out.push(att.clone())}}
+    out
+}
+
+priv fn se_mentions(text:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    let bs:[u8]=text
+    let i=0u64
+    while i+2u64<bs.len {
+        if bs[i]==64u8 && bs[i+1u64]==91u8 {
+            let start=i+2u64
+            let j=start
+            while j<bs.len && bs[j]!=93u8 && bs[j]!=32u8 && bs[j]!=9u8 && bs[j]!=10u8 && bs[j]!=13u8 {j+=1u64}
+            if j<bs.len && bs[j]==93u8 && j>start {
+                let actor=utf8_slice(text,start,j)
+                let prefix="slack:user:"
+                if std.text.starts_with(actor.clone(),prefix) {
+                    let user=utf8_slice(actor,prefix.len,actor.len)
+                    if user!="" {
+                        let seen=false
+                        for mi in 0u64..out.len() {let m=out.get(mi)??jnull();if js_string_opt(se_prop(.Some(m.clone()),"id"))=="${prefix}${user}" {seen=true;break}}
+                        if !seen && out.len()<50u64 {
+                            out.push(jobj([
+                                ("avatar".clone(),jnull()),("handle".clone(),jstr(user.clone())),
+                                ("id".clone(),jstr("${prefix}${user}")),("isBot".clone(),jbool(false)),
+                                ("name".clone(),jstr(user)),
+                            ]))
+                        }
+                    }
+                }
+                i=j+1u64
+                continue
+            }
+        }
+        i+=1u64
+    }
+    out
+}
+
+priv fn se_slack_markdown(raw:str)->str {
+    // Board SlackProvider markdown()/complete channelsNamed() with no API:
+    // <#ID> becomes #ID (ID), <#ID|label> becomes #label (ID). SDK
+    // dist/chunk-7U2UMXZ4.js:31-55; Board slack.ts:808-819,844-848,925-943.
+    let bs:[u8]=raw
+    let out=""
+    let seg=0u64
+    let i=0u64
+    while i+2u64<bs.len {
+        if bs[i]==60u8 && bs[i+1u64]==35u8 {
+            let j=i+2u64
+            let limit=if i+500u64<bs.len {i+500u64} else {bs.len}
+            while j<limit && bs[j]!=62u8 && bs[j]!=10u8 {j+=1u64}
+            if j<limit && bs[j]==62u8 {
+                let inner=utf8_slice(raw,i+2u64,j)
+                let bar=(try std.text.find(inner.clone(),"|")).ok()
+                let id=if bar is .Some(at) {utf8_slice(inner,0u64,at)} else {inner.clone()}
+                let label=if bar is .Some(at) {utf8_slice(inner,at+1u64,inner.len)} else {inner.clone()}
+                let valid=id.len()>0u64
+                if valid {
+                    let ib:[u8]=id
+                    for b in ib {if !((b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8) {valid=false;break}}
+                }
+                if valid {
+                    if i>seg {out.push(slack_to_board("slack",utf8_slice(raw,seg,i)).text)}
+                    let clean_label=neutralize_mentions(decode_slack_entities(label.clone()))
+                    out.push("#${clean_label} (${id})")
+                    i=j+1u64
+                    seg=i
+                    continue
+                }
+            }
+        }
+        i+=1u64
+    }
+    if seg<bs.len {out.push(slack_to_board("slack",utf8_slice(raw,seg,bs.len)).text)}
+    out
+}
+
+priv fn se_huddle_participants_append(text:str,event:std.json.Value)->str {
+    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    if subtype!="huddle_thread" {return text.clone()}
+    let .Some(room)=se_prop(.Some(event.clone()),"room") else {return text.clone()}
+    if !room.is_object() {return text.clone()}
+    let ended=match se_prop(.Some(room.clone()),"has_ended") {.Some(.Bool{value:true})=>true,_=>false}
+    if !ended {return text.clone()}
+    let list=as_list(se_prop(.Some(room),"participant_history"))
+    let seen:Vec<str>=[]
+    for item in list {
+        let .Str{value:user}=item else {continue}
+        let valid=user.len()>0u64
+        if valid {
+            let first=std.text.byte(user,0u64)
+            valid = first==85u8 || first==87u8
+            if valid {let ub:[u8]=user
+                for b in ub {if !((b>=65u8&&b<=90u8)||(b>=48u8&&b<=57u8)||b==95u8) {valid=false;break}}}
+        }
+        if !valid {continue}
+        let known=false
+        for u in seen {if u==user.clone() {known=true;break}}
+        if !known {seen.push(user.clone())}
+    }
+    let total=seen.len()
+    if total==0u64 {return text.clone()}
+    if total==1u64 {return "${text} · 1 person"}
+    "${text} · ${total} people"
+}
+
+priv fn se_message_text(raw_text:str,event:std.json.Value,team_opt:Option<std.json.Value>)->str {
+    let converted=se_slack_markdown(raw_text.clone())
+    let trimmed=js_trim(converted)
+    if trimmed!="" {return trimmed}
+    match se_huddle_text(event.clone()) {
+        .Some(h)=>return se_huddle_participants_append(h,event.clone()),
+        .None=>{},
+    }
+    let shared=se_shared(event)
+    if shared.len()>0u64 {
+        let links=slack_links_pure("", "", shared, .None)
+        return se_forward_text(links)
+    }
+    // markdownOf falls back to message.text (plain text) when formatted is blank.
+    let _ = team_opt
+    raw_text.clone()
+}
+
+priv fn se_event_layers(key:str,channel:str,thread_ts:str)->(str,str,str) {
+    ("${key}:${channel}".clone(),"${key}:${channel}:${thread_ts}".clone(),"${key}:${channel}:${thread_ts}".clone())
+}
+
+priv fn se_message_event(key:str,event:std.json.Value,envelope_team:Option<std.json.Value>)->Option<std.json.Value> {
+    let channel0=se_prop(.Some(event.clone()),"channel")
+    let ch=js_string_opt(channel0.clone())
+    if !se_truthy(channel0) {return .None}
+    let thread_ts_val=if se_truthy(se_prop(.Some(event.clone()),"thread_ts")) {se_prop(.Some(event.clone()),"thread_ts")} else {se_prop(.Some(event.clone()),"ts")}
+    let thread_ts=js_string_opt(thread_ts_val.clone())
+    let (ch_field,thread,precise)=se_event_layers(key,ch.clone(),thread_ts.clone())
+    let subtype=match se_prop(.Some(event.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    let raw_text=se_raw_text(event.clone())
+    let team_id0=se_prop(.Some(event.clone()),"team_id")
+    let team0=se_prop(.Some(event.clone()),"team")
+    let team_id_eff=if !se_truthy(team_id0.clone()) && !se_truthy(team0.clone()) && se_truthy(envelope_team.clone()) {envelope_team} else {team_id0.clone()}
+    let team_only:Option<str>=match se_prop(.Some(event.clone()),"team") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+    let attachments=se_attachments(event.clone())
+    let links=if raw_text=="" && attachments.len()==0u64 {[]} else {slack_links_pure(key.clone(),raw_text.clone(),attachments.clone(),match team_only {.Some(s)=>.Some(jstr(s)),.None=>.None})}
+    let text=se_message_text(raw_text.clone(),event.clone(),team_id_eff.clone())
+    let files=se_external_files(se_prop(.Some(event.clone()),"files"),team_id_eff,team0)
+    let author=se_author_from_event(event.clone())
+    let ts=js_string_opt(se_prop(.Some(event.clone()),"ts"))
+    let is_root=thread_ts==ts
+    let mut_fields:Vec<(str,std.json.Value)>=[
+        ("kind".clone(),jstr("message")),("channel".clone(),jstr(ch_field)),
+        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+        ("message".clone(),jstr(ts)),("isRoot".clone(),jbool(is_root)),
+        ("text".clone(),jstr(text)),("context".clone(),jnull()),
+        ("author".clone(),author),
+    ]
+    if links.len()>0u64 {mut_fields.push(("links".clone(),jarr(links)))}
+    let mentioned2=se_mentions(js_string_opt(se_prop(.Some(jobj(mut_fields.clone())),"text")))
+    if mentioned2.len()>0u64 {mut_fields.push(("mentioned".clone(),jarr(mentioned2)))}
+    match files {.Some(f)=>mut_fields.push(("files".clone(),f)),.None=>{}}
+    .Some(jobj(mut_fields))
+}
+
+priv fn se_ensure(fields:Vec<(str,std.json.Value)>,k:str,val:Option<std.json.Value>)->Vec<(str,std.json.Value)> {
+    let out:Vec<(str,std.json.Value)>=[]
+    let found=false
+    for (fk,fv) in fields {
+        if fk==k {
+            found=true
+            if fv.is_null() {match val {.Some(xv)=>out.push((fk.clone(),xv.clone())),.None=>out.push((fk.clone(),fv.clone()))}}
+            else {out.push((fk.clone(),fv.clone()))}
+        } else {out.push((fk.clone(),fv.clone()))}
+    }
+    if !found {match val {.Some(xv)=>out.push((k.clone(),xv.clone())),.None=>{}}}
+    out
+}
+
+priv fn se_message_changed(key:str,event:std.json.Value,envelope_team:Option<std.json.Value>)->Option<std.json.Value> {
+    let .Some(inner)=se_prop(.Some(event.clone()),"message") else {return .None}
+    if !inner.is_object() {return .None}
+    if !se_truthy(se_prop(.Some(event.clone()),"channel")) {return .None}
+    let inner_subtype=match se_prop(.Some(inner.clone()),"subtype") {.Some(.Str{value:s})=>s.clone(),_=>"".clone()}
+    if inner_subtype=="tombstone" {return .None}
+    let prev=se_prop(.Some(event.clone()),"previous_message")
+    let prev_text=se_prop(prev.clone(),"text")
+    let inner_text=se_prop(.Some(inner.clone()),"text")
+    let edited_ts=se_prop(se_prop(.Some(inner.clone()),"edited"),"ts")
+    let prev_edited_ts=se_prop(se_prop(prev.clone(),"edited"),"ts")
+    let is_hidden_edit=(prev.is_some() && ( !strict_eq(edited_ts,prev_edited_ts) || !strict_eq(inner_text,prev_text) ))
+    if se_prop(.Some(event.clone()),"hidden") is .Some(.Bool{value:true}) && !is_hidden_edit {return .None}
+    if prev.is_some() && !is_hidden_edit {return .None}
+    let inner_copy=inner.clone()
+    let .Object{keys:k0,values:v0}=inner_copy else {return .None}
+    let out_fields:Vec<(str,std.json.Value)>=[]
+    for i in 0u64..k0.len() {out_fields.push((k0.get(i).clone(),v0.get(i).clone()))}
+    let f0=se_ensure(out_fields,"channel",se_prop(.Some(event.clone()),"channel"))
+    let f1=se_ensure(f0,"channel_type",se_prop(.Some(event.clone()),"channel_type"))
+    let f2=se_ensure(f1,"team",se_prop(.Some(event.clone()),"team"))
+    let f3=se_ensure(f2,"team_id",se_prop(.Some(event.clone()),"team_id"))
+    let fields=se_ensure(f3,"type",.Some(jstr("message")))
+    let normalized=jobj(fields)
+    let norm_channel=js_string_opt(se_prop(.Some(normalized.clone()),"channel"))
+    if norm_channel=="" || !se_truthy(se_prop(.Some(normalized.clone()),"ts")) {return .None}
+    let thread_ts_val=if se_truthy(se_prop(.Some(normalized.clone()),"thread_ts")) {se_prop(.Some(normalized.clone()),"thread_ts")} else {se_prop(.Some(normalized.clone()),"ts")}
+    let thread_ts=js_string_opt(thread_ts_val)
+    let (ch_field,thread,_)=se_event_layers(key,norm_channel.clone(),thread_ts)
+    let raw_text=se_raw_text(normalized.clone())
+    let team_only:Option<str>=match se_prop(.Some(normalized.clone()),"team") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+    let links=slack_links_pure(key.clone(),raw_text.clone(),se_attachments(normalized.clone()),match team_only {.Some(s)=>.Some(jstr(s)),.None=>.None})
+    let text=se_message_text(raw_text.clone(),normalized.clone(),se_prop(.Some(normalized.clone()),"team_id"))
+    let author=se_author_from_event(normalized.clone())
+    let ts=js_string_opt(se_prop(.Some(normalized),"ts"))
+    let out_fields2:Vec<(str,std.json.Value)>=[
+        ("kind".clone(),jstr("edited")),("channel".clone(),jstr(ch_field)),
+        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+        ("message".clone(),jstr(ts)),("text".clone(),jstr(text.clone())),("author".clone(),author),
+    ]
+    if links.len()>0u64 {out_fields2.push(("links".clone(),jarr(links)))}
+    let mentioned=se_mentions(text)
+    if mentioned.len()>0u64 {out_fields2.push(("mentioned".clone(),jarr(mentioned)))}
+    let _=envelope_team
+    .Some(jobj(out_fields2))
+}
+
+priv fn se_message_deleted(key:str,event:std.json.Value)->Option<std.json.Value> {
+    let channel=se_prop(.Some(event.clone()),"channel")
+    if !se_truthy(channel.clone()) {return .None}
+    let deleted_ts_val=se_or_fallback(se_prop(.Some(event.clone()),"deleted_ts"),
+        se_or_fallback(se_prop(se_prop(.Some(event.clone()),"message"),"ts"),
+        or_value(se_prop(se_prop(.Some(event.clone()),"previous_message"),"ts"),jnull())))
+    if !se_truthy(.Some(deleted_ts_val.clone())) || deleted_ts_val.is_null() {return .None}
+    let prev=se_prop(.Some(event.clone()),"previous_message")
+    let prev_obj:Option<std.json.Value>=if prev is .Some(x) && x.is_object() {prev} else {.None}
+    let prev_ts=se_prop(prev_obj.clone(),"ts")
+    let ts_val=se_or_fallback(prev_ts.clone(),deleted_ts_val.clone())
+    let prev_thread_ts=se_prop(prev_obj.clone(),"thread_ts")
+    let thread_ts_val:Option<std.json.Value>=if se_truthy(prev_thread_ts.clone()) {prev_thread_ts} else {.Some(ts_val.clone())}
+    let channel_type=se_or_fallback(se_prop(prev_obj.clone(),"channel_type"),or_value(se_prop(.Some(event.clone()),"channel_type"),jnull()))
+    let ch=js_string_opt(channel)
+    let thread_ts=js_string_opt(thread_ts_val)
+    let (ch_field,thread,_)=se_event_layers(key,ch,thread_ts)
+    let _=channel_type
+    let msg=js_string_opt(.Some(deleted_ts_val))
+    .Some(jobj([
+        ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(ch_field)),
+        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+        ("message".clone(),jstr(msg)),
+    ]))
+}
+
+priv fn se_reaction_event(key:str,event:std.json.Value)->Option<std.json.Value> {
+    let item=se_prop(.Some(event.clone()),"item")
+    let item_type=se_prop(item.clone(),"type")
+    if !le_str_eq(item_type,"message") {return .None}
+    let channel=se_prop(item.clone(),"channel")
+    let item_ts=se_prop(item.clone(),"ts")
+    let ch=js_string_opt(channel)
+    if ch=="" || !se_truthy(item_ts.clone()) {return .None}
+    let ts=js_string_opt(item_ts)
+    let (ch_field,thread,_)=se_event_layers(key,ch,ts.clone())
+    let raw_emoji=js_string_opt(se_prop(.Some(event.clone()),"reaction"))
+    let emoji0=se_resolve_slack_emoji(raw_emoji.clone())
+    // chat-provider.ts:184-186 lowercases, replaces disallowed with _, truncates 64 or unknown.
+    let lower=js_lower(emoji0)
+    let mut_replaced_bs=std.text.Builder.new()
+    for ch2 in std.text.chars(lower) {
+        let cp:u32=ch2
+        let ok=(cp>=97u32&&cp<=122u32)||(cp>=48u32&&cp<=57u32)||cp==95u32||cp==43u32||cp==45u32
+        if ok {mut_replaced_bs.push_byte(cp.to_u8())} else {mut_replaced_bs.push_byte(95u8)}
+    }
+    let replaced=mut_replaced_bs.finish()
+    let emoji=if replaced=="" {"unknown".clone()} else {se_str_slice(replaced,64u64)}
+    let added=match se_prop(.Some(event.clone()),"type") {.Some(.Str{value:s})=>s=="reaction_added",_=>false}
+    let author=se_author_from_event(event)
+    .Some(jobj([
+        ("kind".clone(),jstr("reaction")),("channel".clone(),jstr(ch_field)),
+        ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+        ("message".clone(),jstr(ts)),("emoji".clone(),jstr(emoji)),
+        ("added".clone(),jbool(added)),("author".clone(),author),
+    ]))
+}
+
+priv fn le_str_eq(v:Option<std.json.Value>,want:str)->bool {
+    match v {.Some(.Str{value:s})=>s==want,_=>false}
+}
+
+// Slack alias map for the common reaction names in chat DEFAULT_EMOJI_MAP.
+// Names absent from the map pass through as themselves.
+priv fn se_resolve_slack_emoji(raw:str)->str {
+    let trimmed=js_trim(raw.clone())
+    let bs:[u8]=trimmed
+    let st=if bs.len>0u64 && bs[0u64]==58u8 {1u64} else {0u64}
+    let en=if bs.len>st && bs[bs.len-1u64]==58u8 {bs.len-1u64} else {bs.len}
+    let cleaned=js_lower(utf8_slice(trimmed,st,en))
+    let aliases:Vec<(str,str)>=[
+        ("+1".clone(),"thumbs_up".clone()),("thumbsup".clone(),"thumbs_up".clone()),
+        ("-1".clone(),"thumbs_down".clone()),("thumbsdown".clone(),"thumbs_down".clone()),
+        ("clap".clone(),"clap".clone()),("wave".clone(),"wave".clone()),("pray".clone(),"pray".clone()),
+        ("muscle".clone(),"muscle".clone()),("ok_hand".clone(),"ok_hand".clone()),
+        ("point_up".clone(),"point_up".clone()),("point_down".clone(),"point_down".clone()),
+        ("point_left".clone(),"point_left".clone()),("point_right".clone(),"point_right".clone()),
+        ("raised_hands".clone(),"raised_hands".clone()),("shrug".clone(),"shrug".clone()),("facepalm".clone(),"facepalm".clone()),
+        ("heart".clone(),"heart".clone()),("smile".clone(),"smile".clone()),("slightly_smiling_face".clone(),"smile".clone()),
+        ("laughing".clone(),"laugh".clone()),("satisfied".clone(),"laugh".clone()),("joy".clone(),"laugh".clone()),
+        ("thinking_face".clone(),"thinking".clone()),("cry".clone(),"sad".clone()),("sad".clone(),"sad".clone()),
+        ("white_frowning_face".clone(),"sad".clone()),("sob".clone(),"cry".clone()),("angry".clone(),"angry".clone()),
+        ("heart_eyes".clone(),"love_eyes".clone()),("sunglasses".clone(),"cool".clone()),("wink".clone(),"wink".clone()),
+        ("open_mouth".clone(),"surprised".clone()),("worried".clone(),"worried".clone()),("confused".clone(),"confused".clone()),
+        ("neutral_face".clone(),"neutral".clone()),("sleeping".clone(),"sleeping".clone()),("nauseated_face".clone(),"sick".clone()),
+        ("exploding_head".clone(),"mind_blown".clone()),("relieved".clone(),"relieved".clone()),("grimacing".clone(),"grimace".clone()),
+        ("rolling_eyes".clone(),"rolling_eyes".clone()),("hugging_face".clone(),"hug".clone()),("zany_face".clone(),"zany".clone()),
+        ("white_check_mark".clone(),"check".clone()),("heavy_check_mark".clone(),"check".clone()),("x".clone(),"x".clone()),
+        ("heavy_multiplication_x".clone(),"x".clone()),("question".clone(),"question".clone()),("exclamation".clone(),"exclamation".clone()),
+        ("warning".clone(),"warning".clone()),("octagonal_sign".clone(),"stop".clone()),("information_source".clone(),"info".clone()),
+        ("100".clone(),"100".clone()),("fire".clone(),"fire".clone()),("star".clone(),"star".clone()),("sparkles".clone(),"sparkles".clone()),
+        ("zap".clone(),"lightning".clone()),("boom".clone(),"boom".clone()),("eyes".clone(),"eyes".clone()),
+        ("large_green_circle".clone(),"green_circle".clone()),("large_yellow_circle".clone(),"yellow_circle".clone()),
+        ("red_circle".clone(),"red_circle".clone()),("large_blue_circle".clone(),"blue_circle".clone()),
+        ("white_circle".clone(),"white_circle".clone()),("black_circle".clone(),"black_circle".clone()),
+        ("rocket".clone(),"rocket".clone()),("tada".clone(),"party".clone()),("partying_face".clone(),"party".clone()),
+        ("confetti_ball".clone(),"confetti".clone()),("balloon".clone(),"balloon".clone()),("gift".clone(),"gift".clone()),
+        ("trophy".clone(),"trophy".clone()),("first_place_medal".clone(),"medal".clone()),("bulb".clone(),"lightbulb".clone()),
+        ("gear".clone(),"gear".clone()),("wrench".clone(),"wrench".clone()),("hammer".clone(),"hammer".clone()),
+        ("bug".clone(),"bug".clone()),("link".clone(),"link".clone()),("lock".clone(),"lock".clone()),("unlock".clone(),"unlock".clone()),
+        ("key".clone(),"key".clone()),("pushpin".clone(),"pin".clone()),("memo".clone(),"memo".clone()),("clipboard".clone(),"clipboard".clone()),
+        ("calendar".clone(),"calendar".clone()),("clock1".clone(),"clock".clone()),("hourglass".clone(),"hourglass".clone()),
+        ("bell".clone(),"bell".clone()),("mega".clone(),"megaphone".clone()),("speech_balloon".clone(),"speech_bubble".clone()),
+        ("email".clone(),"email".clone()),("inbox_tray".clone(),"inbox".clone()),("outbox_tray".clone(),"outbox".clone()),
+        ("package".clone(),"package".clone()),("file_folder".clone(),"folder".clone()),("page_facing_up".clone(),"file".clone()),
+        ("chart_with_upwards_trend".clone(),"chart_up".clone()),("chart_with_downwards_trend".clone(),"chart_down".clone()),
+        ("coffee".clone(),"coffee".clone()),("pizza".clone(),"pizza".clone()),("beer".clone(),"beer".clone()),
+        ("arrow_up".clone(),"arrow_up".clone()),("arrow_down".clone(),"arrow_down".clone()),("arrow_left".clone(),"arrow_left".clone()),
+        ("arrow_right".clone(),"arrow_right".clone()),("arrows_counterclockwise".clone(),"refresh".clone()),
+        ("sunny".clone(),"sun".clone()),("cloud".clone(),"cloud".clone()),("rain_cloud".clone(),"rain".clone()),
+        ("snowflake".clone(),"snow".clone()),("rainbow".clone(),"rainbow".clone()),
+    ]
+    for (slack,normalized) in aliases {if slack==cleaned {return normalized.clone()}}
+    raw.clone()
+}
+
+pub fn slack_url_challenge(body_text:str)->Option<str> {
+    let payload=parse_payload(body_text)
+    if !le_str_eq(se_prop(.Some(payload.clone()),"type"),"url_verification") {return .None}
+    match se_prop(.Some(payload),"challenge") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+}
+
+pub fn slack_events(key:str,body_text:str)->Vec<std.json.Value> {
+    let payload=parse_payload(body_text)
+    if !le_str_eq(se_prop(.Some(payload.clone()),"type"),"event_callback") {return []}
+    let .Some(event)=se_prop(.Some(payload.clone()),"event") else {return []}
+    if !event.is_object() {return []}
+    let envelope_team2=se_prop(.Some(payload),"team_id")
+    let etype=se_prop(.Some(event.clone()),"type")
+    let is_message=le_str_eq(etype.clone(),"message") || le_str_eq(etype.clone(),"app_mention")
+    if is_message {
+        let subtype=se_prop(.Some(event.clone()),"subtype")
+        if le_str_eq(subtype.clone(),"message_changed") {
+            match se_message_changed(key,event,envelope_team2) {.Some(e)=>return [e],.None=>return []}
+        }
+        if le_str_eq(subtype.clone(),"message_deleted") {
+            match se_message_deleted(key,event) {.Some(e)=>return [e],.None=>return []}
+        }
+        let ignored:[str;17]=["message_replied","channel_join","channel_leave","channel_topic","channel_purpose","channel_name","channel_archive","channel_unarchive","group_join","group_leave","group_topic","group_purpose","group_name","group_archive","group_unarchive","ekm_access_denied","tombstone"]
+        if subtype is .Some(.Str{value:s}) {for bad in ignored {if s==bad {return []}}}
+        match se_message_event(key,event,envelope_team2) {.Some(e)=>return [e],.None=>return []}
+    }
+    if le_str_eq(etype.clone(),"reaction_added") || le_str_eq(etype,"reaction_removed") {
+        match se_reaction_event(key,event) {.Some(e)=>return [e],.None=>return []}
+    }
+    []
+}

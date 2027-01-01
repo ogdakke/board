@@ -1,0 +1,379 @@
+namespace plasma.sync
+
+// Pure port of pinned Board packages/board/src/sync/linear-events.ts
+// linearEvents(delivery, channel). ExternalEvent JSON shapes match
+// contract/external.ts; synthetic payloads only, no network or database.
+
+priv fn le_prop(v:Option<std.json.Value>,key:str)->Option<std.json.Value> {
+    match v {
+        .Some(x)=>if x.is_object() {cfield(x.clone(),key)} else {.None},
+        .None=>.None,
+    }
+}
+
+priv fn le_first_non_null(a:Option<std.json.Value>,b:Option<std.json.Value>)->Option<std.json.Value> {
+    match a {
+        .Some(x)=>if !x.is_null() {.Some(x.clone())} else {match b {.Some(y)=>if !y.is_null() {.Some(y.clone())} else {.None},.None=>.None}},
+        .None=>match b {.Some(y)=>if !y.is_null() {.Some(y.clone())} else {.None},.None=>.None},
+    }
+}
+
+priv fn le_or(a:Option<std.json.Value>,fallback:std.json.Value)->std.json.Value {
+    or_value(a,fallback)
+}
+
+priv fn le_jstr_list(values:Vec<str>)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    for s in values {out.push(jstr(s))}
+    out
+}
+
+priv fn le_label_put(labels:Vec<(str,std.json.Value)>,key:str,value:std.json.Value)->Vec<(str,std.json.Value)> {
+    let out:Vec<(str,std.json.Value)>=[]
+    let replaced=false
+    for (k,v) in labels {
+        if k==key {
+            if !replaced {out.push((key.clone(),value.clone()));replaced=true}
+        } else {out.push((k.clone(),v.clone()))}
+    }
+    if !replaced {out.push((key.clone(),value.clone()))}
+    out
+}
+
+priv fn le_str_is(v:Option<std.json.Value>,want:str)->bool {
+    match v {.Some(.Str{value:s})=>s==want,_=>false}
+}
+
+priv fn le_number_zero(v:Option<std.json.Value>)->bool {
+    let .Some(.Number{value:n})=v else {return false}
+    match (try std.num.parse_f64(n.text)).ok() {
+        .Some(f)=>f==0.0&&!std.f64.is_nan(f),
+        .None=>false,
+    }
+}
+
+priv fn le_profile_capture(raw:str)->Option<str> {
+    let bs:[u8]=raw
+    let nb:[u8]="/profiles/"
+    let at=0u64
+    while at+nb.len<=bs.len {
+        let same=true
+        for i in 0u64..nb.len {
+            if bs[at+i]!=nb[i] {same=false;break}
+        }
+        if same {
+            let start=at+nb.len
+            let end=start
+            while end<bs.len && bs[end]!=47u8 && bs[end]!=63u8 && bs[end]!=35u8 {end+=1u64}
+            if end>start {return .Some(utf8_slice(raw,start,end))}
+        }
+        at+=1u64
+    }
+    .None
+}
+
+// handleOf: /\/profiles\/([^/?#]+)/.exec(user?.url ?? '')?.[1] ?? displayName ?? name
+priv fn le_handle_of(user:Option<std.json.Value>)->Option<std.json.Value> {
+    let url_text=match le_prop(user.clone(),"url") {
+        .Some(x)=>if x.is_null() {""} else {js_string_opt(.Some(x.clone()))},
+        .None=>"",
+    }
+    match le_profile_capture(url_text) {
+        .Some(s)=>return .Some(jstr(s)),
+        .None=>{},
+    }
+    le_first_non_null(le_prop(user.clone(),"displayName"),le_prop(user,"name"))
+}
+
+priv fn le_author(user:Option<std.json.Value>,own:bool)->std.json.Value {
+    let id_raw=le_or(le_prop(user.clone(),"id"),jstr("unknown"))
+    let id=jstr("linear:user:${js_string_opt(.Some(id_raw))}")
+    let handle=le_or(le_handle_of(user.clone()),jstr("unknown"))
+    let name=le_or(le_first_non_null(le_prop(user.clone(),"name"),le_prop(user.clone(),"displayName")),jstr("unknown"))
+    let avatar=le_or(le_prop(user.clone(),"avatarUrl"),jnull())
+    let is_bot=own
+    if !is_bot {
+        match le_prop(user,"type") {
+            .Some(x)=>if !strict_eq(.Some(x),.Some(jstr("user"))) {is_bot=true},
+            .None=>{},
+        }
+    }
+    jobj([
+        ("avatar".clone(),avatar),("handle".clone(),handle),("id".clone(),id),
+        ("isBot".clone(),jbool(is_bot)),("name".clone(),name),
+    ])
+}
+
+priv fn le_body_of(description:Option<std.json.Value>)->std.json.Value {
+    match description {
+        .Some(.Str{value:s})=>{
+            let t=js_trim(s.clone())
+            if t=="" {jnull()} else {jstr(t)}
+        },
+        _=>jnull(),
+    }
+}
+
+priv fn le_state_of(state:Option<std.json.Value>)->Option<std.json.Value> {
+    match le_prop(state.clone(),"type") {
+        .Some(x)=>if !x.is_null() {return .Some(x)},
+        .None=>{},
+    }
+    match le_prop(state,"name") {
+        .Some(.Str{value:s})=>.Some(jstr(js_lower(s.clone()))),
+        _=>.None,
+    }
+}
+
+priv fn le_tag_value(prefix:str,name:Option<std.json.Value>)->Option<(str,std.json.Value)> {
+    match name {
+        .Some(.Str{value:s})=>match board_tag(prefix,s.clone()) {
+            .Some(kv)=>.Some((kv.0,jstr(kv.1))),
+            .None=>.None,
+        },
+        _=>.None,
+    }
+}
+
+priv struct LeProps {
+    labels:Vec<(str,std.json.Value)>,
+    unset:Vec<str>,
+    owns:Vec<str>,
+}
+
+priv fn le_properties(data:std.json.Value)->LeProps {
+    let labels:Vec<(str,std.json.Value)>=[]
+    let unset:Vec<str>=[]
+    let owns:Vec<str>=[]
+    let priority=le_prop(.Some(data.clone()),"priority")
+    let priority_label=le_prop(.Some(data.clone()),"priorityLabel")
+    if le_number_zero(priority.clone()) || le_str_is(priority_label.clone(),"No priority") {
+        unset.push("priority".clone())
+    } else if js_truthy_opt(priority_label.clone()) {
+        match priority_label {
+            .Some(.Str{value:s})=>{
+                let slug=board_slug(s.clone())
+                if slug!="" {labels=le_label_put(labels,"priority".clone(),jstr(utf8_slice(slug,0u64,256u64)))}
+            },
+            _=>{},
+        }
+    }
+    let project=le_prop(.Some(data.clone()),"project")
+    let project_name=le_prop(project.clone(),"name")
+    let placed=false
+    if js_truthy_opt(project_name.clone()) {
+        match project_name {
+            .Some(.Str{value:s})=>{
+                let slug=board_slug(s.clone())
+                if slug!="" {
+                    labels=le_label_put(labels,"project".clone(),jstr(utf8_slice(slug,0u64,256u64)))
+                    placed=true
+                }
+            },
+            _=>{},
+        }
+    }
+    if !placed && !js_truthy_opt(project) && !js_truthy_opt(le_prop(.Some(data.clone()),"projectId")) {
+        unset.push("project".clone())
+    }
+    let label_list=le_prop(.Some(data.clone()),"labels")
+    if label_list is .Some(.List{items:_}) {
+        owns.push("tag.".clone())
+        for label in as_list(label_list.clone()) {
+            let tag=le_tag_value("tag",le_prop(.Some(label.clone()),"name"))
+            match tag {.Some(kv)=>{labels=le_label_put(labels,kv.0,kv.1)},.None=>{}}
+        }
+    }
+    let assignee=le_prop(.Some(data.clone()),"assignee")
+    if js_truthy_opt(assignee.clone()) {
+        owns.push("assignee.".clone())
+        let tag=le_tag_value("assignee",le_handle_of(assignee))
+        match tag {.Some(kv)=>{labels=le_label_put(labels,kv.0,kv.1)},.None=>{}}
+    } else if !js_truthy_opt(le_prop(.Some(data.clone()),"assigneeId")) {
+        owns.push("assignee.".clone())
+    }
+    LeProps{labels:labels,unset:unset,owns:owns}
+}
+
+priv fn le_ascii_upper_slice(s:str,from:u64,to:u64)->str {
+    let bs:[u8]=s
+    let end=if to<bs.len {to} else {bs.len}
+    let start=if from<end {from} else {end}
+    let out=std.text.Builder.new()
+    for i in start..end {
+        let b=bs[i]
+        if b>=97u8&&b<=122u8 {out.push_byte(b-32u8)} else {out.push_byte(b)}
+    }
+    out.finish()
+}
+
+priv fn le_lower_byte(b:u8)->u8 {
+    if b>=65u8&&b<=90u8 {b+32u8} else {b}
+}
+
+// /\/issue\/([A-Z0-9_]+-\d+)/i on String(link ?? '')
+priv fn le_identifier_from_link(link:Option<std.json.Value>)->Option<std.json.Value> {
+    let text=match link {
+        .Some(x)=>js_string_opt(.Some(x.clone())),
+        .None=>"",
+    }
+    let bs:[u8]=text
+    let at=0u64
+    while at+7u64<=bs.len {
+        if bs[at]==47u8 &&
+           le_lower_byte(bs[at+1u64])==105u8&&le_lower_byte(bs[at+2u64])==115u8&&
+           le_lower_byte(bs[at+3u64])==115u8&&le_lower_byte(bs[at+4u64])==117u8&&
+           le_lower_byte(bs[at+5u64])==101u8&&bs[at+6u64]==47u8 {
+            let start=at+7u64
+            let i=start
+            while i<bs.len {
+                let b=bs[i]
+                let ident=(b>=48u8&&b<=57u8)||(b>=65u8&&b<=90u8)||(b>=97u8&&b<=122u8)||b==95u8
+                if !ident {break}
+                i+=1u64
+            }
+            if i>start && i<bs.len && bs[i]==45u8 {
+                let d=i+1u64
+                let j=d
+                while j<bs.len && bs[j]>=48u8 && bs[j]<=57u8 {j+=1u64}
+                if j>d {return .Some(jstr(le_ascii_upper_slice(text,start,j)))}
+            }
+        }
+        at+=1u64
+    }
+    .None
+}
+
+// url?.replace(/#.*$/, '')
+priv fn le_strip_fragment(url:str)->str {
+    match (try std.text.find(url.clone(),"#")).ok() {
+        .Some(at)=>utf8_slice(url,0u64,at),
+        .None=>url.clone(),
+    }
+}
+
+priv fn le_commented_event(channel:str,thread:str,author:std.json.Value,issue:Option<std.json.Value>,url_arg:Option<str>)->Option<std.json.Value> {
+    let issue_url=le_prop(issue.clone(),"url")
+    let link:Option<std.json.Value>=match issue_url {
+        .Some(x)=>if !x.is_null() {.Some(x)} else {
+            match url_arg.clone() {.Some(u)=>.Some(jstr(le_strip_fragment(u))),.None=>.None}
+        },
+        .None=>match url_arg.clone() {.Some(u)=>.Some(jstr(le_strip_fragment(u))),.None=>.None},
+    }
+    let identifier_opt=le_first_non_null(le_prop(issue.clone(),"identifier"),le_identifier_from_link(link.clone()))
+    if !js_truthy_opt(identifier_opt.clone()) {return .None}
+    let identifier=or_value(identifier_opt,jnull())
+    let title_raw="${js_string_opt(.Some(identifier.clone()))}: ${js_string_opt(.Some(or_value(le_prop(issue,"title"),jstr(""))))}"
+    let title=js_trim(title_raw)
+    let url=or_value(link,jnull())
+    let labels=le_label_put([],"issue".clone(),identifier)
+    let fields:Vec<(str,std.json.Value)>=[
+        ("kind".clone(),jstr("lifecycle")),("channel".clone(),jstr(channel)),
+        ("thread".clone(),jstr(thread)),("author".clone(),author.clone()),
+        ("type".clone(),jstr("issue.commented")),("title".clone(),jstr(title)),
+        ("url".clone(),url),("labels".clone(),jobj(labels)),
+        ("unset".clone(),jarr([])),("reply".clone(),jnull()),
+        ("createRoot".clone(),jbool(true)),
+    ]
+    .Some(jobj(fields))
+}
+
+pub fn linear_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.Value> {
+    let payload=parse_payload(body_text)
+    let data_opt=le_prop(.Some(payload.clone()),"data")
+    let .Some(data)=data_opt else {return []}
+    if !data.is_object() {return []}
+    let type_opt=le_prop(.Some(payload.clone()),"type")
+    let .Some(.Str{value:ptype})=type_opt else {return []}
+    if ptype=="Issue" {
+        let id_opt=le_prop(.Some(data.clone()),"id")
+        let .Some(.Str{value:data_id})=id_opt else {return []}
+        let identifier=le_prop(.Some(data.clone()),"identifier")
+        if !js_truthy_opt(identifier.clone()) {return []}
+        let action_opt=le_prop(.Some(payload.clone()),"action")
+        let created=le_str_is(action_opt.clone(),"create")
+        let updated=le_str_is(action_opt,"update")
+        if !created&&!updated {return []}
+        let actor=le_prop(.Some(payload.clone()),"actor")
+        let own=match le_prop(actor.clone(),"id") {.Some(x)=>x.is_null(),.None=>false}
+        let actor_user=le_str_is(le_prop(actor.clone(),"type"),"user")
+        let archived=js_truthy_opt(le_prop(.Some(data.clone()),"archivedAt"))
+        let opens=if created {!own} else {!own&&actor_user&&!archived}
+        let props=le_properties(data.clone())
+        let author=le_author(actor,own)
+        let ident_val=or_value(identifier,jnull())
+        let title_raw="${js_string_opt(.Some(ident_val.clone()))}: ${js_string_opt(le_prop(.Some(data.clone()),"title"))}"
+        let url=le_or(le_prop(.Some(data.clone()),"url"),le_or(le_prop(.Some(payload.clone()),"url"),jnull()))
+        let body=le_body_of(le_prop(.Some(data.clone()),"description"))
+        let state=le_state_of(le_prop(.Some(data.clone()),"state"))
+        let labels:Vec<(str,std.json.Value)>=[]
+        labels=le_label_put(labels,"issue".clone(),ident_val)
+        match state.clone() {
+            .Some(sv)=>if js_truthy_opt(.Some(sv.clone())) {labels=le_label_put(labels,"state".clone(),sv)},
+            .None=>{},
+        }
+        for (k,v) in props.labels {labels=le_label_put(labels,k,v)}
+        let fields:Vec<(str,std.json.Value)>=[
+            ("kind".clone(),jstr("lifecycle")),("channel".clone(),jstr(channel)),
+            ("thread".clone(),jstr("${channel}:${data_id}")),("author".clone(),author),
+            ("type".clone(),jstr(if created {"issue.created"} else {"issue.updated"})),
+            ("title".clone(),jstr(title_raw)),("url".clone(),url),("body".clone(),body),
+            ("labels".clone(),jobj(labels)),("unset".clone(),jarr(le_jstr_list(props.unset))),
+            ("owns".clone(),jarr(le_jstr_list(props.owns))),("reply".clone(),jnull()),
+            ("createRoot".clone(),jbool(opens)),
+        ]
+        if updated {fields.push(("retitled".clone(),jbool(true)))}
+        return [jobj(fields)]
+    }
+    if ptype=="Comment" {
+        let cid_opt=le_prop(.Some(data.clone()),"id")
+        let .Some(.Str{value:c_id})=cid_opt else {return []}
+        let issue_opt=le_prop(.Some(data.clone()),"issue")
+        let issue_id_opt=le_first_non_null(le_prop(.Some(data.clone()),"issueId"),le_prop(issue_opt.clone(),"id"))
+        let .Some(.Str{value:issue_id})=issue_id_opt else {return []}
+        let user_opt=le_first_non_null(le_prop(.Some(data.clone()),"user"),le_prop(.Some(payload.clone()),"actor"))
+        let by=le_author(user_opt,false)
+        let text=match le_prop(.Some(data.clone()),"body") {
+            .Some(.Str{value:s})=>js_trim(s.clone()),
+            _=>"",
+        }
+        let action=le_prop(.Some(payload.clone()),"action")
+        if le_str_is(action.clone(),"create") {
+            if text=="" {return []}
+            let events:Vec<std.json.Value>=[]
+            let url_arg:Option<str>=match le_prop(.Some(payload),"url") {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+            let thread="${channel}:${issue_id}"
+            match le_commented_event(channel.clone(),thread.clone(),by.clone(),issue_opt,url_arg) {
+                .Some(e)=>events.push(e),
+                .None=>{},
+            }
+            events.push(jobj([
+                ("kind".clone(),jstr("message")),("channel".clone(),jstr(channel)),
+                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+                ("message".clone(),jstr(c_id)),("isRoot".clone(),jbool(false)),
+                ("text".clone(),jstr(text)),("context".clone(),jnull()),
+                ("author".clone(),by),
+            ]))
+            return events
+        }
+        let thread="${channel}:${issue_id}"
+        if le_str_is(action.clone(),"update") {
+            if text=="" {return []}
+            return [jobj([
+                ("kind".clone(),jstr("edited")),("channel".clone(),jstr(channel)),
+                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+                ("message".clone(),jstr(c_id)),("text".clone(),jstr(text)),
+                ("author".clone(),by),
+            ])]
+        }
+        if le_str_is(action,"remove") {
+            return [jobj([
+                ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(channel)),
+                ("thread".clone(),jstr(thread)),("subthread".clone(),jnull()),
+                ("message".clone(),jstr(c_id)),
+            ])]
+        }
+        return []
+    }
+    []
+}

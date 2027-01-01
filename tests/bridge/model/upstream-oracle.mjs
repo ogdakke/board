@@ -94,6 +94,7 @@ const pinnedHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { enco
 assert.equal(pinnedHead, sha, 'oracle checkout is not the pinned Board commit')
 const githubEventsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/github-events.ts`).href)
 const tagsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/tags.ts`).href)
+const linearEventsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/linear-events.ts`).href)
 const canonical = (v) => {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
   if (v !== null && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
@@ -407,6 +408,307 @@ for (const [label, event, body, channel] of [...ghSeeds.map(([l, e, b]) => [l, e
   else ghCases.push([label, event, body, channel, out])
 }
 
+// ---------------------------------------------------------------------------
+// Pure linearEvents differential oracle, same pinned Board commit.
+const linCanonical = (body, channel) => {
+  try {
+    const raw = typeof body === 'string' ? body : JSON.stringify(body)
+    const events = linearEventsMod.linearEvents({ name: 'linear', body: raw }, channel)
+    return canonical(JSON.parse(JSON.stringify(events)))
+  } catch (e) {
+    return { throws: `${e.name}: ${e.message}` }
+  }
+}
+const linIssueId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+const linUrl = 'https://linear.app/acme/issue/ENG-12/sync-linear-to-the-board'
+const linAda = { id: 'user-ada', name: 'Ada Lovelace', url: 'https://linear.app/acme/profiles/ada', avatarUrl: 'https://avatars.example/ada', type: 'user' }
+const linGrace = { id: 'user-grace', name: 'Grace Hopper', url: 'https://linear.app/acme/profiles/grace', avatarUrl: 'https://avatars.example/grace', type: 'user' }
+const linTriage = { id: 'app-triage', name: 'Triage', type: 'OauthClient' }
+const linBoard = { id: 'board-user', name: 'board', url: 'https://linear.app/acme/profiles/board', type: 'OauthClient' }
+const linIssue = (more = {}) => ({
+  id: linIssueId, identifier: 'ENG-12', title: 'Sync Linear to the board', url: linUrl, description: 'Each issue is a thread.',
+  team: { id: 'team-eng', key: 'ENG', name: 'Engineering' }, state: { id: 'state-1', name: 'Todo', type: 'unstarted' },
+  creatorId: linAda.id, priority: 2, priorityLabel: 'High', project: { id: 'project-1', name: 'Board sync' }, projectId: 'project-1',
+  labels: [{ id: 'label-1', name: 'Bug' }], assignee: linGrace, assigneeId: linGrace.id, ...more,
+})
+const linCreated = { type: 'Issue', action: 'create', url: linUrl, actor: linAda, data: linIssue() }
+const linUpdated = (data, more = {}) => ({ type: 'Issue', action: 'update', url: linUrl, actor: linGrace, data: linIssue(data), updatedFrom: {}, ...more })
+const linCommented = (id, body, more = {}) => ({
+  type: 'Comment', action: 'create', url: `${linUrl}#comment-${id}`, actor: linGrace,
+  data: { id, body, issueId: linIssueId, userId: linGrace.id, user: linGrace,
+    issue: { id: linIssueId, identifier: 'ENG-12', title: 'Sync Linear to the board', url: linUrl, team: { id: 'team-eng', key: 'ENG', name: 'Engineering' } } },
+  ...more,
+})
+const linMoved = 'https://linear.app/acme/issue/OPS-3/sync-linear-to-the-board'
+const linSeeds = [
+  ['lin-issue-created', linCreated],
+  ['lin-issue-created-description-null', { ...linCreated, data: linIssue({ description: null }) }],
+  ['lin-issue-created-description-trim', { ...linCreated, data: linIssue({ description: '  Line numbers are not read out.\n\nSteps: open the editor.  ' }) }],
+  ['lin-issue-created-description-space', { ...linCreated, data: linIssue({ description: ' \n\t\u00a0 ' }) }],
+  ['lin-issue-updated-title-description', linUpdated({ title: 'Sync Linear both ways', description: 'Comments too.' }, { updatedFrom: { title: 'Sync Linear to the board', description: 'Each issue is a thread.' } })],
+  ['lin-issue-cleared-properties', linUpdated({ state: { id: 'state-3', name: 'Done', type: 'completed' }, priority: 0, priorityLabel: 'No priority', labels: [], assigneeId: undefined, assignee: undefined, project: undefined, projectId: undefined })],
+  ['lin-issue-moved', linUpdated({ identifier: 'OPS-3', url: linMoved, team: { id: 'team-ops', key: 'OPS', name: 'Operations' } }, { url: linMoved, updatedFrom: { teamId: 'team-eng', number: 12 } })],
+  ['lin-issue-update-old-by-person', linUpdated({ priority: 1, priorityLabel: 'Urgent' })],
+  ['lin-issue-update-old-by-app', linUpdated({ priority: 1, priorityLabel: 'Urgent' }, { actor: linTriage })],
+  ['lin-issue-update-archived', linUpdated({ archivedAt: '2026-01-05T10:00:00Z' }, { actor: linAda })],
+  ['lin-issue-update-actor-missing', (() => { const p = { ...linCreated, action: 'update' }; delete p.actor; return p })()],
+  ['lin-issue-remove', { type: 'Issue', action: 'remove', actor: linAda, data: linIssue() }],
+  ['lin-issue-missing-identifier', { ...linCreated, data: (() => { const d = linIssue(); delete d.identifier; return d })() }],
+  ['lin-issue-own-actor-id-null', { ...linCreated, actor: { ...linAda, id: null } }],
+  ['lin-issue-own-actor-type-app', { ...linCreated, actor: linBoard }],
+  ['lin-comment-created', linCommented('c1', 'Looks **good**')],
+  ['lin-comment-created-unseen-issue', { ...linCommented('c1', 'Is this still planned?') }],
+  ['lin-comment-created-unicode-trim', linCommented('c2', '\u00a0\uFEFF\u2028\u0085  Réviseur  a- b  \u00a0\uFEFF', { data: { ...linCommented('c2', 'x').data, issue: { id: linIssueId, identifier: 'ENG-12', title: '\u00a0Réviseur  a- b\uFEFF', url: linUrl } } })],
+  ['lin-comment-created-empty', linCommented('c3', ' \n\t\u00a0 ')],
+  ['lin-comment-updated', { ...linCommented('c1', 'Looks good to me'), action: 'update' }],
+  ['lin-comment-removed', { ...linCommented('c1', 'Looks good to me'), action: 'remove' }],
+  ['lin-comment-own-board-posted', linCommented('c4', 'on it', { data: { ...linCommented('c4', 'on it').data, user: linBoard }, actor: linBoard })],
+  ['lin-ignore-project', { type: 'Project', action: 'create', actor: linAda, data: { id: 'project-1', name: 'Board sync' } }],
+  ['lin-ignore-comment-on-project', { type: 'Comment', action: 'create', actor: linAda, data: { id: 'c9', body: 'On track.', user: linAda, projectUpdateId: 'update-1' } }],
+  ['lin-issue-control-label', { ...linCreated, data: linIssue({ labels: [{ name: 'Bug\n#999  Admin' }] }) }],
+  ['lin-issue-all-props', { ...linCreated, data: linIssue({ description: '  Line numbers are not read out.\n\nSteps: open the editor.  ', state: { name: 'In Review', type: 'started' }, project: { id: 'project-1', name: 'v0 Accessibility' }, labels: [{ name: 'Screen reader' }], assignee: linAda }) }],
+  ['lin-issue-missing-details', linUpdated({ priority: 2, projectId: 'project-1', assigneeId: 'user-ada', project: undefined, assignee: undefined })],
+  ['lin-issue-assignee-by-name', linUpdated({ assigneeId: 'user-ada', assignee: { id: 'user-ada', name: 'Ada Lovelace', email: 'ada@acme.test' } }, { updatedFrom: { assigneeId: null } })],
+  ['lin-invalid-json', 'not json'],
+  ['lin-array-body', '[1,2]'],
+  ['lin-null-body', 'null'],
+  ['lin-string-body', '"hello"'],
+]
+const linVariants = []
+const addLin = (label, body, channel = 'linear:issues') => linVariants.push([label, body, channel])
+const linIssueBase = clone(linCreated)
+for (const key of ['action','actor','data']) {
+  const p = clone(linIssueBase); delete p[key]; addLin(`lin-issue-missing-${key}`, p)
+  addLin(`lin-issue-null-${key}`, { ...clone(linIssueBase), [key]: null })
+}
+for (const key of ['type','data']) {
+  const p = clone(linIssueBase); delete p[key]; addLin(`lin-issue-missing-${key}`, p)
+  addLin(`lin-issue-null-${key}`, { ...clone(linIssueBase), [key]: null })
+}
+addLin('lin-issue-array-data', { ...clone(linIssueBase), data: [1,2] })
+addLin('lin-issue-null-type', { ...clone(linIssueBase), type: null })
+addLin('lin-issue-array-type', { ...clone(linIssueBase), type: ['Issue'] })
+addLin('lin-issue-action-array', { ...clone(linIssueBase), action: ['create'] })
+addLin('lin-issue-action-other', { ...clone(linIssueBase), action: 'remove' })
+for (const key of ['id','identifier','title','url','description','state','priority','priorityLabel','project','projectId','labels','assignee','assigneeId','archivedAt','creatorId']) {
+  const p = clone(linIssueBase); delete p.data[key]; addLin(`lin-issue-missing-data-${key}`, p)
+  addLin(`lin-issue-null-data-${key}`, { ...clone(linIssueBase), data: { ...clone(linIssueBase).data, [key]: null } })
+}
+for (const [label, mutate] of [
+  ['id-number', (d) => { d.id = 42 }],
+  ['id-empty', (d) => { d.id = '' }],
+  ['identifier-number', (d) => { d.identifier = 12 }],
+  ['identifier-false', (d) => { d.identifier = false }],
+  ['identifier-zero', (d) => { d.identifier = 0 }],
+  ['identifier-empty', (d) => { d.identifier = '' }],
+  ['identifier-array', (d) => { d.identifier = ['ENG', null, 12] }],
+  ['title-number', (d) => { d.title = 123 }],
+  ['title-null', (d) => { d.title = null }],
+  ['title-array-null', (d) => { d.title = [null, 'x', null] }],
+  ['title-object', (d) => { d.title = { a: 1 } }],
+  ['description-empty', (d) => { d.description = '' }],
+  ['description-false', (d) => { d.description = false }],
+  ['description-number', (d) => { d.description = 42 }],
+  ['url-false', (d) => { d.url = false }],
+  ['url-zero', (d) => { d.url = 0 }],
+  ['url-empty', (d) => { d.url = '' }],
+  ['url-number', (d) => { d.url = 99 }],
+  ['payload-url-fallback-null', (d) => { d.url = null }],
+  ['state-type-null-name-unicode', (d) => { d.state = { type: null, name: 'İΟΣ' } }],
+  ['state-type-number', (d) => { d.state = { type: 2, name: 'Todo' } }],
+  ['state-type-false', (d) => { d.state = { type: false, name: 'Todo' } }],
+  ['state-name-uppercase', (d) => { d.state = { name: 'TODO' } }],
+  ['state-name-greek', (d) => { d.state = { name: 'ΟΣ' } }],
+  ['state-name-number', (d) => { d.state = { name: 42 } }],
+  ['state-name-false', (d) => { d.state = { name: false } }],
+  ['state-array', (d) => { d.state = [] }],
+  ['state-string', (d) => { d.state = 'In Review' }],
+  ['priority-zero-string', (d) => { d.priority = '0'; d.priorityLabel = 'High' }],
+  ['priority-false', (d) => { d.priority = false; d.priorityLabel = 'High' }],
+  ['priority-label-no-priority-text', (d) => { d.priority = 2; d.priorityLabel = 'No priority ' }],
+  ['priority-label-empty', (d) => { d.priority = 2; d.priorityLabel = '' }],
+  ['priority-label-false', (d) => { d.priority = 2; d.priorityLabel = false }],
+  ['priority-label-number', (d) => { d.priority = 2; d.priorityLabel = 5 }],
+  ['priority-label-unicode', (d) => { d.priority = 2; d.priorityLabel = 'RéVISEUR ﬃ' }],
+  ['project-empty-object', (d) => { d.project = {}; delete d.projectId }],
+  ['project-name-empty', (d) => { d.project = { name: '' }; delete d.projectId }],
+  ['project-name-unicode', (d) => { d.project = { name: 'RéVISEUR ﬃ' } }],
+  ['project-name-number', (d) => { d.project = { name: 5 } }],
+  ['project-false', (d) => { d.project = false; delete d.projectId }],
+  ['project-zero', (d) => { d.project = 0; delete d.projectId }],
+  ['project-empty-string', (d) => { d.project = ''; delete d.projectId }],
+  ['project-id-zero', (d) => { delete d.project; d.projectId = 0 }],
+  ['project-id-false', (d) => { delete d.project; d.projectId = false }],
+  ['project-id-empty', (d) => { delete d.project; d.projectId = '' }],
+  ['labels-not-array', (d) => { d.labels = { name: 'x' } }],
+  ['labels-empty-name', (d) => { d.labels = [{ name: '' }] }],
+  ['labels-null-element', (d) => { d.labels = [null] }],
+  ['labels-string-element', (d) => { d.labels = ['Bug'] }],
+  ['labels-null-name', (d) => { d.labels = [{ name: null }] }],
+  ['labels-false-name', (d) => { d.labels = [{ name: false }] }],
+  ['labels-zero-name', (d) => { d.labels = [{ name: 0 }] }],
+  ['labels-number-name', (d) => { d.labels = [{ name: 42 }] }],
+  ['labels-duplicate-slugs', (d) => { d.labels = [{ name: 'RéVISEUR' }, { name: 'reviseur' }, { name: 'a- b' }, { name: 'a--b' }] }],
+  ['labels-unicode', (d) => { d.labels = [{ name: 'ＢＵＧ' }, { name: 'good first issue' }, { name: '-x-' }, { name: '_a' }] }],
+  ['assignee-empty-object', (d) => { d.assignee = {} }],
+  ['assignee-profile-query', (d) => { d.assignee = { name: 'Ada', url: 'https://linear.app/acme/profiles/ADA?x=1#f' } }],
+  ['assignee-profile-empty-then-valid', (d) => { d.assignee = { url: 'https://linear.app/acme/profiles//x/profiles/ada' } }],
+  ['assignee-profile-hash-then-name', (d) => { d.assignee = { url: 'https://linear.app/acme/profiles/#frag', name: 'Fallback' } }],
+  ['assignee-profile-query-only', (d) => { d.assignee = { url: 'https://linear.app/acme/profiles/?x=1', displayName: 'Display' } }],
+  ['assignee-url-number', (d) => { d.assignee = { url: 42, name: 'Num' } }],
+  ['assignee-url-empty', (d) => { d.assignee = { url: '', name: 'Empty' } }],
+  ['assignee-display-number-name', (d) => { d.assignee = { displayName: 0, name: 'Zero' } }],
+  ['assignee-both-null', (d) => { d.assignee = { name: null, displayName: null } }],
+  ['assignee-type-null', (d) => { d.assignee = { id: 'u', type: null, name: 'N' } }],
+  ['assignee-type-app', (d) => { d.assignee = { id: 'u', type: 'OauthClient', name: 'N' } }],
+  ['assignee-false', (d) => { d.assignee = false; d.assigneeId = false }],
+  ['assignee-zero', (d) => { d.assignee = 0; d.assigneeId = 0 }],
+  ['assignee-empty-string', (d) => { d.assignee = ''; delete d.assigneeId }],
+  ['actor-id-missing', (d) => { d.actor = { name: 'A', type: 'user' } }],
+  ['actor-id-number', (d) => { d.actor = { ...linAda, id: 42 } }],
+  ['actor-type-user', (d) => { d.actor = { id: 'a', name: 'A', type: 'user' } }],
+  ['actor-type-null', (d) => { d.actor = { id: 'a', name: 'A', type: null } }],
+  ['actor-type-false', (d) => { d.actor = { id: 'a', name: 'A', type: false } }],
+  ['actor-array', (d) => { d.actor = [] }],
+  ['actor-string', (d) => { d.actor = 'ada' }],
+  ['actor-name-number', (d) => { d.actor = { id: 'a', name: 42, displayName: 'Display', type: 'user' } }],
+  ['actor-profile-unicode', (d) => { d.actor = { id: 'a', name: 'A', url: 'https://linear.app/acme/profiles/Réviseur', type: 'user' } }],
+  ['actor-avatar-false', (d) => { d.actor = { ...linAda, avatarUrl: false } }],
+  ['actor-avatar-number', (d) => { d.actor = { ...linAda, avatarUrl: 7 } }],
+  ['archived-empty', (d) => { d.archivedAt = '' }],
+  ['archived-false', (d) => { d.archivedAt = false }],
+  ['archived-zero', (d) => { d.archivedAt = 0 }],
+  ['archived-null', (d) => { d.archivedAt = null }],
+  ['updated-from-missing', (d) => { d.updatedFrom = undefined }],
+  ['updated-from-only-state', (d) => { d.updatedFrom = { stateId: 'state-1' } }],
+  ['updated-from-title-null', (d) => { d.updatedFrom = { title: null } }],
+]) {
+  const p = clone(linIssueBase)
+  if (label === 'lin-issue-updated-title-description' || false) {}
+  if (label === 'updated-from-missing' || label === 'updated-from-only-state' || label === 'updated-from-title-null') {
+    p.action = 'update'
+    mutate(p)
+    if (label === 'updated-from-missing') delete p.updatedFrom
+  } else if (label === 'payload-url-fallback-null') {
+    p.data.url = null
+    p.url = linUrl
+  } else mutate(p.data)
+  if (label === 'lin-issue-updated-title-description') {}
+  addLin(`lin-issue-${label}`, p)
+}
+// Build explicit update/delete issue action variants from cleaned objects.
+for (const [label, mutate] of [
+  ['update-archived-empty', (p) => { p.action = 'update'; p.data.archivedAt = '' }],
+  ['update-archived-false', (p) => { p.action = 'update'; p.data.archivedAt = false }],
+  ['update-archived-zero', (p) => { p.action = 'update'; p.data.archivedAt = 0 }],
+  ['update-archived-null', (p) => { p.action = 'update'; p.data.archivedAt = null }],
+  ['update-actor-type-user', (p) => { p.action = 'update'; p.actor = { id: 'a', name: 'A', type: 'user' } }],
+  ['update-actor-type-app', (p) => { p.action = 'update'; p.actor = { id: 'a', name: 'A', type: 'OauthClient' } }],
+  ['update-actor-id-null', (p) => { p.action = 'update'; p.actor = { id: null, name: 'Null', type: 'user' } }],
+  ['update-updated-from-title-null', (p) => { p.action = 'update'; p.updatedFrom = { title: null } }],
+]) { const p = clone(linIssueBase); mutate(p); addLin(`lin-issue-${label}`, p) }
+
+const linCommentBase = clone(linCommented('c1', 'Looks **good**'))
+for (const key of ['type','action','data','actor','url']) {
+  const p = clone(linCommentBase); delete p[key]; addLin(`lin-comment-missing-${key}`, p)
+  addLin(`lin-comment-null-${key}`, { ...clone(linCommentBase), [key]: null })
+}
+for (const key of ['id','body','issueId','issue','user']) {
+  const p = clone(linCommentBase); delete p.data[key]; addLin(`lin-comment-missing-data-${key}`, p)
+  addLin(`lin-comment-null-data-${key}`, { ...clone(linCommentBase), data: { ...clone(linCommentBase).data, [key]: null } })
+}
+for (const [label, mutate] of [
+  ['data-id-number', (p) => { p.data.id = 42 }],
+  ['data-id-empty', (p) => { p.data.id = '' }],
+  ['data-body-number', (p) => { p.data.body = 42 }],
+  ['data-body-false', (p) => { p.data.body = false }],
+  ['data-body-empty', (p) => { p.data.body = '' }],
+  ['data-body-space', (p) => { p.data.body = ' \n\t\u00a0 ' }],
+  ['data-body-unicode-trim', (p) => { p.data.body = '\u00a0\uFEFF\u2028\u0085  Réviseur  a- b  \u00a0\uFEFF' }],
+  ['data-issueId-number', (p) => { p.data.issueId = 42 }],
+  ['data-issueId-false', (p) => { p.data.issueId = false }],
+  ['data-issueId-empty', (p) => { p.data.issueId = '' }],
+  ['data-issueId-null-issueId-present', (p) => { p.data.issueId = null; p.data.issue = { id: linIssueId } }],
+  ['data-issueId-empty-with-issue-id', (p) => { p.data.issueId = ''; p.data.issue = { id: linIssueId } }],
+  ['data-issue-primitive', (p) => { p.data.issue = 'x'; p.data.issueId = undefined }],
+  ['data-issue-null-issueId-missing', (p) => { p.data.issue = null; p.data.issueId = undefined }],
+  ['data-issue-array', (p) => { p.data.issue = []; p.data.issueId = linIssueId }],
+  ['data-issue-url-false', (p) => { p.data.issue = { identifier: 'ENG-12', title: 'T', url: false } }],
+  ['data-issue-url-zero', (p) => { p.data.issue = { identifier: 'ENG-12', title: 'T', url: 0 } }],
+  ['data-issue-url-empty', (p) => { p.data.issue = { identifier: 'ENG-12', title: 'T', url: '' } }],
+  ['data-issue-url-number', (p) => { p.data.issue = { identifier: 'ENG-12', title: 'T', url: 5 } }],
+  ['data-issue-identifier-number', (p) => { p.data.issue = { identifier: 42, title: 'T', url: linUrl } }],
+  ['data-issue-identifier-zero', (p) => { p.data.issue = { identifier: 0, title: 'T', url: linUrl } }],
+  ['data-issue-identifier-false', (p) => { p.data.issue = { identifier: false, title: 'T', url: linUrl } }],
+  ['data-issue-identifier-empty', (p) => { p.data.issue = { identifier: '', title: 'T', url: linUrl } }],
+  ['data-issue-identifier-null-fallback', (p) => { p.data.issue = { identifier: null, title: 'T', url: linUrl } }],
+  ['data-issue-identifier-missing-url-fallback', (p) => { p.data.issue = { title: 'T', url: linUrl } }],
+  ['data-issue-title-number', (p) => { p.data.issue = { identifier: 'ENG-12', title: 42, url: linUrl } }],
+  ['data-issue-title-null', (p) => { p.data.issue = { identifier: 'ENG-12', title: null, url: linUrl } }],
+  ['data-issue-title-array-null', (p) => { p.data.issue = { identifier: 'ENG-12', title: [null, 'x'], url: linUrl } }],
+  ['data-issue-title-missing', (p) => { p.data.issue = { identifier: 'ENG-12', url: linUrl } }],
+  ['data-issue-unicode-title', (p) => { p.data.issue = { identifier: 'ENG-12', title: '\u00a0Réviseur  a- b\uFEFF', url: linUrl } }],
+  ['payload-url-no-fragment', (p) => { p.url = 'https://linear.app/acme/issue/OPS-3/moved' }],
+  ['payload-url-fragment', (p) => { p.url = 'https://linear.app/acme/issue/OPS-3/moved#comment-1' }],
+  ['payload-url-fragment-empty', (p) => { p.url = 'https://linear.app/acme/issue/OPS-3/moved#' }],
+  ['payload-url-uppercase-regex', (p) => { p.url = 'https://linear.app/acme/ISSUE/ops-3/moved#c' }],
+  ['payload-url-number', (p) => { p.url = 42 }],
+  ['payload-url-false', (p) => { p.url = false }],
+  ['payload-url-null', (p) => { p.url = null }],
+  ['payload-url-bad-identifier', (p) => { p.url = 'https://linear.app/acme/issue/ENG--12/moved' }],
+  ['payload-url-only-digits', (p) => { p.url = 'https://linear.app/acme/issue/-12/moved' }],
+  ['payload-url-no-dash', (p) => { p.url = 'https://linear.app/acme/issue/ENG/moved' }],
+  ['payload-url-trailing-id', (p) => { p.url = 'https://linear.app/acme/issue/ENG-12-3/moved' }],
+  ['payload-url-prefix-before-issue', (p) => { p.url = 'x/issue/ENG-12/y' }],
+  ['payload-url-multiple-issue', (p) => { p.url = '/issue/FOO-1/issue/bar-2' }],
+  ['action-update', (p) => { p.action = 'update' }],
+  ['action-remove', (p) => { p.action = 'remove' }],
+  ['action-delete', (p) => { p.action = 'delete' }],
+  ['action-unknown', (p) => { p.action = 'mystery' }],
+  ['action-array-create', (p) => { p.action = ['create'] }],
+  ['action-number', (p) => { p.action = 1 }],
+  ['action-uppercase', (p) => { p.action = 'CREATE' }],
+  ['user-missing-actor-used', (p) => { delete p.data.user }],
+  ['user-null-actor-used', (p) => { p.data.user = null }],
+  ['user-false', (p) => { p.data.user = false; p.actor = linAda }],
+  ['user-zero', (p) => { p.data.user = 0; p.actor = linAda }],
+  ['user-empty-string', (p) => { p.data.user = ''; p.actor = linAda }],
+  ['user-bad-profile-fallback-name', (p) => { p.data.user = { id: 'u', name: 'Name', displayName: 'Display', url: 'nope' } }],
+  ['user-profile-empty-fallback-display', (p) => { p.data.user = { id: 'u', name: 'Name', displayName: 'Display', url: 'https://linear.app/acme/profiles/?x=1' } }],
+  ['user-profile-unicode', (p) => { p.data.user = { id: 'u', name: 'N', url: 'https://linear.app/acme/profiles/Réviseur?x=1#f', type: 'user' } }],
+  ['user-profile-query-end', (p) => { p.data.user = { url: 'https://linear.app/acme/profiles/ada?x=1' } }],
+  ['user-profile-hash-end', (p) => { p.data.user = { url: 'https://linear.app/acme/profiles/ada#x' } }],
+  ['user-profile-extra-path', (p) => { p.data.user = { url: 'https://linear.app/acme/profiles/ada/more' } }],
+  ['user-profile-multiple', (p) => { p.data.user = { url: '/profiles//x/profiles/ada' } }],
+  ['user-name-number-display', (p) => { p.data.user = { id: 'u', name: 42, displayName: 'Display' } }],
+  ['user-name-null-display', (p) => { p.data.user = { id: 'u', name: null, displayName: 'Display' } }],
+  ['user-display-null-name', (p) => { p.data.user = { id: 'u', name: 'Name', displayName: null } }],
+  ['user-both-null', (p) => { p.data.user = { id: 'u', name: null, displayName: null } }],
+  ['user-type-null', (p) => { p.data.user = { id: 'u', name: 'N', type: null } }],
+  ['user-type-app', (p) => { p.data.user = { id: 'u', name: 'N', type: 'OauthClient' } }],
+  ['user-avatar-false', (p) => { p.data.user = { id: 'u', name: 'N', avatarUrl: false } }],
+  ['user-id-missing', (p) => { p.data.user = { name: 'N' } }],
+  ['user-id-number', (p) => { p.data.user = { id: 42, name: 'N' } }],
+]) { const p = clone(linCommentBase); mutate(p); addLin(`lin-comment-${label}`, p) }
+
+// Use a deterministic sample of seeded non-split names in Linear issue events.
+for (let batch = 0; batch < 20; batch++) {
+  const group = unicodeEventNames.slice(batch * 10, batch * 10 + 10)
+  if (group.length === 0) break
+  addLin(`lin-unicode-labels-${batch + 1}`, {
+    type: 'Issue', action: 'create', url: linUrl, actor: linAda,
+    data: linIssue({ title: group[0], description: group[1], priorityLabel: group[2], project: { name: group[3] }, labels: group.map((name) => ({ name })), assignee: { name: group[4], url: 'https://linear.app/acme/profiles/' + String(batch + 1) } }),
+  })
+}
+
+const linCases = []
+const linSkipped = []
+for (const [label, body, channel] of [...linSeeds.map(([l, b]) => [l, b, 'linear:issues']), ...linVariants]) {
+  const out = linCanonical(body, channel)
+  if (typeof out === 'object') linSkipped.push({ label, error: out.throws })
+  else linCases.push([label, body, channel, out])
+}
+
 // Blood string literals escape controls and lone surrogates explicitly.
 const qb = (value) => {
   let out = '"'
@@ -479,12 +781,28 @@ const emitEventTests = (cases) => {
     lines.push('    }')
     lines.push('}')
   }
+  for (let offset = 0; offset < linCases.length; offset += 20) {
+    const chunk = linCases.slice(offset, offset + 20)
+    lines.push(`test "pinned linearEvents complete JSON ${offset + 1}-${offset + chunk.length}" {`)
+    lines.push('    let cases:Vec<(str,str,str)>=[')
+    for (const [label, body, channel, expected] of chunk) {
+      const bodyText = typeof body === 'string' ? body : JSON.stringify(body)
+      lines.push(`        (${qb(bodyText)},${qb(channel)},${qb(expected)}), // ${label}`)
+    }
+    lines.push('    ]')
+    lines.push('    for (body,channel,expected) in cases {')
+    lines.push('        assert canonical_events(linear_events("linear",body,channel))==expected')
+    lines.push('    }')
+    lines.push('}')
+  }
   return lines.join('\n') + '\n'
 }
 const eventsOut = process.argv[3]
 const eventCode = emitEventTests(ghCases)
 if (eventsOut) writeFileSync(eventsOut, eventCode)
 else console.log(eventCode)
+console.error(`Pinned linearEvents: seeds=${linSeeds.length} generated=${linVariants.length} compared=${linCases.length} boardThrows=${linSkipped.length}`)
+if (linSkipped.length) console.error('linearEvents skipped (Board throws): ' + JSON.stringify(linSkipped.map((x) => x.label)))
 console.error(`Pinned githubEvents: seeds=${ghSeeds.length + unicodeEvents.length} generated=${ghVariants.length} compared=${ghCases.length} boardThrows=${ghSkipped.length}`)
 if (ghSkipped.length) console.error('githubEvents skipped (Board throws): ' + JSON.stringify(ghSkipped.map((x) => x.label)))
 console.error(`Seeded slug/tagOf generator: seed=${SYNC_SEED} names=${generatedNames.length} directComparisons=${directCases.length * 2} textTrimLower=${textCases.length} unicodeEvents=${unicodeEvents.length} tagOfBoundarySplit=${splitNames.length}`)
