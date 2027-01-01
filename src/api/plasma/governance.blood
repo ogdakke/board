@@ -83,7 +83,7 @@ priv fn grant_view(mut w:std.json.Writer,s:plasma.db.sqlite.Scope,g:plasma.db.sq
     if g.updated_ms is .Some(at) {w.field_str("at",timestamp(at)?)} else {w.field_null("at")}
     w.end_object()
 }
-priv fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error,plasma.auth.trust.Error} {
+pub fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http.Request)->http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error,plasma.auth.trust.Error} {
     let route=req.route_id
     if route==LIST_BOARD_GRANTS {
         let _=query(req,[],[])?
@@ -105,6 +105,7 @@ priv fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,re
         let ctx=plasma.workspaces.browser_context(s,p,rid)?
         let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
         if m.role!="admin"&&m.role!="owner" {fail plasma.workspaces.Error.Forbidden}
+        if !plasma.auth.policy.workspace_manage_scope(ctx) {fail plasma.workspaces.Error.Forbidden}
         if route==CREATE_BOARD_GRANT {
             if ctx.can is .Some(c) {if !plasma.auth.policy.can_anywhere(c,"manage") {fail plasma.workspaces.Error.Forbidden}}
         }
@@ -180,6 +181,7 @@ priv fn board_grants_batch(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:h
         let ctx=plasma.workspaces.browser_context(s,p,rid)?
         let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
         if m.role!="owner"&&m.role!="admin" {fail plasma.workspaces.Error.Forbidden}
+        if !plasma.auth.policy.workspace_manage_scope(ctx) {fail plasma.workspaces.Error.Forbidden}
         if ctx.can is .Some(c) {if !plasma.auth.policy.can_anywhere(c,"manage") {fail plasma.workspaces.Error.Forbidden}}
         let before=plasma.db.sqlite.list_board_grants(s)?
         let after=before.clone()

@@ -9,11 +9,29 @@ from pathlib import Path
 from urllib.parse import urlencode
 from test_native import HttpOAuth
 
-PIN = "b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478"
+# Exact upstream commit for the grant oracle. These files are unchanged from
+# the earlier contract pin, but the checkout must be this commit and no other.
+PIN = "4909290067f3c647939959e795be4f6fce93d401"
 HASHES = {
     "src/server/access.ts": "2be1c11d6077969f4b49fa85b0cb8bf64a23c4d0bea28b9c5d55a6856e7b736f",
     "src/server/grants.ts": "b5183df6f3033b17c6330e6b2935363f052b30bded6f883cbcf8920a1c00ec0e",
 }
+ZOD_VERSION = "4.6.5"
+
+def verify_pinned(upstream: Path, check_zod: bool = True):
+    """Refuse any checkout except the exact pinned commit and file hashes."""
+    git = subprocess.run(
+        ["git", "-C", str(upstream), "rev-parse", "HEAD"],
+        text=True, capture_output=True,
+    )
+    assert git.returncode == 0, ("not a git checkout", upstream, git.stderr.strip())
+    head = git.stdout.strip()
+    assert head == PIN, ("upstream commit is not pinned", head, PIN)
+    for path, digest in HASHES.items():
+        assert hashlib.sha256((upstream / path).read_bytes()).hexdigest() == digest, (PIN, path)
+    if check_zod:
+        assert json.loads((upstream / "node_modules/zod/package.json").read_text())["version"] == ZOD_VERSION, (PIN, ZOD_VERSION)
+    return head
 NODE = """
 import {pathToFileURL} from 'node:url'
 const {explainGrants} = await import(pathToFileURL(process.argv[1] + '/src/server/grants.ts'))
@@ -28,9 +46,7 @@ console.log(JSON.stringify(output))
 
 def main():
     upstream = Path(os.environ["BOARD_UPSTREAM_PACKAGE"]).resolve()
-    for path, digest in HASHES.items():
-        assert hashlib.sha256((upstream/path).read_bytes()).hexdigest() == digest, (PIN,path)
-    assert json.loads((upstream/"node_modules/zod/package.json").read_text())["version"] == "4.6.5"
+    verify_pinned(upstream)
     t=HttpOAuth();t.setUp()
     try:
         from test_native import ORIGIN

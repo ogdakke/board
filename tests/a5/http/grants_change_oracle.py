@@ -6,10 +6,10 @@ judged by the pinned upstream pure checkGrantChange and by actual native HTTP
 grant routes in a disposable SQLite workspace. It fails if Plasma allows any
 case Board refuses and prints every case where Plasma is stricter.
 """
-import hashlib,json,os,subprocess
+import json,os,subprocess
 from pathlib import Path
 from test_native import HttpOAuth, ORIGIN
-from grants_explain_oracle import HASHES, PIN
+from grants_explain_oracle import HASHES, PIN, verify_pinned
 
 NODE = r"""
 import {pathToFileURL} from 'node:url'
@@ -111,8 +111,7 @@ def make_case(t,admin_uid,pattern,everyone_present,narrow_name,narrowing,role,op
 
 def main():
     upstream=Path(os.environ["BOARD_UPSTREAM_PACKAGE"]).resolve()
-    for path,digest in HASHES.items():
-        assert hashlib.sha256((upstream/path).read_bytes()).hexdigest()==digest,(PIN,path)
+    verify_pinned(upstream)
     t=HttpOAuth();t.setUp()
     try:
         admin_uid,owner_session=t.as_grant_admin("admin")
